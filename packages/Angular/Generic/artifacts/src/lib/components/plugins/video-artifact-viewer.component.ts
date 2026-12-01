@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, inject, OnInit, Type } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
+import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExportOption } from '../base-artifact-viewer.component';
 import { ArtifactFileService } from '../../services/artifact-file.service';
 import { IArtifactPreviewComponent } from '../../interfaces/artifact-viewer-plugin.interface';
 import { VideoArtifactPreviewComponent } from '../previews/video-artifact-preview.component';
@@ -82,7 +82,16 @@ export class VideoArtifactViewerComponent extends BaseArtifactViewerPluginCompon
     private readonly fileService = inject(ArtifactFileService);
     private readonly cdr = inject(ChangeDetectorRef);
 
-    public videoUrl = '';
+    public VideoUrl = '';
+
+    /** @deprecated Use {@link VideoUrl}. */
+    public get videoUrl() {
+        return this.VideoUrl;
+    }
+    /** @deprecated Use {@link VideoUrl}. */
+    public set videoUrl(value) {
+        this.VideoUrl = value;
+    }
     public errorMessage = '';
 
     /**
@@ -94,7 +103,7 @@ export class VideoArtifactViewerComponent extends BaseArtifactViewerPluginCompon
 
     /** Set the resolved URL and recompute the single-element {@link MediaTracks} array in lockstep. */
     private setVideoUrl(url: string): void {
-        this.videoUrl = url;
+        this.VideoUrl = url;
         this.MediaTracks = url
             ? [
                   {
@@ -129,7 +138,7 @@ export class VideoArtifactViewerComponent extends BaseArtifactViewerPluginCompon
     async ngOnInit(): Promise<void> {
         try {
             if (this.artifactVersion?.ContentMode === 'File' && this.artifactVersion.ID) {
-                this.setVideoUrl(await this.fileService.getDownloadUrl(this.artifactVersion.ID));
+                this.setVideoUrl(await this.fileService.GetDownloadUrl(this.artifactVersion.ID, false, this.ProviderToUse));
             } else {
                 const content = this.artifactVersion?.Content;
                 if (content) {
@@ -145,15 +154,34 @@ export class VideoArtifactViewerComponent extends BaseArtifactViewerPluginCompon
         this.cdr.markForCheck();
     }
 
-    public onMediaError(): void {
+    public OnMediaError(): void {
         this.errorMessage = 'The video could not be played. It may be corrupt or in an unsupported format.';
         this.setVideoUrl('');
         this.cdr.markForCheck();
     }
 
+    /** @deprecated Use {@link OnMediaError}. */
+    public onMediaError(): void {
+        return this.OnMediaError();
+    }
+
     /** Fired when the generic player reaches the end of the track. No-op affordance hook. */
-    public onMediaEnded(): void {
+    public OnMediaEnded(): void {
         // Playback finished — nothing to persist for a one-shot artifact viewer.
+    }
+
+    /** @deprecated Use {@link OnMediaEnded}. */
+    public onMediaEnded(): void {
+        return this.OnMediaEnded();
+    }
+
+    /** The original file, once it has loaded. */
+    public override GetExportOptions(): ArtifactExportOption[] {
+        return this.VideoUrl ? [this.FileExportOption('Video file', 'fa-solid fa-file-video', 'The original file')] : [];
+    }
+
+    public override async RunExport(key: string): Promise<void> {
+        return key === FILE_EXPORT_KEY ? this.triggerBrowserDownload(this.VideoUrl, this.OriginalFileName('video')) : super.RunExport(key);
     }
 
     public override GetCurrentStateSnapshot(): DataSnapshot | null {

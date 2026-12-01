@@ -14,7 +14,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Mock the media library so we can assert exactly what override the channel resolves and passes.
 const buildNoteMock = vi.fn();
 vi.mock('../realtime/agent-media-library', () => ({
-    buildAgentMediaContextNote: (...args: unknown[]) => buildNoteMock(...args),
+    BuildAgentMediaContextNote: (...args: unknown[]) => buildNoteMock(...args),
+    get buildAgentMediaContextNote() { return this.BuildAgentMediaContextNote; },
 }));
 
 import { BaseRealtimeChannelServer } from '@memberjunction/ai';
@@ -75,7 +76,7 @@ describe('MediaChannelServer.OnSessionStarted — media-kit override', () => {
 
         expect(buildNoteMock).toHaveBeenCalledTimes(1);
         expect(buildNoteMock).toHaveBeenCalledWith(PROVIDER, USER, 'agent-1', VALID_UUID);
-        expect(sendContextNote).toHaveBeenCalledWith('the-manifest-note');
+        expect(sendContextNote).toHaveBeenCalledWith('the-manifest-note', { StateKey: 'agent-media-kit' });
     });
 
     it('passes a null override when the config carries no mediaCollectionID', async () => {

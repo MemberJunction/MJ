@@ -16,14 +16,19 @@
 
 import {
     BaseRealtimeModel,
+    HttpOriginToWs as CoreHttpOriginToWs,
     RealtimeProxyRegistry,
     REALTIME_PROXY_PATH,
+    ResolveRealtimeProxyBaseWsUrl,
+    ResolveRealtimeTiming,
     type ClientRealtimeSessionConfig,
     type IRealtimeSession,
     type RealtimeSessionParams,
     type RealtimeToolDefinition,
     type RealtimeVoiceOption,
     type JSONObject,
+    RealtimeDriverFactsOf,
+    type RealtimeDriverFacts,
 } from '@memberjunction/ai';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -80,6 +85,9 @@ export const HUGGINGFACE_REALTIME_PROFILE: OpenAIRealtimeProfile = {
     supportsVoiceOutput: true,
     // The compat layer has no create_response gating — no live turn-mode reconfiguration.
     supportsLiveReconfigure: false,
+    // Self-hosted speech-to-speech compat layers use fixed toolsets declared at session start.
+    // Dynamic tool set projection (per-agent direct actions) is not supported.
+    supportsDynamicToolSet: false,
     unexpectedCloseMessage: 'HuggingFace realtime session closed unexpectedly',
     // The cascade's own VAD stage governs turn taking — no wire-level turn modes to request, so
     // a normalized `turnDetection` request from the catalog/config cascade is diag-logged + dropped.
@@ -116,6 +124,19 @@ export const HUGGINGFACE_REALTIME_PROFILE: OpenAIRealtimeProfile = {
  */
 @RegisterClass(BaseRealtimeModel, 'HuggingFaceRealtime')
 export class HuggingFaceRealtime extends OpenAIRealtime {
+    /** Provider ceiling unconfirmed (self-hosted speech-to-speech stacks set their own); unknown. */
+    public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {};
+
+    public static override readonly SupportsDynamicToolSet = HUGGINGFACE_REALTIME_PROFILE.supportsDynamicToolSet;
+
+    public override get DefaultCallDurationSeconds(): number | undefined {
+        return undefined;
+    }
+
+    public override get TrustsNativeResumption(): boolean {
+        return false;
+    }
+
     /**
      * @param apiKey The upstream key, or a keyless sentinel (`none` / `self-hosted` / `local` / `n/a`)
      * for unauthenticated self-hosted endpoints. The inherited SDK client is never used for the
@@ -145,8 +166,10 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
      * model is configured before any audio streams. Transport death during startup rejects.
      */
     public override async StartSession(params: RealtimeSessionParams): Promise<IRealtimeSession> {
-        const connection = this.createRawConnection(this.resolveUpstreamUrl(params));
-        const session = new HuggingFaceRealtimeSession(connection);
+        const url = this.resolveUpstreamUrl(params);
+        const connection = this.createRawConnection(url);
+        const session = new HuggingFaceRealtimeSession(connection, RealtimeDriverFactsOf(this), this);
+        session.SetConnectionFactory(() => this.createRawConnection(url));
         session.SetConnectTimeTools(params.Tools ?? []);
         // Declare the PCM rate the HF pipeline actually runs at (native 16 kHz, or the deployment's
         // Config.sampleRate override) so the SERVER-BRIDGED audio plane resamples correctly. Without
@@ -196,6 +219,17 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
             TTLSeconds: HUGGINGFACE_PROXY_TICKET_TTL_SECONDS,
         });
         const proxyUrl = `${this.resolveProxyBaseWsUrl(params)}${REALTIME_PROXY_PATH}?ticket=${encodeURIComponent(ticket.ID)}`;
+        const timing = ResolveRealtimeTiming({
+            Config: params.Config,
+            DriverDefaultConnectionSeconds: this.DefaultCallDurationSeconds,
+            DriverDefaultBufferSeconds: this.ReconnectBufferSeconds,
+            DefaultTrustNativeResumption: this.ClientSessionTrustsNativeResumption('direct'),
+            ZeroDataRetention: params.ZeroDataRetention,
+        });
+        const maxSessionSeconds = this.ClampSessionSeconds(
+            RealtimeDriverFactsOf(this).ProviderMaxSessionSeconds,
+            params.MaxSessionSeconds
+        );
         return {
             Provider: 'huggingface',
             Model: params.Model,
@@ -205,6 +239,10 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
                 session: HuggingFaceRealtime.BuildSessionObject(params),
                 sampleRate: HuggingFaceRealtime.ResolveSampleRate(params),
             },
+            MaxSessionSeconds: maxSessionSeconds,
+            ...(timing.ConnectionMaxSeconds !== undefined ? { ConnectionMaxSeconds: timing.ConnectionMaxSeconds } : {}),
+            ReconnectBufferSeconds: timing.ReconnectBufferSeconds,
+            TrustNativeResumption: timing.TrustNativeResumption,
         };
     }
 
@@ -235,7 +273,7 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
         if (tools.length > 0) {
             session['tools'] = tools.map((tool) => HuggingFaceRealtime.MapToolToFunction(tool));
         }
-        const audio = HuggingFaceRealtime.BuildAudioConfig(params.Config ?? {});
+        const audio = HuggingFaceRealtime.buildAudioConfig(params.Config ?? {});
         if (Object.keys(audio).length > 0) {
             session['audio'] = audio;
         }
@@ -243,7 +281,7 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
     }
 
     /** Assembles the OpenAI-Realtime `audio` sub-object (output voice + optional input transcription). */
-    private static BuildAudioConfig(config: JSONObject): JSONObject {
+    private static buildAudioConfig(config: JSONObject): JSONObject {
         const audio: JSONObject = {};
         const voice = config['voice'];
         if (typeof voice === 'string' && voice.trim().length > 0) {
@@ -325,34 +363,22 @@ export class HuggingFaceRealtime extends OpenAIRealtime {
     private static readonly NO_AUTH_SENTINELS: ReadonlySet<string> = new Set(['none', 'self-hosted', 'local', 'n/a']);
 
     /**
-     * Resolves the browser-facing proxy ORIGIN as a `ws(s)://host[:port]` string. Precedence:
+     * Resolves the browser-facing proxy ORIGIN as a `ws(s)://host[:port]` string through the shared
+     * {@link ResolveRealtimeProxyBaseWsUrl} (`@memberjunction/ai`), which the relay drivers use too. Precedence:
      * `params.Config.proxyBaseUrl` override → `MJAPI_PUBLIC_URL` → `GRAPHQL_BASE_URL` + `GRAPHQL_PORT`
      * (the same env vars MJAPI derives its public URL from). Any path on the source URL is dropped — only
      * the origin is used, and {@link REALTIME_PROXY_PATH} is appended by the caller.
      */
     protected resolveProxyBaseWsUrl(params: RealtimeSessionParams): string {
-        const override = params.Config?.['proxyBaseUrl'];
-        const source =
-            (typeof override === 'string' && override.trim().length > 0 ? override.trim() : '') ||
-            HuggingFaceRealtime.readEnv('MJAPI_PUBLIC_URL') ||
-            `${HuggingFaceRealtime.readEnv('GRAPHQL_BASE_URL') ?? 'http://localhost'}:${HuggingFaceRealtime.readEnv('GRAPHQL_PORT') ?? '4000'}`;
-        return HuggingFaceRealtime.HttpOriginToWs(source);
+        return ResolveRealtimeProxyBaseWsUrl(params);
     }
 
-    /** Converts an http(s) URL (or origin) into a `ws(s)://host[:port]` origin, dropping any path. */
+    /**
+     * Converts an http(s) URL (or origin) into a `ws(s)://host[:port]` origin, dropping any path. Delegates to the
+     * shared `HttpOriginToWs` in `@memberjunction/ai`.
+     */
     public static HttpOriginToWs(source: string): string {
-        try {
-            const url = new URL(source);
-            const wsScheme = url.protocol === 'https:' || url.protocol === 'wss:' ? 'wss' : 'ws';
-            return `${wsScheme}://${url.host}`;
-        } catch {
-            // Not a parseable absolute URL — best-effort scheme swap, strip any trailing slash.
-            const trimmed = source.replace(/\/+$/, '');
-            if (trimmed.startsWith('wss://') || trimmed.startsWith('ws://')) {
-                return trimmed;
-            }
-            return trimmed.replace(/^https:\/\//, 'wss://').replace(/^http:\/\//, 'ws://');
-        }
+        return CoreHttpOriginToWs(source);
     }
 
     /** Reads a process env var (indirected so tests can stub it and non-Node runtimes don't throw). */
@@ -405,9 +431,14 @@ export class HuggingFaceRealtimeSession extends OpenAIRealtimeSession {
 
     /**
      * @param connection The raw-WS adapter (or an in-memory fake in tests) speaking OpenAI frames.
+     * @param driverFacts The creating driver's static facts; defaults to HuggingFace's for direct construction.
      */
-    constructor(connection: IOpenAIRealtimeConnection) {
-        super(connection, HUGGINGFACE_REALTIME_PROFILE);
+    constructor(
+        connection: IOpenAIRealtimeConnection,
+        driverFacts: Readonly<RealtimeDriverFacts> = HuggingFaceRealtime.DriverFacts,
+        model?: BaseRealtimeModel,
+    ) {
+        super(connection, HUGGINGFACE_REALTIME_PROFILE, driverFacts, model);
     }
 
     /** Records the tool set declared at connect time. Called by {@link HuggingFaceRealtime.StartSession}. */

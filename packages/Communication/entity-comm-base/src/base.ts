@@ -1,4 +1,4 @@
-import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, IRunViewProvider, RunViewParams, UserInfo } from "@memberjunction/core";
 import { MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity } from "@memberjunction/core-entities";
 import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
 import { Message, ProcessedMessage, CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -17,10 +17,36 @@ export class EntityCommunicationParams {
     Message: Message
     PreviewOnly?: boolean = false
     IncludeProcessedMessages?: boolean = false
+    /**
+     * The user the communication runs as. Required on the server: every recipient and related-entity
+     * read runs as this user, so row-level security, entity permissions and field-level security all
+     * apply, and no field this user cannot read is merged into a message or returned. The server
+     * engine refuses a request without it. Clients leave it unset; the API sets it from the
+     * authenticated caller.
+     */
+    ContextUser?: UserInfo
+    /**
+     * The provider of the request the communication serves; every metadata lookup and read uses
+     * it. The API sets it from the request. An in-process caller that leaves it unset gets the
+     * process's default provider.
+     */
+    Provider?: IMetadataProvider & IRunViewProvider
+    /**
+     * Explicit opt-in to route this entity communication through the V2 compliance-gated pipeline.
+     * Defaults to `false` so existing V1 callers retain exact V1 behaviour.
+     */
+    UseV2?: boolean = false
 }
 export class EntityCommunicationResultItem {
     RecipientData: any
     Message: ProcessedMessage
+    /**
+     * True when nothing was sent (or previewed) for this recipient. {@link SkipReason} says why, without
+     * revealing any value the sender may not read; {@link Message} is unset.
+     */
+    Skipped?: boolean
+    /** Why this recipient was skipped, when {@link Skipped} is true. */
+    SkipReason?: string
 }
 export class EntityCommunicationResult {
     Success: boolean
@@ -42,16 +68,16 @@ export abstract class EntityCommunicationsEngineBase extends BaseEngine<EntityCo
         return super.getInstance<EntityCommunicationsEngineBase>();
     }
 
-    private _Metadata: {
+    private _metadata: {
         EntityCommunicationMessageTypes: MJEntityCommunicationMessageTypeEntityExtended[],
         EntityCommunicationFields: MJEntityCommunicationFieldEntity[]
     } = {EntityCommunicationMessageTypes: [], EntityCommunicationFields: []};
 
     public get EntityCommunicationMessageTypes(): MJEntityCommunicationMessageTypeEntityExtended[] {
-        return this._Metadata.EntityCommunicationMessageTypes;
+        return this._metadata.EntityCommunicationMessageTypes;
     }
     public get EntityCommunicationFields(): MJEntityCommunicationFieldEntity[] {
-        return this._Metadata.EntityCommunicationFields;
+        return this._metadata.EntityCommunicationFields;
     }
 
     protected async AdditionalLoading(contextUser?: UserInfo): Promise<void> {
@@ -61,8 +87,8 @@ export abstract class EntityCommunicationsEngineBase extends BaseEngine<EntityCo
         }
 
         // post-process the fields to be linked to the message types they're part of 
-        this._Metadata.EntityCommunicationFields = CommunicationEngineBase.Instance.Metadata.EntityCommunicationFields || [];
-        this._Metadata.EntityCommunicationMessageTypes = <MJEntityCommunicationMessageTypeEntityExtended[]>CommunicationEngineBase.Instance.Metadata.EntityCommunicationMessageTypes || [];
+        this._metadata.EntityCommunicationFields = CommunicationEngineBase.Instance.Metadata.EntityCommunicationFields || [];
+        this._metadata.EntityCommunicationMessageTypes = <MJEntityCommunicationMessageTypeEntityExtended[]>CommunicationEngineBase.Instance.Metadata.EntityCommunicationMessageTypes || [];
         this.EntityCommunicationMessageTypes.forEach(m => {
             m.CommunicationFields = this.EntityCommunicationFields.filter(f => UUIDsEqual(f.EntityCommunicationMessageTypeID, m.ID));
         });

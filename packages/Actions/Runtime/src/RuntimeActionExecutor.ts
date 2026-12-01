@@ -8,6 +8,9 @@ import {
     RuntimeActionResultCode
 } from './types';
 
+const DEFAULT_TIMEOUT_SECONDS = 30; // Default per-action wall-clock timeout matching CodeExecutionService baseline
+const DEFAULT_MEMORY_LIMIT_MB = 128; // Default per-isolate V8 heap limit matching CodeExecutionService baseline
+
 /**
  * Executes `Action.Type='Runtime'` records by running their JavaScript payload
  * inside the shared `CodeExecutionService` sandbox (isolated-vm + child-process
@@ -64,7 +67,7 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
      * Executes a single Runtime action. Returns a result shape that
      * `ActionEngineServer.InternalRunAction()` can fold into an `ActionResult`.
      */
-    public async execute(
+    public async Execute(
         params: RuntimeActionExecutionParams
     ): Promise<RuntimeActionExecutionResult> {
         const { action } = params;
@@ -110,11 +113,25 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
             );
         }
 
-        // Default timeout/memory while we wait for RuntimeActionConfiguration to
-        // feed per-action overrides in 1e+. 30s + 128MB matches the CodeExecution
-        // package defaults and the Jan 2026 plan's suggested baseline.
-        const timeoutSeconds = 30;
-        const memoryLimitMB = 128;
+        // Read optional limits from explicit execution params first, then fall back to the
+        // action entity's parsed RuntimeActionConfigurationObject.limits before applying defaults.
+        const actionLimits = action.RuntimeActionConfigurationObject?.limits;
+        const timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
+        const memoryLimitMB = params.maxMemoryMB ?? actionLimits?.maxMemoryMB ?? DEFAULT_MEMORY_LIMIT_MB;
+        const maxBridgeCalls = params.maxBridgeCalls ?? actionLimits?.maxBridgeCalls;
+        const networkAccess = params.networkAccess ?? actionLimits?.networkAccess ?? false;
+        const rawAllowedHosts = params.allowedNetworkHosts ?? actionLimits?.allowedNetworkHosts;
+        const allowedNetworkHosts = (rawAllowedHosts ?? [])
+            .map((h) => h.trim())
+            .filter((h) => h.length > 0);
+
+        if (networkAccess && allowedNetworkHosts.length === 0) {
+            return this.failResult(
+                params.params,
+                RuntimeActionResultCode.SECURITY_ERROR,
+                `Action '${action.Name}' enables networkAccess without a non-empty allowedNetworkHosts allowlist.`
+            );
+        }
 
         const input = this.buildInput(params.params);
 
@@ -132,8 +149,10 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
                 inputData: input,
                 timeoutSeconds,
                 memoryLimitMB,
+                networkAccess,
+                allowedNetworkHosts: networkAccess ? allowedNetworkHosts : undefined,
                 bridgeHandlers: params.bridgeHandlers,
-                maxBridgeCalls: params.maxBridgeCalls,
+                maxBridgeCalls,
                 abortSignal: params.abortSignal
             });
         } catch (err) {
@@ -147,6 +166,13 @@ export class RuntimeActionExecutor extends BaseSingleton<RuntimeActionExecutor> 
         }
 
         return this.mapExecutionResult(params.params, execResult);
+    }
+
+    /** @deprecated Use {@link Execute}. */
+    public async execute(
+        params: RuntimeActionExecutionParams
+    ): Promise<RuntimeActionExecutionResult> {
+        return this.Execute(params);
     }
 
     /**

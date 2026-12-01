@@ -1,8 +1,19 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input } from '@angular/core';
-import { renderComponentFixture, query, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { EntityInfo } from '@memberjunction/core';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
 import { ExportService } from '@memberjunction/ng-export-service';
+import { ExcelAddinClient } from '@memberjunction/excel-addin';
+
+// The grid checks, per entity, whether Send Message applies. These specs cover toolbar chrome with a
+// stub provider that has no RunViews, so the communication engine is stubbed to "no message types".
+vi.mock('@memberjunction/communication-types', () => ({
+  CommunicationEngineBase: {
+    GetProviderInstance: () => ({ Config: async () => {}, Metadata: { EntityCommunicationMessageTypes: [] } }),
+  },
+}));
 
 /**
  * DOM coverage for <mj-entity-data-grid> — the AG-Grid-backed entity grid (~10×, the largest Generic
@@ -24,21 +35,27 @@ class PaginationStub { @Input() IsLoading = false; @Input() PageNumber = 1; @Inp
 @Component({ standalone: true, selector: 'mj-export-dialog', template: '' })
 class ExportDialogStub { @Input() config: unknown; @Input() visible = false; }
 @Component({ standalone: true, selector: 'mj-recycle-bin-chip', template: '<div class="recycle-stub"></div>' })
-class RecycleChipStub { @Input() EntityName: string | null = null; }
+class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string | null = null; }
 @Component({ standalone: true, selector: 'mj-entity-action-ux-host', template: '' })
 class ActionHostStub { @Input() Context: unknown; @Input() DriverClass = ''; }
 
 const CHILDREN = [AgGridStub, PaginationStub, ExportDialogStub, RecycleChipStub, ActionHostStub, StubEmptyStateComponent, StubLoadingComponent];
 type RefreshProto = { Refresh: () => Promise<void> };
 
-function render(inputs: Record<string, unknown> = {}, rowCount = 0) {
+function render(inputs: Record<string, unknown> = {}, rowCount = 0, entityInfo: EntityInfo | null = null) {
   vi.spyOn(EntityDataGridComponent.prototype as unknown as RefreshProto, 'Refresh').mockResolvedValue(undefined);
   return renderComponentFixture(EntityDataGridComponent, {
     imports: CHILDREN,
     declarations: [EntityDataGridComponent],
     providers: [{ provide: ExportService, useValue: {} }],
     inputs: { ShowToolbar: true, ...inputs },
-    setup: (c) => { (c as unknown as { totalRowCount: number }).totalRowCount = rowCount; },
+    setup: (c) => {
+      const priv = c as unknown as { totalRowCount: number; _entityInfo: EntityInfo | null };
+      priv.totalRowCount = rowCount;
+      if (entityInfo) {
+        priv._entityInfo = entityInfo;
+      }
+    },
   });
 }
 type Fx = ReturnType<typeof render>;
@@ -46,6 +63,16 @@ type Fx = ReturnType<typeof render>;
 afterEach(() => vi.restoreAllMocks());
 
 describe('EntityDataGridComponent (DOM)', () => {
+  // Pinned because a broken template expression still type-checks and would pass a presence check.
+  it('names the entity in the empty-state title once metadata is set', () => {
+    const named = { DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;
+    expect(text(render({}, 0, named), '.stub-empty-title')).toBe('No Accounts to display');
+  });
+
+  it('falls back to the generic empty-state title before metadata is set', () => {
+    expect(text(render(), '.stub-empty-title')).toBe('No data to display');
+  });
+
   it('renders the toolbar when ShowToolbar is true', () => {
     expect(query(render({ ShowToolbar: true }), '.mj-grid-toolbar')).not.toBeNull();
   });
@@ -75,5 +102,220 @@ describe('EntityDataGridComponent (DOM)', () => {
 
   it('renders the recycle-bin chip when ShowRecycleBin is enabled', () => {
     expect(query(render({ ShowToolbar: true, ShowRecycleBin: true }), '.recycle-stub')).not.toBeNull();
+  });
+});
+
+/**
+ * Issue #4244, at the seam that decides what the user sees: the `columnDefs` handed to AG Grid.
+ *
+ * Driven through the component's real input pipeline rather than by calling the builder — `[Params]`
+ * resolves the entity from the provider and generates the column model from its metadata — because
+ * the reported failure is a SEQUENCE: a `[GridState]` describing the previously-viewed entity is
+ * still bound when the new entity resolves.
+ */
+function entity(id: string, name: string, fieldNames: string[]): EntityInfo {
+  const table = name.replace(/\W/g, '');
+  return new EntityInfo({
+    ID: id,
+    Name: name,
+    Status: 'Active',
+    BaseTable: table,
+    BaseView: `vw${table}`,
+    Fields: fieldNames.map((Name, i) => ({
+      ID: `${id}-F${i}`, Name, Type: 'nvarchar', Length: 100, AllowsNull: true, DefaultInView: true,
+    })),
+  });
+}
+
+/** Two entities sharing no field name — the measured `MJ: Animals` -> `MJ: Care Logs` pair. */
+const ANIMALS = entity('E0000005-0000-0000-0000-000000000001', 'MJ: Animals', ['Name', 'Species', 'Breed']);
+const CARE_LOGS = entity('E0000005-0000-0000-0000-000000000002', 'MJ: Care Logs', ['CareDate', 'CareType', 'PerformedBy']);
+
+/**
+ * Input order mirrors `grid-view-renderer`'s template exactly — `[Data]`, `[Params]`, `[GridState]` —
+ * and that order is load-bearing. `onParamsChanged()` resets `_gridState`, so a state bound BEFORE
+ * `[Params]` is discarded; the renderer binds it AFTER, which is how the previous entity's settings
+ * reach the new entity's grid at all. Swapping those two lines hides the bug.
+ */
+function renderWithGridState(columnNames: string[]) {
+  const f = render({
+    ShowToolbar: true,
+    AllowLoad: false,
+    AutoRefreshOnParamsChange: false,
+    Provider: { Entities: [ANIMALS, CARE_LOGS], CurrentUser: null } as unknown as IMetadataProvider,
+    Data: [
+      { CareDate: '2026-09-01', CareType: 'Checkup', PerformedBy: 'A. Vet' },
+      { CareDate: '2026-09-02', CareType: 'Feeding', PerformedBy: 'B. Keeper' },
+    ],
+    Params: { EntityName: CARE_LOGS.Name },
+    GridState: { columnSettings: columnNames.map((Name, orderIndex) => ({ Name, orderIndex })) },
+  });
+  f.detectChanges();
+  const defs = (f.componentInstance as unknown as { agColumnDefs: { field?: string }[] }).agColumnDefs;
+  return {
+    agGridRendered: f.nativeElement.querySelectorAll('ag-grid-angular').length > 0,
+    stateWasApplied: !!(f.componentInstance as unknown as { _gridState: unknown })._gridState,
+    fields: defs.map(d => d.field ?? '').filter(Boolean),
+  };
+}
+
+describe('EntityDataGridComponent (DOM) — stale cross-entity grid state (#4244)', () => {
+  it("hands AG Grid the new entity's columns, not an empty list", () => {
+    const r = renderWithGridState(['Name', 'Species', 'Breed']);
+    // Guard the setup: if the stale state never reached the grid the assertion below proves nothing.
+    expect(r.stateWasApplied).toBe(true);
+    expect(r.agGridRendered).toBe(true);
+    expect(r.fields.length).toBeGreaterThan(0);
+    expect(r.fields).toEqual(['CareDate', 'CareType', 'PerformedBy']);
+  });
+
+  it('still hands AG Grid the saved columns when the state matches the entity', () => {
+    const r = renderWithGridState(['CareType', 'CareDate']);
+    expect(r.agGridRendered).toBe(true);
+    expect(r.fields).toEqual(['CareType', 'CareDate']);
+  });
+});
+
+/**
+ * Unified Export / Open in Excel toolbar control:
+ * - Combines static snapshot Export and live Open in Excel behind a single toolbar button when both apply.
+ * - Supports both saved views (`Kind: 'View'`) and unscoped `(Default)` entity grids (`Kind: 'Entity'`).
+ * - Falls back to a 1-click Export button when Open in Excel does not apply (add-in off, or scoped subgrid).
+ */
+const SAVED_VIEW_ID = '6C0E0E8B-1F2A-4B3C-9D4E-5F6A7B8C9D0E';
+const PEOPLE = entity('9B8A7C6D-5E4F-4321-8765-1A2B3C4D5E6F', 'MJ_BizApps_Common: People', ['FirstName', 'LastName', 'Email']);
+
+function renderForExcel(
+  viewID: string | null,
+  addinEnabled: boolean,
+  inputs: Record<string, unknown> = {},
+  entityMetadata: EntityInfo | null = null,
+) {
+  vi.spyOn(EntityDataGridComponent.prototype as unknown as RefreshProto, 'Refresh').mockResolvedValue(undefined);
+  return renderComponentFixture(EntityDataGridComponent, {
+    imports: CHILDREN,
+    declarations: [EntityDataGridComponent],
+    providers: [{ provide: ExportService, useValue: {} }],
+    inputs: { ShowToolbar: true, ...inputs },
+    setup: (c) => {
+      const priv = c as unknown as {
+        _viewEntity: { ID: string } | null;
+        _entityInfo: EntityInfo | null;
+        _excelAddinEnabled: boolean;
+      };
+      priv._viewEntity = viewID ? { ID: viewID } : null;
+      if (entityMetadata) {
+        priv._entityInfo = entityMetadata;
+      }
+      priv._excelAddinEnabled = addinEnabled;
+    },
+  });
+}
+
+describe('EntityDataGridComponent (DOM) — Unified Export & Open in Excel toolbar button', () => {
+  it('consolidates Export and Open in Excel into a single disclosure button for a saved view', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    const trigger = query(f, '.excel-menu-trigger') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute('aria-expanded')).toBe('false');
+    // Menu starts closed — no separate side-by-side Open in Excel button in the toolbar
+    expect(query(f, '.excel-action-menu')).toBeNull();
+    expect(query(f, '.open-in-excel-button')).toBeNull();
+
+    trigger!.click();
+    f.detectChanges();
+    expect(trigger!.getAttribute('aria-expanded')).toBe('true');
+    expect(query(f, '.excel-action-menu')).not.toBeNull();
+    expect(query(f, '.excel-action-menu .open-in-excel-button')).not.toBeNull();
+    expect(query(f, '.excel-action-menu .export-snapshot-button')).not.toBeNull();
+  });
+
+  it('offers Open in Excel on an unscoped (Default) entity grid and sends Kind: Entity', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'People.xlsx' });
+    const f = renderForExcel(null, true, { AllowLoad: false, AutoRefreshOnParamsChange: false }, PEOPLE);
+    const trigger = query(f, '.excel-menu-trigger') as HTMLButtonElement | null;
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    f.detectChanges();
+
+    const openBtn = query(f, '.excel-action-menu .open-in-excel-button') as HTMLButtonElement | null;
+    expect(openBtn).not.toBeNull();
+    openBtn!.click();
+    await f.whenStable();
+
+    expect(query(f, '.excel-action-menu')).toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'Entity', ID: PEOPLE.ID }]);
+  });
+
+  it('keeps a 1-click Export button (no Excel dropdown) for a scoped subgrid with ExtraFilter and no saved view', () => {
+    const f = renderForExcel(
+      null,
+      true,
+      {
+        AllowLoad: false,
+        AutoRefreshOnParamsChange: false,
+        Provider: { Entities: [PEOPLE], CurrentUser: null } as unknown as IMetadataProvider,
+        Params: { EntityName: PEOPLE.Name, ExtraFilter: "OrganizationID = '1'" },
+      },
+      PEOPLE,
+    );
+    f.detectChanges();
+    expect(query(f, '.excel-menu-trigger')).toBeNull();
+    expect(query(f, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('keeps a 1-click Export button when the host does not serve the add-in', () => {
+    const offHost = renderForExcel(SAVED_VIEW_ID, false);
+    expect(query(offHost, '.excel-menu-trigger')).toBeNull();
+    expect(query(offHost, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('keeps a 1-click Export button when ShowOpenInExcelButton is false', () => {
+    const hiddenInput = renderForExcel(SAVED_VIEW_ID, true, { ShowOpenInExcelButton: false });
+    expect(query(hiddenInput, '.excel-menu-trigger')).toBeNull();
+    expect(query(hiddenInput, '.export-snapshot-button')).not.toBeNull();
+  });
+
+  it('asks the add-in client for a workbook of the saved view from the unified menu', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'View.xlsx' });
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    (query(f, '.excel-action-menu .open-in-excel-button') as HTMLElement).click();
+    await f.whenStable();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'View', ID: SAVED_VIEW_ID }]);
+    expect(f.componentInstance.IsOpeningInExcel).toBe(false);
+  });
+
+  it('opens the saved view when SavedViewID is passed via entity-viewer (_viewEntity is null)', async () => {
+    const open = vi.spyOn(ExcelAddinClient.Instance, 'OpenInExcel').mockResolvedValue({ Success: true, FileName: 'View.xlsx' });
+    open.mockClear();
+    const f = renderForExcel(null, true, { SavedViewID: SAVED_VIEW_ID }, PEOPLE);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    (query(f, '.excel-action-menu .open-in-excel-button') as HTMLElement).click();
+    await f.whenStable();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open.mock.calls[0][0]).toEqual([{ Kind: 'View', ID: SAVED_VIEW_ID }]);
+  });
+
+  it('dismisses the unified menu on Escape', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true);
+    (query(f, '.excel-menu-trigger') as HTMLElement).click();
+    f.detectChanges();
+    expect(query(f, '.excel-action-menu')).not.toBeNull();
+
+    const wrapper = query(f, '.toolbar-excel-dropdown') as HTMLElement;
+    wrapper.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    f.detectChanges();
+    expect(query(f, '.excel-action-menu')).toBeNull();
+  });
+
+  it('renders a direct Open in Excel button when ShowExportButton is explicitly false', () => {
+    const f = renderForExcel(SAVED_VIEW_ID, true, { ShowExportButton: false });
+    expect(query(f, '.excel-menu-trigger')).toBeNull();
+    expect(query(f, '.open-in-excel-button')).not.toBeNull();
   });
 });

@@ -35,7 +35,7 @@ import type { ComputerUseResult } from '@memberjunction/computer-use';
 
 import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
 import { MJRunComputerUseParams, PromptEntityRef } from '../types/mj-params.js';
-import { parseJudgeFrequency } from '../utils/judge-frequency-parser.js';
+import { ParseJudgeFrequency } from '../utils/judge-frequency-parser.js';
 
 @RegisterClass(BaseAction, 'Computer Use')
 export class ComputerUseAction extends BaseAction {
@@ -44,7 +44,7 @@ export class ComputerUseAction extends BaseAction {
         params: RunActionParams
     ): Promise<ActionResultSimple> {
         try {
-            const runParams = this.buildRunParams(params);
+            const runParams = this.BuildRunParams(params);
             const engine = new MJComputerUseEngine();
             const result = await engine.Run(runParams);
             return this.mapToActionResult(result, params);
@@ -63,7 +63,7 @@ export class ComputerUseAction extends BaseAction {
      * Extract flat ActionParam[] into typed MJRunComputerUseParams.
      * All action params are string-typed; we coerce as needed.
      */
-    private buildRunParams(params: RunActionParams): MJRunComputerUseParams {
+    protected BuildRunParams(params: RunActionParams): MJRunComputerUseParams {
         const runParams = new MJRunComputerUseParams();
 
         // Required
@@ -94,12 +94,19 @@ export class ComputerUseAction extends BaseAction {
         // Judge frequency (format: "EveryStep", "EveryNSteps:5", "OnStagnation:3")
         const judgeFreqStr = this.getStringParam(params, 'JudgeFrequency');
         if (judgeFreqStr) {
-            runParams.JudgeFrequency = parseJudgeFrequency(judgeFreqStr);
+            runParams.JudgeFrequency = ParseJudgeFrequency(judgeFreqStr);
         }
 
         // MJ-specific
         runParams.ContextUser = params.ContextUser;
         runParams.AgentRunId = this.getStringParam(params, 'AgentRunId');
+
+        // The agent run's credentials (#4807): the resolver answers for one driver class at a time and
+        // is absent when the run carries no keys (or the agent refused this action), leaving the
+        // controller, judge and heal prompts on the platform's keys exactly as before. The scope must
+        // travel with it, or a 'RuntimeOnly' run would fall back to the platform's keys here.
+        runParams.APIKeyResolver = params.RuntimeAPIKeyResolver;
+        runParams.CredentialScope = params.CredentialScope;
 
         return runParams;
     }

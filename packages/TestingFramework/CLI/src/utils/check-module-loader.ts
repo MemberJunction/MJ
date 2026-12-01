@@ -31,28 +31,30 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { ImportFromHost } from '@memberjunction/dynamic-packages';
 
 export interface LoadedCheckModulesSummary {
     /** Specifiers that imported successfully. */
-    loaded: string[];
+    Loaded: string[];
     /** Specifier → error message for imports that failed (non-fatal, reported). */
-    failed: Array<{ specifier: string; error: string }>;
+    Failed: Array<{ specifier: string; error: string }>;
     /** Bundle names newly present on the registry after loading. */
-    newBundles: string[];
+    NewBundles: string[];
 }
 
 /**
  * Side-effect-import each configured check module so its bundles register on the
- * `IntegrationCheckRegistry`. Bare specifiers (package names) import as-is through Node
- * resolution; relative/absolute paths resolve against `cwd` and import via file:// URL.
+ * `IntegrationCheckRegistry`. Bare specifiers (package names) load through `ImportFromHost`,
+ * which falls back to resolving from `cwd`'s project; relative/absolute paths resolve against
+ * `cwd` and import via file:// URL.
  *
  * Per-specifier failures are collected, not thrown — a missing optional module should
  * produce an actionable report line, and the driver's own "Unknown integration check
  * bundle" oracle stays the backstop for anything that truly never registered.
  */
-export async function loadCheckModules(specifiers: string[], cwd: string = process.cwd()): Promise<LoadedCheckModulesSummary> {
+export async function LoadCheckModules(specifiers: string[], cwd: string = process.cwd()): Promise<LoadedCheckModulesSummary> {
     const before = new Set(IntegrationCheckRegistry.Instance.GetBundleNames());
-    const summary: LoadedCheckModulesSummary = { loaded: [], failed: [], newBundles: [] };
+    const summary: LoadedCheckModulesSummary = { Loaded: [], Failed: [], NewBundles: [] };
 
     for (const specifier of specifiers) {
         try {
@@ -64,16 +66,21 @@ export async function loadCheckModules(specifiers: string[], cwd: string = proce
                 // Dynamic import: plugin discovery from config — path known only at runtime.
                 await import(pathToFileURL(absPath).href);
             } else {
-                // Bare package specifier — let Node resolution find it (workspace symlink
-                // in-repo; node_modules in an adopter's project).
-                await import(specifier);
+                // Bare package specifier — installed by the adopter's project, not by this
+                // package, so resolve it from the host anchored at `cwd` (#3741).
+                await ImportFromHost(specifier, path.join(cwd, 'package.json'));
             }
-            summary.loaded.push(specifier);
+            summary.Loaded.push(specifier);
         } catch (err) {
-            summary.failed.push({ specifier, error: err instanceof Error ? err.message : String(err) });
+            summary.Failed.push({ specifier, error: err instanceof Error ? err.message : String(err) });
         }
     }
 
-    summary.newBundles = IntegrationCheckRegistry.Instance.GetBundleNames().filter(b => !before.has(b));
+    summary.NewBundles = IntegrationCheckRegistry.Instance.GetBundleNames().filter(b => !before.has(b));
     return summary;
+}
+
+/** @deprecated Use {@link LoadCheckModules}. */
+export async function loadCheckModules(specifiers: string[], cwd: string = process.cwd()): Promise<LoadedCheckModulesSummary> {
+    return LoadCheckModules(specifiers, cwd);
 }

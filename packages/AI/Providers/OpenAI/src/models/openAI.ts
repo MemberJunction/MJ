@@ -1,11 +1,22 @@
-import { AIErrorInfo, BaseLLM, ChatMessage, ChatMessageRole, ChatParams, ChatResult, ClassifyParams, ClassifyResult, GetUserMessageFromChatParams, ModelUsage, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ErrorAnalyzer, FileCapabilities } from "@memberjunction/ai";
-import { APIUserAbortError, OpenAI } from "openai";
+import { BaseLLM, ChatMessage, ChatMessageRole, ChatParams, ChatResult, ClassifyParams, ClassifyResult, GetUserMessageFromChatParams, ModelUsage, SummarizeParams, SummarizeResult, StreamingChatCallbacks, ErrorAnalyzer, FileCapabilities, ChatToolCall, getToolResultBlocks, CHAT_FINISH_REASON_TOOL_CALLS,
+    CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, type OpenAICompatibleToolCallReadout, type ThinkingTagFormat } from "@memberjunction/ai";
+import { OpenAI } from "openai";
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
-import { ChatCompletionAssistantMessageParam, ChatCompletionContentPart, ChatCompletionMessageParam, ChatCompletionSystemMessageParam, ChatCompletionUserMessageParam } from "openai/resources";
+import { ChatCompletionAssistantMessageParam, ChatCompletionContentPart, ChatCompletionMessageFunctionToolCall, ChatCompletionMessageParam, ChatCompletionMessageToolCall, ChatCompletionSystemMessageParam, ChatCompletionTool, ChatCompletionUserMessageParam } from "openai/resources";
 
 /**
  * OpenAI implementation of the BaseLLM class
  */
+/**
+ * The `reasoning_effort` values OpenAI accepts, in ascending order.
+ *
+ * Confirmed against the live API rather than taken from docs: the provider's rejection
+ * message for an unsupported value enumerates this exact set. `xhigh` and `none` sit outside MJ's
+ * numeric 1-100 effort scale by design — see {@link OpenAILLM.getReasoningLevel}.
+ */
+export const OPENAI_REASONING_EFFORTS = ['none', 'low', 'medium', 'high', 'xhigh'] as const;
+export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number];
+
 @RegisterClass(BaseLLM, 'OpenAILLM')
 export class OpenAILLM extends BaseLLM {
     private _openAI: OpenAI;
@@ -14,9 +25,10 @@ export class OpenAILLM extends BaseLLM {
         super(apiKey);
 
         // now create the OpenAI instance
-        const params: Record<string, any> = {
-            apiKey
-        }
+        const params: Record<string, unknown> = {
+            apiKey,
+            ...this.BuildTransportClientOptions(),
+        };
         if (baseURL && baseURL.length > 0) {
             params.baseURL = baseURL; // OpenAI base URL is optional, lots of sub-classes and users might use other providers that are Open AI compatible
         }
@@ -34,6 +46,16 @@ export class OpenAILLM extends BaseLLM {
      * OpenAI supports streaming
      */
     public override get SupportsStreaming(): boolean {
+        return true;
+    }
+
+    /**
+     * OpenAI natively supports tool calling (`tools` / `tool_calls` / `tool` role messages).
+     *
+     * Subclasses targeting OpenAI-compatible gateways inherit this; one whose endpoint does NOT
+     * accept a `tools` array should override it back to false.
+     */
+    public override get SupportsTools(): boolean {
         return true;
     }
 
@@ -71,27 +93,73 @@ export class OpenAILLM extends BaseLLM {
      * Check if the model supports reasoning via system prompt keywords
      * GPT-OSS models use "Reasoning: low/medium/high" in system prompt
      */
+    /**
+     * Clamps a reasoning level to the three the GPT-OSS *system prompt* channel understands.
+     *
+     * That path writes `Reasoning: <level>` into the system message rather than sending an API
+     * field, and the harmony format defines only low/medium/high — `Reasoning: xhigh` would be
+     * prose the model has never been trained on, which is worse than the nearest real level.
+     */
+    private clampToSystemPromptLevel(level: OpenAIReasoningEffort): 'low' | 'medium' | 'high' {
+        if (level === 'xhigh') return 'high';
+        if (level === 'none') return 'low';
+        return level;
+    }
+
     private supportsReasoningViaSystemPrompt(modelName: string): boolean {
         const lowerModel = modelName.toLowerCase();
         return lowerModel.includes('gpt-oss') || lowerModel.includes('gptoss');
     }
 
     /**
-     * Convert effort level to reasoning level string for system prompt
+     * Converts MJ's effort level to an OpenAI `reasoning_effort` value.
+     *
+     * Two input forms, deliberately not unified. **Numeric** 1-100 is MJ's cross-provider scale and
+     * its three bands are replicated in the Groq and Cerebras drivers, so the bucket boundaries are
+     * a shared convention and are left exactly as they were — re-banding them here would silently
+     * reclassify every documented `effortLevel: 85` and mean something different per provider.
+     * **Named** values pass through to the API instead, which is the only way to reach the two
+     * levels that have no place on a 1-100 scale: `'xhigh'` above the top band and `'none'` below
+     * the bottom one. Verified against the provider — OpenAI's own rejection message for
+     * an unsupported value enumerates exactly `none, low, medium, high, xhigh`.
      */
-    private getReasoningLevel(effortLevel: string): 'low' | 'medium' | 'high' {
+    private getReasoningLevel(effortLevel: string): OpenAIReasoningEffort {
         const numValue = Number.parseInt(effortLevel);
         if (isNaN(numValue)) {
-            const level = effortLevel.trim().toLowerCase();
-            if (level === 'low' || level === 'medium' || level === 'high') {
-                return level as 'low' | 'medium' | 'high';
+            const raw = effortLevel.trim().toLowerCase();
+            // Mirror of the Anthropic mapping: `effortLevel` is not scoped per vendor, so failover
+            // or model selection can deliver Anthropic's `max` here. It means the same thing as
+            // `xhigh` — normalize rather than throwing on the other vendor's word for the top band.
+            const level = raw === 'max' ? 'xhigh' : raw;
+            if (OPENAI_REASONING_EFFORTS.includes(level as OpenAIReasoningEffort)) {
+                return level as OpenAIReasoningEffort;
             }
-            throw new Error(`Invalid effortLevel: ${effortLevel}`);
+            throw new Error(`Invalid effortLevel: ${effortLevel} (expected 1-100 or one of ${OPENAI_REASONING_EFFORTS.join(', ')})`);
         }
         // Map numeric values to levels
         if (numValue <= 33) return 'low';
         if (numValue <= 66) return 'medium';
         return 'high';
+    }
+
+    /**
+     * Whether this OpenAI-compatible provider supports `top_k` sampling (via `getProviderRequestExtras`).
+     * Standard OpenAI does not; compatible gateways such as Fireworks override this to `true`.
+     */
+    protected get SupportsTopK(): boolean {
+        return false;
+    }
+
+    /**
+     * OpenAI supports thinking extraction using `<thinking>...</thinking>` tags (plus native
+     * `reasoning_content` / `reasoning` delta fields on o1/o3/reasoning models).
+     */
+    protected override supportsThinkingModels(): boolean {
+        return true;
+    }
+
+    protected override getThinkingTagFormat(): ThinkingTagFormat {
+        return { open: '<thinking>', close: '</thinking>' };
     }
 
     /**
@@ -115,7 +183,7 @@ export class OpenAILLM extends BaseLLM {
      * This is honored on BOTH the streaming and non-streaming paths.
      *
      * The SDK's own retry loop checks `options.signal.aborted` before every attempt and throws
-     * {@link APIUserAbortError} rather than retrying, so a cancelled request stays cancelled.
+     * `APIUserAbortError` rather than retrying, so a cancelled request stays cancelled.
      *
      * Returned as a structural literal (rather than the SDK's `RequestOptions`, which is not
      * exported from the package root) — every field of `RequestOptions` is optional, so this is
@@ -123,57 +191,6 @@ export class OpenAILLM extends BaseLLM {
      */
     protected buildRequestOptions(params: ChatParams): { signal?: AbortSignal } {
         return params.cancellationToken ? { signal: params.cancellationToken } : {};
-    }
-
-    /**
-     * True when `error` represents a cancellation of the request rather than a provider failure.
-     * Covers the SDK's typed {@link APIUserAbortError}, the DOM-standard `AbortError`, and the
-     * belt-and-braces case where the token is already aborted but the underlying transport
-     * surfaced some other error shape.
-     */
-    protected isCancellationError(error: unknown, cancellationToken?: AbortSignal): boolean {
-        if (error instanceof APIUserAbortError) {
-            return true;
-        }
-        if (error instanceof Error && error.name === 'AbortError') {
-            return true;
-        }
-        return cancellationToken?.aborted === true;
-    }
-
-    /**
-     * Structured error info for a cancelled request. Cancellation is deliberate, so it is marked
-     * Fatal and non-failover-able — retrying or failing over to another vendor would defeat the
-     * cancellation. (`AIErrorType` has no dedicated cancellation member, so `Unknown` is used with
-     * an explicit provider error code.)
-     */
-    protected buildCancellationErrorInfo(error: unknown): AIErrorInfo {
-        return {
-            errorType: 'Unknown',
-            severity: 'Fatal',
-            canFailover: false,
-            providerErrorCode: 'request_cancelled',
-            context: { provider: 'openai', cancelled: true },
-            error
-        };
-    }
-
-    /**
-     * Build the ChatResult returned when a request is cancelled mid-flight. Mirrors the shape of a
-     * failed ChatResult so callers see a clean, typed failure (`success === false`) instead of an
-     * unhandled rejection.
-     */
-    protected buildCancelledChatResult(error: unknown, startTime: Date): ChatResult {
-        const result = new ChatResult(false, startTime, new Date());
-        result.data = {
-            choices: [],
-            usage: new ModelUsage(0, 0)
-        };
-        result.statusText = 'cancelled';
-        result.errorMessage = error instanceof Error ? error.message : 'Request was cancelled';
-        result.exception = error;
-        result.errorInfo = this.buildCancellationErrorInfo(error);
-        return result;
     }
 
     /**
@@ -186,7 +203,7 @@ export class OpenAILLM extends BaseLLM {
         const supportsReasoningInSystemPrompt = this.supportsReasoningViaSystemPrompt(params.model);
 
         if (params.effortLevel && supportsReasoningInSystemPrompt) {
-            const reasoningLevel = this.getReasoningLevel(params.effortLevel);
+            const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
             // Add or append to system message
             const systemMsg = messages.find(m => m.role === 'system');
             if (systemMsg) {
@@ -213,6 +230,9 @@ export class OpenAILLM extends BaseLLM {
             top_logprobs: params.includeLogProbs && params.topLogProbs ? params.topLogProbs : undefined,
         };
 
+        // Native tool calling (§5.1) — ephemeral per-call declarations, mapped straight through.
+        this.applyToolParams(openAIParams, params);
+
         //Reasoning effort level has been provided and it wasn't handled via system prompt
         if (params.effortLevel && !supportsReasoningInSystemPrompt) {
             const reasoningLevel = this.getReasoningLevel(params.effortLevel);
@@ -236,8 +256,8 @@ export class OpenAILLM extends BaseLLM {
             openAIParams.stop = params.stopSequences;
         }
 
-        // OpenAI doesn't support topK or minP - warn if provided
-        if (params.topK != null) {
+        // OpenAI doesn't support topK or minP - warn if provided (unless subclass supports topK)
+        if (params.topK != null && !this.SupportsTopK) {
             console.warn('OpenAI provider does not support topK parameter, ignoring');
         }
         if (params.minP != null) {
@@ -272,38 +292,28 @@ export class OpenAILLM extends BaseLLM {
         // cancellation/timeout aborts the underlying HTTP request instead of leaking the socket.
         let result: OpenAI.Chat.Completions.ChatCompletion;
         try {
-            result = await this.OpenAI.chat.completions.create(openAIParams, this.buildRequestOptions(params));
+            result = await this.createChatCompletion(openAIParams, params);
         } catch (error) {
-            if (this.isCancellationError(error, params.cancellationToken)) {
-                return this.buildCancelledChatResult(error, startTime);
+            if (this.IsCancellationError(error, params.cancellationToken)) {
+                return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
             }
             throw error; // all other failures propagate exactly as before
         }
         const endTime = new Date();
         const timeElapsed = endTime.getTime() - startTime.getTime();
 
-        // Create ModelUsage normalized to the uniform ModelUsage contract.
-        // OpenAI's cache convention: `prompt_tokens` INCLUDES cached tokens, and the cached count is
-        // nested at `prompt_tokens_details.cached_tokens`. The contract requires promptTokens to be
-        // UNCACHED/net-new input ONLY, with cache reads tracked separately and DISJOINT. So we record
-        // cacheReadTokens first, then subtract it from the native prompt count (clamped at 0).
-        // OpenAI does not bill or report cache WRITES, so cacheWriteTokens stays 0. The full native
-        // prompt count is recoverable via usage.totalInputTokens (promptTokens + cacheReadTokens).
+        // Create ModelUsage normalized to the uniform ModelUsage contract via BaseLLM.BuildNormalizedModelUsage.
+        // OpenAI's `prompt_tokens` INCLUDES cached tokens (`prompt_tokens_details.cached_tokens`).
         const extendedUsage = result.usage as any;
         const openAICachedTokens = extendedUsage.prompt_tokens_details?.cached_tokens ?? 0;
-        const openAINetPromptTokens = Math.max(0, (result.usage.prompt_tokens ?? 0) - openAICachedTokens);
-        const usage = new ModelUsage(openAINetPromptTokens, result.usage.completion_tokens);
-        usage.cacheReadTokens = openAICachedTokens;
-        // cacheWriteTokens intentionally left at 0 (OpenAI implicit caching has no separate write charge).
-
-        // OpenAI-compatible gateways (e.g. OpenRouter, when usage accounting is requested) report the
-        // authoritative dollar cost on the usage object. OpenAI itself never sets this, so the read is
-        // a safe no-op for the base provider. When present we surface it as the provider-reported cost,
-        // which the prompt-cost pipeline prefers over rate-table estimation (see MJAIPromptRunEntityServer).
-        if (typeof extendedUsage.cost === 'number') {
-            usage.cost = extendedUsage.cost;
-            usage.costCurrency = 'USD';
-        }
+        const hasProviderCost = typeof extendedUsage.cost === 'number';
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: result.usage.prompt_tokens ?? 0,
+            completionTokens: result.usage.completion_tokens,
+            cacheReadTokens: openAICachedTokens,
+            cost: hasProviderCost ? extendedUsage.cost : undefined,
+            costCurrency: hasProviderCost ? 'USD' : undefined,
+        });
         if (extendedUsage.completion_tokens_details) {
             // Store completion token details in usage if needed in future
         }
@@ -336,13 +346,20 @@ export class OpenAILLM extends BaseLLM {
                         }
                     }
                     
+                    const read = this.extractToolCalls(c.message?.tool_calls);
+                    const toolCalls = read.Calls;
+
                     return {
                         message: {
                             role: ChatMessageRole.assistant,
                             content: content,
-                            thinking: thinking
+                            thinking: thinking,
+                            toolCalls: toolCalls
                         },
-                        finish_reason: c.finish_reason,
+                        // OpenAI already reports 'tool_calls' here; normalize defensively so the
+                        // value is consistent even if a compatible endpoint reports something else.
+                        finish_reason: toolCalls ? CHAT_FINISH_REASON_TOOL_CALLS : read.Malformed ? CHAT_FINISH_REASON_MALFORMED_TOOL_CALL : c.finish_reason,
+                        ...(read.Malformed ? { finishMessage: read.Malformed } : {}),
                         index: c.index,
                         logprobs: c.logprobs // Include logprobs if present
                     }
@@ -391,8 +408,94 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * The models (per endpoint) that refused function tools while reasoning was on. Learned from the
+     * provider's own rejection, so a later request to the same model goes out right the first time.
+     * Process-wide because the prompt runner creates a new driver instance for every call.
+     */
+    private static readonly toolsWithoutReasoningModels = new Set<string>();
+
+    /**
+     * Sends a non-streaming Chat Completions request, turning reasoning off when the model accepts
+     * function tools only without it.
+     *
+     * Some reasoning models (GPT-6 Luna, for one) reject `tools` on Chat Completions unless
+     * `reasoning_effort` is `'none'`. Leaving the field out is not enough, because the model reasons
+     * by default. The provider's 400 says so in words, which is the signal used here: no model name
+     * is listed in code, and a model that later accepts both is never touched. On that rejection the
+     * request is resent once with `reasoning_effort: 'none'`, and the model is remembered so its later
+     * requests skip the failed round trip. A model the catalog marks
+     * (`LLM.ChatCompletionsToolsRequireNoReasoning`, passed as `ChatParams.toolsRequireNoReasoning`)
+     * goes out with reasoning off on its first request. The tools are kept, which is the point: without this the
+     * prompt runner retries on the envelope path and the model loses its tool declarations.
+     *
+     * The Responses API accepts tools and reasoning together for these models; moving tool calls to
+     * it would keep their reasoning, and is a larger change than this driver makes.
+     */
+    protected async createChatCompletion(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+        params: ChatParams
+    ): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+        const modelKey = this.toolsWithoutReasoningKey(request.model);
+        const first = request.tools?.length
+            && (params.toolsRequireNoReasoning === true || OpenAILLM.toolsWithoutReasoningModels.has(modelKey))
+            ? this.withReasoningOffForTools(request)
+            : request;
+        try {
+            return await this.OpenAI.chat.completions.create(first, this.buildRequestOptions(params));
+        } catch (error) {
+            if (!this.isToolsWithReasoningRejection(error, first)) {
+                throw error;
+            }
+            OpenAILLM.toolsWithoutReasoningModels.add(modelKey);
+            return await this.OpenAI.chat.completions.create(this.withReasoningOffForTools(first), this.buildRequestOptions(params));
+        }
+    }
+
+    /** The memo key for a model: the same model name can mean different models on different endpoints. */
+    private toolsWithoutReasoningKey(model: string): string {
+        return `${this.OpenAI.baseURL ?? ''}|${model}`;
+    }
+
+    /** A copy of a request with `reasoning_effort: 'none'`, warning when that drops an effort the caller asked for. */
+    private withReasoningOffForTools(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
+    ): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming {
+        if (request.reasoning_effort && request.reasoning_effort !== 'none') {
+            console.warn(
+                `OpenAI provider: ${request.model} accepts function tools on Chat Completions only with reasoning off; ` +
+                `sending reasoning_effort 'none' instead of the requested '${request.reasoning_effort}'.`
+            );
+        }
+        return { ...request, reasoning_effort: 'none' };
+    }
+
+    /**
+     * Whether an error is the provider refusing function tools because reasoning is on — a 400 that
+     * names both — for a request that declared tools and did not already turn reasoning off.
+     */
+    private isToolsWithReasoningRejection(
+        error: unknown,
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming
+    ): boolean {
+        if (!request.tools?.length || request.reasoning_effort === 'none' || !(error instanceof Error)) {
+            return false;
+        }
+        const status = (error as Error & { status?: number }).status;
+        return status === 400 && /function tools/i.test(error.message) && /reasoning_effort/i.test(error.message);
+    }
+
+    /**
      * Create a streaming request for OpenAI
      */
+    /**
+     * Whether a streaming request asks for the trailing usage chunk (`stream_options.include_usage`).
+     * OpenAI and the compatible hosts this driver fronts accept the field; a subclass for a host that
+     * rejects request fields it does not know returns false.
+     */
+    protected get IncludeStreamingUsage(): boolean {
+        return true;
+    }
+
     protected async createStreamingRequest(params: ChatParams): Promise<any> {
         // Reset streaming state for new request
         this.resetStreamingState();
@@ -401,7 +504,7 @@ export class OpenAILLM extends BaseLLM {
 
         // Handle reasoning for GPT-OSS models via system prompt
         if (params.effortLevel && this.supportsReasoningViaSystemPrompt(params.model)) {
-            const reasoningLevel = this.getReasoningLevel(params.effortLevel);
+            const reasoningLevel = this.clampToSystemPromptLevel(this.getReasoningLevel(params.effortLevel));
             // Add or append to system message
             const systemMsg = messages.find(m => m.role === 'system');
             if (systemMsg) {
@@ -424,6 +527,10 @@ export class OpenAILLM extends BaseLLM {
             temperature: params.temperature,
             max_completion_tokens: params.maxOutputTokens,
             stream: true,
+            // The final chunk then carries `usage` (with prompt_tokens_details.cached_tokens, which
+            // processStreamingChunk already reads). Without it a streamed call records zero prompt
+            // tokens, zero cache reads and no cost.
+            ...(this.IncludeStreamingUsage ? { stream_options: { include_usage: true } } : {}),
             logprobs: params.includeLogProbs === true ? true : false,
             top_logprobs: params.includeLogProbs && params.topLogProbs ? params.topLogProbs : undefined,
         };
@@ -450,8 +557,8 @@ export class OpenAILLM extends BaseLLM {
             openAIParams.stop = params.stopSequences;
         }
 
-        // OpenAI doesn't support topK or minP - warn if provided
-        if (params.topK != null) {
+        // OpenAI doesn't support topK or minP - warn if provided (unless subclass supports topK)
+        if (params.topK != null && !this.SupportsTopK) {
             console.warn('OpenAI provider does not support topK parameter, ignoring');
         }
         if (params.minP != null) {
@@ -472,57 +579,12 @@ export class OpenAILLM extends BaseLLM {
         // non-streaming path. The OpenAI SDK forwards unknown body keys unchanged.
         Object.assign(openAIParams, this.getProviderRequestExtras(params));
 
-        // Remember the token for this request so finalizeStreamingResponse can report a cancellation.
-        // Set AFTER resetStreamingState() above (which clears it); cleared again by the reset that
-        // BaseLLM.handleStreamingChatCompletion runs in its `finally`.
-        this.activeStreamCancellationToken = params.cancellationToken;
+        // Initialize BaseLLM's ThinkingStreamExtractor for this stream (tags: <thinking>...</thinking>)
+        this.initializeThinkingStreamState();
 
         // Same request-option channel as the non-streaming path: aborting the signal cancels the
         // in-flight HTTP request AND the SSE stream, so we stop pulling chunks off a dead socket.
         return this.OpenAI.chat.completions.create(openAIParams, this.buildRequestOptions(params));
-    }
-
-    /**
-     * Cancellation token for the in-flight streaming request, captured in createStreamingRequest so
-     * finalizeStreamingResponse can tell "the stream ended" from "the stream was aborted".
-     *
-     * `protected` rather than private because a subclass may override `createStreamingRequest`
-     * without calling `super` (Inception does, to send Mercury's divergent request payload). Such a
-     * subclass still inherits this class's `finalizeStreamingResponse`, so it must be able to stash
-     * the token — otherwise an aborted stream would finalize as a truncated success.
-     */
-    protected activeStreamCancellationToken: AbortSignal | undefined = undefined;
-
-    // State tracking for streaming thinking extraction
-    private _streamingState: {
-        accumulatedThinking: string;
-        inThinkingBlock: boolean;
-        pendingContent: string;
-        thinkingComplete: boolean;
-    } = {
-        accumulatedThinking: '',
-        inThinkingBlock: false,
-        pendingContent: '',
-        thinkingComplete: false
-    };
-
-    /**
-     * Reset streaming state for a new request. Overrides the base-class hook so
-     * `BaseLLM.handleStreamingChatCompletion` calls this both at the start of a
-     * request AND in its `finally` block — releasing accumulated reasoning/
-     * thinking buffers and preventing state from a prior request bleeding into
-     * the next. Inheriting providers (Cerebras, Fireworks, Groq, xAI, Zhipu,
-     * Inception, LlamaCpp, etc.) automatically benefit from this override. See
-     * audit R2-C5.
-     */
-    protected resetStreamingState(): void {
-        this.activeStreamCancellationToken = undefined;
-        this._streamingState = {
-            accumulatedThinking: '',
-            inThinkingBlock: false,
-            pendingContent: '',
-            thinkingComplete: false
-        };
     }
 
     /**
@@ -537,11 +599,7 @@ export class OpenAILLM extends BaseLLM {
         let content = '';
         const usage = chunk?.usage || null;
 
-        // Normalize the streaming usage once, to the uniform ModelUsage contract. OpenAI's
-        // `prompt_tokens` INCLUDES cached tokens; the cache-read count is nested at
-        // prompt_tokens_details.cached_tokens (present on the final usage chunk when
-        // stream_options.include_usage is set). promptTokens must be UNCACHED/net-new only, so we
-        // subtract the cache-read count (clamped at 0) and carry the cache-read count alongside.
+        // Normalize the streaming usage once, to the uniform ModelUsage contract.
         const streamCacheReadTokens = usage?.prompt_tokens_details?.cached_tokens ?? 0;
         const streamNetPromptTokens = Math.max(0, (usage?.prompt_tokens || 0) - streamCacheReadTokens);
         const streamUsage = usage ? {
@@ -558,9 +616,12 @@ export class OpenAILLM extends BaseLLM {
         // Check if chunk contains reasoning content (for o1 models)
         const delta = chunk?.choices?.[0]?.delta;
         if (delta) {
+            if (!this._thinkingExtractor) {
+                this.initializeThinkingStreamState();
+            }
             // Check for reasoning fields specific to o1 models
             if (delta.reasoning_content) {
-                this._streamingState.accumulatedThinking += delta.reasoning_content;
+                this._thinkingExtractor?.AppendThinking(delta.reasoning_content);
                 // Don't emit reasoning as regular content
                 return {
                     content: '',
@@ -568,7 +629,7 @@ export class OpenAILLM extends BaseLLM {
                     usage: streamUsage
                 };
             } else if (delta.reasoning) {
-                this._streamingState.accumulatedThinking += delta.reasoning;
+                this._thinkingExtractor?.AppendThinking(delta.reasoning);
                 // Don't emit reasoning as regular content
                 return {
                     content: '',
@@ -577,14 +638,10 @@ export class OpenAILLM extends BaseLLM {
                 };
             }
 
-            // Process regular content
+            // Process regular content through BaseLLM's ThinkingStreamExtractor
             const rawContent = delta.content || '';
             if (rawContent) {
-                // Add raw content to pending content for processing
-                this._streamingState.pendingContent += rawContent;
-
-                // Process the pending content to extract thinking
-                content = this.processThinkingInStreamingContent();
+                content = this.processStreamChunkWithThinking(rawContent);
             }
         }
 
@@ -593,87 +650,6 @@ export class OpenAILLM extends BaseLLM {
             finishReason: chunk?.choices?.[0]?.finish_reason,
             usage: streamUsage
         };
-    }
-
-    /**
-     * Process pending content to extract thinking blocks
-     * Returns content that should be emitted to the user
-     */
-    private processThinkingInStreamingContent(): string {
-        const state = this._streamingState;
-        let outputContent = '';
-        
-        // If thinking is already complete, just pass through content
-        if (state.thinkingComplete) {
-            outputContent = state.pendingContent;
-            state.pendingContent = '';
-            return outputContent;
-        }
-        
-        // Check if we're currently in a thinking block
-        if (state.inThinkingBlock) {
-            // Look for end of thinking block
-            const endIndex = state.pendingContent.indexOf('</thinking>');
-            
-            if (endIndex !== -1) {
-                // Found end of thinking block
-                state.accumulatedThinking += state.pendingContent.substring(0, endIndex);
-                state.inThinkingBlock = false;
-                state.thinkingComplete = true;
-                
-                // Keep remaining content after </thinking> for output
-                state.pendingContent = state.pendingContent.substring(endIndex + '</thinking>'.length);
-                outputContent = state.pendingContent.trim();
-                state.pendingContent = '';
-            } else {
-                // Still in thinking block, accumulate all content
-                state.accumulatedThinking += state.pendingContent;
-                state.pendingContent = '';
-            }
-        } else {
-            // Not in thinking block, check if one is starting
-            const startIndex = state.pendingContent.indexOf('<thinking>');
-            
-            if (startIndex !== -1) {
-                // Found start of thinking block
-                if (startIndex === 0) {
-                    // Thinking starts at beginning
-                    state.inThinkingBlock = true;
-                    state.pendingContent = state.pendingContent.substring('<thinking>'.length);
-                    
-                    // Process again to check for end tag in same chunk
-                    return this.processThinkingInStreamingContent();
-                } else {
-                    // There's content before thinking block - emit it first
-                    outputContent = state.pendingContent.substring(0, startIndex);
-                    state.pendingContent = state.pendingContent.substring(startIndex);
-                    state.inThinkingBlock = true;
-                    state.pendingContent = state.pendingContent.substring('<thinking>'.length);
-                }
-            } else {
-                // No thinking block found
-                // Check if we might be at the start of a partial tag
-                if (state.pendingContent.endsWith('<') || 
-                    state.pendingContent.endsWith('<t') ||
-                    state.pendingContent.endsWith('<th') ||
-                    state.pendingContent.endsWith('<thi') ||
-                    state.pendingContent.endsWith('<thin') ||
-                    state.pendingContent.endsWith('<think') ||
-                    state.pendingContent.endsWith('<thinki') ||
-                    state.pendingContent.endsWith('<thinkin')) {
-                    // Hold back content that might be start of tag
-                    const lastOpenBracket = state.pendingContent.lastIndexOf('<');
-                    outputContent = state.pendingContent.substring(0, lastOpenBracket);
-                    state.pendingContent = state.pendingContent.substring(lastOpenBracket);
-                } else {
-                    // No thinking block and no partial tag, output all content
-                    outputContent = state.pendingContent;
-                    state.pendingContent = '';
-                }
-            }
-        }
-        
-        return outputContent;
     }
     
     /**
@@ -684,14 +660,6 @@ export class OpenAILLM extends BaseLLM {
         lastChunk: any | null | undefined,
         usage: any | null | undefined
     ): ChatResult {
-        // A mid-stream abort surfaces as an APIUserAbortError inside BaseLLM's for-await loop, which
-        // that loop logs and swallows — so without this check a cancelled stream would be finalized
-        // as a truncated SUCCESS. Report it as a clean, typed failure instead.
-        const cancellationToken = this.activeStreamCancellationToken;
-        if (cancellationToken?.aborted) {
-            return this.buildCancelledChatResult(cancellationToken.reason, new Date());
-        }
-
         // Handle possible null/undefined values
         const content = accumulatedContent || '';
         const promptTokens = usage?.promptTokens || 0;
@@ -704,20 +672,20 @@ export class OpenAILLM extends BaseLLM {
         // Create a proper ChatResult instance with constructor params
         const result = new ChatResult(true, now, now);
 
-        // Get thinking content from streaming state
-        const thinkingContent = this._streamingState.accumulatedThinking.trim();
+        // Get thinking content from BaseLLM's ThinkingStreamExtractor
+        const thinkingContent = this.thinkingStreamState?.accumulatedThinking.trim();
 
         // promptTokens here is already normalized to UNCACHED/net-new (processStreamingChunk
         // subtracted the cache-read count); cacheReadTokens is the disjoint cache-read subset.
-        // OpenAI does not report cache writes, so cacheWriteTokens stays 0.
-        const modelUsage = new ModelUsage(promptTokens, completionTokens);
-        modelUsage.cacheReadTokens = cacheReadTokens;
-
-        // Provider-reported cost carried from the final usage chunk (OpenAI-compatible gateways).
-        if (typeof usage?.cost === 'number') {
-            modelUsage.cost = usage.cost;
-            modelUsage.costCurrency = usage.costCurrency || 'USD';
-        }
+        const hasProviderCost = typeof usage?.cost === 'number';
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            cost: hasProviderCost ? usage.cost : undefined,
+            costCurrency: hasProviderCost ? (usage.costCurrency || 'USD') : undefined,
+            promptTokensAlreadyExcludesCache: true,
+        });
 
         // Set all properties
         result.data = {
@@ -770,7 +738,13 @@ export class OpenAILLM extends BaseLLM {
     }
 
     public ConvertMJToOpenAIChatMessages(messages: ChatMessage[]): ChatCompletionMessageParam[] {
-        return messages.map(m => {
+        // flatMap, not map: one MJ `tool` turn carrying N results becomes N OpenAI `tool` messages,
+        // because OpenAI pairs each result to its call with a per-message `tool_call_id`.
+        return messages.flatMap(m => {
+            if (m.role === ChatMessageRole.tool) {
+                return this.convertToolResultMessage(m);
+            }
+
             const role = this.ConvertMJToOpenAIRole(m.role);
             let content: unknown = m.content;
             
@@ -826,16 +800,87 @@ export class OpenAILLM extends BaseLLM {
                     } as ChatCompletionUserMessageParam;
                 
                 case 'assistant':
-                    return { 
-                        role: 'assistant' as const, 
-                        content 
+                    // `m.reasoning` is not replayed: Chat Completions has no field for reasoning
+                    // items, so a reasoning model's thinking does not carry across tool turns here.
+                    // That needs the Responses API, which this driver does not use yet.
+                    return {
+                        role: 'assistant' as const,
+                        // OpenAI wants null, not '', when the turn is carried entirely by tool calls.
+                        content: (m.toolCalls?.length && !content) ? null : content,
+                        ...(m.toolCalls?.length ? { tool_calls: this.convertToolCallsToOpenAI(m.toolCalls) } : {})
                     } as ChatCompletionAssistantMessageParam;
-                
+
                 default:
                     throw new Error(`Unknown role ${m.role}`);
             }
         });
-    }    
+    }
+
+    /**
+     * Expands one MJ `tool` turn into OpenAI's per-result `tool` messages.
+     *
+     * @param message A `tool`-role message whose content holds `tool_result` blocks
+     * @returns One OpenAI tool message per result block
+     */
+    private convertToolResultMessage(message: ChatMessage): ChatCompletionMessageParam[] {
+        return this.FormatOpenAICompatibleToolResults(message, 'OpenAI provider') as ChatCompletionMessageParam[];
+    }
+
+    /**
+     * Maps normalized tool calls onto OpenAI's `tool_calls`, whose arguments are a JSON STRING.
+     *
+     * @param toolCalls The normalized calls from a prior assistant turn
+     * @returns OpenAI-shaped tool calls
+     */
+    private convertToolCallsToOpenAI(toolCalls: ChatToolCall[]): ChatCompletionMessageFunctionToolCall[] {
+        return this.FormatOpenAICompatibleToolCalls(toolCalls) as ChatCompletionMessageFunctionToolCall[];
+    }
+
+    /**
+     * Adds the native tool-calling fields to an outgoing request when the caller declared tools.
+     *
+     * OpenAI's `tool_choice` vocabulary is nearly the neutral one — `'auto' | 'none' | 'required'`
+     * pass through unchanged; only the named form is reshaped. Parallelism is a top-level request
+     * field here, unlike Anthropic where it hangs off the choice object.
+     *
+     * @param request The request body being assembled (mutated in place)
+     * @param params The chat params for this request
+     */
+    protected applyToolParams(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParams,
+        params: ChatParams
+    ): void {
+        const tools = this.FormatOpenAICompatibleTools(params);
+        if (!tools) {
+            return;
+        }
+
+        request.tools = tools as ChatCompletionTool[];
+
+        const toolChoice = this.FormatOpenAICompatibleToolChoice(params);
+        if (toolChoice !== undefined) {
+            request.tool_choice = toolChoice;
+        }
+
+        if (params.parallelToolCalls !== undefined) {
+            request.parallel_tool_calls = params.parallelToolCalls;
+        }
+    }
+
+    /**
+     * Normalizes OpenAI's `tool_calls` — whose arguments arrive as a JSON STRING — into
+     * {@link ChatToolCall}s with parsed arguments.
+     *
+     * A model can emit malformed JSON for a call's arguments. That is reported as a malformed tool
+     * call, with what the model sent — never run with empty arguments, and never dropped, which
+     * would look to the agent loop like the model said nothing.
+     *
+     * @param toolCalls The raw tool calls from the response, if any
+     * @returns The normalized calls, or the malformed call's description
+     */
+    private extractToolCalls(toolCalls: ChatCompletionMessageToolCall[] | undefined): OpenAICompatibleToolCallReadout {
+        return this.ParseOpenAICompatibleToolCalls(toolCalls, 'OpenAI provider');
+    }
 
 
     /**

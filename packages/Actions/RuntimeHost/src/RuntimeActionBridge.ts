@@ -62,7 +62,7 @@ import { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus'
  *
  * Callers pass this map to `RuntimeActionExecutor.execute({ bridgeHandlers })`.
  */
-export function buildRuntimeActionBridgeHandlers(ctx: BridgeContext): BridgeHandlerMap {
+export function BuildRuntimeActionBridgeHandlers(ctx: BridgeContext): BridgeHandlerMap {
     return {
         // ---- Metadata (md) ----
         'md.GetEntity': makeHandler(ctx, (args) => handleGetEntity(ctx, args as { name: string })),
@@ -125,6 +125,11 @@ export function buildRuntimeActionBridgeHandlers(ctx: BridgeContext): BridgeHand
             handleGetEmbedding(ctx, args as { text: string })
         )
     };
+}
+
+/** @deprecated Use {@link BuildRuntimeActionBridgeHandlers}. */
+export function buildRuntimeActionBridgeHandlers(ctx: BridgeContext): BridgeHandlerMap {
+    return BuildRuntimeActionBridgeHandlers(ctx);
 }
 
 // =========================================================================
@@ -480,6 +485,7 @@ async function handleEntityLoad(
                 `Could not load ${args.entityName} record with ID ${args.id}.`
         };
     }
+    // fls-guard: built for ctx.contextUser; width follows its user
     return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
 }
 
@@ -503,12 +509,14 @@ async function handleEntityCreate(
     if (!saved) {
         return {
             Success: false,
+            // fls-guard: built for ctx.contextUser; width follows its user, after Save too
             Record: entity.GetAll(),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to create ${args.entityName} record.`
         };
     }
+    // fls-guard: built for ctx.contextUser; width follows its user, after Save too
     return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
 }
 
@@ -541,12 +549,14 @@ async function handleEntityUpdate(
     if (!saved) {
         return {
             Success: false,
+            // fls-guard: built for ctx.contextUser; width follows its user, after Save too
             Record: entity.GetAll(),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to update ${args.entityName} record ${args.id}.`
         };
     }
+    // fls-guard: built for ctx.contextUser; width follows its user, after Save too
     return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
 }
 
@@ -622,12 +632,14 @@ async function handleEntitySave(
     if (!saved) {
         return {
             Success: false,
+            // fls-guard: built for ctx.contextUser; width follows its user, after Save too
             Record: entity.GetAll(),
             ErrorMessage:
                 entity.LatestResult?.CompleteMessage ??
                 `Failed to save ${args.entityName} record.`
         };
     }
+    // fls-guard: built for ctx.contextUser; width follows its user, after Save too
     return { Success: true, Record: entity.GetAll(), ErrorMessage: null };
 }
 
@@ -730,7 +742,11 @@ async function handleInvokeAction(
         Filters: [],
         Params: runParams,
         AbortSignal: ctx.abortSignal,
-        SkipActionLog: false
+        SkipActionLog: false,
+        // The calling run's bounds: a nested Scoped Search searches the run's tenant, and an audience reaches the
+        // nested action (which the engine refuses unless the action supports it) instead of being dropped.
+        RunScope: ctx.runScope,
+        Audience: ctx.audience
     });
 
     const outputParams: Record<string, unknown> = {};
@@ -844,12 +860,24 @@ async function handleAgentRun(
         return { role, content: m.content };
     });
 
+    // A run under an audience is bounded by its readers; this bridge cannot hand that on, so it refuses rather than
+    // start an agent with the caller's full reach. (The engine refuses Runtime actions under an audience today.)
+    if (ctx.audience !== undefined) {
+        throw new Error(`Agent '${allowedRef.name}' cannot be run from this action: the calling run is bounded by an audience.`);
+    }
+
     const runner = new AgentRunner();
     const result = await runner.RunAgent({
         agent,
         contextUser: ctx.contextUser,
         conversationMessages,
+        // Sandboxed code writes `Data`, so the run is never trusted with reserved scope keys there; the calling run's
+        // scope goes on as first-class fields instead, so the nested agent searches the same tenant.
         data: args.Data,
+        PrimaryScopeEntityName: ctx.runScope?.PrimaryScopeEntityName ?? undefined,
+        PrimaryScopeRecordID: ctx.runScope?.PrimaryScopeRecordID ?? undefined,
+        SecondaryScopes: ctx.runScope?.SecondaryScopes ?? undefined,
+        SearchScopeIDs: ctx.runScope?.SearchScopeIDs ?? undefined,
         maxExecutionTimeMs: args.MaxExecutionTimeMs,
         cancellationToken: ctx.abortSignal
     });
@@ -963,7 +991,7 @@ async function handleGetEmbedding(
  * strictly required to forward calls — all security / permissions live
  * host-side.
  */
-export function getRuntimeActionBridgePreamble(): string {
+export function GetRuntimeActionBridgePreamble(): string {
     return `
         (function installUtilities() {
             const call = (name, args) => globalThis.__bridgeCall(name, args);
@@ -1004,6 +1032,11 @@ export function getRuntimeActionBridgePreamble(): string {
             };
         })();
     `;
+}
+
+/** @deprecated Use {@link GetRuntimeActionBridgePreamble}. */
+export function getRuntimeActionBridgePreamble(): string {
+    return GetRuntimeActionBridgePreamble();
 }
 
 // =========================================================================

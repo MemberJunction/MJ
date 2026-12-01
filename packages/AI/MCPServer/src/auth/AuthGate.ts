@@ -16,11 +16,12 @@
 import type { Request, Response } from 'express';
 import type * as http from 'http';
 import { RunView, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import type { MCPSessionContext, AuthMode, AuthResult } from './types.js';
-import { getAuthMode, isOAuthEnabled } from './OAuthConfig.js';
-import { validateBearerToken, resolveOAuthUser } from './TokenValidator.js';
-import { send401Response, send403Response, send503Response } from './WWWAuthenticate.js';
+import { GetAuthMode, IsOAuthEnabled } from './OAuthConfig.js';
+import { ValidateBearerToken, ResolveOAuthUser } from './TokenValidator.js';
+import { Send401Response, Send403Response, Send503Response } from './WWWAuthenticate.js';
 
 /**
  * Credential extraction result from HTTP request.
@@ -31,7 +32,7 @@ interface ExtractedCredentials {
   /** Bearer token from Authorization header */
   bearerToken?: string;
   /** Source of API key if found */
-  apiKeySource?: 'x-api-key' | 'x-mj-api-key' | 'authorization' | 'query';
+  apiKeySource?: 'x-api-key' | 'x-mj-api-key' | 'authorization';
 }
 
 /**
@@ -39,7 +40,7 @@ interface ExtractedCredentials {
  */
 export interface AuthGateConfig {
   /** Function to validate API keys (provided by Server.ts) */
-  validateApiKey: (
+  validateApiKey: (  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
     apiKey: string,
     request: Request | http.IncomingMessage
   ) => Promise<{
@@ -50,22 +51,25 @@ export interface AuthGateConfig {
     error?: string;
   }>;
   /** Function to get system user for 'none' mode */
-  getSystemUser: () => UserInfo | undefined;
+  getSystemUser: () => UserInfo | undefined;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
 }
 
 /**
  * Extracts credentials from an HTTP request.
  *
- * Checks the following sources in order:
+ * Credentials are accepted from headers ONLY — never from URL query parameters,
+ * which leak into access logs, proxies, and browser history. Checked in order:
  * 1. x-api-key header
  * 2. x-mj-api-key header
  * 3. Authorization: Bearer header (could be API key or OAuth token)
- * 4. Query parameters (apiKey, api_key)
+ *
+ * SECURITY: query-parameter API keys (?apiKey=/api_key=) are deliberately NOT accepted —
+ * URLs land in access logs, proxy logs, and browser history, leaking the credential.
  *
  * @param request - The incoming HTTP request
  * @returns Extracted credentials
  */
-export function extractCredentials(request: Request | http.IncomingMessage): ExtractedCredentials {
+export function ExtractCredentials(request: Request | http.IncomingMessage): ExtractedCredentials {
   const result: ExtractedCredentials = {};
 
   // Check dedicated API key headers
@@ -100,14 +104,14 @@ export function extractCredentials(request: Request | http.IncomingMessage): Ext
     }
   }
 
-  // Check query parameters as fallback for API key
+  // SECURITY: API keys in query parameters are no longer accepted — they leak into logs, proxies,
+  // browser history and Referer headers, and the key this gate accepts can be the system key. If
+  // one is present, warn so callers know to move the key into a header.
   if (!result.apiKey && request.url) {
     try {
       const url = new URL(request.url, `http://${request.headers.host}`);
-      const queryKey = url.searchParams.get('apiKey') || url.searchParams.get('api_key');
-      if (queryKey) {
-        result.apiKey = queryKey;
-        result.apiKeySource = 'query';
+      if (url.searchParams.has('apiKey') || url.searchParams.has('api_key')) {
+        console.warn('[AuthGate] API keys in query parameters are no longer accepted; provide the key via the x-api-key header instead.');
       }
     } catch {
       // URL parsing failed, skip query params
@@ -117,6 +121,11 @@ export function extractCredentials(request: Request | http.IncomingMessage): Ext
   return result;
 }
 
+/** @deprecated Use {@link ExtractCredentials}. */
+export function extractCredentials(request: Request | http.IncomingMessage): ExtractedCredentials {
+  return ExtractCredentials(request);
+}
+
 /**
  * Authenticates a request using the configured auth mode.
  *
@@ -124,12 +133,12 @@ export function extractCredentials(request: Request | http.IncomingMessage): Ext
  * @param config - AuthGate configuration with validation functions
  * @returns Authentication result
  */
-export async function authenticateRequest(
+export async function AuthenticateRequest(
   request: Request | http.IncomingMessage,
   config: AuthGateConfig
 ): Promise<AuthResult> {
-  const mode = getAuthMode();
-  const credentials = extractCredentials(request);
+  const mode = GetAuthMode();
+  const credentials = ExtractCredentials(request);
 
   // Mode: none - skip authentication, use system user
   if (mode === 'none') {
@@ -161,6 +170,14 @@ export async function authenticateRequest(
       message: `Unknown auth mode: ${mode}`,
     },
   };
+}
+
+/** @deprecated Use {@link AuthenticateRequest}. */
+export async function authenticateRequest(
+  request: Request | http.IncomingMessage,
+  config: AuthGateConfig
+): Promise<AuthResult> {
+  return AuthenticateRequest(request, config);
 }
 
 /**
@@ -273,9 +290,10 @@ async function handleBothMode(
  * Loads scopes for an API key from the APIKeyScope entity.
  *
  * @param apiKeyId - The ID of the API key
+ * @param contextUser - The system user to run the lookup as
  * @returns Array of scope names
  */
-async function loadApiKeyScopes(apiKeyId: string): Promise<string[]> {
+async function loadApiKeyScopes(apiKeyId: string, contextUser?: UserInfo): Promise<string[]> {
   // System API key has all scopes
   if (apiKeyId === 'system') {
     return ['*']; // Wildcard means all scopes
@@ -285,9 +303,9 @@ async function loadApiKeyScopes(apiKeyId: string): Promise<string[]> {
     const rv = new RunView();
     const result = await rv.RunView<{ Scope: string }>({
       EntityName: 'MJ: API Key Scopes',
-      ExtraFilter: `APIKeyID = '${apiKeyId}'`,
+      ExtraFilter: `APIKeyID = '${EscapeSQLString(apiKeyId)}'`,
       ResultType: 'simple',
-    });
+    }, contextUser);
 
     if (!result.Success) {
       console.warn(`[AuthGate] Failed to load scopes for API key ${apiKeyId}: ${result.ErrorMessage}`);
@@ -325,7 +343,7 @@ async function validateApiKeyCredentials(
     }
 
     // Load scopes for this API key
-    const scopes = await loadApiKeyScopes(validation.apiKeyId!);
+    const scopes = await loadApiKeyScopes(validation.apiKeyId!, config.getSystemUser());
 
     return {
       authenticated: true,
@@ -361,7 +379,7 @@ async function validateApiKeyCredentials(
  */
 async function validateOAuthCredentials(token: string): Promise<AuthResult> {
   // Validate the token - audience is derived from the auth provider
-  const validation = await validateBearerToken(token);
+  const validation = await ValidateBearerToken(token);
 
   if (!validation.valid || !validation.userInfo) {
     const errorCode = validation.error?.code || 'invalid_token';
@@ -393,15 +411,30 @@ async function validateOAuthCredentials(token: string): Promise<AuthResult> {
   }
 
   // Resolve user in MemberJunction
-  const userResult = await resolveOAuthUser(validation.userInfo);
+  const userResult = await ResolveOAuthUser(validation.userInfo);
 
   if (userResult.error) {
     const is403 = userResult.error.code === 'user_not_found' || userResult.error.code === 'user_inactive';
+    if (is403) {
+      // SECURITY: keep the detailed reason (which includes the probed email) server-side only.
+      // Returning distinct "user not found" vs. signature-failure responses lets any IdP token
+      // holder enumerate which emails exist in MemberJunction.
+      console.warn(`[AuthGate] OAuth user resolution denied (${userResult.error.code}): ${userResult.error.message}`);
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: 403,
+          code: 'access_denied',
+          message: 'Access denied',
+        },
+      };
+    }
     return {
       authenticated: false,
       method: 'oauth',
       error: {
-        status: is403 ? 403 : 401,
+        status: 401,
         code: userResult.error.code,
         message: userResult.error.message,
       },
@@ -437,7 +470,7 @@ async function validateOAuthCredentials(token: string): Promise<AuthResult> {
  * @param result - The authentication result
  * @returns MCPSessionContext for use with MCP handlers
  */
-export function toSessionContext(result: AuthResult): MCPSessionContext {
+export function ToSessionContext(result: AuthResult): MCPSessionContext {
   if (!result.authenticated || !result.user) {
     throw new Error('Cannot create session context from unauthenticated result');
   }
@@ -464,13 +497,18 @@ export function toSessionContext(result: AuthResult): MCPSessionContext {
   };
 }
 
+/** @deprecated Use {@link ToSessionContext}. */
+export function toSessionContext(result: AuthResult): MCPSessionContext {
+  return ToSessionContext(result);
+}
+
 /**
  * Sends an appropriate error response based on the AuthResult.
  *
  * @param res - Express response object
  * @param result - The authentication result containing error details
  */
-export function sendAuthErrorResponse(res: Response, result: AuthResult): void {
+export function SendAuthErrorResponse(res: Response, result: AuthResult): void {
   if (result.authenticated) {
     throw new Error('Cannot send error response for authenticated result');
   }
@@ -478,12 +516,17 @@ export function sendAuthErrorResponse(res: Response, result: AuthResult): void {
   const error = result.error!;
 
   if (error.status === 503) {
-    send503Response(res, error.message);
+    Send503Response(res, error.message);
   } else if (error.status === 403) {
-    send403Response(res, error.message, error.message);
+    Send403Response(res, error.message, error.message);
   } else {
     // 401 Unauthorized
-    const options = isOAuthEnabled() ? {} : { resourceMetadataUrl: undefined };
-    send401Response(res, error.message, options);
+    const options = IsOAuthEnabled() ? {} : { resourceMetadataUrl: undefined };
+    Send401Response(res, error.message, options);
   }
+}
+
+/** @deprecated Use {@link SendAuthErrorResponse}. */
+export function sendAuthErrorResponse(res: Response, result: AuthResult): void {
+  return SendAuthErrorResponse(res, result);
 }

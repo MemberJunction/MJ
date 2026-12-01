@@ -1,0 +1,59 @@
+[
+  {
+    "fields": {
+      "Name": "Customer Insight Specialist",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
+      "Description": "Interactive Loop agent that summarizes customer activity, evaluates account standing, and suggests next actions.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+      "Status": "Active",
+      "ExecutionOrder": 0,
+      "ExposeAsAction": false,
+      "IconClass": "mj-icon-user-check",
+      "ArtifactCreationMode": "Never",
+      "PayloadDownstreamPaths": "*",
+      "PayloadUpstreamPaths": "*",
+      "EnableContextCompression": false,
+      "ModelSelectionMode": "Agent Type"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "PromptID": "@lookup:MJ: AI Prompts.Name=Customer Insight Specialist Prompt",
+            "Status": "Active",
+            "ExecutionOrder": 0
+          },
+          "primaryKey": {
+            "ID": "E9A0C381-645F-4D2A-883F-E19C69D3B511"
+          }
+        }
+      ],
+      "MJ: AI Agent Actions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Run Ad-hoc Query",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2E49B18-091A-4832-B81E-A38C91307D55"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Run Stored Query",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C8B29A14-312E-4981-9B1F-55913A7C2044"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A7F01234-8899-4A1B-89E2-7722BCDEF001"
+    }
+  }
+]

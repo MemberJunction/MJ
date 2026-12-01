@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="runIdentification"
         SectionName="Run Identification"
-        Icon="fa fa-play-circle"
+        Icon="fa-solid fa-play-circle"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -82,7 +82,7 @@
     <mj-collapsible-panel
         SectionKey="executionTimelineStatus"
         SectionName="Execution Timeline & Status"
-        Icon="fa fa-clock"
+        Icon="fa-solid fa-clock"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -116,7 +116,7 @@
     <mj-collapsible-panel
         SectionKey="testMetrics"
         SectionName="Test Metrics"
-        Icon="fa fa-chart-line"
+        Icon="fa-solid fa-chart-line"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -182,7 +182,7 @@
     <mj-collapsible-panel
         SectionKey="technicalOutput"
         SectionName="Technical Output"
-        Icon="fa fa-file-code"
+        Icon="fa-solid fa-file-code"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -224,7 +224,7 @@
     <mj-collapsible-panel
         SectionKey="executionHost"
         SectionName="Execution Host"
-        Icon="fa fa-server"
+        Icon="fa-solid fa-server"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -250,7 +250,7 @@
     <mj-collapsible-panel
         SectionKey="userDetails"
         SectionName="User Details"
-        Icon="fa fa-user"
+        Icon="fa-solid fa-user"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -281,11 +281,29 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="Score"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -317,7 +335,7 @@
     <mj-collapsible-panel
         SectionKey="mJTestRuns"
         SectionName="Test Runs"
-        Icon="fa fa-flask"
+        Icon="fa-solid fa-flask"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

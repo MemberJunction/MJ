@@ -24,7 +24,29 @@ UI layer is deliberately thin. That lets MJ run **three** UIs over **one** brain
 | **MJ Mobile** (this package) | **React Native / Expo** | full non-visual layer; **0%** UI reuse |
 
 The mobile UI is a fresh codebase (RN has no Angular component reuse), but it
-calls into the **same** `@memberjunction/*` classes. Nothing about the entity
+calls into the **same** `@memberjunction/*` classes.
+
+### 1a. When reuse is blocked, move the code — don't copy it
+
+Twice now a capability the native app needed was pure TypeScript sitting inside an
+Angular package, reachable by Explorer and by nothing else:
+
+| Moved | From | To | Size |
+|---|---|---|---|
+| `RealtimeSessionRuntime` | `ng-conversations` | `@memberjunction/realtime-runtime` | 2,768 lines |
+| `MentionAutocomplete` | `ng-conversations` | `@memberjunction/conversations-runtime` | 503 lines |
+
+Neither imported anything from `@angular/*`. Both were Angular-coupled purely by
+**location**, and both would otherwise have forced a second implementation on mobile —
+of session orchestration in the first case, and of agent/skill **run-permission
+filtering** in the second. A second copy of a permission rule is the copy that drifts,
+and it drifts toward showing someone something they may not use.
+
+**The test, when you hit this:** does the file import from `@angular/*`? If not, and a
+non-Angular host needs it, it is in the wrong package. Move it and leave a thin shim
+behind so existing call sites do not change — `RealtimeSessionService` and
+`MentionAutocompleteService` both still resolve from `ng-conversations` under their
+original names. Nothing about the entity
 model, agent runner, or provider is re-implemented here — this package is
 presentation plus a thin service layer.
 
@@ -113,18 +135,20 @@ Plain async functions over the MJ object model. They pick the right primitive:
   one round trip. Read-only card lists use `ResultType: 'simple'` with a narrowed
   `Fields` set for performance; anything that will be inspected/mutated uses
   `ResultType: 'entity_object'`.
-- **`Metadata`** — in-memory entity/query definitions (the Explorer entity and
-  query pickers read `Metadata.Entities` / `Metadata.Queries`; no network).
+- **`Metadata`** — in-memory entity definitions (the Explorer entity picker
+  reads `Metadata.Entities`; no network). The query picker reads saved-query
+  definitions from `QueryEngine`.
 - **`GetEntityObject` + `Load`/`InnerLoad`** — a single strongly-typed record
   (conversation thread, record detail, dashboard, artifact).
 - **`RunQuery`** — executes a saved, approved query by id (Explorer query runner
   and dashboard "query" parts).
 - **`GraphQLDataProvider.Instance.AI.RunAIAgentFromConversationDetail`** — the
   agent runner. `agents.ts#sendMessage` writes a `Role='User'`
-  `Conversation Detail`, pre-creates a `Role='AI' Status='In-Progress'`
-  placeholder detail, then triggers the run; the **server owns** filling the AI
-  detail. Because the push WebSocket is unreliable on RN, a failed WS wait is
-  **not** a hard error — the UI polls the detail's `Status` for completion.
+  `Conversation Detail`, then triggers the run with `userMessageId`; the **server
+  creates and fills** the `Role='AI'` reply row (returning its ID in the
+  fire-and-forget acknowledgement via `onAccepted`). Because the push WebSocket
+  is unreliable on RN, a failed WS wait is **not** a hard error — the UI polls
+  the acknowledged reply detail's `Status` (via `GetConversationDetailStatus(replyId)`) for completion.
 
 Entities touched (all via the strongly-typed generated classes): `MJ:
 Conversations`, `MJ: Conversation Details`, `MJ: Conversation Artifacts`, `MJ:
@@ -203,7 +227,7 @@ first**:
   ids) needs Web Crypto; it's backed by `expo-crypto`'s native CSPRNG (already
   linked, so no extra native module).
 - **LogBox suppression** — the push-status WebSocket errors are expected on the
-  simulator (agent runs fall back to polling), so those specific warnings are
+  simulator, so those specific warnings are
   silenced to avoid looking like real failures.
 
 Other RN-compat decisions:

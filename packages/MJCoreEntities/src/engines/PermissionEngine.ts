@@ -34,6 +34,7 @@ const DOMAIN_TO_AUDIT_ENTITIES: Record<string, string[]> = {
     'AI Agent Permissions': ['MJ: AI Agent Permissions'],
     'AI Skill Permissions': ['MJ: AI Skill Permissions'],
     'Query Permissions': ['MJ: Query Permissions'],
+    'Graph Permissions': ['MJ: Graph Permissions'],
     'Access Control Rules': ['MJ: Access Control Rules'],
 };
 
@@ -54,6 +55,7 @@ export const PERMISSION_DOMAIN_ICONS: Record<string, string> = {
     'AI Agent Permissions': 'fa-solid fa-robot',
     'AI Skill Permissions': 'fa-solid fa-wand-magic-sparkles',
     'Query Permissions': 'fa-solid fa-magnifying-glass',
+    'Graph Permissions': 'fa-solid fa-diagram-project',
     'Access Control Rules': 'fa-solid fa-lock',
 };
 
@@ -81,12 +83,12 @@ export const PERMISSION_DOMAIN_ICON_FALLBACK = 'fa-solid fa-lock';
  * );
  * ```
  *
- * Priority 15 so it configures after default-priority engines (e.g., UserInfoEngine at 10);
- * providers lazy-resolve their backing engines on first use, so even if a backing engine
- * has not been configured yet at provider construction time, permission checks still work
- * once the backing engine comes online.
+ * Runs at the default startup priority (100) alongside `UserInfoEngine`, `ApplicationManager`,
+ * and `DashboardEngine` so its `MJ: Permission Domains` `RunView` coalesces into the main
+ * synchronous startup batch rather than forcing a solo round-trip. Providers lazy-resolve
+ * their backing engines on first use, so configure order within the priority group does not matter.
  */
-@RegisterForStartup({ priority: 15, severity: 'warn', description: 'PermissionEngine — unified permission provider registry' })
+@RegisterForStartup({ severity: 'warn', description: 'PermissionEngine — unified permission provider registry' })
 export class PermissionEngine extends BaseEngine<PermissionEngine> {
     public static get Instance(): PermissionEngine {
         return super.getInstance<PermissionEngine>();
@@ -105,7 +107,9 @@ export class PermissionEngine extends BaseEngine<PermissionEngine> {
             },
         ];
         await super.Load(configs, provider, forceRefresh, contextUser);
+    }
 
+    protected override async AdditionalLoading(): Promise<void> {
         this.instantiateProviders();
     }
 
@@ -278,8 +282,13 @@ export class PermissionEngine extends BaseEngine<PermissionEngine> {
     }
 
     /** For unit tests: swap the provider map with a caller-supplied one. */
-    public _SetProvidersForTesting(providers: Map<string, PermissionProviderBase>): void {
+    public SetProvidersForTesting(providers: Map<string, PermissionProviderBase>): void {
         this._providers = providers;
+    }
+
+    /** @deprecated Use {@link SetProvidersForTesting}. */
+    public _SetProvidersForTesting(providers: Map<string, PermissionProviderBase>): void {
+        return this.SetProvidersForTesting(providers);
     }
 
     /**
@@ -350,7 +359,10 @@ export class PermissionEngine extends BaseEngine<PermissionEngine> {
             ExtraFilter: clauses.join(' AND '),
             OrderBy: 'ChangedAt DESC',
             MaxRows: maxRows,
-            Fields: ['ID', 'Entity', 'RecordID', 'UserID', 'User', 'Type', 'ChangedAt', 'ChangesDescription'],
+            // 'EntityID' is required, not decorative: field-level security projects a Record Change's
+            // payload against the entity the row is ABOUT, and a row arriving without EntityID cannot
+            // be resolved — so the payload is withheld. See guides/FIELD_LEVEL_SECURITY_GUIDE.md §3.2.
+            Fields: ['ID', 'EntityID', 'Entity', 'RecordID', 'UserID', 'User', 'Type', 'ChangedAt', 'ChangesDescription'],
             ResultType: 'simple',
         });
 

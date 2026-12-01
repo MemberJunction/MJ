@@ -1,0 +1,84 @@
+[
+  {
+    "fields": {
+      "Name": "LLM Decision",
+      "Description": "Answers typed decisions (Likelihood, Choice, Score) with a chat model, through the LLM Decision prompt. It is the fallback when no native decision model is available or configured: slower and less consistent than a native decision model, but it needs no extra vendor account.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Decision",
+      "PowerRank": 50,
+      "IsActive": true,
+      "SpeedRank": 0,
+      "CostRank": 0,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "Decision": {
+          "Calibrations": [
+            {
+              "Use": "conversation-routing",
+              "Question": "continues",
+              "ResolvedModel": "GPT-OSS-120B",
+              "A": 1.6508,
+              "B": -0.3989,
+              "FittedOn": "Phase 2 Decision Eval, conversation-routing cell 'production', 2026-09-29, via Cerebras: 301 scored points, 5 repeats. Out of fold: balanced accuracy 0.796 raw → 0.861 calibrated, ECE 0.195 → 0.081. Fitted at the corpus mix (42% continue), then B shifted by logit(0.9) − logit(127/301) = +2.5121 to a chat's 90%-continue mix (B at the corpus mix: -2.911)."
+            },
+            {
+              "Use": "agent-discovery",
+              "Question": "agent",
+              "ResolvedModel": "GPT-OSS-120B",
+              "A": 1.4301,
+              "B": -0.0755,
+              "FittedOn": "Agent-discovery Decision Eval, 2026-09-29: 258 requests × 3 repeats (GPT-OSS-120B answered all 774 runs). At a calibrated 0.85: at least 16.0% coverage at 92.6% precision."
+            },
+            {
+              "Use": "agent-discovery",
+              "Question": "anyApplies",
+              "ResolvedModel": "GPT-OSS-120B",
+              "A": 0.7114,
+              "B": 0.9073,
+              "FittedOn": "Agent-discovery Decision Eval, 2026-09-29: 258 requests × 3 repeats; Likelihood against whether the request was meant for an agent."
+            },
+            {
+              "Use": "duplicate-detection",
+              "Question": "duplicate",
+              "ResolvedModel": "GPT-OSS-120B",
+              "A": 0.9918,
+              "B": -1.4843,
+              "FittedOn": "Duplicate-check measurement, 2026-09-29: 160 labelled new MJ: Actions records; the stored runs don't record the resolved model, this is the LLM Decision prompt's first binding that day."
+            }
+          ]
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=MemberJunction",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "LLMDecision",
+            "APIName": "LLM Decision",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "1073BD87-1BBA-4534-B146-2C4C3D3C34A0"
+          },
+          "sync": {
+            "lastModified": "2026-09-28T23:23:48.503Z",
+            "checksum": "b126c6fbbcbc87915ae0eed08b2b74e0319e0e8ec51b2432a61f960948da76b6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "ECE88C9A-14C9-412C-8675-1CB8325C9B1C"
+    },
+    "sync": {
+      "lastModified": "2026-11-18T00:23:28.201Z",
+      "checksum": "2993552f8f17f9283914b1f2727c9a9035cbc06732e2c455f0b3675c491dda69"
+    }
+  }
+]

@@ -66,8 +66,8 @@ export class SharingCenterDialogHostComponent {
             case 'Resource Permissions':
             case 'Access Control Rules':
                 if (row.ResourceType) {
-                    const key = new CompositeKey();
-                    key.KeyValuePairs.push({ FieldName: 'ID', Value: row.ResourceID! });
+                    // Resource types are MJ core entities (Dashboards, Reports, Queries, ...), all keyed by ID.
+                    const key = CompositeKey.FromID(row.ResourceID!); // first-pk-ok: ResourceType is one of the core resource entities (Dashboards, Reports, Queries, ...), all keyed by ID
                     // Transient dialog: default origin capture (the page
                     // behind it) is the right "back" target once it closes.
                     this.navigationService.OpenEntityRecord(row.ResourceType, key);
@@ -94,7 +94,9 @@ export class SharingCenterDialogHostComponent {
             // Match on DriverClass (stable identity — survives label renames/localization)
             // and only consider Active items (Status defaults to Active when unset).
             const collectionsNav = navItems.find(
-                (item) => item.DriverClass === 'ChatCollectionsResource' && (item.Status ?? 'Active') === 'Active'
+                (item) =>
+                    (item.DriverClass === 'LibraryResource' || item.DriverClass === 'ChatCollectionsResource') &&
+                    (item.Status ?? 'Active') === 'Active'
             );
             if (collectionsNav) {
                 await this.navigationService.SwitchToApp(app.ID, collectionsNav.Label, { collectionId });

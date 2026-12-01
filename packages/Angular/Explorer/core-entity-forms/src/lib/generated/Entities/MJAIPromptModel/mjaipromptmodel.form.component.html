@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="promptModelMapping"
         SectionName="Prompt & Model Mapping"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -42,7 +42,7 @@
     <mj-collapsible-panel
         SectionKey="vendorConfiguration"
         SectionName="Vendor & Configuration"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -63,6 +63,14 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="PromptConfiguration"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -70,7 +78,7 @@
     <mj-collapsible-panel
         SectionKey="executionParallelSettings"
         SectionName="Execution & Parallel Settings"
-        Icon="fa fa-tachometer-alt"
+        Icon="fa-solid fa-tachometer-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -129,19 +137,9 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
-
-    </mj-collapsible-panel>
-
-    <!-- Details Section -->
-    <mj-collapsible-panel
-        SectionKey="details"
-        SectionName="Details"
-        Icon="fa fa-align-left"
-        [Form]="this"
-        [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="EffortLevel"
             Type="number"
             [EditMode]="EditMode"
@@ -154,7 +152,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -186,7 +184,7 @@
     <mj-collapsible-panel
         SectionKey="mJAICredentialBindings"
         SectionName="AI Credential Bindings"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

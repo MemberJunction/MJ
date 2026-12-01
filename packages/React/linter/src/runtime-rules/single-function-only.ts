@@ -1,8 +1,13 @@
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
+import {
+  IsComponentLanguage,
+  ResolveComponentLanguage,
+  type ComponentSpec,
+} from '@memberjunction/interactive-component-types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
-import { traverse, NodePath, createViolation } from '../lint-utils';
+import { Traverse, NodePath, CreateViolation } from '../lint-utils';
 
 /**
  * Rule: single-function-only
@@ -18,16 +23,24 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
   get Name() { return 'single-function-only'; }
   get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
 
-  Test(ast: t.File, componentName: string): Violation[] {
+  Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec): Violation[] {
     const violations: Violation[] = [];
+    const codeLang = componentSpec && typeof componentSpec === 'object'
+      ? Reflect.get(componentSpec, 'codeLanguage')
+      : undefined;
+    const isTsx = (IsComponentLanguage(codeLang) ? codeLang : ResolveComponentLanguage(componentSpec)) === 'tsx';
 
-    // Check that the AST body contains exactly one statement and it's a function declaration
-    const programBody = ast.program.body;
+    // In TSX mode, top-level erasable type declarations (`interface`, `type`) emit zero runtime code
+    // and are allowed alongside the single component function declaration.
+    const rawBody = ast.program.body;
+    const programBody = isTsx
+      ? rawBody.filter((stmt) => !t.isTSInterfaceDeclaration(stmt) && !t.isTSTypeAliasDeclaration(stmt))
+      : rawBody;
 
     // First, check if there's anything other than a single function declaration
     if (programBody.length === 0) {
       violations.push(
-        createViolation(
+        CreateViolation(
           'single-function-only',
           'critical',
           null,
@@ -41,7 +54,7 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
     if (programBody.length > 1) {
       // Multiple top-level statements - not allowed
       violations.push(
-        createViolation(
+        CreateViolation(
           'single-function-only',
           'critical',
           programBody[1],
@@ -63,7 +76,7 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
         }
 
         violations.push(
-          createViolation(
+          CreateViolation(
             'single-function-only',
             'critical',
             stmt,
@@ -99,7 +112,7 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
       }
 
       violations.push(
-        createViolation(
+        CreateViolation(
           'single-function-only',
           'critical',
           firstStatement,
@@ -116,7 +129,7 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
     const functionName = firstStatement.id?.name;
     if (functionName !== componentName) {
       violations.push(
-        createViolation(
+        CreateViolation(
           'single-function-only',
           'critical',
           firstStatement,
@@ -130,12 +143,12 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
     // (e.g., leading variable declarations that destructure from React)
     if (programBody.length === 1 && t.isFunctionDeclaration(firstStatement)) {
       // Use traverse to find any problematic patterns inside
-      traverse(ast, {
+      Traverse(ast, {
         Program(path: NodePath<t.Program>) {
           // Check if there are any directives or other non-obvious code
           if (path.node.directives && path.node.directives.length > 0) {
             violations.push(
-              createViolation(
+              CreateViolation(
                 'single-function-only',
                 'high',
                 null,

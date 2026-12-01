@@ -17,10 +17,16 @@
 
 import { WebClient } from '@slack/web-api';
 import { LogError, LogStatus } from '@memberjunction/core';
+import { SanitizeForLog } from '@memberjunction/global';
 import type { AgentResponseForm } from '@memberjunction/ai-core-plus';
-import { buildFormModal, getFullResponseText } from './slack-block-builder.js';
+import { BuildFormModal, GetFullResponseText } from './slack-block-builder.js';
 import type { SlackAdapter } from './SlackAdapter.js';
 import type { IncomingMessage } from '../base/types.js';
+
+/** Returns a request-supplied value as one length-capped line for a log message. */
+function logValue(value: unknown): string {
+    return SanitizeForLog(String(value));
+}
 
 /**
  * In-memory store for active response forms, keyed by `channelId:threadTs`.
@@ -34,7 +40,7 @@ const FORM_STORE_TTL_MS = 30 * 60 * 1000;
  * Register a response form for a given channel/thread so it can be opened as a modal.
  * Called by the block builder when a form with non-choice questions is rendered.
  */
-export function registerActiveForm(channelId: string, threadTs: string, form: AgentResponseForm): void {
+export function RegisterActiveForm(channelId: string, threadTs: string, form: AgentResponseForm): void {
     const key = `${channelId}:${threadTs}`;
     activeFormStore.set(key, { form, timestamp: Date.now() });
     // Cleanup old entries
@@ -43,6 +49,11 @@ export function registerActiveForm(channelId: string, threadTs: string, form: Ag
             activeFormStore.delete(k);
         }
     }
+}
+
+/** @deprecated Use {@link RegisterActiveForm}. */
+export function registerActiveForm(channelId: string, threadTs: string, form: AgentResponseForm): void {
+    return RegisterActiveForm(channelId, threadTs, form);
 }
 
 /**
@@ -82,7 +93,7 @@ interface SlackAction {
  * @param client - Slack WebClient for API calls (e.g., opening modals).
  * @param adapter - Optional SlackAdapter for form round-trip (posting choices back as messages).
  */
-export async function handleSlackInteraction(
+export async function HandleSlackInteraction(
     rawPayload: string,
     client: WebClient,
     adapter?: SlackAdapter
@@ -101,7 +112,7 @@ export async function handleSlackInteraction(
     }
 
     if (payload.type !== 'block_actions') {
-        LogStatus(`Slack interaction: ignoring type '${payload.type}'`);
+        LogStatus(`Slack interaction: ignoring type '${logValue(payload.type)}'`);
         return;
     }
 
@@ -109,6 +120,15 @@ export async function handleSlackInteraction(
     for (const action of actions) {
         await routeAction(action, payload, client, adapter);
     }
+}
+
+/** @deprecated Use {@link HandleSlackInteraction}. */
+export async function handleSlackInteraction(
+    rawPayload: string,
+    client: WebClient,
+    adapter?: SlackAdapter
+): Promise<void> {
+    return HandleSlackInteraction(rawPayload, client, adapter);
 }
 
 /**
@@ -121,7 +141,7 @@ async function routeAction(
     adapter?: SlackAdapter
 ): Promise<void> {
     const actionId = action.action_id;
-    LogStatus(`Slack interaction: action_id='${actionId}', user='${payload.user?.name}'`);
+    LogStatus(`Slack interaction: action_id='${logValue(actionId)}', user='${logValue(payload.user?.name)}'`);
 
     if (actionId.startsWith('mj:view_full:')) {
         await handleViewFull(action, payload, client);
@@ -133,9 +153,9 @@ async function routeAction(
     } else if (actionId.startsWith('mj:form_choice:')) {
         await handleFormChoice(action, payload, client, adapter);
     } else if (actionId.startsWith('mj:action_')) {
-        LogStatus(`Slack interaction: custom action '${actionId}' clicked by ${payload.user?.name}`);
+        LogStatus(`Slack interaction: custom action '${logValue(actionId)}' clicked by ${logValue(payload.user?.name)}`);
     } else {
-        LogStatus(`Slack interaction: unhandled action_id '${actionId}'`);
+        LogStatus(`Slack interaction: unhandled action_id '${logValue(actionId)}'`);
     }
 }
 
@@ -153,7 +173,7 @@ async function handleViewFull(
     try {
         // Try to retrieve stored full text first (preserves content lost during truncation)
         const storeKey = action.value;
-        const storedText = storeKey ? getFullResponseText(storeKey) : null;
+        const storedText = storeKey ? GetFullResponseText(storeKey) : null;
 
         // Fall back to extracting from already-truncated blocks
         const messageBlocks = payload.message?.blocks ?? [];
@@ -262,7 +282,7 @@ async function handleFormModalOpen(
             return;
         }
 
-        const modalView = buildFormModal(form);
+        const modalView = BuildFormModal(form);
         // Store channel/thread in private_metadata so we can post the response back
         (modalView as Record<string, unknown>).private_metadata = JSON.stringify({ channelId, threadTs });
 
@@ -345,7 +365,7 @@ async function handleModalSubmission(
             return;
         }
 
-        LogStatus(`Slack modal submit: user='${payload.user?.name}', fields=${fields.length}`);
+        LogStatus(`Slack modal submit: user='${logValue(payload.user?.name)}', fields=${fields.length}`);
 
         await postFormSubmission({
             fields,
@@ -385,7 +405,7 @@ async function handleFormChoice(
         const chosenValue = parts.slice(3).join(':') || action.value || 'unknown';
         const displayValue = action.value || chosenValue;
 
-        LogStatus(`Slack form choice: user='${payload.user?.name}', question='${questionId}', value='${chosenValue}'`);
+        LogStatus(`Slack form choice: user='${logValue(payload.user?.name)}', question='${logValue(questionId)}', value='${logValue(chosenValue)}'`);
 
         const channelId = payload.channel?.id;
         const threadTs = payload.message?.thread_ts ?? payload.message?.ts;

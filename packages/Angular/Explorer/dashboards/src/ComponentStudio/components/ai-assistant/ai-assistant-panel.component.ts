@@ -85,7 +85,6 @@ export class AIAssistantPanelComponent extends BaseAngularComponent implements O
     public ChatIsNewConversation = true;
     public PendingMessage: string | null = null;
     public PendingAttachments: PendingAttachment[] | null = null;
-    public ChatThreadId: string | null = null;
     public ChatPendingArtifactId: string | null = null;
     public ChatPendingArtifactVersionNumber: number | null = null;
 
@@ -267,17 +266,36 @@ export class AIAssistantPanelComponent extends BaseAngularComponent implements O
 
     public OnTaskClicked(task: MJTaskEntity): void {
         try {
-            const key = CompositeKey.FromID(task.ID);
-            this.navigationService.OpenEntityRecord('MJ: Tasks', key);
+            this.navigationService.OpenEntityRecord('MJ: Tasks', CompositeKey.FromID(task.ID));
         } catch (err) {
             LogError(`AIAssistantPanel.OnTaskClicked: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 
-    public OnArtifactLinkClicked(event: { type: 'conversation' | 'collection'; id: string }): void {
-        const navItemName = event.type === 'conversation' ? 'Conversations' : 'Collections';
-        const paramKey = event.type === 'conversation' ? 'conversationId' : 'collectionId';
-        void this.navigationService.OpenNavItemByName(navItemName, { [paramKey]: event.id });
+    public async OnArtifactLinkClicked(event: { type: 'conversation' | 'collection'; id: string }): Promise<void> {
+        if (event.type === 'conversation') {
+            await this.navigationService.OpenNavItemByName(
+                'Conversations',
+                { conversationId: event.id },
+                undefined,
+                { queryParams: { conversationId: event.id } }
+            );
+            return;
+        }
+        const opened = await this.navigationService.OpenNavItemByName(
+            'Library',
+            { collectionId: event.id },
+            undefined,
+            { queryParams: { collectionId: event.id } }
+        );
+        if (!opened) {
+            await this.navigationService.OpenNavItemByName(
+                'Collections',
+                { collectionId: event.id },
+                undefined,
+                { queryParams: { collectionId: event.id } }
+            );
+        }
     }
 
     public OnConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
@@ -288,16 +306,6 @@ export class AIAssistantPanelComponent extends BaseAngularComponent implements O
             }
             this.cdr.markForCheck();
         }
-    }
-
-    public OnThreadOpened(threadId: string): void {
-        this.ChatThreadId = threadId;
-        this.cdr.markForCheck();
-    }
-
-    public OnThreadClosed(): void {
-        this.ChatThreadId = null;
-        this.cdr.markForCheck();
     }
 
     public OnPendingArtifactConsumed(): void {

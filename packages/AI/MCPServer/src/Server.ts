@@ -13,20 +13,23 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { BaseEntity, CompositeKey, EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import { EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { randomUUID } from 'crypto';
+import { randomUUID, timingSafeEqual } from 'crypto';
+import { Readable } from 'stream';
 import express, { Request, Response, NextFunction } from 'express';
 import sql from "mssql";
 import { z } from "zod";
-import { initConfig, ConfigInfo, MCPServerActionToolInfo, MCPServerPromptToolInfo, MCPServerAgentToolInfo, MCPServerEntityToolInfo } from './config.js';
+import { InitConfig, ConfigInfo, MCPServerActionToolInfo, MCPServerPromptToolInfo, MCPServerAgentToolInfo, MCPServerEntityToolInfo } from './config.js';
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
-import { loadAgentManagementTools } from './tools/agentManagementTools.js';
+import { LoadAgentManagementTools } from './tools/agentManagementTools.js';
+import { BuildAgentRunStepExportData } from './tools/agentRunStepExport.js';
+import { AddEntityCreateTool, AddEntityDeleteTool, AddEntityGetTool, AddEntityRunViewTool, AddEntityUpdateTool } from './tools/entityTools.js';
 import { AgentRunner } from "@memberjunction/ai-agents";
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
 import * as fs from 'fs/promises';
@@ -50,28 +53,30 @@ import {
     ProtectedResourceMetadata,
 } from './auth/types.js';
 import {
-    getAuthMode,
-    getResourceIdentifier,
-    isOAuthEnabled,
-    validateOAuthConfig,
-    logAuthConfig,
+    GetAuthMode,
+    GetResourceIdentifier,
+    IsOAuthEnabled,
+    ValidateOAuthConfig,
+    LogAuthConfig,
 } from './auth/OAuthConfig.js';
 import {
     authenticateRequest as oauthAuthenticateRequest,
-    toSessionContext,
-    sendAuthErrorResponse,
+    ToSessionContext,
+    SendAuthErrorResponse,
     AuthGateConfig,
 } from './auth/AuthGate.js';
 import {
-    buildProtectedResourceMetadata,
-    extractAuthorizationServers,
+    BuildProtectedResourceMetadata,
+    ExtractAuthorizationServers,
 } from './auth/ProtectedResourceMetadata.js';
-import { hasAuthProviders, setProxyTokenConfig } from './auth/TokenValidator.js';
-import { send401Response } from './auth/WWWAuthenticate.js';
+import { HasAuthProviders, SetProxyTokenConfig } from './auth/TokenValidator.js';
+import { Send401Response } from './auth/WWWAuthenticate.js';
 // OAuth Proxy imports
-import { createOAuthProxyRouter } from './auth/OAuthProxyRouter.js';
+import { CreateOAuthProxyRouter } from './auth/OAuthProxyRouter.js';
 import type { OAuthProxyConfig } from './auth/OAuthProxyTypes.js';
-import { resolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
+import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
+import { ApplyTrustProxy } from './ProxySettings.js';
+import { ReleaseUnstoredStreamableSession, StreamableSessionStore } from './StreamableSessionStore.js';
 
 
 /*******************************************************************************
@@ -215,11 +220,13 @@ function buildPoolConfig(): sql.config {
 
 /**
  * Extracts an API key from an incoming HTTP request.
- * Checks multiple sources in order of preference:
+ * Keys are accepted from headers ONLY — never from URL query parameters, which leak
+ * into access logs, proxies, and browser history. Checked in order of preference:
  * 1. x-api-key header
  * 2. x-mj-api-key header
  * 3. Authorization: Bearer <token> header
- * 4. URL query parameter (apiKey or api_key)
+ *
+ * API keys are never read from the URL query string (see `ExtractCredentials` in auth/AuthGate.ts).
  *
  * @param request - The incoming HTTP request
  * @returns The extracted API key string, or null if not found
@@ -237,16 +244,22 @@ function extractAPIKeyFromRequest(request: Request | http.IncomingMessage): stri
         }
     }
 
-    // Check URL query parameters as fallback
-    if (!apiKey && request.url) {
-        const url = new URL(request.url, `http://${request.headers.host}`);
-        const queryKey = url.searchParams.get('apiKey') || url.searchParams.get('api_key');
-        if (queryKey) {
-            apiKey = queryKey;
-        }
-    }
-
     return apiKey || null;
+}
+
+/**
+ * Compares two secrets without leaking, through timing, how many leading bytes matched.
+ * `timingSafeEqual` needs equal-length inputs, so a length mismatch is answered after a
+ * same-cost self-comparison: only the length (not secret for a fixed-format key) is observable.
+ */
+function constantTimeEquals(provided: string, expected: string): boolean {
+    const providedBytes = Buffer.from(provided, 'utf8');
+    const expectedBytes = Buffer.from(expected, 'utf8');
+    if (providedBytes.length !== expectedBytes.length) {
+        timingSafeEqual(providedBytes, providedBytes);
+        return false;
+    }
+    return timingSafeEqual(providedBytes, expectedBytes);
 }
 
 /**
@@ -322,7 +335,9 @@ async function validateApiKey(
         const sharedApiKey = _config.apiKey;
         const configuredSystemApiKey = mcpSystemKey || sharedApiKey;
 
-        if (configuredSystemApiKey && apiKey === configuredSystemApiKey) {
+        // Constant-time comparison: this is the superadmin credential, and a byte-by-byte `===`
+        // leaks how much of a guess matched through response timing.
+        if (configuredSystemApiKey && constantTimeEquals(apiKey, configuredSystemApiKey)) {
             return {
                 valid: true,
                 user: systemUser,
@@ -394,7 +409,7 @@ async function authenticateRequest(request: Request | http.IncomingMessage): Pro
         throw new Error(error?.message || 'Authentication failed');
     }
 
-    return toSessionContext(result);
+    return ToSessionContext(result);
 }
 
 /**
@@ -695,7 +710,7 @@ function shouldIncludeTool(toolName: string, filterOptions: ToolFilterOptions): 
  * truncateText("Hello World", 5) // { value: "Hel...[4 chars]...ld", truncated: true }
  * truncateText("Hi", 100) // { value: "Hi", truncated: false }
  */
-export function truncateText(text: string | null | undefined, maxChars: number): { value: string; truncated: boolean } {
+export function TruncateText(text: string | null | undefined, maxChars: number): { value: string; truncated: boolean } {
     if (!text) {
         return { value: '', truncated: false };
     }
@@ -716,6 +731,11 @@ export function truncateText(text: string | null | undefined, maxChars: number):
     return { value: truncated, truncated: true };
 }
 
+/** @deprecated Use {@link TruncateText}. */
+export function truncateText(text: string | null | undefined, maxChars: number): { value: string; truncated: boolean } {
+    return TruncateText(text, maxChars);
+}
+
 /*******************************************************************************
  * TOOL REGISTRATION HELPERS
  ******************************************************************************/
@@ -727,6 +747,12 @@ export interface ToolConfig {
     name: string;
     description: string;
     parameters: z.ZodObject<z.ZodRawShape>;
+    /**
+     * The input schema for one session user, for a tool whose schema differs by user (an entity
+     * tool leaves out the fields that user may not write). When absent every session is shown
+     * {@link parameters}.
+     */
+    parametersForUser?: (user: UserInfo) => z.ZodObject<z.ZodRawShape>;
     execute: (props: Record<string, unknown>, sessionContext: MCPSessionContext) => Promise<string>;
     /**
      * Scope information for authorization. Can be:
@@ -743,23 +769,148 @@ export interface ToolConfig {
 export type AddToolFn = (config: ToolConfig) => void;
 
 /**
- * Registers all tools with the MCP server for a specific authenticated session.
- * This function is called per-connection to create user-scoped tool handlers.
- *
- * @param server - The McpServer instance to register tools on
- * @param sessionContext - The authenticated session context with user info
- * @param systemUser - System user for server initialization tasks
+ * Cached compiled built-in tool configurations (including pre-built Zod input schemas)
+ * so new MCP sessions reuse the compiled definitions instead of rebuilding thousands of
+ * Zod schemas per connection.
  */
-async function registerAllTools(
+let _compiledToolConfigsCache: { key: string; tools: ToolConfig[] } | null = null;
+
+/**
+ * Clears the cached compiled MCP tool definitions (e.g. when configuration or metadata changes).
+ */
+export function ClearCompiledToolCache(): void {
+    _compiledToolConfigsCache = null;
+}
+
+/**
+ * Computes a cache key reflecting the current MCP server configuration and engine metadata counts.
+ */
+function computeCompiledToolCacheKey(): string {
+    const md = Metadata.Provider; // global-provider-ok: process-wide tool cache key, not per-request
+    const entityCount = md?.Entities?.length ?? 0;
+    const actionCount = ActionEngineServer.Instance.Loaded ? ActionEngineServer.Instance.Actions.length : 0;
+    const actionParamCount = ActionEngineServer.Instance.Loaded ? ActionEngineServer.Instance.ActionParams.length : 0;
+    const agentCount = AIEngine.Instance.Loaded ? AIEngine.Instance.Agents.length : 0;
+    const promptCount = AIEngine.Instance.Loaded ? AIEngine.Instance.Prompts.length : 0;
+    return JSON.stringify({
+        entityTools: _config?.mcpServerSettings?.entityTools ?? null,
+        actionTools: _config?.mcpServerSettings?.actionTools ?? null,
+        agentTools: _config?.mcpServerSettings?.agentTools ?? null,
+        agentManagementTools: _config?.mcpServerSettings?.agentManagementTools ?? null,
+        queryTools: _config?.mcpServerSettings?.queryTools ?? null,
+        promptTools: _config?.mcpServerSettings?.promptTools ?? null,
+        communicationTools: _config?.mcpServerSettings?.communicationTools ?? null,
+        entityCount,
+        actionCount,
+        actionParamCount,
+        agentCount,
+        promptCount,
+    });
+}
+
+/**
+ * Returns the compiled built-in {@link ToolConfig} list, building and caching it on first call
+ * or when the underlying metadata/configuration changes. Each tool's `execute(props, sessionContext)`
+ * receives the active connection's `MCPSessionContext` at invocation time.
+ */
+export async function GetOrBuildCompiledToolConfigs(
+    systemUser: UserInfo,
+    fallbackSessionContext: MCPSessionContext
+): Promise<ToolConfig[]> {
+    const currentKey = computeCompiledToolCacheKey();
+    if (_compiledToolConfigsCache && _compiledToolConfigsCache.key === currentKey) {
+        return _compiledToolConfigsCache.tools;
+    }
+
+    const compiledTools: ToolConfig[] = [];
+    const seenToolNames = new Set<string>();
+    const collectTool: AddToolFn = (config: ToolConfig): void => {
+        if (seenToolNames.has(config.name)) {
+            return;
+        }
+        seenToolNames.add(config.name);
+        compiledTools.push(config);
+    };
+
+    // Register Get_Entity_List tool - ultra-lightweight list of all entities
+    collectTool({
+        name: "Get_Entity_List",
+        description: "Retrieves a list of all entity names. Use Get_Single_Entity(entityName) to get full details including description, fields, and relationships for a specific entity.",
+        parameters: z.object({}),
+        scopeInfo: { scopePath: 'entity:read', resource: '*' },
+        async execute() {
+            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            // Just return entity names - minimal payload
+            const entityNames = md.Entities.map(e => e.Name);
+            return JSON.stringify(entityNames);
+        }
+    });
+
+    // Register Get_Single_Entity tool - full details for one entity
+    collectTool({
+        name: "Get_Single_Entity",
+        description: "Retrieves complete details for a single entity including all fields, relationships, and metadata. Use Get_Entity_List first to find entity names.",
+        parameters: z.object({
+            entityName: z.string().describe("The exact name of the entity to retrieve (e.g., 'Users', 'MJ: AI Models')")
+        }),
+        scopeInfo: (props) => ({ scopePath: 'entity:read', resource: props.entityName as string || '*' }),
+        async execute(params: Record<string, unknown>) {
+            const entityName = params.entityName as string;
+            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            const entity = md.Entities.find(e =>
+                e.Name.toLowerCase() === entityName.toLowerCase()
+            );
+            if (!entity) {
+                return JSON.stringify({
+                    error: `Entity '${entityName}' not found`,
+                    suggestion: "Use Get_Entity_List to see available entity names"
+                });
+            }
+            // fls-guard: EntityInfo metadata, not record values
+            return JSON.stringify(entity, null, 2);
+        }
+    });
+
+    // Load all tool categories into the compiled cache
+    await loadEntityTools(collectTool);
+    await loadActionTools(collectTool, systemUser, fallbackSessionContext);
+    await loadAgentTools(collectTool, systemUser, fallbackSessionContext);
+    await LoadAgentManagementTools(
+        collectTool,
+        systemUser,
+        fallbackSessionContext,
+        (agent) => addAgentExecuteTool(collectTool, agent, fallbackSessionContext),
+        _config?.mcpServerSettings?.agentManagementTools
+    );
+    loadAgentRunDiagnosticTools(collectTool, fallbackSessionContext);
+    loadQueryTools(collectTool, fallbackSessionContext);
+    await loadPromptTools(collectTool, systemUser, fallbackSessionContext);
+    loadCommunicationTools(collectTool, fallbackSessionContext);
+
+    const postLoadKey = computeCompiledToolCacheKey();
+    _compiledToolConfigsCache = { key: postLoadKey, tools: compiledTools };
+    return compiledTools;
+}
+
+/**
+ * The function that registers one tool on a session's MCP server: it applies the tool filter,
+ * skips a duplicate name, advertises the input schema built for the session's user (a tool with
+ * `parametersForUser` omits the fields that user may not send), and checks the tool's scope on
+ * every call.
+ *
+ * @param server - The McpServer instance of one authenticated session
+ * @param sessionContext - That session's context; its user selects each tool's input schema
+ * @param filterOptions - The tool include/exclude filter in force
+ */
+export function CreateSessionToolRegistrar(
     server: McpServer,
     sessionContext: MCPSessionContext,
-    systemUser: UserInfo
-): Promise<void> {
-    // Helper to register a tool with filter check and authorization
+    filterOptions: ToolFilterOptions
+): AddToolFn {
     // Track tools registered on THIS server instance to prevent SDK duplicate registration errors
     const registeredOnServer = new Set<string>();
-    const addToolWithFilter = (config: ToolConfig): void => {
-        if (!shouldIncludeTool(config.name, activeFilterOptions)) {
+    return (config: ToolConfig): void => {
+        if (!shouldIncludeTool(config.name, filterOptions)) {
             return;
         }
 
@@ -776,7 +927,8 @@ async function registerAllTools(
             config.name,
             {
                 description: config.description,
-                inputSchema: config.parameters.shape
+                // The schema object itself, not its shape, so a tool's unknown-key policy holds.
+                inputSchema: config.parametersForUser ? config.parametersForUser(sessionContext.user) : config.parameters
             },
             async (params: Record<string, unknown>) => {
                 // Check authorization if scopeInfo is provided
@@ -805,60 +957,28 @@ async function registerAllTools(
             }
         );
     };
+}
 
-    // Register Get_Entity_List tool - ultra-lightweight list of all entities
-    addToolWithFilter({
-        name: "Get_Entity_List",
-        description: "Retrieves a list of all entity names. Use Get_Single_Entity(entityName) to get full details including description, fields, and relationships for a specific entity.",
-        parameters: z.object({}),
-        scopeInfo: { scopePath: 'entity:read', resource: '*' },
-        async execute() {
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            // Just return entity names - minimal payload
-            const entityNames = md.Entities.map(e => e.Name);
-            return JSON.stringify(entityNames);
-        }
-    });
+/**
+ * Registers all tools with the MCP server for a specific authenticated session.
+ * This function is called per-connection to create user-scoped tool handlers.
+ *
+ * @param server - The McpServer instance to register tools on
+ * @param sessionContext - The authenticated session context with user info
+ * @param systemUser - System user for server initialization tasks
+ */
+async function registerAllTools(
+    server: McpServer,
+    sessionContext: MCPSessionContext,
+    systemUser: UserInfo
+): Promise<void> {
+    // Registers a tool with filter check and authorization
+    const addToolWithFilter = CreateSessionToolRegistrar(server, sessionContext, activeFilterOptions);
 
-    // Register Get_Single_Entity tool - full details for one entity
-    addToolWithFilter({
-        name: "Get_Single_Entity",
-        description: "Retrieves complete details for a single entity including all fields, relationships, and metadata. Use Get_Entity_List first to find entity names.",
-        parameters: z.object({
-            entityName: z.string().describe("The exact name of the entity to retrieve (e.g., 'Users', 'MJ: AI Models')")
-        }),
-        scopeInfo: (props) => ({ scopePath: 'entity:read', resource: props.entityName as string || '*' }),
-        async execute(params: Record<string, unknown>) {
-            const entityName = params.entityName as string;
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            const entity = md.Entities.find(e =>
-                e.Name.toLowerCase() === entityName.toLowerCase()
-            );
-            if (!entity) {
-                return JSON.stringify({
-                    error: `Entity '${entityName}' not found`,
-                    suggestion: "Use Get_Entity_List to see available entity names"
-                });
-            }
-            return JSON.stringify(entity, null, 2);
-        }
-    });
-
-    // Load all tool categories
-    await loadEntityTools(addToolWithFilter);
-    await loadActionTools(addToolWithFilter, systemUser, sessionContext);
-    await loadAgentTools(addToolWithFilter, systemUser, sessionContext);
-    await loadAgentManagementTools(
-        addToolWithFilter,
-        systemUser,
-        sessionContext,
-        (agent) => addAgentExecuteTool(addToolWithFilter, agent, sessionContext),
-        _config.mcpServerSettings?.agentManagementTools
-    );
-    loadAgentRunDiagnosticTools(addToolWithFilter, sessionContext);
-    loadQueryTools(addToolWithFilter, sessionContext);
-    await loadPromptTools(addToolWithFilter, systemUser, sessionContext);
-    loadCommunicationTools(addToolWithFilter, sessionContext);
+    const compiledTools = await GetOrBuildCompiledToolConfigs(systemUser, sessionContext);
+    for (const toolConfig of compiledTools) {
+        addToolWithFilter(toolConfig);
+    }
 
     // Register custom tool providers
     for (const provider of activeCustomToolProviders) {
@@ -919,7 +1039,7 @@ async function loadOpenAppServerPackages(): Promise<void> {
  *   customToolProviders: [myCustomProvider]
  * });
  */
-export async function initializeServer(optionsOrFilterOptions: MCPServerOptions | ToolFilterOptions = {}): Promise<void> {
+export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions | ToolFilterOptions = {}): Promise<void> {
     try {
         // Support both MCPServerOptions and legacy ToolFilterOptions parameter
         const options: MCPServerOptions = isToolFilterOptions(optionsOrFilterOptions)
@@ -927,7 +1047,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             : optionsOrFilterOptions;
 
         // Initialize configuration (loads .env and mj.config.cjs)
-        _config = await initConfig();
+        _config = await InitConfig();
         await loadOpenAppServerPackages();
         mcpServerPort = _config.mcpServerSettings?.port || 3100;
 
@@ -975,14 +1095,25 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         };
 
         // Validate OAuth configuration if OAuth is enabled
-        const authMode = getAuthMode();
+        const authMode = GetAuthMode();
+
+        // SECURITY: auth mode 'none' runs every request as the system user. Refuse it
+        // outright in production (mirrors MJServer's localDevAuth fail-loud rule); outside
+        // production the server additionally binds to loopback only (see app.listen below).
+        if (authMode === 'none' && process.env.NODE_ENV === 'production') {
+            throw new Error(
+                "MCP Server auth mode 'none' is strictly forbidden when NODE_ENV=production. " +
+                "Configure apiKey or oauth authentication."
+            );
+        }
+
         let effectiveAuthMode = authMode;
         let configuredProviderNames: string[] = [];
 
         if (authMode === 'oauth' || authMode === 'both') {
             // Check if auth providers are configured
-            const providersConfigured = await hasAuthProviders();
-            const validationResult = validateOAuthConfig(providersConfigured);
+            const providersConfigured = await HasAuthProviders();
+            const validationResult = ValidateOAuthConfig(providersConfigured);
 
             if (validationResult.errors.length > 0) {
                 console.error(`[Auth] OAuth configuration errors: ${validationResult.errors.join('; ')}`);
@@ -1011,10 +1142,17 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         }
 
         // Log auth configuration
-        logAuthConfig(effectiveAuthMode, configuredProviderNames);
+        LogAuthConfig(effectiveAuthMode, configuredProviderNames);
 
         // Create Express app for SSE transport
         const app = express();
+
+        // Behind a reverse proxy (CloudFront, a load balancer, ...) trust its forwarded client address
+        // before anything reads req.ip; otherwise every client shares the OAuth proxy's per-IP rate limit.
+        const trustProxy = _config.mcpServerSettings?.trustProxy;
+        if (ApplyTrustProxy(app, trustProxy)) {
+            console.log(`[MCP Server] Express trust proxy: ${JSON.stringify(trustProxy)}`);
+        }
 
         // CORS must be FIRST - browser preflight OPTIONS requests need immediate handling
         // before any other middleware touches the request
@@ -1051,7 +1189,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         const oauthProxyEnabled = _config.mcpServerSettings?.auth?.proxy?.enabled ?? false;
         let oauthProxyBaseUrl: string | undefined;
 
-        if (isOAuthEnabled() && oauthProxyEnabled) {
+        if (IsOAuthEnabled() && oauthProxyEnabled) {
             try {
                 // Get the upstream provider configuration
                 const factory = AuthProviderFactory.Instance;
@@ -1070,7 +1208,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                         console.error(`[OAuth Proxy] Upstream provider '${upstreamProviderName}' not found`);
                     } else {
                         // Build OAuth proxy configuration
-                        oauthProxyBaseUrl = getResourceIdentifier();
+                        oauthProxyBaseUrl = GetResourceIdentifier();
 
                         // Derive the upstream OAuth endpoints from the provider's issuer.
                         // Cast to access provider properties (IAuthProvider interface)
@@ -1081,7 +1219,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                             clientId?: string;
                             domain?: string;
                         };
-                        const { flavor, authorizationEndpoint, tokenEndpoint } = resolveUpstreamOAuthEndpoints(provider);
+                        const { flavor, authorizationEndpoint, tokenEndpoint } = ResolveUpstreamOAuthEndpoints(provider);
 
                         // Build scopes for upstream - use standard OIDC scopes only
                         // Note: We don't include api://.../.default because that would cause
@@ -1142,10 +1280,11 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                             stateTtlMs: proxySettings?.stateTtlMs,
                             jwt: jwtConfig,
                             enableConsentScreen: proxySettings?.enableConsentScreen ?? false,
+                            rateLimit: proxySettings?.rateLimit,
                         };
 
                         // Create and mount OAuth proxy router
-                        const oauthProxyRouter = createOAuthProxyRouter(proxyConfig);
+                        const oauthProxyRouter = CreateOAuthProxyRouter(proxyConfig);
                         app.use(oauthProxyRouter);
 
                         console.log(`[OAuth Proxy] Enabled with upstream provider: ${provider.name}`);
@@ -1155,7 +1294,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                         if (jwtConfig) {
                             console.log(`[OAuth Proxy] JWT signing enabled (issuer: ${jwtConfig.issuer})`);
                             // Configure TokenValidator to accept proxy-signed JWTs
-                            setProxyTokenConfig({
+                            SetProxyTokenConfig({
                                 signingSecret: jwtConfig.signingSecret,
                                 issuer: jwtConfig.issuer,
                                 audience: oauthProxyBaseUrl,
@@ -1175,14 +1314,14 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         // =====================================================================
         // This endpoint allows MCP clients to discover how to authenticate.
         // It's required by the MCP Authorization specification when OAuth is enabled.
-        if (isOAuthEnabled()) {
+        if (IsOAuthEnabled()) {
             app.get('/.well-known/oauth-protected-resource', async (_req: Request, res: Response) => {
                 try {
                     const factory = AuthProviderFactory.Instance;
                     const providers = factory.getAllProviders();
 
                     // Extract issuer URLs from configured auth providers
-                    const authorizationServers = extractAuthorizationServers(
+                    const authorizationServers = ExtractAuthorizationServers(
                         providers.map((p: { issuer: string }) => ({ issuer: p.issuer }))
                     );
 
@@ -1190,7 +1329,7 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                         console.warn('[OAuth] No authorization servers configured - metadata endpoint returning empty list');
                     }
 
-                    const metadata: ProtectedResourceMetadata = buildProtectedResourceMetadata({
+                    const metadata: ProtectedResourceMetadata = BuildProtectedResourceMetadata({
                         authorizationServers,
                         resourceName: 'MemberJunction MCP Server',
                         providers, // Pass providers for automatic scope generation
@@ -1216,11 +1355,11 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             // Authenticate the request with full result for proper error handling
             const authResult = await authenticateRequestWithResult(req);
             if (!authResult.authenticated) {
-                sendAuthErrorResponse(res, authResult);
+                SendAuthErrorResponse(res, authResult);
                 return;
             }
 
-            const sessionContext = toSessionContext(authResult);
+            const sessionContext = ToSessionContext(authResult);
 
             try {
                 // Create a new MCP server for this connection
@@ -1238,7 +1377,8 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                 // Store transport for message routing
                 const sessionId = transport.sessionId;
                 transports.set(sessionId, transport);
-                console.log(`[SSE] New session for ${sessionContext.user.Email}: ${sessionId}`);
+                // Log only a truncated session ID prefix — the full ID is a credential-like token
+                console.log(`[SSE] New session for ${sessionContext.user.Email}: ${sessionId.substring(0, 8)}…`);
 
                 // Set up keepalive ping to prevent connection timeout (every 15 seconds)
                 const keepaliveInterval = setInterval(() => {
@@ -1302,8 +1442,8 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             if (!transport) {
                 // Session expired or invalid - client needs to re-authenticate
                 // When OAuth is enabled, include WWW-Authenticate header to guide client
-                if (isOAuthEnabled()) {
-                    send401Response(res, 'Session expired or invalid. Please re-authenticate via /mcp/sse endpoint.', {
+                if (IsOAuthEnabled()) {
+                    Send401Response(res, 'Session expired or invalid. Please re-authenticate via /mcp/sse endpoint.', {
                         errorDescription: 'Session not found - establish a new authenticated session'
                     });
                 } else {
@@ -1323,7 +1463,6 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             const bodyBuffer = Buffer.concat(chunks as unknown as Uint8Array[]);
 
             // Create a new readable stream from the buffered body for the transport
-            const { Readable } = await import('stream');
             const bodyStream = new Readable({
                 read() {
                     this.push(bodyBuffer);
@@ -1360,8 +1499,13 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
         // STREAMABLE HTTP TRANSPORT (newer MCP protocol - single endpoint)
         // =====================================================================
 
-        // Store for Streamable HTTP transports (session ID -> transport)
-        const streamableTransports = new Map<string, StreamableHTTPServerTransport>();
+        // Store for Streamable HTTP sessions (session ID -> transport + its McpServer). Active
+        // sessions stay open regardless of count; sessions closed by HTTP DELETE leave via onclose,
+        // and abandoned sessions are closed once idle past `mcpServerSettings.sessionIdleTtlMs`.
+        const streamableSessions = new StreamableSessionStore<StreamableHTTPServerTransport>({
+            IdleTtlMs: _config?.mcpServerSettings?.sessionIdleTtlMs,
+            SweepIntervalMs: _config?.mcpServerSettings?.sessionSweepIntervalMs,
+        });
 
         // Streamable HTTP endpoint - handles both GET (SSE stream) and POST (messages)
         // This is the newer, recommended MCP transport
@@ -1369,9 +1513,10 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             // Get or validate session ID from header
             const sessionId = req.headers['mcp-session-id'] as string | undefined;
 
-            // For existing sessions, route to the existing transport
-            if (sessionId && streamableTransports.has(sessionId)) {
-                const transport = streamableTransports.get(sessionId)!;
+            // For existing sessions, route to the existing transport (this also restarts its idle clock)
+            const existingTransport = sessionId ? streamableSessions.GetTransport(sessionId) : undefined;
+            if (sessionId && existingTransport) {
+                const transport = existingTransport;
                 try {
                     // Pass parsed body to handleRequest - required for SDK to properly parse the message
                     await transport.handleRequest(req, res, req.body);
@@ -1388,15 +1533,20 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
             // We need to authenticate and create a new transport
             const authResult = await authenticateRequestWithResult(req);
             if (!authResult.authenticated) {
-                sendAuthErrorResponse(res, authResult);
+                SendAuthErrorResponse(res, authResult);
                 return;
             }
 
-            const sessionContext = toSessionContext(authResult);
+            const sessionContext = ToSessionContext(authResult);
+
+            // Declared outside the try so a failure part-way through can release what was created.
+            let mcpServer: McpServer | null = null;
+            let transport: StreamableHTTPServerTransport | null = null;
+            let sessionStored = false;
 
             try {
                 // Create a new MCP server for this session
-                const mcpServer = new McpServer({
+                mcpServer = new McpServer({
                     name: "MemberJunction",
                     version: "1.0.0"
                 });
@@ -1405,30 +1555,36 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                 await registerAllTools(mcpServer, sessionContext, systemUser);
 
                 // Create Streamable HTTP transport with session ID generation
-                const transport = new StreamableHTTPServerTransport({
+                const newTransport = new StreamableHTTPServerTransport({
                     sessionIdGenerator: () => randomUUID()
                 });
+                transport = newTransport;
 
-                // Connect the server to the transport
-                await mcpServer.connect(transport);
-
-                // Store for future requests (after first request establishes session)
-                transport.onclose = () => {
-                    const sid = transport.sessionId;
+                // Stop tracking the session when its transport closes (client DELETE, eviction, or
+                // error). This must be assigned BEFORE connect(): the SDK chains whatever onclose is
+                // already set with its own close handling, so assigning afterwards replaces that
+                // chain and the McpServer never learns its transport closed.
+                newTransport.onclose = () => {
+                    const sid = newTransport.sessionId;
                     if (sid) {
-                        streamableTransports.delete(sid);
+                        streamableSessions.Remove(sid);
                     }
                 };
 
+                // Connect the server to the transport
+                await mcpServer.connect(newTransport);
+
                 // Handle the current request
                 // Pass the parsed body to help the SDK recognize the initialize request
-                await transport.handleRequest(req, res, req.body);
+                await newTransport.handleRequest(req, res, req.body);
 
-                // Store the transport after successful request handling
-                const newSessionId = transport.sessionId;
+                // Store the session after successful request handling
+                const newSessionId = newTransport.sessionId;
                 if (newSessionId) {
-                    streamableTransports.set(newSessionId, transport);
-                    console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId}`);
+                    streamableSessions.Add(newSessionId, { Transport: newTransport, Server: mcpServer });
+                    sessionStored = true;
+                    // Log only a truncated session ID prefix — the full ID is a credential-like token
+                    console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId.substring(0, 8)}…`);
                 } else {
                     console.warn(`[StreamableHTTP] WARNING: No session ID assigned after handleRequest`);
                 }
@@ -1441,25 +1597,43 @@ export async function initializeServer(optionsOrFilterOptions: MCPServerOptions 
                         message: error instanceof Error ? error.message : 'Connection failed'
                     });
                 }
+            } finally {
+                // Nothing will ever route to a session that was not stored (the request failed, or
+                // it was not an initialize request and so got no session ID): release it now.
+                if (!sessionStored) {
+                    await ReleaseUnstoredStreamableSession(mcpServer, transport);
+                }
             }
         });
 
         // Start the Express server
-        app.listen(mcpServerPort, () => {
+        const onListening = () => {
             console.log(`MemberJunction MCP Server running on port ${mcpServerPort}`);
             console.log(`SSE endpoint: http://localhost:${mcpServerPort}/mcp/sse`);
             console.log(`Messages endpoint: http://localhost:${mcpServerPort}/mcp/messages`);
             console.log(`Streamable HTTP endpoint: http://localhost:${mcpServerPort}/mcp`);
 
             // Log OAuth-specific endpoints if enabled
-            if (isOAuthEnabled()) {
+            if (IsOAuthEnabled()) {
                 console.log(`Protected Resource Metadata: http://localhost:${mcpServerPort}/.well-known/oauth-protected-resource`);
             }
-        });
+        };
+        if (authMode === 'none') {
+            // SECURITY: with no authentication every caller runs as the system user, so the
+            // port must never be exposed beyond loopback (mirrors MJCodeGenAPI's bind rule).
+            app.listen(mcpServerPort, '127.0.0.1', onListening);
+        } else {
+            app.listen(mcpServerPort, onListening);
+        }
 
     } catch (error) {
         console.error("Failed to initialize MCP server:", error);
     }
+}
+
+/** @deprecated Use {@link InitializeServer}. */
+export async function initializeServer(optionsOrFilterOptions: MCPServerOptions | ToolFilterOptions = {}): Promise<void> {
+    return InitializeServer(optionsOrFilterOptions);
 }
 
 /*******************************************************************************
@@ -1483,7 +1657,7 @@ async function loadActionTools(
     systemUser: UserInfo,
     sessionContext: MCPSessionContext
 ): Promise<void> {
-    const actionTools = _config.mcpServerSettings?.actionTools;
+    const actionTools = _config?.mcpServerSettings?.actionTools;
 
     if (actionTools && actionTools.length > 0) {
         // Ensure ActionEngine is configured
@@ -1501,9 +1675,10 @@ async function loadActionTools(
                     category: z.string().optional().describe("Category name to filter actions")
                 }),
                 scopeInfo: { scopePath: 'action:read', resource: '*' },
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     const actions = await discoverActions(props.pattern as string || '*', props.category as string | undefined, sessionUser);
+                    const paramCounts = CountByUUID(actionEngine.ActionParams, (p: MJActionParamEntity) => p.ActionID);
                     return JSON.stringify(actions.map(action => ({
                         id: action.ID,
                         name: action.Name,
@@ -1512,7 +1687,7 @@ async function loadActionTools(
                         categoryId: action.CategoryID,
                         type: action.Type,
                         status: action.Status,
-                        paramCount: actionEngine.ActionParams.filter((p: MJActionParamEntity) => UUIDsEqual(p.ActionID, action.ID)).length
+                        paramCount: paramCounts.Get(action.ID) ?? 0
                     })));
                 }
             });
@@ -1533,8 +1708,8 @@ async function loadActionTools(
                     scopePath: 'action:execute',
                     resource: (props.actionName as string) || (props.actionId as string) || '*'
                 }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     try {
                         const actionEngine = ActionEngineServer.Instance;
                         await actionEngine.Config(false, sessionUser);
@@ -1605,8 +1780,8 @@ async function loadActionTools(
                     actionId: z.string().optional().describe("ID of the action")
                 }),
                 scopeInfo: (props) => ({ scopePath: 'action:read', resource: (props.actionName as string) || (props.actionId as string) || '*' }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     const actionEngine = ActionEngineServer.Instance;
                     await actionEngine.Config(false, sessionUser);
 
@@ -1759,8 +1934,8 @@ function addActionExecuteTool(
         description: `Execute the ${action.Name || 'Unknown'} action. ${action.Description || ''}`,
         parameters: z.object(paramSchema),
         scopeInfo: { scopePath: 'action:execute', resource: action.Name || '*' },
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             try {
                 const runParams: RunActionParams = {
                     Action: action,
@@ -1810,7 +1985,7 @@ async function loadAgentTools(
     systemUser: UserInfo,
     sessionContext: MCPSessionContext
 ): Promise<void> {
-    const agentTools = _config.mcpServerSettings?.agentTools;
+    const agentTools = _config?.mcpServerSettings?.agentTools;
 
     if (agentTools && agentTools.length > 0) {
         // Ensure AIEngine is configured
@@ -1827,8 +2002,8 @@ async function loadAgentTools(
                     pattern: z.string().describe("Name pattern to match agents (supports wildcards: *, *Agent, Agent*, *Agent*)")
                 }),
                 scopeInfo: { scopePath: 'agent:read', resource: '*' },
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     const agents = await discoverAgents(props.pattern as string, sessionUser);
                     return JSON.stringify(agents.map(agent => ({
                         id: agent.ID,
@@ -1861,8 +2036,8 @@ async function loadAgentTools(
                     scopePath: 'agent:execute',
                     resource: (props.agentName as string) || (props.agentId as string) || '*'
                 }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     try {
                         // Find the agent
                         const aiEngine = AIEngine.Instance;
@@ -1970,8 +2145,8 @@ async function loadAgentTools(
                     runId: z.string().describe("The agent run ID")
                 }),
                 scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: props.runId as string || '*' }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     const md = new Metadata(); // global-provider-ok: MCP server bootstrap
                     const agentRun = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', sessionUser);
                     const loaded = await agentRun.Load(props.runId as string);
@@ -2003,8 +2178,8 @@ async function loadAgentTools(
                     runId: z.string().describe("The run ID of the agent execution to cancel")
                 }),
                 scopeInfo: (props) => ({ scopePath: 'agent:cancel', resource: props.runId as string || '*' }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
                     // Note: Actual cancellation would require the agent to check the cancellation token
                     // For now, we can update the status to indicate cancellation was requested
                     const md = new Metadata(); // global-provider-ok: MCP server bootstrap
@@ -2054,8 +2229,8 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             limit: z.number().default(10).describe("Maximum number of runs to return")
         }),
         scopeInfo: { scopePath: 'agent:monitor', resource: '*' },
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
             const cutoffDate = new Date();
             cutoffDate.setDate(cutoffDate.getDate() - (props.days as number));
@@ -2063,7 +2238,8 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
 
             let filter = dateFilter;
             if (props.agentName) {
-                filter += ` AND Agent LIKE '%${props.agentName}%'`;
+                const escapedAgentName = String(props.agentName).replace(/'/g, "''");
+                filter += ` AND Agent LIKE '%${escapedAgentName}%'`;
             }
             if (props.status !== 'all') {
                 filter += ` AND Status = '${props.status}'`;
@@ -2081,6 +2257,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
                 return JSON.stringify({ error: result.ErrorMessage });
             }
 
+            // fls-guard: RunView as the session user; the provider drops the columns it is denied
             return JSON.stringify(result.Results);
         }
     });
@@ -2091,10 +2268,10 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         description: "Comprehensive summary of an agent run with step-level metadata (excludes large I/O data)",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID to summarize")
+            runId: z.string().uuid().describe("The agent run ID to summarize")
         }),
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             const md = new Metadata(); // global-provider-ok: MCP server bootstrap
             const agentRun = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', sessionUser);
             const loaded = await agentRun.Load(props.runId as string);
@@ -2162,13 +2339,13 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
         name: "Get_Agent_Run_Step_Detail",
         description: "Detailed information about a specific step including input/output data with smart truncation",
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
+            runId: z.string().uuid().describe("The agent run ID"),
             stepNumber: z.number().describe("The step number to retrieve (1-based)"),
             maxChars: z.number().default(5000).describe("Maximum characters for I/O data (0 = no truncation)")
         }),
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: props.runId as string || '*' }),
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
@@ -2188,8 +2365,8 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }
 
             const step = steps[stepNumber - 1];
-            const inputData = truncateText(step.InputData, props.maxChars as number);
-            const outputData = truncateText(step.OutputData, props.maxChars as number);
+            const inputData = TruncateText(step.InputData, props.maxChars as number);
+            const outputData = TruncateText(step.OutputData, props.maxChars as number);
 
             const detail = {
                 stepNumber: step.StepNumber,
@@ -2222,15 +2399,14 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
     // Tool 4: Get Agent Run Step Full Data
     addToolWithFilter({
         name: "Get_Agent_Run_Step_Full_Data",
-        description: "Export complete untruncated step data to JSON file for detailed analysis",
+        description: "Return complete untruncated step data in the MCP response for detailed analysis",
         scopeInfo: (props) => ({ scopePath: 'agent:monitor', resource: (props as Record<string, unknown>).runId as string || '*' }),
         parameters: z.object({
-            runId: z.string().describe("The agent run ID"),
-            stepNumber: z.number().describe("The step number to retrieve (1-based)"),
-            outputFile: z.string().optional().describe("File path to write JSON output (optional)")
+            runId: z.string().uuid().describe("The agent run ID"),
+            stepNumber: z.number().describe("The step number to retrieve (1-based)")
         }),
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             const rv = new RunView();
             const stepsResult = await rv.RunView<MJAIAgentRunStepEntityExtended>({
                 EntityName: 'MJ: AI Agent Run Steps',
@@ -2250,36 +2426,23 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
             }
 
             const step = steps[stepNumber - 1];
-            const stepData = step.GetAll();
-
-            // Determine output file path
-            const runIdShort = (props.runId as string).substring(0, 8);
-            const defaultFile = `./agent-run-${runIdShort}-step-${stepNumber}.json`;
-            const filePath = path.resolve(process.cwd(), (props.outputFile as string) || defaultFile);
-
-            // Write to file
+            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
+            const stepData = BuildAgentRunStepExportData(step, steps, sessionUser, md);
             const jsonContent = JSON.stringify(stepData, null, 2);
-            await fs.writeFile(filePath, jsonContent, 'utf-8');
 
             const response: Record<string, unknown> = {
                 success: true,
-                message: `Step data exported to file`,
-                filePath: filePath,
-                fileSize: jsonContent.length,
+                message: "Step data retrieved",
+                dataSize: jsonContent.length,
                 stepSummary: {
                     stepNumber: step.StepNumber,
                     stepName: step.StepName,
                     status: step.Status,
                     inputLength: step.InputData?.length || 0,
                     outputLength: step.OutputData?.length || 0
-                }
+                },
+                stepData
             };
-
-            // Include inline data if small enough
-            if (jsonContent.length < 10000) {
-                response.inlineData = stepData;
-                response.note = "Data included inline (file also saved)";
-            }
 
             return JSON.stringify(response);
         }
@@ -2302,7 +2465,7 @@ function loadAgentRunDiagnosticTools(addToolWithFilter: AddToolFn, sessionContex
  * @param sessionContext - The authenticated session context
  */
 function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
-    const queryTools = _config.mcpServerSettings?.queryTools;
+    const queryTools = _config?.mcpServerSettings?.queryTools;
 
     if (queryTools?.enabled) {
         // Add query discovery tool
@@ -2314,8 +2477,9 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 category: z.string().optional().describe("Category name or path to filter queries (e.g., 'Reports', '/MJ/AI/')")
             }),
             scopeInfo: { scopePath: 'query:read', resource: '*' },
-            async execute(props) {
-                const sessionUser = sessionContext.user;
+            async execute(props, activeSessionContext) {
+                const sessionUser = (activeSessionContext ?? sessionContext).user;
+                void sessionUser;
 
                 try {
                     let queries = QueryEngine.Instance.Queries
@@ -2367,8 +2531,8 @@ function loadQueryTools(addToolWithFilter: AddToolFn, sessionContext: MCPSession
                 scopePath: 'query:run',
                 resource: (props.queryName as string) || (props.queryId as string) || '*'
             }),
-            async execute(props) {
-                const sessionUser = sessionContext.user;
+            async execute(props, activeSessionContext) {
+                const sessionUser = (activeSessionContext ?? sessionContext).user;
 
                 if (!props.queryName && !props.queryId) {
                     return JSON.stringify({
@@ -2493,7 +2657,7 @@ async function loadPromptTools(
     systemUser: UserInfo,
     sessionContext: MCPSessionContext
 ): Promise<void> {
-    const promptTools = _config.mcpServerSettings?.promptTools;
+    const promptTools = _config?.mcpServerSettings?.promptTools;
 
     if (promptTools && promptTools.length > 0) {
         // Ensure AIEngine is configured
@@ -2511,8 +2675,8 @@ async function loadPromptTools(
                     category: z.string().optional().describe("Category name to filter prompts")
                 }),
                 scopeInfo: { scopePath: 'prompt:read', resource: '*' },
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
 
                     const aiEngine = AIEngine.Instance;
                     await aiEngine.Config(false, sessionUser);
@@ -2567,8 +2731,8 @@ async function loadPromptTools(
                     scopePath: 'prompt:execute',
                     resource: (props.promptName as string) || (props.promptId as string) || '*'
                 }),
-                async execute(props) {
-                    const sessionUser = sessionContext.user;
+                async execute(props, activeSessionContext) {
+                    const sessionUser = (activeSessionContext ?? sessionContext).user;
 
                     try {
                         const aiEngine = AIEngine.Instance;
@@ -2641,7 +2805,7 @@ async function loadPromptTools(
  * @param sessionContext - The authenticated session context
  */
 function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MCPSessionContext): void {
-    const commTools = _config.mcpServerSettings?.communicationTools;
+    const commTools = _config?.mcpServerSettings?.communicationTools;
 
     if (commTools?.enabled) {
         // Add email sending tool
@@ -2679,8 +2843,8 @@ function loadCommunicationTools(addToolWithFilter: AddToolFn, sessionContext: MC
             description: "List available communication providers configured in the system",
             parameters: z.object({}),
             scopeInfo: { scopePath: 'communication:read', resource: '*' },
-            async execute() {
-                const sessionUser = sessionContext.user;
+            async execute(_props, activeSessionContext) {
+                const sessionUser = (activeSessionContext ?? sessionContext).user;
                 const rv = new RunView();
                 const result = await rv.RunView({
                     EntityName: 'MJ: Communication Providers',
@@ -2772,8 +2936,8 @@ function addAgentExecuteTool(
             waitForCompletion: z.boolean().optional().default(true).describe("Wait for agent to complete before returning")
         }),
         scopeInfo: { scopePath: 'agent:execute', resource: agent.Name || '*' },
-        async execute(props) {
-            const sessionUser = sessionContext.user;
+        async execute(props, activeSessionContext) {
+            const sessionUser = (activeSessionContext ?? sessionContext).user;
             try {
                 // Convert conversation history to ChatMessage format
                 const historyArray = props.conversationHistory as Array<{ role: string; content: string }> | undefined;
@@ -2838,7 +3002,7 @@ function addAgentExecuteTool(
  * @param addToolWithFilter - Function to register tools with filter check
  */
 async function loadEntityTools(addToolWithFilter: AddToolFn): Promise<void> {
-    const entityTools = _config.mcpServerSettings?.entityTools;
+    const entityTools = _config?.mcpServerSettings?.entityTools;
 
     if (entityTools && entityTools.length > 0) {
         const md = new Metadata(); // global-provider-ok: MCP server bootstrap
@@ -2848,336 +3012,25 @@ async function loadEntityTools(addToolWithFilter: AddToolFn): Promise<void> {
             const matchingEntities = getMatchingEntitiesForTool(md.Entities, tool);
             matchingEntities.forEach((entity) => {
                 if (tool.get) {
-                    addEntityGetTool(addToolWithFilter, entity);
+                    AddEntityGetTool(addToolWithFilter, entity);
                 }
                 if (tool.create) {
-                    addEntityCreateTool(addToolWithFilter, entity);
+                    AddEntityCreateTool(addToolWithFilter, entity);
                 }
                 if (tool.update) {
-                    addEntityUpdateTool(addToolWithFilter, entity);
+                    AddEntityUpdateTool(addToolWithFilter, entity);
                 }
                 if (tool.delete) {
-                    addEntityDeleteTool(addToolWithFilter, entity);
+                    AddEntityDeleteTool(addToolWithFilter, entity);
                 }
                 if (tool.runView) {
-                    addEntityRunViewTool(addToolWithFilter, entity);
+                    AddEntityRunViewTool(addToolWithFilter, entity);
                 }
             });
         });
     }
 }
 
-/**
- * Creates a RunView tool for querying entity records.
- * Allows filtering, sorting, and field selection.
- *
- * @param addToolWithFilter - Function to register tools with filter check
- * @param entity - The entity to create the tool for
- */
-function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
-    const paramObject = z.object({
-        extraFilter: z.string().optional(),
-        orderBy: z.string().optional(),
-        fields: z.array(z.string()).optional(),
-    });
-
-    addToolWithFilter({
-        name: `Run_${entity.ClassName}_View`,
-        description: `Returns data from the ${entity.Name} entity, optionally filtered by extraFilter and ordered by orderBy`,
-        parameters: paramObject,
-        scopeInfo: { scopePath: 'view:run', resource: entity.Name },
-        async execute(props, sessionContext) {
-            const sessionUser = sessionContext.user;
-            const rv = new RunView();
-            const result = await rv.RunView({
-                EntityName: entity.Name,
-                ExtraFilter: props.extraFilter ? props.extraFilter as string : undefined,
-                OrderBy: props.orderBy ? props.orderBy as string : undefined,
-                Fields: props.fields ? props.fields as string[] : undefined,
-            }, sessionUser);
-            return JSON.stringify(result);
-        }
-    });
-}
-
-/**
- * Creates a tool for creating new records in an entity.
- * Parameters are generated from the entity's non-readonly fields.
- *
- * @param addToolWithFilter - Function to register tools with filter check
- * @param entity - The entity to create the tool for
- */
-function addEntityCreateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
-    const paramObject = getEntityParamObject(entity, true, false, false);
-
-    addToolWithFilter({
-        name: `Create_${entity.ClassName}_Record`,
-        description: `Creates a new record in the ${entity.Name} entity`,
-        parameters: z.object(paramObject),
-        scopeInfo: { scopePath: 'entity:create', resource: entity.Name },
-        async execute(props, sessionContext) {
-            const sessionUser = sessionContext.user;
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            const record = await md.GetEntityObject(entity.Name, sessionUser);
-            record.SetMany(props, true);
-            const success = await record.Save();
-            if (!success) {
-                return JSON.stringify({success, record: undefined, errorMessage: record.LatestResult.CompleteMessage });
-            }
-            else {
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: undefined });
-            }
-        }
-    });
-}
-
-/**
- * Creates a tool for updating existing records in an entity.
- * Requires primary key fields to identify the record, plus optional fields to update.
- *
- * @param addToolWithFilter - Function to register tools with filter check
- * @param entity - The entity to create the tool for
- */
-function addEntityUpdateTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
-    const paramObject = getEntityParamObject(entity, true, true, true);
-
-    addToolWithFilter({
-        name: `Update_${entity.ClassName}_Record`,
-        description: `Updates the specified record in the ${entity.Name} entity`,
-        parameters: z.object(paramObject),
-        scopeInfo: { scopePath: 'entity:update', resource: entity.Name },
-        async execute(props, sessionContext) {
-            const sessionUser = sessionContext.user;
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
-            if (loaded) {
-                // remove the primary keys from the props so we don't try to update them
-                const newProps = { ...props };
-                entity.PrimaryKeys.forEach((pk) => {
-                    delete newProps[pk.Name];
-                });
-                record.SetMany(newProps, true);
-                const success = await record.Save();
-                return JSON.stringify({success, record: await convertEntityObjectToJSON(record), errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
-            }
-            else {
-                return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
-            }
-        }
-    });
-}
-
-/**
- * Creates a tool for deleting records from an entity.
- * Only requires the primary key field(s) to identify the record.
- *
- * @param addToolWithFilter - Function to register tools with filter check
- * @param entity - The entity to create the tool for
- */
-function addEntityDeleteTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
-    const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
-
-    addToolWithFilter({
-        name: `Delete_${entity.ClassName}_Record`,
-        description: `Deletes the specified record from the ${entity.Name} entity`,
-        parameters: z.object(pkeyParams),
-        scopeInfo: { scopePath: 'entity:delete', resource: entity.Name },
-        async execute(props, sessionContext) {
-            const sessionUser = sessionContext.user;
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            const record = await md.GetEntityObject(entity.Name, sessionUser);
-            const loaded = await record.InnerLoad(new CompositeKey(
-                // use the primary keys to load the record
-                entity.PrimaryKeys.map((pk) => {
-                    return {
-                        FieldName: pk.Name,
-                        Value: props[pk.Name]
-                    };
-                })
-            ));
-            if (loaded) {
-                const savedRecordJSON = await convertEntityObjectToJSON(record);
-                const success = await record.Delete();
-                return JSON.stringify({success, record: savedRecordJSON, errorMessage: !success ? record.LatestResult.CompleteMessage : undefined });
-            }
-            else {
-                return JSON.stringify({success: false, record: undefined, errorMessage: "Record not found"});
-            }
-        }
-    });
-}
-
-
-/*******************************************************************************
- * ENTITY HELPER FUNCTIONS
- ******************************************************************************/
-
-/**
- * Converts a BaseEntity object to a JSON representation suitable for API responses.
- *
- * @param record - The entity record to convert
- * @returns JSON string representation of the entity data
- */
-async function convertEntityObjectToJSON(record: BaseEntity): Promise<string> {
-    const output = await record.GetDataObjectJSON({
-        includeRelatedEntityData: false,
-        oldValues: false,
-        omitEmptyStrings: false,
-        omitNullValues: false,
-        excludeFields: [],
-        relatedEntityList: [],
-    });
-    return output;
-}
-
-/**
- * Builds a Zod parameter object for entity CRUD operations.
- *
- * @param entity - The entity to build parameters for
- * @param excludeReadOnlyFields - If true, excludes read-only fields from the schema
- * @param includePrimaryKeys - If true, includes primary key fields
- * @param nonPKeysOptional - If true, makes non-primary-key fields optional
- * @returns Object with Zod schemas for each included field
- */
-function getEntityParamObject(
-    entity: EntityInfo,
-    excludeReadOnlyFields: boolean,
-    includePrimaryKeys: boolean,
-    nonPKeysOptional: boolean
-): Record<string, z.ZodTypeAny> {
-    const paramObject: Record<string, z.ZodTypeAny> = {};
-
-    entity.Fields.filter(f => {
-        if (f.IsPrimaryKey && includePrimaryKeys) {
-            return true;
-        }
-        else if (f.ReadOnly && excludeReadOnlyFields) {
-            return false;
-        }
-        else {
-            return true;
-        }
-    }).forEach((f) => {
-        // Primary keys are always required. For non-PK fields, mark as optional if:
-        // 1. The caller requested all non-PKs optional (e.g. Update tools), OR
-        // 2. The field allows NULL in the database, OR
-        // 3. The field has a default value defined
-        const isOptional = f.IsPrimaryKey ? false : (nonPKeysOptional || f.AllowsNull || !!f.DefaultValue);
-        addSingleParamToObject(paramObject, f, isOptional);
-    });
-
-    return paramObject;
-}
-
-/**
- * Adds a single field as a Zod parameter to the parameter object.
- * Handles type mapping from MemberJunction types to Zod schemas,
- * including support for value lists (enums).
- *
- * @param theObject - The parameter object to add the field to
- * @param field - The entity field info
- * @param optional - If true, makes the parameter optional
- */
-function addSingleParamToObject(
-    theObject: Record<string, z.ZodTypeAny>,
-    field: EntityFieldInfo,
-    optional: boolean
-): void {
-    let newParam: z.ZodTypeAny;
-    switch (field.TSType) {
-        case 'Date':
-            newParam = z.coerce.date();
-            break;
-        case 'boolean':
-            newParam = z.boolean();
-            break;
-        case 'number':
-            newParam = z.number();
-            break;
-        case 'string':
-        default:
-            // For strings, check if we have a value list and create an enum
-            if (field.ValueListTypeEnum === 'None' || field.EntityFieldValues.length === 0) {
-                newParam = z.string();
-            }
-            else {
-                const enumList = field.EntityFieldValues.map((v) => v.Value);
-                if (field.ValueListTypeEnum === 'List') {
-                    newParam = z.enum(enumList as [string, ...string[]]);
-                }
-                else {
-                    // List + user input: allow enum values or any string
-                    newParam = z.union([z.enum(enumList as [string, ...string[]]), z.string()]);
-                }
-            }
-            break;
-    }
-
-    // If the field allows NULL in the database, wrap with .nullable()
-    if (field.AllowsNull) {
-        newParam = newParam.nullable();
-    }
-
-    if (optional) {
-        theObject[field.Name] = newParam.optional();
-    }
-    else {
-        theObject[field.Name] = newParam;
-    }
-}
-
-/**
- * Builds a Zod parameter object containing only the primary key fields for an entity.
- * Used for Get and Delete operations that only need to identify the record.
- *
- * @param entity - The entity to build primary key parameters for
- * @returns Object with Zod schemas for each primary key field
- */
-function getEntityPrimaryKeyParamsObject(entity: EntityInfo): Record<string, z.ZodTypeAny> {
-    const paramObject: Record<string, z.ZodTypeAny> = {};
-    entity.PrimaryKeys.forEach((pk) => {
-        addSingleParamToObject(paramObject, pk, false);
-    });
-    return paramObject;
-}
-
-/**
- * Creates a tool for retrieving a single record from an entity by primary key.
- *
- * @param addToolWithFilter - Function to register tools with filter check
- * @param entity - The entity to create the tool for
- */
-function addEntityGetTool(addToolWithFilter: AddToolFn, entity: EntityInfo): void {
-    const pkeyParams = getEntityPrimaryKeyParamsObject(entity);
-
-    addToolWithFilter({
-        name: `Get_${entity.ClassName}_Record`,
-        description: `Retrieves the specified record from the ${entity.Name} entity`,
-        parameters: z.object(pkeyParams),
-        scopeInfo: { scopePath: 'entity:read', resource: entity.Name },
-        async execute(props, sessionContext) {
-            const sessionUser = sessionContext.user;
-            const md = new Metadata(); // global-provider-ok: MCP server bootstrap
-            const record = await md.GetEntityObject(entity.Name, sessionUser);
-            await record.InnerLoad(new CompositeKey(
-                entity.PrimaryKeys.map((pk) => ({
-                    FieldName: pk.Name,
-                    Value: props[pk.Name]
-                }))
-            ));
-            return await convertEntityObjectToJSON(record);
-        }
-    });
-}
 
 /**
  * Configuration interface for entity tool matching.
@@ -3281,10 +3134,10 @@ function getMatchingEntitiesForTool(allEntities: EntityInfo[], tool: EntityToolC
  * // List only Get_* tools
  * await listAvailableTools({ includePatterns: ['Get_*'] });
  */
-export async function listAvailableTools(filterOptions: ToolFilterOptions = {}): Promise<void> {
+export async function ListAvailableTools(filterOptions: ToolFilterOptions = {}): Promise<void> {
     try {
         // Initialize configuration (loads .env and mj.config.cjs)
-        _config = await initConfig();
+        _config = await InitConfig();
         await loadOpenAppServerPackages();
 
         if (!_config.mcpServerSettings?.enableMCPServer) {
@@ -3299,82 +3152,95 @@ export async function listAvailableTools(filterOptions: ToolFilterOptions = {}):
         // Initialize database connection to discover dynamic tools
         const poolConfig = buildPoolConfig();
         const pool = new sql.ConnectionPool(poolConfig);
+        // Without this handler, a dropped idle connection crashes the process with an
+        // uncaught pool-level error instead of letting the pool recover.
+        pool.on('error', (err) => {
+            console.error('[ConnectionPool] Pool-level connection error (stale connection evicted):', err.message);
+        });
         await pool.connect();
 
-        const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
-        await setupSQLServerClient(sqlConfig);
+        try {
+            const sqlConfig = new SQLServerProviderConfigData(pool, _config.mjCoreSchema);
+            await setupSQLServerClient(sqlConfig);
 
-        // Register all tools (they won't actually be added to server, just tracked)
-        // We need to use a dummy filter that includes everything for listing
-        const listingFilterOptions = { ...filterOptions };
-        activeFilterOptions = {}; // Temporarily clear filters to get all tool names
+            // Register all tools (they won't actually be added to server, just tracked)
+            // We need to use a dummy filter that includes everything for listing
+            const listingFilterOptions = { ...filterOptions };
+            activeFilterOptions = {}; // Temporarily clear filters to get all tool names
 
-        // Add built-in tools
-        registeredToolNames.push("Get_Entity_List");
-        registeredToolNames.push("Get_Single_Entity");
+            // Add built-in tools
+            registeredToolNames.push("Get_Entity_List");
+            registeredToolNames.push("Get_Single_Entity");
 
-        // Add agent run diagnostic tools
-        registeredToolNames.push("List_Recent_Agent_Runs");
-        registeredToolNames.push("Get_Agent_Run_Summary");
-        registeredToolNames.push("Get_Agent_Run_Step_Detail");
-        registeredToolNames.push("Get_Agent_Run_Step_Full_Data");
+            // Add agent run diagnostic tools
+            registeredToolNames.push("List_Recent_Agent_Runs");
+            registeredToolNames.push("Get_Agent_Run_Summary");
+            registeredToolNames.push("Get_Agent_Run_Step_Detail");
+            registeredToolNames.push("Get_Agent_Run_Step_Full_Data");
 
-        // Use system user for tool discovery
-        const systemUser = UserCache.Instance.GetSystemUser();
-        if (!systemUser) {
-            throw new Error('System user not found in UserCache');
-        }
-
-        // Load tools to populate registeredToolNames
-        await loadEntityToolsForListing(systemUser);
-        await loadAgentToolsForListing(systemUser);
-
-        // Close database connection
-        await pool.close();
-
-        // Apply filters to the list if specified
-        let toolsToShow = registeredToolNames;
-        if (listingFilterOptions.includePatterns || listingFilterOptions.excludePatterns) {
-            activeFilterOptions = listingFilterOptions;
-            toolsToShow = registeredToolNames.filter(name => shouldIncludeTool(name, listingFilterOptions));
-        }
-
-        // Sort tools alphabetically
-        toolsToShow.sort();
-
-        console.log("\n=== Available MCP Tools ===\n");
-
-        if (listingFilterOptions.includePatterns || listingFilterOptions.excludePatterns) {
-            console.log(`Showing ${toolsToShow.length} of ${registeredToolNames.length} tools (filtered)\n`);
-        } else {
-            console.log(`Total tools: ${toolsToShow.length}\n`);
-        }
-
-        // Group tools by prefix for better readability
-        const toolGroups: Record<string, string[]> = {};
-        for (const tool of toolsToShow) {
-            const prefix = tool.split('_')[0];
-            if (!toolGroups[prefix]) {
-                toolGroups[prefix] = [];
+            // Use system user for tool discovery
+            const systemUser = UserCache.Instance.GetSystemUser();
+            if (!systemUser) {
+                throw new Error('System user not found in UserCache');
             }
-            toolGroups[prefix].push(tool);
-        }
 
-        // Print grouped tools
-        for (const [prefix, tools] of Object.entries(toolGroups).sort()) {
-            console.log(`--- ${prefix} ---`);
-            for (const tool of tools) {
-                console.log(`  ${tool}`);
+            // Load tools to populate registeredToolNames
+            await loadEntityToolsForListing(systemUser);
+            await loadAgentToolsForListing(systemUser);
+
+            // Apply filters to the list if specified
+            let toolsToShow = registeredToolNames;
+            if (listingFilterOptions.includePatterns || listingFilterOptions.excludePatterns) {
+                activeFilterOptions = listingFilterOptions;
+                toolsToShow = registeredToolNames.filter(name => shouldIncludeTool(name, listingFilterOptions));
             }
-            console.log();
-        }
 
-        console.log("Use --include and --exclude to filter tools when starting the server.");
-        console.log("Example: npx @memberjunction/ai-mcp-server --include \"Get_Users_*,Run_Agent\"");
+            // Sort tools alphabetically
+            toolsToShow.sort();
+
+            console.log("\n=== Available MCP Tools ===\n");
+
+            if (listingFilterOptions.includePatterns || listingFilterOptions.excludePatterns) {
+                console.log(`Showing ${toolsToShow.length} of ${registeredToolNames.length} tools (filtered)\n`);
+            } else {
+                console.log(`Total tools: ${toolsToShow.length}\n`);
+            }
+
+            // Group tools by prefix for better readability
+            const toolGroups: Record<string, string[]> = {};
+            for (const tool of toolsToShow) {
+                const prefix = tool.split('_')[0];
+                if (!toolGroups[prefix]) {
+                    toolGroups[prefix] = [];
+                }
+                toolGroups[prefix].push(tool);
+            }
+
+            // Print grouped tools
+            for (const [prefix, tools] of Object.entries(toolGroups).sort()) {
+                console.log(`--- ${prefix} ---`);
+                for (const tool of tools) {
+                    console.log(`  ${tool}`);
+                }
+                console.log();
+            }
+
+            console.log("Use --include and --exclude to filter tools when starting the server.");
+            console.log("Example: npx @memberjunction/ai-mcp-server --include \"Get_Users_*,Run_Agent\"");
+        } finally {
+            // Guarantee the pool is released even if tool discovery throws — otherwise a
+            // failed listing leaks the connection pool for the rest of the CLI process.
+            await pool.close().catch(() => {});
+        }
 
     } catch (error) {
         console.error("Failed to list tools:", error);
     }
+}
+
+/** @deprecated Use {@link ListAvailableTools}. */
+export async function listAvailableTools(filterOptions: ToolFilterOptions = {}): Promise<void> {
+    return ListAvailableTools(filterOptions);
 }
 
 /**
@@ -3384,7 +3250,7 @@ export async function listAvailableTools(filterOptions: ToolFilterOptions = {}):
  * @param _systemUser - System user for context (unused in this function but kept for API consistency)
  */
 async function loadEntityToolsForListing(_systemUser: UserInfo): Promise<void> {
-    const entityTools = _config.mcpServerSettings?.entityTools;
+    const entityTools = _config?.mcpServerSettings?.entityTools;
 
     if (entityTools && entityTools.length > 0) {
         const md = new Metadata(); // global-provider-ok: MCP server bootstrap
@@ -3419,7 +3285,7 @@ async function loadEntityToolsForListing(_systemUser: UserInfo): Promise<void> {
  * @param systemUser - System user for context when discovering agents
  */
 async function loadAgentToolsForListing(systemUser: UserInfo): Promise<void> {
-    const agentTools = _config.mcpServerSettings?.agentTools;
+    const agentTools = _config?.mcpServerSettings?.agentTools;
 
     if (agentTools && agentTools.length > 0) {
         const aiEngine = AIEngine.Instance;

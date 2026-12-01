@@ -19,6 +19,7 @@
 
 import {
   BaseEntity,
+  LocalCacheManager,
   IEntityDataProvider,
   IMetadataProvider,
   IRunViewProvider,
@@ -28,6 +29,7 @@ import {
   EntityFieldTSType,
   ProviderType,
   UserInfo,
+  PostCommitToken,
   RecordChange,
   IFileSystemProvider,
   TransactionGroupBase,
@@ -39,6 +41,7 @@ import {
   EntityRecordNameResult,
   RecordDependency,
   EntityDependency,
+  GetRecordDependenciesOptions,
   LogStatus,
   LogStatusEx,
   CompositeKey,
@@ -53,20 +56,52 @@ import {
   RunQueryWithCacheCheckParams,
   SaveContext,
   RestoreContext,
+  CloneContext,
+  SyncContext,
+  RecordChangeSource,
   RecordChangePayload,
   EntityDeleteOptions,
+  GetDiagnosticContext,
 } from '@memberjunction/core';
 import { NodeFileSystemProvider } from './NodeFileSystemProvider';
 
 import { EntityAIActionParams } from '@memberjunction/aiengine';
 import { QueueManager } from '@memberjunction/queue';
-import { GenericDatabaseProvider, ExecuteSQLBatchOptions, SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '@memberjunction/generic-database-provider';
+import {
+  GenericDatabaseProvider,
+  ExecuteSQLBatchOptions,
+  SaveCoercedValue,
+  SaveCallBinding,
+  SaveSQLFragment,
+  SaveReturnContext,
+  IsTypedQueryParameterList,
+  IsNamedQueryParameterList,
+  NamedQueryParameter,
+  TypedQueryParameter,
+  DescribeStatementFailure,
+  SummarizeSqlParameters,
+  FormatSqlParameterTypesForError,
+  RowFilterParameterCollector,
+  type RowFilterBoundParameter,
+  RecordChangeSnapshotColumnKindOf,
+} from '@memberjunction/generic-database-provider';
+import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import { BindTypedParameters } from './typedParameters';
+import { MapSQLServerDescribeRows, SQLSERVER_DESCRIBE_SQL, type SQLServerDescribeRow } from './statementDescription';
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
 
 import sql from 'mssql';
-import { BehaviorSubject, Observable, Subject, concatMap, from, tap, catchError, of } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, concatMap, from, catchError, of } from 'rxjs';
 
 import { SQLServerTransactionGroup } from './SQLServerTransactionGroup';
+import {
+  EXECUTED_VARIABLE_SUFFIX,
+  IsKeptAsInlineLiteral,
+  IsSaveParameterList,
+  RenderSaveSQL,
+  SaveParameterCollector,
+  SQLServerSaveParameter,
+} from './saveParameters';
 import {
   ExecuteSQLOptions,
   SQLServerProviderConfigData,
@@ -78,8 +113,7 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { v4 as uuidv4 } from 'uuid';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsByteArray, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 
 /**
@@ -88,8 +122,13 @@ import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
  * batch-execution methods that need a live mssql connection, so this is the
  * seam where the behaviour can actually be asserted. See issue #3171.
  */
-export function escapeRegExpLiteral(literal: string): string {
+export function EscapeRegExpLiteral(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** @deprecated Use {@link EscapeRegExpLiteral}. */
+export function escapeRegExpLiteral(literal: string): string {
+  return EscapeRegExpLiteral(literal);
 }
 /**
  * Checks whether an error indicates a stale/dead database connection that
@@ -114,7 +153,11 @@ function isStaleConnectionError(error: { message?: string; code?: string }): boo
 }
 
 /**
- * Builds a sql.Request, binds parameters, and processes positional placeholders.
+ * Builds a sql.Request and binds `parameters`:
+ * - a SaveParameter list, a TypedQueryParameter list or a NamedQueryParameter list binds each by name;
+ * - a plain object binds each key by name (`{ name: v }` for `@name`);
+ * - a plain array is the LEGACY positional form: `@p0..@pN`, with every `?` in the statement rewritten,
+ *   including one inside a string literal, quoted identifier or comment. Prefer a named form.
  */
 function buildRequest(
   connectionSource: sql.ConnectionPool | sql.Transaction,
@@ -131,10 +174,59 @@ function buildRequest(
     request = new sql.Request(connectionSource);
   }
 
+  if (IsSaveParameterList(parameters)) {
+    // A save or delete statement (saveParameters.ts): named inputs typed from the columns.
+    for (const p of parameters) {
+      request.input(p.Name, p.Type, p.Value);
+    }
+    return { request, processedQuery: query };
+  }
+  if (IsTypedQueryParameterList(parameters)) {
+    // Named inputs declared with the types of the columns they are compared with (typedParameters.ts).
+    BindTypedParameters(request, parameters);
+    return { request, processedQuery: query };
+  }
+  if (IsNamedQueryParameterList(parameters)) {
+    // Named inputs whose type the driver infers; the statement already references them by name.
+    const boundByName = new Map<string, unknown>();
+    for (const p of parameters) {
+      if (boundByName.has(p.Name)) {
+        if (!Object.is(boundByName.get(p.Name), p.Value)) {
+          throw new Error(`Duplicate query parameter '@${p.Name}' bound with conflicting values.`);
+        }
+        continue;
+      }
+      boundByName.set(p.Name, p.Value);
+      request.input(p.Name, p.Value);
+    }
+    return { request, processedQuery: query };
+  }
+  if (Array.isArray(parameters) && parameters.length > 0 && parameters.every(p => p instanceof TypedQueryParameter || p instanceof NamedQueryParameter)) {
+    const boundByName = new Map<string, unknown>();
+    for (const p of parameters) {
+      if (boundByName.has(p.Name)) {
+        if (!Object.is(boundByName.get(p.Name), p.Value)) {
+          throw new Error(`Duplicate query parameter '@${p.Name}' bound with conflicting values.`);
+        }
+        continue;
+      }
+      boundByName.set(p.Name, p.Value);
+      if (p instanceof TypedQueryParameter) {
+        BindTypedParameters(request, [p]);
+      } else {
+        request.input(p.Name, p.Value);
+      }
+    }
+    return { request, processedQuery: query };
+  }
+
   let processedQuery = query;
   if (parameters) {
     if (Array.isArray(parameters)) {
-      // Handle positional parameters (legacy TypeORM style)
+      // LEGACY positional form: values bind as @p0..@pN and EVERY `?` in the text is rewritten to the
+      // next @pN, a `?` inside a string literal, quoted identifier or comment included. Kept for
+      // existing callers; MJ's own SQL passes named parameters (an object, NamedQueryParameter or
+      // TypedQueryParameter lists), which leave the text alone.
       parameters.forEach((value, index) => {
         request.input(`p${index}`, value);
       });
@@ -148,6 +240,43 @@ function buildRequest(
   }
 
   return { request, processedQuery };
+}
+
+/** What one statement run by {@link executeSQLCore} resolves to. */
+type SQLCoreResult = Awaited<ReturnType<typeof executeSQLCore>>;
+
+/** A statement request that can be cancelled while it runs; an `mssql` Request has this shape. */
+export interface CancellableRequest<T> {
+  query(sqlText: string): Promise<T>;  // case-violation-ok-legacy-back-compat: mirrors the mssql driver's Request, which an mssql Request must satisfy as-is
+  cancel(): void;  // case-violation-ok-legacy-back-compat: mirrors the mssql driver's Request, which an mssql Request must satisfy as-is
+}
+
+/**
+ * Runs `sqlText` on `request` and, if it has not finished within `timeoutMs`, cancels it on the
+ * server and rejects with `Query timeout exceeded`. Cancelling, rather than only giving up
+ * waiting, frees the connection and stops the work.
+ */
+export async function QueryWithTimeout<T>(request: CancellableRequest<T>, sqlText: string, timeoutMs: number): Promise<T> {
+  const running = request.query(sqlText);
+  // The cancelled query rejects after the race has settled; that rejection is expected.
+  running.catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      running,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          // Settle first, so the caller sees the timeout rather than the driver's cancellation error.
+          reject(new Error('Query timeout exceeded'));
+          request.cancel();
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 /**
@@ -190,30 +319,58 @@ async function executeSQLCore(
     throw error;
   }
 
-  // Handle logging
-  let logPromise: Promise<void>;
-  if (options && !options.ignoreLogging && context.logSqlStatement) {
-    logPromise = context.logSqlStatement(
-      query,
-      parameters,
-      options.description,
-      options.ignoreLogging,
-      options.isMutation,
-      options.simpleSQLFallback,
-      options.contextUser
-    );
-  } else {
-    logPromise = Promise.resolve();
-  }
+  const startTs = Date.now();
+  const startHr = typeof performance !== 'undefined' && performance.now ? performance.now() : startTs;
+  const diagCtx = options?.diagnosticContext ?? GetDiagnosticContext();
 
   try {
     const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
+    const queryPromise = options?.timeoutMs
+      ? QueryWithTimeout<SQLCoreResult>(request, processedQuery, options.timeoutMs)
+      : request.query(processedQuery);
 
-    // Execute query and logging in parallel
-    const [result] = await Promise.all([
-      request.query(processedQuery),
-      logPromise
-    ]);
+    let result: sql.IResult<any>;
+    if (options && !options.ignoreLogging && context.logSqlStatement) {
+      const literalSQL = options.literalSQL;
+      [result] = await Promise.all([
+        queryPromise,
+        context.logSqlStatement(
+          literalSQL ?? query,
+          literalSQL ? undefined : parameters,
+          options.description,
+          options.ignoreLogging,
+          options.isMutation,
+          options.simpleSQLFallback,
+          options.contextUser
+        )
+      ]);
+    } else {
+      result = await queryPromise;
+    }
+
+    if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
+      const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+      const durationMs = Math.round((endHr - startHr) * 100) / 100;
+      const rowCount =
+        Array.isArray(result?.rowsAffected) && result.rowsAffected.length > 0
+          ? result.rowsAffected.reduce((a: number, b: number) => a + b, 0)
+          : Array.isArray(result?.recordset)
+            ? result.recordset.length
+            : 0;
+      GenericDatabaseProvider.NotifySqlObservers({
+        ts: startTs,
+        durationMs,
+        sql: query,
+        description: options?.description,
+        isMutation: !!options?.isMutation,
+        rowCount,
+        parameterSummaries: SummarizeSqlParameters(parameters, !options?.isMutation),
+        sessionId: diagCtx?.sessionId,
+        traceId: diagCtx?.traceId,
+        spanId: diagCtx?.spanId,
+        ignoreLogging: options?.ignoreLogging,
+      });
+    }
 
     return result;
   } catch (error: any) {
@@ -228,7 +385,29 @@ async function executeSQLCore(
       return executeSQLCore(query, parameters, context, options, true);
     }
 
-    // Build detailed error message with query and parameters.
+    if (!options?.ignoreLogging && GenericDatabaseProvider.HasSqlObservers()) {
+      const endHr = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+      const durationMs = Math.round((endHr - startHr) * 100) / 100;
+      GenericDatabaseProvider.NotifySqlObservers({
+        ts: startTs,
+        durationMs,
+        sql: query,
+        description: options?.description,
+        isMutation: !!options?.isMutation,
+        parameterSummaries: SummarizeSqlParameters(parameters, false),
+        error: {
+          name: error?.name ? String(error.name) : 'Error',
+          message: error?.message ? String(error.message) : String(error),
+          code: error?.code ? String(error.code) : undefined,
+        },
+        sessionId: diagCtx?.sessionId,
+        traceId: diagCtx?.traceId,
+        spanId: diagCtx?.spanId,
+        ignoreLogging: options?.ignoreLogging,
+      });
+    }
+
+    // Build detailed error message with query and parameter types/lengths (never raw parameter values).
     // mssql RequestError has a precedingErrors array with the actual root-cause
     // SQL Server messages (e.g. "object already exists") that precede the
     // generic "Could not create constraint" wrapper. Always include them.
@@ -238,10 +417,11 @@ async function executeSQLCore(
             .map((e) => e?.message ?? String(e))
             .join(' | ')}`
         : '';
+    const literalSQL = options?.literalSQL;
     const errorMessage = `Error executing SQL
     Error: ${error?.message ? error.message : error}${precedingMsgs}
-    Query: ${query}
-    Parameters: ${parameters ? JSON.stringify(parameters) : 'None'}`;
+    Query: ${literalSQL ?? query}
+    Parameters: ${literalSQL || !parameters ? 'None' : FormatSqlParameterTypesForError(parameters)}`;
 
     // Preserve the original error type (ConnectionError vs RequestError) so callers
     // can structurally distinguish infrastructure failures from query-level errors.
@@ -250,6 +430,18 @@ async function executeSQLCore(
     throw error;
   }
 }
+
+
+/**
+ * SQL Server's save binding: the statement pieces as they run (constant variable suffix, a
+ * parameter per value) plus what renders them back to the literal form.
+ */
+type SQLServerSaveBinding = Extract<SaveCallBinding, { kind: 'mssql-declare-exec' }> & {
+  /** The inputs `setSQL` references, in `@p$<n>` order. */
+  parameters: readonly SQLServerSaveParameter[];
+  /** The per-record variable suffix (GenericDatabaseProvider.allocateSaveCallSuffix) the literal form uses. */
+  recordSuffix: string;
+};
 
 
 /**
@@ -271,6 +463,31 @@ async function executeSQLCore(
  * await provider.Config();
  * ```
  */
+/**
+ * One item in the instance SQL queue: a query bound to a handle, or an action (commit, rollback,
+ * abandon) on one. Discriminated so the processor never has to guess which fields are present.
+ */
+type SQLQueueQuery = {
+  kind: 'query';
+  query: string;
+  parameters: any;
+  context: SQLExecutionContext;
+  options?: InternalSQLOptions;
+  /** Bound to the ambient handle when enqueued — see the queue's doc on SQLServerDataProvider. */
+  ambient: boolean;
+  resolve: (value: sql.IResult<any>) => void;
+  reject: (error: unknown) => void;
+};
+type SQLQueueAction = {
+  kind: 'action';
+  description: string;
+  handle: sql.Transaction;
+  run: () => Promise<void>;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
+type SQLQueueItem = SQLQueueQuery | SQLQueueAction;
+
 interface InternalMSSQLTransaction extends sql.Transaction {
   _activeRequest?: sql.Request | null;
 }
@@ -288,16 +505,20 @@ export class SQLServerDataProvider
    * (batch separator, quoted identifiers, etc.) are sourced from
    * `@memberjunction/sql-dialect` rather than hardcoded strings.
    */
+  private static readonly _dialectInstance = new SQLServerDialect();
+
   protected getDialect(): SQLDialect {
-    return new SQLServerDialect();
+    return SQLServerDataProvider._dialectInstance;
   }
 
   public override QuoteIdentifier(name: string): string {
-    return `[${name}]`;
+    // Double embedded closing brackets so a name containing `]` cannot terminate the
+    // quoting early (mirrors the PostgreSQL dialect's doubling of embedded `"`).
+    return `[${name.replace(/]/g, ']]')}]`;
   }
 
   public override QuoteSchemaAndView(schemaName: string, objectName: string): string {
-    return `[${schemaName}].[${objectName}]`;
+    return `${this.QuoteIdentifier(schemaName)}.${this.QuoteIdentifier(objectName)}`;
   }
 
   private static readonly _sqlServerUUIDPattern: RegExp =
@@ -323,10 +544,36 @@ export class SQLServerDataProvider
 
   // Removed _transactionRequest - creating new Request objects for each query to avoid concurrency issues
   private _fileSystemProvider: IFileSystemProvider;
-  private _bAllowRefresh: boolean = true;
+  /** Saves currently running SQL. Refresh is suspended while any is in flight (a count, since saves overlap). */
+  private _refreshSuspendCount: number = 0;
+  /** Refresh() calls waiting for `_refreshSuspendCount` to reach zero. */
+  private _refreshResumeWaiters: Array<() => void> = [];
+  /** Longest an explicit Refresh() waits for in-flight saves before giving up (returning false). */
+  private static readonly REFRESH_WAIT_TIMEOUT_MS = 30_000;
   private _recordDupeDetector: DuplicateRecordDetector;
-  private _needsDatetimeOffsetAdjustment: boolean = false;
-  private _datetimeOffsetTestComplete: boolean = false;
+  private static _needsDatetimeOffsetAdjustment: boolean = false;
+  private static _datetimeOffsetTestComplete: boolean = false;
+  private static _datetimeOffsetTestPromise: Promise<void> | null = null;
+  /** When the last datetimeoffset probe failed (ms since epoch), or null if it hasn't failed since the last success. */
+  private static _datetimeOffsetTestFailedAt: number | null = null;
+  /** After a failed probe, callers use the safe default for this long before probing again. */
+  private static readonly DATETIMEOFFSET_PROBE_RETRY_MS = 30_000;
+  private get _needsDatetimeOffsetAdjustment(): boolean {
+    return SQLServerDataProvider._needsDatetimeOffsetAdjustment;
+  }
+  private set _needsDatetimeOffsetAdjustment(value: boolean) {
+    SQLServerDataProvider._needsDatetimeOffsetAdjustment = value;
+  }
+  private get _datetimeOffsetTestComplete(): boolean {
+    return SQLServerDataProvider._datetimeOffsetTestComplete;
+  }
+  private set _datetimeOffsetTestComplete(value: boolean) {
+    SQLServerDataProvider._datetimeOffsetTestComplete = value;
+    if (!value) {
+      SQLServerDataProvider._datetimeOffsetTestPromise = null;
+      SQLServerDataProvider._datetimeOffsetTestFailedAt = null;
+    }
+  }
   /**
    * Per-entity base-view column order — the view's column NAMES in physical (`column_id`) order,
    * keyed by `'<schema>.<baseview>'` lowercased. Populated in {@link Config} (after metadata
@@ -346,38 +593,124 @@ export class SQLServerDataProvider
    * `sys.columns` scan in {@link loadViewColumnOrderCache} ran once or twice on EVERY request
    * (issue #3102 — ~9.6k scans/day in production vs the ~2 needed).
    *
-   * Keyed by the `ConnectionPool` object (NOT by `schema.view` alone) because one process can hold
-   * providers to different databases (RW + RO datasources, multi-DB tooling) where the same
-   * `schema.view` has different physical column orders — a process-global map would serve one
-   * database's column order to another's provider and silently reintroduce the positional
-   * `@ResultTable` mis-routing this cache exists to prevent. A WeakMap lets pools (and their cache)
-   * be collected if a pool is discarded.
+   * Keyed by normalized database target AND login (`user@server:port[/instance]/database`) when
+   * `ConnectionPool.config` exposes them — so pools opened with the same login against the SAME
+   * database (per-request RW providers around the boot-time pool) share one `sys.columns` scan and
+   * one cross-pool invalidation domain, while pools pointing to DIFFERENT databases, or using a
+   * different login (read-only, CodeGen), stay isolated: `sys.columns` only lists objects the login
+   * can see, so one login's scan must never stand in for another's. Pools without `config.user`
+   * (token/integrated auth) share by target alone. Falls back to `_viewColumnOrderCacheByPool`
+   * (`WeakMap`) when a pool object does not expose `config.server` + `config.database` (e.g.
+   * lightweight test doubles).
    *
    * The value is the load PROMISE (not the resolved Map) so concurrent per-request Config() calls
    * de-duplicate onto a single in-flight scan. Invalidated on metadata refresh (see
    * {@link Refresh} / {@link InvalidateViewColumnOrderCache}) so view changes from
-   * migrations/CodeGen are picked up without a server restart.
+   * migrations/CodeGen are picked up across all pools targeting that database without a server restart.
    */
   private static _viewColumnOrderCacheByPool = new WeakMap<sql.ConnectionPool, Promise<Map<string, string[]>>>();
+  private static readonly _viewColumnOrderCacheByDbKey = new Map<string, Promise<Map<string, string[]>>>();
+  private static _resolvedViewColumnOrderByPool = new WeakMap<sql.ConnectionPool, Map<string, string[]>>();
+  private static readonly _resolvedViewColumnOrderByDbKey = new Map<string, Map<string, string[]>>();
+  private static readonly DEFAULT_SQL_SERVER_PORT = 1433;
+
+  private static viewColumnOrderDbKey(pool: sql.ConnectionPool): string | null {
+    const cfg = (
+      pool as {
+        config?: {
+          server?: string;
+          port?: number;
+          database?: string;
+          user?: string;
+          options?: { instanceName?: string };
+        };
+      } | null | undefined
+    )?.config;
+    if (
+      typeof cfg?.server === 'string' &&
+      cfg.server.trim().length > 0 &&
+      typeof cfg?.database === 'string' &&
+      cfg.database.trim().length > 0
+    ) {
+      const host = cfg.server.trim().toLowerCase();
+      const port =
+        typeof cfg.port === 'number' && cfg.port > 0
+          ? cfg.port
+          : SQLServerDataProvider.DEFAULT_SQL_SERVER_PORT;
+      const instance =
+        typeof cfg.options?.instanceName === 'string' && cfg.options.instanceName.trim().length > 0
+          ? `/${cfg.options.instanceName.trim().toLowerCase()}`
+          : '';
+      const db = cfg.database.trim().toLowerCase();
+      // The login is part of the identity: sys.columns only lists objects the login can see, so a
+      // scan made through the read-only or CodeGen login must never be served to the read-write
+      // pool (or vice versa) — a view missing from the map falls back to metadata order, the very
+      // misrouting this cache exists to prevent (#3102). Pools sharing server, database AND login
+      // still share one scan.
+      const user = typeof cfg.user === 'string' && cfg.user.trim().length > 0 ? cfg.user.trim().toLowerCase() : '';
+      return `mssql://${user}@${host}:${port}${instance}/${db}`;
+    }
+    return null;
+  }
 
   // Instance SQL execution queue for serializing transaction queries
   // Non-transactional queries bypass this queue for maximum parallelism
-  private _sqlQueue$ = new Subject<{
-    id: string;
-    query: string;
-    parameters: any;
-    context: SQLExecutionContext;
-    options?: InternalSQLOptions;
-    resolve: (value: sql.IResult<any>) => void;
-    reject: (error: any) => void;
-  }>();
+  /**
+   * How long commit/rollback wait for a request that bypassed the instance SQL queue before failing
+   * loudly. Instance-level so a test can shorten it; production leaves the default.
+   */
+  protected _activeRequestWaitMs = 2000;
+
+  /**
+   * The instance SQL queue: a strictly serial `concatMap` over everything that touches the ambient
+   * transaction handle. Queries are one kind of item; commit and rollback are the other (`action`),
+   * routed THROUGH the queue rather than around it (#4454). Because the queue is serial, every query
+   * enqueued before the commit has finished when it runs, and anything enqueued after it runs after —
+   * the ordering is the queue's own, with no drain loop and no polling of mssql internals.
+   *
+   * `ambient` marks a query that was bound to the ambient handle when it was enqueued. If that handle
+   * has ended by the time the query is dequeued (a caller fired it without awaiting and then
+   * committed), it is rejected with a message that names the cause instead of reaching mssql as
+   * ENOTBEGUN on a finished handle. A query on an explicit handle a caller passed in — an IS-A chain
+   * sharing its own transaction — is never subject to that check.
+   */
+  private _sqlQueue$: Subject<SQLQueueItem> | null = null;
+  /**
+   * Handles whose commit or rollback has run — or whose commit FAILED, which dooms them just the same.
+   * The ambient check in runQueueItem consults this as well as `_transaction`, because a failed
+   * commit keeps `_transaction` set for AbandonPhysicalTransaction while the next queued item is
+   * already being dequeued; without the marker that item would run on the doomed handle.
+   */
+  private readonly _endedHandles = new WeakSet<sql.Transaction>();
   
   // Subscription for the queue processor
   private _queueSubscription: any;
   
-  // Transaction state management
-  private _transactionState$ = new BehaviorSubject<boolean>(false);
-  private _deferredTasks: Array<{ type: string; data: any; options: any; user: UserInfo }> = [];
+  // Transaction state management — lazy-allocated so read-only per-request providers
+  // avoid allocating RxJS Subject/BehaviorSubject instances when no transaction is opened.
+  private _isTransactionActive = false;
+  private _transactionState$: BehaviorSubject<boolean> | null = null;
+
+  private ensureSqlQueue(): Subject<SQLQueueItem> {
+    if (!this._sqlQueue$) {
+      this._sqlQueue$ = new Subject<SQLQueueItem>();
+    }
+    return this._sqlQueue$;
+  }
+
+  private ensureTransactionStateSubject(): BehaviorSubject<boolean> {
+    if (!this._transactionState$) {
+      this._transactionState$ = new BehaviorSubject<boolean>(this._isTransactionActive);
+    }
+    return this._transactionState$;
+  }
+
+  private setTransactionActiveState(active: boolean): void {
+    this._isTransactionActive = active;
+    if (this._transactionState$) {
+      this._transactionState$.next(active);
+    }
+  }
 
 
   /**
@@ -389,8 +722,13 @@ export class SQLServerDataProvider
    *   console.log('Transaction active:', isActive);
    * });
    */
+  public get TransactionState$(): Observable<boolean> {
+    return this.ensureTransactionStateSubject().asObservable();
+  }
+
+  /** @deprecated Use {@link TransactionState$}. */
   public get transactionState$(): Observable<boolean> {
-    return this._transactionState$.asObservable();
+    return this.TransactionState$;
   }
   
   /**
@@ -420,10 +758,15 @@ export class SQLServerDataProvider
   /**
    * Gets whether a transaction is currently active
    */
-  public get isTransactionActive(): boolean {
+  public get IsTransactionActive(): boolean {
     // Always return instance-level state
     // Request-specific state should be accessed via getTransactionContext
-    return this._transactionState$.value;
+    return this._isTransactionActive;
+  }
+
+  /** @deprecated Use {@link IsTransactionActive}. */
+  public get isTransactionActive(): boolean {
+    return this.IsTransactionActive;
   }
 
   /**
@@ -448,6 +791,9 @@ export class SQLServerDataProvider
       parent.ExcludeSchemas,
       false,
     );
+    cfg.ConcurrencyCheck = this.ConcurrencyCheck;
+    cfg.DeltaUpdates = this.DeltaUpdates;
+    cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
     await child.Config(cfg, this);
     return child;
   }
@@ -458,12 +804,49 @@ export class SQLServerDataProvider
    * @param configData - Configuration data including connection string and options
    * @returns Promise<boolean> - True if configuration succeeded
    */
+  /**
+   * Returns `true` when global metadata, `LocalCacheManager`, and `pool`'s view-column-order
+   * cache are all warm in memory so {@link ConfigureFromGlobalSync} will succeed without I/O.
+   */
+  public static CanConfigureFromGlobalSync(pool: sql.ConnectionPool | null | undefined): boolean {
+    if (!pool || !Metadata.Provider || !LocalCacheManager.Instance.IsInitialized) { // global-provider-ok: fast-path readiness check for global metadata
+      return false;
+    }
+    const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    const resolvedCache = dbKey !== null
+      ? SQLServerDataProvider._resolvedViewColumnOrderByDbKey.get(dbKey)
+      : SQLServerDataProvider._resolvedViewColumnOrderByPool.get(pool);
+    return resolvedCache !== undefined;
+  }
+
+  /**
+   * Synchronously configures a per-request `SQLServerDataProvider` when global metadata and this
+   * pool's view-column-order cache are already warm in memory. Returns `false` if any dependency
+   * is not yet warm, allowing callers to fall back to async {@link Config}.
+   */
+  public ConfigureFromGlobalSync(configData: SQLServerProviderConfigData): boolean {
+    const pool = configData.ConnectionPool;
+    if (!pool) {
+      return false;
+    }
+    const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    const resolvedCache = dbKey !== null
+      ? SQLServerDataProvider._resolvedViewColumnOrderByDbKey.get(dbKey)
+      : SQLServerDataProvider._resolvedViewColumnOrderByPool.get(pool);
+    if (!resolvedCache) {
+      return false;
+    }
+    this._pool = pool;
+    if (!this.ConfigureFromGlobalMetadataSync(configData)) {
+      return false;
+    }
+    this._viewColumnOrderCache = resolvedCache;
+    return true;
+  }
+
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
-
-      // Initialize the instance queue processor
-      this.initializeQueueProcessor();
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
       // After metadata is loaded, capture each base view's REAL column order so the save-capture
@@ -492,17 +875,35 @@ export class SQLServerDataProvider
    */
   private async loadViewColumnOrderCache(): Promise<void> {
     const pool = this._pool;
-    let scanPromise = SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool);
+    const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    let scanPromise =
+      dbKey !== null
+        ? SQLServerDataProvider._viewColumnOrderCacheByDbKey.get(dbKey)
+        : SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool);
     if (!scanPromise) {
       scanPromise = this.scanViewColumnOrder();
-      SQLServerDataProvider._viewColumnOrderCacheByPool.set(pool, scanPromise);
+      if (dbKey !== null) {
+        SQLServerDataProvider._viewColumnOrderCacheByDbKey.set(dbKey, scanPromise);
+      } else {
+        SQLServerDataProvider._viewColumnOrderCacheByPool.set(pool, scanPromise);
+      }
     }
     try {
-      this._viewColumnOrderCache = await scanPromise;
+      const resolved = await scanPromise;
+      this._viewColumnOrderCache = resolved;
+      if (dbKey !== null) {
+        SQLServerDataProvider._resolvedViewColumnOrderByDbKey.set(dbKey, resolved);
+      } else {
+        SQLServerDataProvider._resolvedViewColumnOrderByPool.set(pool, resolved);
+      }
     } catch (e) {
       // best-effort: an empty cache makes getAllEntityColumnsSQL fall back to the metadata-derived order.
       // Drop the shared entry (only if it's still OUR failed promise) so a later Config() can retry.
-      if (SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool) === scanPromise) {
+      if (dbKey !== null) {
+        if (SQLServerDataProvider._viewColumnOrderCacheByDbKey.get(dbKey) === scanPromise) {
+          SQLServerDataProvider._viewColumnOrderCacheByDbKey.delete(dbKey);
+        }
+      } else if (SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool) === scanPromise) {
         SQLServerDataProvider._viewColumnOrderCacheByPool.delete(pool);
       }
       this._viewColumnOrderCache = new Map();
@@ -551,6 +952,12 @@ export class SQLServerDataProvider
    */
   public static InvalidateViewColumnOrderCache(pool: sql.ConnectionPool): void {
     SQLServerDataProvider._viewColumnOrderCacheByPool.delete(pool);
+    SQLServerDataProvider._resolvedViewColumnOrderByPool.delete(pool);
+    const dbKey = SQLServerDataProvider.viewColumnOrderDbKey(pool);
+    if (dbKey !== null) {
+      SQLServerDataProvider._viewColumnOrderCacheByDbKey.delete(dbKey);
+      SQLServerDataProvider._resolvedViewColumnOrderByDbKey.delete(dbKey);
+    }
   }
 
   /**
@@ -559,10 +966,34 @@ export class SQLServerDataProvider
    * picked up by the subsequent rescan instead of serving a stale column order until restart.
    */
   public override async Refresh(providerToUse?: IMetadataProvider): Promise<boolean> {
-    if (this.AllowRefresh && this._pool) {
+    // An explicit Refresh must really reload: base Refresh() is a silent no-op while a save is in
+    // flight, which left callers (CodeGen after a fire-and-forget prompt-run save) on stale metadata.
+    if (!(await this.waitForSavesToFinish())) {
+      LogError(`SQLServerDataProvider.Refresh: ${this._refreshSuspendCount} save(s) still in flight after ${SQLServerDataProvider.REFRESH_WAIT_TIMEOUT_MS}ms; metadata was NOT refreshed`);
+      return false;
+    }
+    if (this._pool) {
       SQLServerDataProvider.InvalidateViewColumnOrderCache(this._pool);
     }
     return super.Refresh(providerToUse);
+  }
+
+  /** Resolves true once no save is in flight, or false after REFRESH_WAIT_TIMEOUT_MS. */
+  private waitForSavesToFinish(): Promise<boolean> {
+    if (this._refreshSuspendCount === 0) {
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this._refreshResumeWaiters = this._refreshResumeWaiters.filter((w) => w !== onResume);
+        resolve(false);
+      }, SQLServerDataProvider.REFRESH_WAIT_TIMEOUT_MS);
+      const onResume = (): void => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      this._refreshResumeWaiters.push(onResume);
+    });
   }
 
   /**
@@ -573,17 +1004,10 @@ export class SQLServerDataProvider
     // Each instance gets its own queue processor, but only do this ONCE if we get this method called more than once we don't need to reinit
     // the sub, taht would cause duplicate rprocessing.
     if (!this._queueSubscription) {
-      this._queueSubscription = this._sqlQueue$.pipe(
-        concatMap(item => 
-          from(executeSQLCore(
-            item.query,
-            item.parameters,
-            item.context,
-            item.options
-          )).pipe(
-            // Handle success
-            tap(result => item.resolve(result)),
-            // Handle errors
+      this._queueSubscription = this.ensureSqlQueue().pipe(
+        concatMap(item =>
+          from(this.runQueueItem(item)).pipe(
+            // runQueueItem settles the item's own promise on success; only failure is handled here
             catchError(error => {
               item.reject(error);
               return of(null); // Continue processing queue even on errors
@@ -594,12 +1018,43 @@ export class SQLServerDataProvider
     }
   }
 
+  /** Runs one queue item and settles its promise on success (see the queue's doc). */
+  private async runQueueItem(item: SQLQueueItem): Promise<void> {
+    if (item.kind === 'action') {
+      await item.run();
+      item.resolve();
+      return;
+    }
+    const handle = item.context.transaction;
+    if (item.ambient && handle && (this._endedHandles.has(handle) || handle !== this._transaction)) {
+      throw new Error(
+        'The ambient transaction ended before this query ran. A query issued on the transaction must be ' +
+        'awaited before the transaction is committed or rolled back; this one was enqueued behind the commit/rollback.'
+      );
+    }
+    item.resolve(await executeSQLCore(item.query, item.parameters, item.context, item.options));
+  }
+
   /**
    * Gets the underlying SQL Server connection pool
    * @returns The mssql ConnectionPool object
    */
   public get DatabaseConnection(): any {
     return this._pool;
+  }
+
+  /** Reads the live counts from the mssql connection pool, or `null` before the pool is set. */
+  public override GetPoolStats(): DatabasePoolStats | null {
+    const pool = this._pool;
+    if (!pool) {
+      return null;
+    }
+    return {
+      TotalConnections: pool.size,
+      ActiveConnections: pool.borrowed,
+      IdleConnections: pool.available,
+      WaitingRequests: pool.pending,
+    };
   }
 
   /**
@@ -631,7 +1086,18 @@ export class SQLServerDataProvider
    * @internal
    */
   protected get AllowRefresh(): boolean {
-    return this._bAllowRefresh;
+    return this._refreshSuspendCount === 0;
+  }
+
+  /**
+   * Staleness checks and shared-storage snapshot adoption stay enabled while saves are in flight:
+   * `GetDatasetStatusByName('MJ_Metadata')` runs on the connection pool (`ignoreAmbientTransaction`),
+   * and adopting a peer's snapshot atomically swaps `_localMetadata` without mutating any
+   * `EntityInfo` held by an in-flight save. If a full DB reload is still required, `Refresh()`
+   * waits for in-flight saves via {@link waitForSavesToFinish}.
+   */
+  protected override get AllowRefreshCheck(): boolean {
+    return true;
   }
 
   /**
@@ -687,7 +1153,7 @@ export class SQLServerDataProvider
     // Build array of SQL statements for batch execution
     const sqlStatements: string[] = [];
     for (const { query } of items) {
-      // CacheValidationSQL should return MaxUpdatedAt and RowCount
+      // CacheValidationSQL returns MaxUpdatedAt and a row count (TotalRows or RowCount)
       sqlStatements.push(query.CacheValidationSQL!);
     }
 
@@ -700,16 +1166,8 @@ export class SQLServerDataProvider
         const { index } = items[i];
         const resultSet = resultSets[i];
 
-        if (resultSet && resultSet.length > 0) {
-          const row = resultSet[0] as { MaxUpdatedAt: Date | string | null; RowCount: number };
-          results.set(index, {
-            success: true,
-            rowCount: row.RowCount,
-            maxUpdatedAt: row.MaxUpdatedAt ? new Date(row.MaxUpdatedAt).toISOString() : undefined,
-          });
-        } else {
-          results.set(index, { success: true, rowCount: 0, maxUpdatedAt: undefined });
-        }
+        // Shared reader: accepts the documented `TotalRows` as well as `RowCount`.
+        results.set(index, this.QueryCacheStatusFromRow(resultSet?.[0] as Record<string, unknown> | undefined));
       }
     } catch (e) {
       // If batch fails, mark all items as failed
@@ -747,7 +1205,7 @@ export class SQLServerDataProvider
    * Uses multiple result sets to return status for each view efficiently.
    */
   protected async getBatchedServerCacheStatus(
-    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string }>,
+    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>,
     contextUser?: UserInfo
   ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
     const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
@@ -756,9 +1214,13 @@ export class SQLServerDataProvider
       return results;
     }
 
-    // Build array of SQL statements for batch execution
+    // Build array of SQL statements for batch execution (recording per-item resolution errors
+    // in `results` without aborting valid sibling items in the batch)
     const sqlStatements: string[] = [];
-    for (const { entityInfo, whereSQL, item } of items) {
+    const batchParameters: Array<NamedQueryParameter[] | undefined> = [];
+    let hasAnyParameters = false;
+    const validItems: Array<{ index: number }> = [];
+    for (const { index, entityInfo, whereSQL, item, queryParameters } of items) {
       // The freshness probe MUST target the same physical view the read targets. For a
       // DataSource:'Materialized' read that's the materialized_vw<CodeName> wrapper (a full SELECT *
       // snapshot of the base view, so it carries __mj_UpdatedAt) — NOT the live base view. Probing the
@@ -768,18 +1230,40 @@ export class SQLServerDataProvider
       // still supplies a materialized cacheStatus.) Use the status-gated resolveEffectiveBaseView (not the
       // unconditional GetEffectiveBaseView) so a Building/DriftHold/Disabled/never-minted snapshot probes the
       // LIVE base view — mirroring the read path — instead of a held or missing materialized_vw wrapper.
-      const effectiveView = await this.resolveEffectiveBaseView(entityInfo, item.params, contextUser);
-      const statusSQL = `SELECT COUNT(*) AS TotalRows, MAX(__mj_UpdatedAt) AS MaxUpdatedAt FROM [${entityInfo.SchemaName}].${effectiveView}${whereSQL ? ' WHERE ' + whereSQL : ''}`;
-      sqlStatements.push(statusSQL);
+      try {
+        const effectiveTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, item.params, contextUser);
+        sqlStatements.push(this.BuildCacheStatusSQL(entityInfo, effectiveTarget.viewName, whereSQL, effectiveTarget.schemaName));
+        if (queryParameters && queryParameters.length > 0) {
+          batchParameters.push(queryParameters);
+          hasAnyParameters = true;
+        } else {
+          batchParameters.push(undefined);
+        }
+        validItems.push({ index });
+      } catch (err) {
+        results.set(index, {
+          success: false,
+          errorMessage: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    if (sqlStatements.length === 0) {
+      return results;
     }
 
     try {
       // Execute the batched SQL using existing ExecuteSQLBatch method
-      const resultSets = await this.ExecuteSQLBatch(sqlStatements, undefined, undefined, contextUser);
+      const resultSets = await this.ExecuteSQLBatch(
+        sqlStatements,
+        hasAnyParameters ? batchParameters : undefined,
+        undefined,
+        contextUser,
+      );
 
       // Process each result set and map to the corresponding item index
-      for (let i = 0; i < items.length; i++) {
-        const { index } = items[i];
+      for (let i = 0; i < validItems.length; i++) {
+        const { index } = validItems[i];
         const resultSet = resultSets[i];
 
         if (resultSet && resultSet.length > 0) {
@@ -794,11 +1278,15 @@ export class SQLServerDataProvider
         }
       }
     } catch (e) {
-      // If batch fails, mark all items as failed
-      const errorMessage = e instanceof Error ? e.message : String(e);
-      for (const { index } of items) {
-        results.set(index, { success: false, errorMessage });
-      }
+      // One bad statement fails the WHOLE batch on SQL Server, which used to mark every item
+      // failed — so a single problematic entity blinded the sweep for its entire engine. Fall back
+      // to the per-item path, which runs each probe on its own and fails only what deserves it
+      //.
+      LogStatusEx({
+        message: `SQLServerDataProvider.getBatchedServerCacheStatus: batched probe failed (${e instanceof Error ? e.message : String(e)}) — retrying ${items.length} probe(s) individually`,
+        verboseOnly: true,
+      });
+      return await super.getBatchedServerCacheStatus(items, contextUser);
     }
 
     return results;
@@ -811,18 +1299,28 @@ export class SQLServerDataProvider
     whereSQL: string,
     orderBySQL: string,
     user: UserInfo,
+    schemaNameOverride?: string,
+    queryParameters?: NamedQueryParameter[],
   ): Promise<{ executeViewSQL: string; runID: string }> {
     // entityInfo + effectiveBaseView are passed in (no reverse-lookup by base-view name) so the logged
-    // read honors DataSource:'Materialized' — effectiveBaseView is the materialized wrapper view then,
-    // and the entity's live base view otherwise.
+    // read honors DataSource:'Materialized' and AlternateBaseView — effectiveBaseView is the materialized
+    // or alternate view then, and the entity's live base view otherwise.
+    //
+    // UserViewRunDetail.RecordID is a single NVARCHAR(255) holding ONE bare key value per row, and the
+    // read-back below is `<pk> IN (SELECT RecordID ...)` — a one-column predicate. A composite key has
+    // no single column to log or match on, so refuse rather than record (and re-read) a truncated key.
+    this.assertSingleColumnPrimaryKey(entityInfo, 'SaveViewResults (user view run logging)');
+    const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: guarded above — view-run RecordID holds one bare key value, PrimaryKeys.length === 1 enforced
+    const targetSchema = schemaNameOverride ?? entityInfo.SchemaName;
     const sSQL = `
             DECLARE @ViewIDList TABLE ( ID NVARCHAR(255) );
-            INSERT INTO @ViewIDList (ID) (SELECT ${entityInfo.FirstPrimaryKey.Name} FROM [${entityInfo.SchemaName}].${effectiveBaseView} WHERE (${whereSQL}))
+            INSERT INTO @ViewIDList (ID) (SELECT ${pkName} FROM [${targetSchema}].${effectiveBaseView} WHERE (${whereSQL}))
             EXEC [${this.MJCoreSchemaName}].spCreateUserViewRunWithDetail(${viewId},${user.Email}, @ViewIDLIst)
             `;
-    const runIDResult = await this.ExecuteSQL(sSQL, undefined, undefined, user);
+    const boundParams = queryParameters && queryParameters.length > 0 ? queryParameters : undefined;
+    const runIDResult = await this.ExecuteSQL(sSQL, boundParams, undefined, user);
     const runID: string = runIDResult[0].UserViewRunID;
-    const sRetSQL: string = `SELECT * FROM [${entityInfo.SchemaName}].${effectiveBaseView} WHERE ${entityInfo.FirstPrimaryKey.Name} IN
+    const sRetSQL: string = `SELECT * FROM [${targetSchema}].${effectiveBaseView} WHERE ${pkName} IN
                                     (SELECT RecordID FROM [${this.MJCoreSchemaName}].vwUserViewRunDetails WHERE UserViewRunID=${runID})
                                  ${orderBySQL && orderBySQL.length > 0 ? ` ORDER BY ${orderBySQL}` : ''}`;
     return { executeViewSQL: sRetSQL, runID };
@@ -846,15 +1344,38 @@ export class SQLServerDataProvider
    * @param entityName
    * @param compositeKey
    */
-  protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
+  protected override BuildSoftLinkDependencySQL(
+    entityName: string,
+    compositeKey: CompositeKey,
+    options?: GetRecordDependenciesOptions,
+    contextUser?: UserInfo,
+  ): string {
     // we need to go through ALL of the entities in the system and find all of the EntityFields that have a non-null EntityIDFieldName
     // for each of these, we generate a SQL Statement that will return the EntityName, RelatedEntityName, FieldName, and the primary key values of the related entity
+    //
+    // The entity we are finding dependents OF is `entityName` - the target. Every WHERE clause below
+    // filters on THAT entity's ID and THAT record's key; `entity` in the loop is the *holder* of the
+    // link (e.g. `MJ: Task Links`), which is a different thing entirely.
+    const targetEntity = this.EntityByName(entityName);
+    if (!targetEntity) {
+      throw new Error(`Entity ${entityName} not found in metadata`);
+    }
+    // Single-primary-key records referenced by polymorphic tables may store either the canonical
+    // `ID|<guid>` encoding (`CompositeKey.ToRecordID()`) OR the bare primary key value (`<guid>`).
+    const targetRecordID = this.escapeSQLLiteral(compositeKey.ToRecordID());
+    const bareValue =
+      compositeKey.KeyValuePairs.length === 1
+        ? this.escapeSQLLiteral(String(compositeKey.KeyValuePairs[0].Value ?? ''))
+        : '';
+
     let sSQL = '';
     this.Entities.forEach((entity) => {
+      if (!this.shouldIncludeDependencyEntity(entity, options, contextUser)) {
+        return;
+      }
       // we build a string that will concatenate all of the primary key values into a single string, this is because the primary key could be a composite key
       // we do this in SQL by combining the pirmary key name and value for each row using the default separator defined by the CompositeKey class
       // the output of this should be like the following 'Field1|Value1||Field2|Value2||Field3|Value3' where the || is the CompositeKey.DefaultFieldDelimiter and the | is the CompositeKey.DefaultValueDelimiter
-      const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
       const primaryKeySelectString = `CONCAT(${entity.PrimaryKeys.map((pk) => `'${pk.Name}|', CAST([${pk.Name}] AS NVARCHAR(MAX))`).join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
 
       // for this entity, check to see if it has any fields that are soft links, and for each of those, generate the SQL
@@ -862,40 +1383,76 @@ export class SQLServerDataProvider
         // each field in f must be processed
         if (sSQL.length > 0) sSQL += ' UNION ALL ';
 
+        const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+        const recordIDPredicate =
+          bareValue && bareValue !== targetRecordID
+            ? `[${f.Name}] IN ('${targetRecordID}', '${bareValue}')`
+            : `[${f.Name}] = '${targetRecordID}'`;
+
         // there is a layer of indirection here because each ROW in each of the entity records for this entity/field combination could point to a DIFFERENT
         // entity. We find out which entity it is pointed to via the EntityIDFieldName in the field definition, so we have to filter the rows in the entity
         // based on that.
+        //
+        // Both literals are always quoted regardless of any primary key type: the discriminator column
+        // is a uniqueidentifier FK to __mj.Entity, and the payload column is nvarchar. Deriving quoting
+        // from the holder's primary key type emitted unquoted literals for an integer-keyed holder.
         sSQL += `SELECT
                             '${entityName}' AS EntityName,
                             '${entity.Name}' AS RelatedEntityName,
                             ${primaryKeySelectString} AS PrimaryKeyValue,
-                            '${f.Name}' AS FieldName
+                            '${f.Name}' AS FieldName,
+                            1 AS IsSoftLink,
+                            '${f.EntityIDFieldName}' AS EntityIDFieldName
                         FROM
-                            [${entity.SchemaName}].[${entity.BaseView}]
+                            [${entity.SchemaName}].[${sourceObject}]
                         WHERE
-                            [${f.EntityIDFieldName}] = ${quotes}${entity.ID}${quotes} AND
-                            [${f.Name}] = ${quotes}${compositeKey.GetValueByIndex(0)}${quotes}`; // we only use the first primary key value, this is because we don't yet support composite primary keys
+                            [${f.EntityIDFieldName}] = '${targetEntity.ID}' AND
+                            ${recordIDPredicate}`;
       });
     });
     return sSQL;
   }
 
-  protected override BuildHardLinkDependencySQL(entityDependencies: EntityDependency[], compositeKey: CompositeKey): string {
+  /**
+   * Escapes a value for interpolation into a single-quoted T-SQL string literal. The soft-link and
+   * hard-link dependency queries are assembled as SQL text rather than parameterized, so a value
+   * carrying an apostrophe has to be doubled or it terminates the literal.
+   */
+  protected escapeSQLLiteral(value: string): string {
+    return value.replace(/'/g, "''");
+  }
+
+  protected override BuildHardLinkDependencySQL(
+    entityDependenciesOrName: EntityDependency[] | string,
+    compositeKey: CompositeKey,
+    options?: GetRecordDependenciesOptions,
+    contextUser?: UserInfo,
+  ): string {
+    const entityDependencies = this.resolveEntityDependencies(entityDependenciesOrName);
     let sSQL = '';
     for (const entityDependency of entityDependencies) {
       const entityInfo = this.Entities.find((e) => e.Name.trim().toLowerCase() === entityDependency.EntityName?.trim().toLowerCase());
-      const quotes = entityInfo.FirstPrimaryKey.NeedsQuotes ? "'" : '';
       const relatedEntityInfo = this.Entities.find((e) => e.Name.trim().toLowerCase() === entityDependency.RelatedEntityName?.trim().toLowerCase());
-      const primaryKeySelectString = `CONCAT(${entityInfo.PrimaryKeys.map((pk) => `'${pk.Name}|', CAST([${pk.Name}] AS NVARCHAR(MAX))`).join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
+      if (!entityInfo || !relatedEntityInfo) continue;
+      if (!this.shouldIncludeDependencyEntity(relatedEntityInfo, options, contextUser)) continue;
+
+      const fkField = relatedEntityInfo.Fields.find((f) => f.Name.trim().toLowerCase() === entityDependency.FieldName?.trim().toLowerCase());
+      if (fkField?.EntityIDFieldName && fkField.EntityIDFieldName.trim().length > 0) continue;
+
+      const pksToProject = relatedEntityInfo.PrimaryKeys?.length ? relatedEntityInfo.PrimaryKeys : entityInfo.PrimaryKeys;
+      const primaryKeySelectString = `CONCAT(${pksToProject.map((pk) => `'${pk.Name}|', CAST([${pk.Name}] AS NVARCHAR(MAX))`).join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
+      const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [entityDependency.FieldName]);
 
       if (sSQL.length > 0) sSQL += ' UNION ALL ';
       sSQL += `SELECT
                         '${entityDependency.EntityName}' AS EntityName,
                         '${entityDependency.RelatedEntityName}' AS RelatedEntityName,
                         ${primaryKeySelectString} AS PrimaryKeyValue,
-                        '${entityDependency.FieldName}' AS FieldName
+                        '${entityDependency.FieldName}' AS FieldName,
+                        0 AS IsSoftLink,
+                        NULL AS EntityIDFieldName
                     FROM
-                        [${relatedEntityInfo.SchemaName}].[${relatedEntityInfo.BaseView}]
+                        [${relatedEntityInfo.SchemaName}].[${sourceObject}]
                     WHERE
                         [${entityDependency.FieldName}] = ${this.GetRecordDependencyLinkSQL(entityDependency, entityInfo, relatedEntityInfo, compositeKey)}`;
     }
@@ -904,20 +1461,55 @@ export class SQLServerDataProvider
 
   protected GetRecordDependencyLinkSQL(dep: EntityDependency, entity: EntityInfo, relatedEntity: EntityInfo, CompositeKey: CompositeKey): string {
     const f = relatedEntity.Fields.find((f) => f.Name.trim().toLowerCase() === dep.FieldName?.trim().toLowerCase());
-    const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
     if (!f) {
       throw new Error(`Field ${dep.FieldName} not found in Entity ${relatedEntity.Name}`);
     }
 
-    if (f.RelatedEntityFieldName?.trim().toLowerCase() === 'id') {
+    const relFieldName = f.RelatedEntityFieldName?.trim().toLowerCase();
+    if (!relFieldName || relFieldName === 'id' || relFieldName === entity.FirstPrimaryKey?.Name?.trim().toLowerCase()) { // first-pk-ok: a foreign key targets a single column; default FK target is the first primary key
       // simple link to first primary key, most common scenario for linkages
-      return `${quotes}${CompositeKey.GetValueByIndex(0)}${quotes}`;
+      // Key values arrive from remote callers — render through the shared sanitizer.
+      return SQLServerDataProvider.RenderKeyValueLiteral(CompositeKey.GetValueByIndex(0), entity.FirstPrimaryKey.NeedsQuotes, entity.FirstPrimaryKey.Name, entity.Name); // first-pk-ok: a foreign key targets a single column; quoting follows that FK target's type
     } else {
-      // linking to something else, so we need to use that field in a sub-query
-      // NOTICE - we are only using the FIRST primary key in our current implementation, this is because we don't yet support composite foreign keys
-      // if we do start to support composite foreign keys, we'll need to update this code to handle that
-      return `(SELECT ${f.RelatedEntityFieldName} FROM [${entity.SchemaName}].${entity.BaseView} WHERE ${entity.FirstPrimaryKey.Name}=${quotes}${CompositeKey.GetValueByIndex(0)}${quotes})`;
+      // The FK points at a non-key column of `entity`, so resolve that column for THE record being
+      // checked. The record is identified by its full key — every PK column, not just the first —
+      // otherwise a composite-key entity would match every row sharing the first column's value and
+      // the scalar sub-query would fail (or silently pick the wrong row).
+      return `(SELECT ${f.RelatedEntityFieldName} FROM [${entity.SchemaName}].${entity.BaseView} WHERE ${this.BuildFullPrimaryKeyPredicate(entity, CompositeKey)})`;
     }
+  }
+
+  /**
+   * `pk1=v1 AND pk2=v2 ...` for every primary key column of `entity`, each value taken from the
+   * matching key/value pair (by field name, falling back to position) and quoted per that column's
+   * type. Single-column keys render exactly `ID='v'` — the same shape the pre-composite code emitted.
+   */
+  protected BuildFullPrimaryKeyPredicate(entity: EntityInfo, compositeKey: CompositeKey): string {
+    return entity.PrimaryKeys
+      .map((pk, index) => {
+        const byName = compositeKey.KeyValuePairs.find((kv) => kv.FieldName?.trim().toLowerCase() === pk.Name.trim().toLowerCase());
+        const value = byName ? byName.Value : compositeKey.GetValueByIndex(index);
+        // Key values arrive from remote callers — render through the shared sanitizer so a
+        // crafted value cannot break out of the literal (or, unquoted, splice in SQL text).
+        return `${pk.Name}=${SQLServerDataProvider.RenderKeyValueLiteral(value, pk.NeedsQuotes, pk.Name, entity.Name)}`;
+      })
+      .join(' AND ');
+  }
+
+  /**
+   * Renders a primary-key value as a safe SQL literal. Quoted (string/date) values are
+   * escaped with {@link EscapeSQLString}; unquoted (numeric) values are validated to be a
+   * plain number, since anything else spliced in bare would execute as SQL text.
+   */
+  protected static RenderKeyValueLiteral(value: unknown, needsQuotes: boolean, fieldName: string, entityName: string): string {
+    if (needsQuotes) {
+      return `'${EscapeSQLString(String(value))}'`;
+    }
+    const raw = String(value);
+    if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+      throw new Error(`Invalid non-numeric value provided for numeric key field ${fieldName} on entity ${entityName}`);
+    }
+    return raw;
   }
 
   /**
@@ -931,34 +1523,48 @@ export class SQLServerDataProvider
    * @param bNewRecord - Whether this is a new record (create) or existing record (update)
    * @param spName - The stored procedure name to call
    * @param user - The user context for the operation
+   * @param transaction - The transaction the save will run in, when one is already open. A read
+   *   the save's Record Change snapshot needs runs in it, so it sees that transaction's earlier
+   *   writes and never waits on the locks they hold.
    * @returns The full SQL statement for the save operation
    *
    * @security This method handles field-level encryption transparently.
    *           Fields marked with Encrypt=true will have their values encrypted
    *           before being included in the SQL statement.
    */
-  public async GetSaveSQL(entity: BaseEntity, bNewRecord: boolean, _spName: string, user: UserInfo): Promise<string> {
+  public async GetSaveSQL(entity: BaseEntity, bNewRecord: boolean, _spName: string, user: UserInfo, transaction?: sql.Transaction): Promise<string> {
     // SQLServerTransactionGroup-batched saves regenerate per-item SQL when
     // transaction variables get rebound. `_spName` is preserved for back-compat
     // with that caller; the dialect-driven pipeline derives it from entity
-    // metadata via `GetCreateUpdateSPName`.
-    const result = await this.GenerateSaveSQL(entity, bNewRecord, user);
-    return result.fullSQL;
+    // metadata via `GetCreateUpdateSPName`. Outside a TransactionGroup,
+    // `fullSQL` holds `@p$0` parameter placeholders, so return `literalSQL`
+    // for standalone callers.
+    const result = await this.GenerateSaveSQLReadingOn(entity, bNewRecord, user, transaction);
+    return result.literalSQL ?? result.fullSQL;
   }
 
   /**
-   * Override to defer AI action tasks when a transaction is active.
-   * When inside a transaction, tasks are queued to _deferredTasks and
-   * processed after transaction commit (see processDeferredTasks).
+   * Queue the AI action task only once the save is durable: through {@link RunAfterCommit}, so it
+   * is added right away outside a transaction, after the outermost commit inside one, and never if
+   * that transaction rolls back. `postCommitToken` ties the task to the save's own transaction:
+   * the base dispatches this after an `await`, by which time that transaction may have settled.
    */
-  protected override EnqueueAfterSaveAIAction(params: EntityAIActionParams, user: UserInfo): void {
-    if (this.isTransactionActive) {
-      this._deferredTasks.push({ type: 'Entity AI Action', data: params, options: null, user });
-    } else {
-      QueueManager.AddTask('Entity AI Action', params, null, user);
-    }
+  protected override EnqueueAfterSaveAIAction(params: EntityAIActionParams, user: UserInfo, postCommitToken?: PostCommitToken): void {
+    this.RunAfterCommit(async () => {
+      await QueueManager.AddTask('Entity AI Action', params, null, user);
+    }, 'Entity AI Action', postCommitToken);
   }
 
+
+  private static _entityColumnsSQLCache = new WeakMap<
+    EntityInfo,
+    {
+      viewOrderRef: string[] | undefined;
+      fieldCount: number;
+      usedFallback: boolean;
+      sql: string;
+    }
+  >();
 
   private getAllEntityColumnsSQL(entityInfo: EntityInfo): string {
     // This builds the column list for the @ResultTable/@ResultChangesTable that captures
@@ -984,24 +1590,34 @@ export class SQLServerDataProvider
     // — the only case where a base-column-after-a-join could mis-route by position — we WARN loudly
     // (warnOnViewOrderFallback), because the metadata order can no longer be checked against the view and
     // a silent fallback there would let the very bug this fix prevents persist undetected.
-    let orderedFields: typeof entityInfo.Fields | undefined;
-    let fallbackReason: string | undefined;
     const viewKey = `${entityInfo.SchemaName}.${entityInfo.BaseView}`.toLowerCase();
     const viewOrder = this._viewColumnOrderCache.get(viewKey);
+    const cached = SQLServerDataProvider._entityColumnsSQLCache.get(entityInfo);
+    if (
+      cached &&
+      cached.viewOrderRef === viewOrder &&
+      cached.fieldCount === entityInfo.Fields.length &&
+      !cached.usedFallback
+    ) {
+      return cached.sql;
+    }
+
+    let orderedFields: typeof entityInfo.Fields | undefined;
+    let fallbackReason: string | undefined;
     if (!viewOrder) {
       fallbackReason = `base view not captured in the column-order cache (cache load failed at Config, or a custom/overridden sproc whose view was not read)`;
     } else if (viewOrder.length !== entityInfo.Fields.length) {
       fallbackReason = `base view exposes ${viewOrder.length} column(s) but the entity declares ${entityInfo.Fields.length} field(s) — cannot align 1:1 by position`;
     } else {
-      const fieldByName = new Map(entityInfo.Fields.map((f) => [f.Name.toLowerCase(), f]));
-      const mapped = viewOrder.map((colName) => fieldByName.get(colName.toLowerCase()));
-      if (mapped.every((f) => f !== undefined)) {
+      const mapped = viewOrder.map((colName) => entityInfo.FieldByName(colName));
+      if (mapped.every((f) => f !== null && f !== undefined)) {
         orderedFields = mapped as typeof entityInfo.Fields; // every view column resolved 1:1 to a field
       } else {
-        const unmatched = viewOrder.filter((colName) => !fieldByName.has(colName.toLowerCase()));
+        const unmatched = viewOrder.filter((colName) => !entityInfo.FieldByName(colName));
         fallbackReason = `view column(s) without a matching EntityField: ${unmatched.join(', ')}`;
       }
     }
+    const usedFallback = !orderedFields;
     if (!orderedFields) {
       this.warnIfBaseFieldSequencedAfterVirtual(entityInfo);
       this.warnOnViewOrderFallback(entityInfo, fallbackReason);
@@ -1014,7 +1630,36 @@ export class SQLServerDataProvider
       sRet += '[' + f.Name + '] ' + f.SQLFullType + ' ' + (f.AllowsNull || f.IsVirtual ? 'NULL' : 'NOT NULL');
       outputCount++;
     }
+    SQLServerDataProvider._entityColumnsSQLCache.set(entityInfo, {
+      viewOrderRef: viewOrder,
+      fieldCount: entityInfo.Fields.length,
+      usedFallback,
+      sql: sRet,
+    });
     return sRet;
+  }
+
+  /**
+   * Builds the column declarations for `@ResultTable` when `entityInfo.SaveReturnMode === 'datestamps_only'`.
+   *
+   * Matches the exact column order emitted by CodeGen's `buildCRUDReturnSelect` via
+   * {@link EntityInfo.DatestampReturnFields} (primary key(s), followed by `__mj_CreatedAt` and `__mj_UpdatedAt`),
+   * ensuring positional `INSERT INTO @ResultTable EXEC spCreate/spUpdate` alignment.
+   */
+  private getDatestampEntityColumnsSQL(entityInfo: EntityInfo): string {
+    return entityInfo.DatestampReturnFields
+      .map((f) => `${this.QuoteIdentifier(f.Name)} ${f.SQLFullType} ${f.AllowsNull || f.IsVirtual ? 'NULL' : 'NOT NULL'}`)
+      .join(',\n');
+  }
+
+  /**
+   * Selects the `@ResultTable` column declarations matching the compiled stored procedure's
+   * return shape (`returnContext.spReturnsDatestampsOnly`).
+   */
+  private getSaveResultTableColumnsSQL(entityInfo: EntityInfo, returnContext: SaveReturnContext): string {
+    return returnContext.spReturnsDatestampsOnly
+      ? this.getDatestampEntityColumnsSQL(entityInfo)
+      : this.getAllEntityColumnsSQL(entityInfo);
   }
 
   /** Entities already warned about base-after-virtual field-order skew — so we warn once, not every save. */
@@ -1121,7 +1766,7 @@ export class SQLServerDataProvider
     if (value && field.Type.trim().toLowerCase() === 'datetimeoffset') {
       return { kind: 'use', value: new Date(value as string | number | Date).toISOString() };
     }
-    if (!isUpdate && field.Type.trim().toLowerCase() === 'uniqueidentifier' && !field.IsPrimaryKey) {
+    if (!isUpdate && field.IsUniqueIdentifier && !field.IsPrimaryKey) {
       if (typeof value === 'string' && value.includes('()')) {
         return { kind: 'skip' };
       }
@@ -1147,40 +1792,120 @@ export class SQLServerDataProvider
     isUpdate: boolean,
     _spName: string,
   ): SaveCallBinding {
-    const uniqueSuffix = this.allocateSaveCallSuffix(entity);
+    // The statement that runs uses one constant variable suffix and a parameter per value, so its
+    // text repeats across records. The per-record suffix is kept for the literal form.
+    const params = new SaveParameterCollector();
+    const binding = this.renderSaveCallBindingWithSuffix(entity, fieldValues, isUpdate, EXECUTED_VARIABLE_SUFFIX, params);
+    const saveBinding: SQLServerSaveBinding = { ...binding, parameters: params.Parameters, recordSuffix: this.allocateSaveCallSuffix(entity) };
+    return saveBinding;
+  }
+
+  /** The binding as RenderSaveCallBinding built it; throws for any other shape. */
+  private asSaveBinding(binding: SaveCallBinding, caller: string): SQLServerSaveBinding {
+    if (binding.kind !== 'mssql-declare-exec' || !('recordSuffix' in binding)) {
+      throw new Error(`SQLServerDataProvider.${caller}: unexpected binding kind '${binding.kind}'`);
+    }
+    return binding as SQLServerSaveBinding;
+  }
+
+  /**
+   * The fragment for a statement built with typed parameters. A transaction-group item gets the
+   * literal form only, as before: the group combines and regenerates its items' SQL as text. A
+   * statement with no values to bind runs as built, which is already valid SQL.
+   *
+   * `literalSQL` is exposed as a lazy memoized getter so saves with SQL logging off avoid running
+   * the `RenderSaveSQL` regex substitution pass on every write.
+   */
+  private toSaveFragment(entity: BaseEntity, executedSQL: string, parameters: readonly SQLServerSaveParameter[], recordSuffix: string): SaveSQLFragment {
+    if (entity.TransactionGroup) {
+      return { sql: RenderSaveSQL(executedSQL, parameters, recordSuffix) };
+    }
+    let cachedLiteralSQL: string | undefined;
+    const fragment: SaveSQLFragment = parameters.length > 0 ? { sql: executedSQL, parameters: [...parameters] } : { sql: executedSQL };
+    Object.defineProperty(fragment, 'literalSQL', {
+      enumerable: true,
+      configurable: true,
+      get(): string {
+        if (cachedLiteralSQL === undefined) {
+          cachedLiteralSQL = RenderSaveSQL(executedSQL, parameters, recordSuffix);
+        }
+        return cachedLiteralSQL;
+      },
+    });
+    return fragment;
+  }
+
+  /**
+   * The binding for a given variable suffix, with each value bound through `params`. Split out of
+   * RenderSaveCallBinding so the update replay form can re-render a subset of the fields under the
+   * SAME suffix without allocating another one (inside a TransactionGroup that would consume a `_n`
+   * ordinal).
+   */
+  private renderSaveCallBindingWithSuffix(
+    entity: BaseEntity,
+    fieldValues: Map<EntityFieldInfo, unknown>,
+    isUpdate: boolean,
+    uniqueSuffix: string,
+    params: SaveParameterCollector,
+  ): Extract<SaveCallBinding, { kind: 'mssql-declare-exec' }> {
     const declarations: string[] = [];
     const setStatements: string[] = [];
     const execParams: string[] = [];
     let simpleParams = '';
     let bFirst = true;
+    const needsSimpleParams =
+      this.HasActiveSqlLoggingSessions ||
+      !!entity.TransactionGroup ||
+      Object.prototype.hasOwnProperty.call(this, '_logSqlStatement') ||
+      Object.getPrototypeOf(this) !== SQLServerDataProvider.prototype;
 
     for (const [f, value] of fieldValues) {
       const varName = `@${f.CodeName}${uniqueSuffix}`;
       declarations.push(`${varName} ${f.SQLFullType.toUpperCase()}`);
 
-      if (value !== null && value !== undefined) {
-        setStatements.push(`SET ${varName} = ${this.generateSetStatementValue(f, value)}`);
+      const hasValue = value !== null && value !== undefined;
+      if (hasValue && f.IsBinaryFieldType) {
+        const binaryBytes = this.decodeBinaryFieldBytes(f, value);
+        let cachedHexLiteral: string | undefined;
+        const getHexLiteral = (): string => {
+          if (cachedHexLiteral === undefined) {
+            cachedHexLiteral = this.FormatBinaryLiteral(f, binaryBytes);
+          }
+          return cachedHexLiteral;
+        };
+        setStatements.push(`SET ${varName} = ${params.AddBinaryField(f, binaryBytes, getHexLiteral)}`);
+        execParams.push(`@${f.CodeName}=${varName}`);
+        if (needsSimpleParams) {
+          simpleParams += this.generateSingleSPParam(f, value as string, bFirst, getHexLiteral());
+        }
+        bFirst = false;
+      } else {
+        if (hasValue) {
+          setStatements.push(`SET ${varName} = ${params.AddField(f, this.generateSetStatementValue(f, value))}`);
+        }
+        execParams.push(`@${f.CodeName}=${varName}`);
+        if (needsSimpleParams) {
+          simpleParams += this.generateSingleSPParam(f, value as string, bFirst);
+        }
+        bFirst = false;
       }
-      execParams.push(`@${f.CodeName}=${varName}`);
-      simpleParams += this.generateSingleSPParam(f, value as string, bFirst);
-      bFirst = false;
 
       if ((value === null || value === undefined) && f.NeedsClearCompanion) {
         execParams.push(`@${f.CodeName}_Clear=1`);
-        simpleParams += `, @${f.CodeName}_Clear=1`;
+        if (needsSimpleParams) {
+          simpleParams += `, @${f.CodeName}_Clear=1`;
+        }
       }
     }
 
     // UPDATE: tail-append PK declarations from the loaded entity's PrimaryKey.
     if (isUpdate && execParams.length > 0) {
       for (const pkv of entity.PrimaryKey.KeyValuePairs) {
-        const f = entity.EntityInfo.Fields.find(
-          (x) => x.Name.trim().toLowerCase() === pkv.FieldName.trim().toLowerCase(),
-        );
+        const f = entity.EntityInfo.FieldByName(pkv.FieldName);
         if (!f) continue;
         const varName = `@${f.CodeName}${uniqueSuffix}`;
         declarations.push(`${varName} ${f.SQLFullType.toUpperCase()}`);
-        setStatements.push(`SET ${varName} = ${this.generateSetStatementValue(f, pkv.Value)}`);
+        setStatements.push(`SET ${varName} = ${params.AddField(f, this.generateSetStatementValue(f, pkv.Value))}`);
         execParams.push(`@${f.CodeName}=${varName}`);
         const pkeyQuotes = f.NeedsQuotes ? "'" : '';
         simpleParams += `, @${f.CodeName} = ${pkeyQuotes}${pkv.Value}${pkeyQuotes}`;
@@ -1193,7 +1918,110 @@ export class SQLServerDataProvider
       setSQL: setStatements.join('\n'),
       callArgsSQL: execParams.join(',\n                '),
       simpleParamsSQL: simpleParams,
+      suffix: uniqueSuffix,
     };
+  }
+
+  /**
+   * Replay form of a CREATE for the SQL log (never executed): the same DECLARE/SET
+   * block, then `IF NOT EXISTS (row with this PK) EXEC spCreate ELSE EXEC spUpdate`.
+   *
+   * The consolidated Metadata_Sync migrations are recordings of `mj sync push`, and a
+   * push creates rows with fixed primary keys from `metadata/**`. Replaying an
+   * unguarded create on a database where a push already created the row fails on the
+   * primary key (MemberJunction/MJ#4503).
+   *
+   * Ownership contract: rows that flow through a recording are release-owned metadata,
+   * so an existing row with the same primary key is converged to the recorded content
+   * (overwrite, not skip). CodeGen emits spCreate and spUpdate with name-compatible
+   * parameters (same names, optionality inverted for the PK and required columns), so
+   * the update branch reuses the create's named argument list. One narrow exception to
+   * "converges": a NOT NULL column with a non-NULL default whose value is left unset on
+   * the recording (uniqueidentifier defaults are left to the server, see BaseEntity)
+   * gets no `_Clear` companion, so the update's `ISNULL(@p, [col])` keeps the existing
+   * value while the create would have applied the default. On a full MJ database that is
+   * nine columns (e.g. AIAgent.OwnerUserID), and preserving the existing value there is
+   * the safer reading.
+   *
+   * Entities without a generated update proc (AllowUpdateAPI, spUpdateGenerated,
+   * VirtualEntity, the same test CodeGen applies) get the guard with no ELSE branch, so
+   * the replay never names a proc that does not exist. Returns undefined when any
+   * primary key value is not part of the call (the DB default would generate it, so
+   * there is nothing to look up).
+   */
+  protected override RenderReplaySaveSQL(
+    binding: SaveCallBinding,
+    entity: BaseEntity,
+    fieldValues: Map<EntityFieldInfo, unknown>,
+  ): string | undefined {
+    const saveBinding = this.asSaveBinding(binding, 'RenderReplaySaveSQL');
+    const info = entity.EntityInfo;
+    const pks = info.PrimaryKeys;
+    if (pks.length === 0 || !pks.every((pk) => fieldValues.has(pk))) {
+      return undefined;
+    }
+    const schema = info.SchemaName;
+    const where = pks.map((pk) => `[${pk.Name}] = @${pk.CodeName}${saveBinding.suffix}`).join(' AND ');
+    const createSpName = this.GetCreateUpdateSPName(entity, true);
+    const createBranch = `IF NOT EXISTS (SELECT 1 FROM [${schema}].[${info.BaseTable}] WHERE ${where})\nBEGIN\n    EXEC [${schema}].${createSpName} ${saveBinding.callArgsSQL}\nEND`;
+    const hasUpdateProc = info.AllowUpdateAPI && info.spUpdateGenerated && !info.VirtualEntity;
+    const updateBranch = hasUpdateProc
+      ? `\nELSE\nBEGIN\n    EXEC [${schema}].${this.GetCreateUpdateSPName(entity, false)} ${saveBinding.callArgsSQL}\nEND`
+      : '';
+    return RenderSaveSQL(`${this.renderDeclareSetHead(saveBinding)}${createBranch}${updateBranch}`, saveBinding.parameters, saveBinding.recordSuffix);
+  }
+
+  /**
+   * Replay form of an UPDATE for the SQL log (never executed): `EXEC spUpdate` with only the
+   * fields this save changed, plus the primary key. The update procs keep every column whose
+   * parameter is not passed (`ISNULL(@p, [Col])`), so replaying the recording applies exactly
+   * the change that was made and leaves the target's other columns — including settings a
+   * consumer tuned on an MJ-owned row — alone. A field changed to NULL still carries its
+   * `_Clear` companion (derived from the same map). A save whose changes touch no proc
+   * parameter has nothing to replay, so it is logged as a comment. A hand-written update proc
+   * (spUpdateGenerated off) makes no ISNULL promise, so it keeps the full-row form.
+   */
+  /**
+   * Reads the target record's physical columns from `[schema].[BaseTable] WITH (UPDLOCK, ROWLOCK)`
+   * inside the save transaction so concurrent writers serialize on the target row lock before
+   * `spUpdate*` executes, without propagating update locks to joined lookup tables in `BaseView`.
+   */
+  protected override RenderLockedRowReadSQL(
+    entityInfo: EntityInfo,
+    pkWhereClause: string,
+    columns: string[],
+  ): string | null {
+    if (columns.length === 0 || !pkWhereClause) {
+      return null;
+    }
+    const selectCols = columns.map((c) => this.QuoteIdentifier(c)).join(', ');
+    const tableRef = this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseTable || entityInfo.BaseView);
+    return `SELECT ${selectCols} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${pkWhereClause}`;
+  }
+
+  protected override RenderReplayUpdateSQL(
+    binding: SaveCallBinding,
+    entity: BaseEntity,
+    changedFieldValues: Map<EntityFieldInfo, unknown>,
+  ): string | undefined {
+    const saveBinding = this.asSaveBinding(binding, 'RenderReplayUpdateSQL');
+    const info = entity.EntityInfo;
+    if (!info.spUpdateGenerated) {
+      return undefined;
+    }
+    if (changedFieldValues.size === 0) {
+      const key = entity.PrimaryKey.ToString().replace(/[\r\n]+/g, ' ');
+      return `-- ${info.Name} (${key}): saved with no field changes; nothing to replay`;
+    }
+    const params = new SaveParameterCollector();
+    const changed = this.renderSaveCallBindingWithSuffix(entity, changedFieldValues, true, saveBinding.suffix, params);
+    const spName = this.GetCreateUpdateSPName(entity, false);
+    return RenderSaveSQL(`${this.renderDeclareSetHead(changed)}EXEC [${info.SchemaName}].${spName} ${changed.callArgsSQL}`, params.Parameters, saveBinding.recordSuffix);
+  }
+
+  /** `DECLARE ...\n\nSET ...\n\n` when the binding declares variables, else empty. */
+  private renderDeclareSetHead(binding: Extract<SaveCallBinding, { kind: 'mssql-declare-exec' }>): string {
+    return binding.preambleSQL ? `${binding.preambleSQL}\n\n${binding.setSQL}\n\n` : '';
   }
 
   /**
@@ -1201,69 +2029,100 @@ export class SQLServerDataProvider
    * shape: `DECLARE ... ; SET ... ; EXEC [schema].sp callArgs`. When
    * record-change tracking is on, this output is further wrapped by
    * `WrapSaveCallWithRecordChange`.
+   *
+   * When `returnContext.needsDatestampProjection` is true (either passed by
+   * `GenericDatabaseProvider.GenerateSaveSQL` or resolved from `options`),
+   * delegates to {@link ProjectSaveCallToDatestamps}.
    */
   protected override WrapSaveCallForResult(
     binding: SaveCallBinding,
     entity: BaseEntity,
     spName: string,
+    options?: EntitySaveOptions,
+    returnContext?: SaveReturnContext,
   ): SaveSQLFragment {
-    if (binding.kind !== 'mssql-declare-exec') {
-      throw new Error(`SQLServerDataProvider.WrapSaveCallForResult: unexpected binding kind '${binding.kind}'`);
+    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+    if (resolvedReturn.needsDatestampProjection) {
+      return this.ProjectSaveCallToDatestamps(binding, entity, spName, resolvedReturn);
     }
-    const execSQL = `EXEC [${entity.EntityInfo.SchemaName}].${spName} ${binding.callArgsSQL}`;
-    const sql = binding.preambleSQL
-      ? `${binding.preambleSQL}\n\n${binding.setSQL}\n\n${execSQL}`
-      : execSQL;
-    return { sql };
+    const saveBinding = this.asSaveBinding(binding, 'WrapSaveCallForResult');
+    const execSQL = `EXEC [${entity.EntityInfo.SchemaName}].${spName} ${saveBinding.callArgsSQL}`;
+    return this.toSaveFragment(entity, `${this.renderDeclareSetHead(saveBinding)}${execSQL}`, saveBinding.parameters, saveBinding.recordSuffix);
+  }
+
+  /**
+   * Captures the stored procedure's output into `@ResultTable` and projects only
+   * `returnContext.datestampSelectColumnsSQL` (`SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM @ResultTable;`)
+   * when a caller requests `SaveReturnMode: 'datestamps_only'` at runtime on an entity whose
+   * compiled stored procedure returns the full row.
+   */
+  protected override ProjectSaveCallToDatestamps(
+    binding: SaveCallBinding,
+    entity: BaseEntity,
+    spName: string,
+    returnContext: SaveReturnContext,
+  ): SaveSQLFragment {
+    const saveBinding = this.asSaveBinding(binding, 'ProjectSaveCallToDatestamps');
+    const execSQL = `EXEC [${entity.EntityInfo.SchemaName}].${spName} ${saveBinding.callArgsSQL}`;
+    const resultTableColumnsSQL = this.getSaveResultTableColumnsSQL(entity.EntityInfo, returnContext);
+    const sql = `${this.renderDeclareSetHead(saveBinding)}DECLARE @ResultTable TABLE (\n    ${resultTableColumnsSQL}\n);\n\nINSERT INTO @ResultTable\n${execSQL};\n\nSELECT ${returnContext.datestampSelectColumnsSQL} FROM @ResultTable;`;
+    return this.toSaveFragment(entity, sql, saveBinding.parameters, saveBinding.recordSuffix);
   }
 
   /**
    * Wraps the save SQL with SQL Server's @ResultTable + inline
    * `spCreateRecordChange_Internal` EXEC pattern. The CONCAT-built `@ID`
    * inline supports composite-key entities.
+   *
+   * Consumes {@link SaveReturnContext} resolved by `GenericDatabaseProvider`:
+   * - `@ResultTable` column declarations match the compiled stored procedure's return mode
+   *   (`returnContext.spReturnsDatestampsOnly`).
+   * - The final `SELECT` from `@ResultTable` uses `returnContext.finalSelectColumnsSQL`.
    */
   protected override WrapSaveCallWithRecordChange(
     _saveSQL: SaveSQLFragment,
     binding: SaveCallBinding,
     payload: RecordChangePayload,
     entity: BaseEntity,
+    options?: EntitySaveOptions,
+    returnContext?: SaveReturnContext,
   ): SaveSQLFragment {
-    if (binding.kind !== 'mssql-declare-exec') {
-      throw new Error(`SQLServerDataProvider.WrapSaveCallWithRecordChange: unexpected binding kind '${binding.kind}'`);
-    }
-    const recordChangesEntityInfo = this.Entities.find((e) => e.Name === 'MJ: Record Changes');
+    const saveBinding = this.asSaveBinding(binding, 'WrapSaveCallWithRecordChange');
+    const params = new SaveParameterCollector(saveBinding.parameters);
     const spName = this.GetCreateUpdateSPName(entity, payload.type === 'Create');
     const concatPKIDString = `CONCAT(${entity.EntityInfo.PrimaryKeys
       .map((pk) => `'${pk.CodeName}','${CompositeKey.DefaultValueDelimiter}',[${pk.Name}]`)
       .join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
 
-    // Build the inline `EXEC spCreateRecordChange_Internal` from the payload,
-    // referencing `@ID` (set below from the result table).
-    const restoreClause = payload.source === 'Restore'
-      ? `,
-                                                                                        @Source='Restore',
-                                                                                        @RestoredFromID='${payload.restoredFromID}',
-                                                                                        @RestoreReason=${payload.restoreReason ? `N'${payload.restoreReason.replace(/'/g, "''")}'` : 'NULL'}`
-      : '';
-    const recordChangeEXEC = `EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal @EntityName='${entity.EntityInfo.Name}',
-                                                                                        @RecordID=@ID,
-                                                                                        @UserID='${payload.userID}',
-                                                                                        @Type='${payload.type}',
-                                                                                        @ChangesJSON='${payload.changesJSON}',
-                                                                                        @ChangesDescription='${payload.changesDescription}',
-                                                                                        @FullRecordJSON='${payload.fullRecordJSON}',
-                                                                                        @Status='Complete',
-                                                                                        @Comments=null${restoreClause}`;
+    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
 
-    const execSQL = `EXEC [${entity.EntityInfo.SchemaName}].${spName} ${binding.callArgsSQL}`;
+    // The snapshot is the row the procedure returned, when @ResultTable holds the whole row;
+    // otherwise the payload's in-memory snapshot. Build the inline `EXEC spCreateRecordChange_Internal`
+    // from the payload, referencing `@ID` (set below from the result table).
+    const snapshotFromRow = this.BuildsFullRecordJSONFromResultRow(entity, resolvedReturn);
+    const recordChangeEXEC = this.renderRecordChangeEXEC(
+      entity.EntityInfo.Name,
+      '@ID',
+      payload,
+      params,
+      snapshotFromRow ? SQLServerDataProvider.resultRowSnapshotVariable : undefined,
+    );
+    const snapshotDeclareSQL = snapshotFromRow
+      ? `DECLARE ${SQLServerDataProvider.resultRowSnapshotVariable} NVARCHAR(MAX) = (${this.renderResultRowSnapshotSelect(entity.EntityInfo)});`
+      : '';
+
+    const execSQL = `EXEC [${entity.EntityInfo.SchemaName}].${spName} ${saveBinding.callArgsSQL}`;
+    const resultTableColumnsSQL = this.getSaveResultTableColumnsSQL(entity.EntityInfo, resolvedReturn);
+    const finalSelectSQL = `SELECT ${resolvedReturn.finalSelectColumnsSQL} FROM @ResultTable;`;
+
     const sql = `
-                    ${binding.preambleSQL}
+                    ${saveBinding.preambleSQL}
 
                     DECLARE @ResultTable TABLE (
-                        ${this.getAllEntityColumnsSQL(entity.EntityInfo)}
+                        ${resultTableColumnsSQL}
                     );
 
-                    ${binding.setSQL}
+                    ${saveBinding.setSQL}
 
                     INSERT INTO @ResultTable
                     ${execSQL};
@@ -1274,16 +2133,142 @@ export class SQLServerDataProvider
 
                     IF @ID IS NOT NULL
                     BEGIN
-                        DECLARE @ResultChangesTable TABLE (
-                            ${this.getAllEntityColumnsSQL(recordChangesEntityInfo)}
-                        );
+                        ${snapshotDeclareSQL}
 
-                        INSERT INTO @ResultChangesTable
                         ${recordChangeEXEC};
                     END;
 
-                    SELECT * FROM @ResultTable;`;
-    return { sql };
+                    ${finalSelectSQL}`;
+    return this.toSaveFragment(entity, sql, params.Parameters, saveBinding.recordSuffix);
+  }
+
+  /**
+   * `EXEC spCreateRecordChange_Internal …` for a payload. With `params`, each per-change value is
+   * bound as a parameter typed from its Record Changes column, and the literal it replaces is kept
+   * for the rendered form; without, the literals are written in directly. The entity name and change
+   * type stay literal: they are constant for an entity and operation.
+   */
+  private renderRecordChangeEXEC(
+    entityName: string,
+    recordIDSQL: string,
+    payload: RecordChangePayload,
+    params?: SaveParameterCollector,
+    fullRecordJSONSQL?: string,
+  ): string {
+    const bind = (fieldName: string, literal: string): string => (params ? params.AddField(this.recordChangeField(fieldName), literal) : literal);
+    const lineageClause = payload.source === 'Restore'
+      ? `,
+                                                                                        @Source='Restore',
+                                                                                        @RestoredFromID=${bind('RestoredFromID', `'${payload.restoredFromID}'`)},
+                                                                                        @RestoreReason=${payload.restoreReason ? bind('RestoreReason', `N'${payload.restoreReason.replace(/'/g, "''")}'`) : 'NULL'}`
+      : payload.source === 'Clone'
+      ? `,
+                                                                                        @Source='Clone',
+                                                                                        @ChangeContext=${bind('ChangeContext', `N'${EscapeSQLString(payload.changeContext)}'`)}`
+      : payload.source === 'Sync'
+      ? `,
+                                                                                        @Source='Sync',
+                                                                                        @ChangeContext=${bind('ChangeContext', `N'${EscapeSQLString(payload.changeContext)}'`)}${payload.integrationID ? `,
+                                                                                        @IntegrationID=${bind('IntegrationID', `'${payload.integrationID}'`)}` : ''}`
+      : '';
+    return `EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal @EntityName=N'${entityName}',
+                                                                                        @EntityID='${payload.entityID}',
+                                                                                        @RecordID=${recordIDSQL},
+                                                                                        @UserID=${bind('UserID', `'${payload.userID}'`)},
+                                                                                        @Type='${payload.type}',
+                                                                                        @ChangesJSON=${bind('ChangesJSON', `N'${payload.changesJSON}'`)},
+                                                                                        @ChangesDescription=${bind('ChangesDescription', `N'${payload.changesDescription}'`)},
+                                                                                        @FullRecordJSON=${fullRecordJSONSQL ?? bind('FullRecordJSON', `N'${payload.fullRecordJSON}'`)},
+                                                                                        @Status='Complete',
+                                                                                        @Comments=null,
+                                                                                        @SuppressReturn=1${lineageClause}`;
+  }
+
+  /** The batch variable a save's Record Change snapshot is built into from `@ResultTable`. */
+  private static readonly resultRowSnapshotVariable = '@__mj_FullRecordJSON';
+
+  /** `FOR JSON` select lists by entity, built once per entity metadata object. */
+  private static readonly _resultRowSnapshotSelectCache = new WeakMap<EntityInfo, string>();
+
+  /**
+   * True when a save's Record Change snapshot can be built from the row its procedure returned:
+   * `@ResultTable` holds the whole row (the compiled procedure does not return datestamps only), and
+   * no column name contains a `.`, which `FOR JSON PATH` would turn into a nested object.
+   *
+   * Built from the returned row, the snapshot holds what the database stored: values another writer
+   * committed to columns this save did not change, server-set timestamps and defaults, current
+   * joined display values, and encrypted columns as their ciphertext.
+   */
+  protected override BuildsFullRecordJSONFromResultRow(entity: BaseEntity, returnContext: SaveReturnContext): boolean {
+    return !returnContext.spReturnsDatestampsOnly && entity.EntityInfo.Fields.every((f) => !f.Name.includes('.'));
+  }
+
+  /**
+   * `SELECT … FROM @ResultTable FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES`, one
+   * column per entity field, each rendered as {@link renderResultRowSnapshotColumn} describes.
+   */
+  private renderResultRowSnapshotSelect(entityInfo: EntityInfo): string {
+    const cached = SQLServerDataProvider._resultRowSnapshotSelectCache.get(entityInfo);
+    if (cached) {
+      return cached;
+    }
+    const columns = entityInfo.Fields.map((f) => `${this.renderResultRowSnapshotColumn(f)} AS ${this.QuoteIdentifier(f.Name)}`);
+    const sql = `SELECT ${columns.join(', ')} FROM @ResultTable FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES`;
+    SQLServerDataProvider._resultRowSnapshotSelectCache.set(entityInfo, sql);
+    return sql;
+  }
+
+  /**
+   * One `@ResultTable` column as the snapshot writes it, matching how a loaded entity serializes the
+   * same value: date-times as UTC ISO-8601 with milliseconds and `Z` (MJ stores `datetime`/`datetime2`
+   * as UTC), `bigint` as a string, binary as base64, and CLR types (which `FOR JSON` cannot serialize)
+   * and unrecognized types as text.
+   */
+  private renderResultRowSnapshotColumn(field: EntityFieldInfo): string {
+    const col = this.QuoteIdentifier(field.Name);
+    switch (RecordChangeSnapshotColumnKindOf(field.Type, 'sqlserver')) {
+      case 'utc-datetime':
+        // `datetime` holds 1/300-second ticks (.997 is stored as .99667), which the driver rounds to the
+        // millisecond; the finer types are truncated, as JavaScript's Date truncates them.
+        return SQLServerDataProvider.isoMillisecondsUTC(
+          `CAST(${col} AS ${field.Type.trim().toLowerCase() === 'datetime' ? 'datetime2(3)' : 'datetime2(7)'})`,
+        );
+      case 'offset-datetime':
+        return SQLServerDataProvider.isoMillisecondsUTC(`CAST(SWITCHOFFSET(${col}, '+00:00') AS datetime2(7))`);
+      case 'date':
+        return `CONVERT(nvarchar(10), ${col}, 23) + 'T00:00:00.000Z'`;
+      case 'time':
+        return `'1970-01-01T' + CONVERT(nvarchar(8), ${col}, 108) + '.' + RIGHT('00' + CONVERT(nvarchar(3), DATEPART(millisecond, ${col})), 3) + 'Z'`;
+      case 'bigint':
+        return `CONVERT(nvarchar(20), ${col})`;
+      case 'binary':
+        return `CAST(${col} AS varbinary(max))`;
+      case 'clr':
+        return `${col}.ToString()`;
+      case 'json':
+      case 'text':
+        return `CONVERT(nvarchar(max), ${col})`;
+      default:
+        return col;
+    }
+  }
+
+  /**
+   * `YYYY-MM-DDTHH:MM:SS.mmmZ` for a `datetime2` expression already in UTC. Style 126 drops the
+   * fraction when it is zero, so the milliseconds are written separately, truncated as JavaScript's
+   * `Date` truncates them. NULL stays NULL.
+   */
+  private static isoMillisecondsUTC(datetime2SQL: string): string {
+    return `CONVERT(nvarchar(19), ${datetime2SQL}, 126) + '.' + RIGHT('00' + CONVERT(nvarchar(3), DATEPART(millisecond, ${datetime2SQL})), 3) + 'Z'`;
+  }
+
+  /** A field of `MJ: Record Changes`, whose column types type the Record Change parameters. */
+  private recordChangeField(fieldName: string): EntityFieldInfo {
+    const field = this.EntityByName('MJ: Record Changes')?.FieldByName(fieldName);
+    if (!field) {
+      throw new Error(`SQLServerDataProvider: field "${fieldName}" of "MJ: Record Changes" is not in the metadata`);
+    }
+    return field;
   }
 
   /**
@@ -1292,7 +2277,21 @@ export class SQLServerDataProvider
    * @param value The value to set
    * @returns SQL value string
    */
+  /**
+   * Renders a value for a numeric field as a SQL number literal, keeping the caller's digits so a
+   * high-precision decimal isn't rounded through a JS number. Throws for anything else: this text
+   * goes into the save statement as written, and a value that isn't a number must not reach it.
+   */
+  protected static RenderNumberLiteral(value: unknown, fieldName: string): string {
+    const raw = String(value).trim();
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(raw)) {
+      throw new Error(`Invalid non-numeric value provided for numeric field ${fieldName}`);
+    }
+    return raw;
+  }
+
   private generateSetStatementValue(f: EntityFieldInfo, value: any): string {
+    if (f.IsBinaryFieldType) return this.FormatBinaryLiteral(f, value);
     let val: any = value;
     
     switch (f.TSType) {
@@ -1330,7 +2329,10 @@ export class SQLServerDataProvider
         return `'${val}'`;
         
       case EntityFieldTSType.Number:
-        return val.toString();
+        if (f.Type && (IsKeptAsInlineLiteral(f) || f.Type.trim().toLowerCase() === 'sysname')) {
+          return val.toString();
+        }
+        return SQLServerDataProvider.RenderNumberLiteral(val, f.Name);
         
       default:
         // For other types, convert to string and quote if needed
@@ -1344,7 +2346,11 @@ export class SQLServerDataProvider
     }
   }
 
-  private generateSingleSPParam(f: EntityFieldInfo, value: string, isFirst: boolean): string {
+  private generateSingleSPParam(f: EntityFieldInfo, value: string, isFirst: boolean, binaryLiteral?: string): string {
+    if (f.IsBinaryFieldType) {
+      const literal = value === null || value === undefined ? 'NULL' : (binaryLiteral ?? this.FormatBinaryLiteral(f, value));
+      return `${isFirst ? '' : ',\n                '}@${f.CodeName}=${literal}`;
+    }
     let sRet: string = '';
     let quotes: string = '';
     let val: any = value;
@@ -1381,6 +2387,57 @@ export class SQLServerDataProvider
     sRet += `@${f.CodeName}=${this.packageSPParam(val, quotes, f.UnicodePrefix)}`;
 
     return sRet;
+  }
+
+  /**
+   * Renders a binary field value as a T-SQL hexadecimal literal (`0x…`).
+   *
+   * A binary field's value in a `BaseEntity` is a base64 string. Outside a transaction group, a save
+   * sends a binary value to SQL Server as a typed parameter (see `saveParameters.ts`). This literal is
+   * used where the value appears in SQL text: the statement a transaction group executes, and the
+   * rendered statement that is logged, captured into migrations and shown in errors. SQL Server has no
+   * implicit conversion from a quoted string to `varbinary` — a quoted base64 value would either fail
+   * or be stored as the bytes of its ASCII text — so the value is decoded and written as a hex literal,
+   * which is unambiguous, needs no escaping and works on every SQL Server version. A byte array
+   * (e.g. a Buffer set by server code) is accepted as well.
+   *
+   * @param field - The binary field being written; named in the error message.
+   * @param value - Base64 string or byte array.
+   * @returns The literal, e.g. `0x0A0B` (`0x` for zero bytes).
+   * @throws Error when the value is neither a byte array nor valid base64, so a corrupt value fails
+   *   the save instead of being stored as garbage.
+   */
+  /**
+   * Largest binary value, in decoded bytes, that a save accepts.
+   *
+   * Every binary value a save writes is decoded and checked against this limit. Outside a
+   * transaction group the value reaches SQL Server as a typed parameter (see `saveParameters.ts`).
+   * A transaction group executes the rendered statement text, where the value is a `0x…` hex literal:
+   * that batch is UTF-16, so the literal costs 4 bytes per blob byte, and SQL Server caps a batch at
+   * 65,536 × the network packet size (256 MB at the default 4 KB). With Record Changes on an update
+   * the same bytes also travel as base64 in `ChangesJSON` (old and new) and `FullRecordJSON`, and Node
+   * holds the bytes and those strings at once. Above this limit the save fails here with a message
+   * that says so, instead of a batch-size or memory error.
+   */
+  public static MaxInlineBinaryBytes: number = 32 * 1024 * 1024;
+
+  private decodeBinaryFieldBytes(field: EntityFieldInfo, value: unknown): Buffer {
+    const bytes = IsByteArray(value) ? value : TryBase64ToBytes(typeof value === 'string' ? value : null);
+    if (!bytes) {
+      throw new Error(`Field "${field.Name}" is binary (${field.Type}); its value must be a base64 string, but it is not valid base64`);
+    }
+    if (bytes.byteLength > SQLServerDataProvider.MaxInlineBinaryBytes) {
+      throw new Error(
+        `Field "${field.Name}" holds ${bytes.byteLength.toLocaleString()} bytes, more than the ${SQLServerDataProvider.MaxInlineBinaryBytes.toLocaleString()}-byte ` +
+        `limit for a value inlined into a save batch (SQLServerDataProvider.MaxInlineBinaryBytes). Store large binary content through file storage, ` +
+        `or raise the limit if the batch size and Record Changes cost are acceptable.`,
+      );
+    }
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  protected FormatBinaryLiteral(field: EntityFieldInfo, value: unknown): string {
+    return `0x${this.decodeBinaryFieldBytes(field, value).toString('hex').toUpperCase()}`;
   }
 
   /**
@@ -1424,7 +2481,30 @@ export class SQLServerDataProvider
     user: UserInfo,
     wrapRecordIdInQuotes: boolean,
     restoreContext?: RestoreContext | null,
+    cloneContext?: CloneContext | null,
+    syncContext?: SyncContext | null,
   ) {
+    return this.renderLogRecordChangeSQL(newData, oldData, entityName, recordID, entityInfo, type, user, wrapRecordIdInQuotes, restoreContext, cloneContext, undefined, syncContext);
+  }
+
+  /**
+   * Renders the `spCreateRecordChange_Internal` call for `GetLogRecordChangeSQL` (literal form) and
+   * for the delete batch (`params` supplied, so the payload values bind as typed inputs).
+   */
+  private renderLogRecordChangeSQL(
+    newData: Record<string, unknown> | null,
+    oldData: Record<string, unknown> | null,
+    entityName: string,
+    recordID: unknown,
+    entityInfo: EntityInfo,
+    type: 'Create' | 'Update' | 'Delete',
+    user: UserInfo,
+    wrapRecordIdInQuotes: boolean,
+    restoreContext?: RestoreContext | null,
+    cloneContext?: CloneContext | null,
+    params?: SaveParameterCollector,
+    syncContext?: SyncContext | null,
+  ): string | null {
     // Dialect-agnostic payload assembly is hoisted into DatabaseProviderBase
     // so SQL Server and PostgreSQL share one implementation. We only render
     // the T-SQL EXEC wrapper here.
@@ -1437,26 +2517,15 @@ export class SQLServerDataProvider
       user,
       restoreContext,
       "'",
+      cloneContext,
+      false,
+      syncContext,
     );
     if (!payload) return null;
 
-    const quotes = wrapRecordIdInQuotes ? "'" : '';
-    const restoreClause = payload.source === 'Restore'
-      ? `,
-                                                                                        @Source='Restore',
-                                                                                        @RestoredFromID='${payload.restoredFromID}',
-                                                                                        @RestoreReason=${payload.restoreReason ? `N'${payload.restoreReason.replace(/'/g, "''")}'` : 'NULL'}`
-      : '';
-
-    return `EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal @EntityName='${entityName}',
-                                                                                        @RecordID=${quotes}${recordID}${quotes},
-                                                                                        @UserID='${payload.userID}',
-                                                                                        @Type='${payload.type}',
-                                                                                        @ChangesJSON='${payload.changesJSON}',
-                                                                                        @ChangesDescription='${payload.changesDescription}',
-                                                                                        @FullRecordJSON='${payload.fullRecordJSON}',
-                                                                                        @Status='Complete',
-                                                                                        @Comments=null${restoreClause}`;
+    const recordIDSQL = wrapRecordIdInQuotes ? `N'${EscapeSQLString(String(recordID))}'` : String(recordID);
+    const boundRecordID = params && wrapRecordIdInQuotes ? params.AddField(this.recordChangeField('RecordID'), recordIDSQL) : recordIDSQL;
+    return this.renderRecordChangeEXEC(entityName, boundRecordID, payload, params);
   }
   /**
    * Implements the abstract BuildRecordChangeSQL from DatabaseProviderBase.
@@ -1471,8 +2540,10 @@ export class SQLServerDataProvider
     type: 'Create' | 'Update' | 'Delete',
     user: UserInfo,
     restoreContext?: RestoreContext | null,
+    cloneContext?: CloneContext | null,
+    syncContext?: SyncContext | null,
   ): { sql: string; parameters?: unknown[] } | null {
-    const sql = this.GetLogRecordChangeSQL(newData, oldData, entityName, recordID, entityInfo, type, user, true, restoreContext);
+    const sql = this.GetLogRecordChangeSQL(newData, oldData, entityName, recordID, entityInfo, type, user, true, restoreContext, cloneContext, syncContext);
     if (sql) return { sql };
     return null;
   }
@@ -1486,28 +2557,43 @@ export class SQLServerDataProvider
    * @internal
    */
   protected GetDeleteSQL(entity: BaseEntity, user: UserInfo): string {
-    const result = this.GetDeleteSQLWithDetails(entity, user);
+    const result = this.getDeleteSQLWithDetails(entity, user);
     return result.fullSQL;
   }
 
   /**
-   * This function generates both the full SQL (with record change metadata) and the simple stored procedure call for delete
-   * @returns Object with fullSQL and simpleSQL properties
+   * Generates the delete statement with both full SQL (including record changes) and simple SQL.
+   * With `params`, primary-key and Record Change values are bound as `@p0, @p1, …` and their
+   * literals are kept on the parameters for `RenderSaveSQL`.
+   * For a TrackRecordChanges entity with CascadeDeletes, the full SQL runs the proc uncaptured and selects the key twice:
+   * first whether the row existed (read by transaction groups), last whether it was deleted (read by direct execution).
    */
-  private GetDeleteSQLWithDetails(entity: BaseEntity, user: UserInfo, skipRecordChanges = false): { fullSQL: string; simpleSQL: string } {
-    let sSQL: string = '';
+  private getDeleteSQLWithDetails(
+    entity: BaseEntity,
+    user: UserInfo,
+    skipRecordChanges = false,
+    params?: SaveParameterCollector,
+  ): { fullSQL: string; simpleSQL: string } {
     const spName: string = entity.EntityInfo.spDelete ? entity.EntityInfo.spDelete : `spDelete${entity.EntityInfo.BaseTableCodeName}`;
-    const sParams = entity.PrimaryKey.KeyValuePairs.map((kv) => {
-      const f = entity.EntityInfo.Fields.find((f) => f.Name.trim().toLowerCase() === kv.FieldName.trim().toLowerCase());
-      const quotes = f.NeedsQuotes ? "'" : '';
-      return `@${f.CodeName}=${quotes}${kv.Value}${quotes}`;
-    }).join(', ');
-    const sSimpleSQL: string = `EXEC [${entity.EntityInfo.SchemaName}].[${spName}] ${sParams}`;
-    const recordChangesEntityInfo = this.Entities.find((e) => e.Name === 'MJ: Record Changes');
+    const pkRefs = entity.PrimaryKey.KeyValuePairs.map((kv) => {
+      const f = entity.EntityInfo.FieldByName(kv.FieldName);
+      if (!f) {
+        throw new Error(`SQLServerDataProvider.getDeleteSQLWithDetails: primary key field "${kv.FieldName}" not found on "${entity.EntityInfo.Name}"`);
+      }
+      // Quoted keys are escaped by generateSetStatementValue; an unquoted (numeric) key must be a plain number.
+      const literal = f.NeedsQuotes
+        ? this.generateSetStatementValue(f, kv.Value)
+        : SQLServerDataProvider.RenderKeyValueLiteral(kv.Value, false, f.Name, entity.EntityInfo.Name);
+      // One reference per key, reused by every statement below that names the key.
+      return { Field: f, Ref: params ? params.AddField(f, literal) : literal };
+    });
+    const sParams = pkRefs.map((pk) => `@${pk.Field.CodeName}=${pk.Ref}`).join(', ');
+    const sSimpleSQL = `EXEC [${entity.EntityInfo.SchemaName}].[${spName}] ${sParams}`;
 
+    let sSQL: string;
     if (entity.EntityInfo.TrackRecordChanges && !skipRecordChanges && entity.EntityInfo.Name.trim().toLowerCase() !== 'record changes') {
       // don't track changes for the record changes entity
-      const oldData = entity.GetAll(true); // get all the OLD values
+      const oldData = this.RecordChangeDeleteSnapshot(entity, entity.GetAll(true)); // the OLD values, full width
       const sTableDeclare: string = entity.PrimaryKeys.map((pk) => {
         return `${pk.CodeName} ${pk.EntityFieldInfo.SQLFullType}`;
       }).join(', ');
@@ -1524,28 +2610,65 @@ export class SQLServerDataProvider
       const sReturnList: string = entity.PrimaryKeys.map((pk) => {
         return `@${pk.CodeName} AS [${pk.Name}]`;
       }).join(', ');
+      const recordChangeSQL = this.renderLogRecordChangeSQL(
+        null /*pass in null for new data for deleted records*/,
+        oldData,
+        entity.EntityInfo.Name,
+        sCombinedPrimaryKey,
+        entity.EntityInfo,
+        'Delete',
+        user,
+        true,
+        entity.RestoreContext,
+        entity.CloneContext,
+        params,
+        entity.SyncContext,
+      );
+      if (entity.EntityInfo.CascadeDeletes) {
+        // A cascading spDelete EXECs other procs (spUpdate* to null references, spDelete* for
+        // children) and each emits its own result set, spUpdate*'s being the full row. Capturing the
+        // call with INSERT INTO @ResultTable EXEC takes every one of them, so the first full row fails
+        // with error 213. Run the proc uncaptured instead and judge success by whether the row is
+        // gone. The key is selected first (transaction groups read the first result set) and last
+        // (direct execution reads the last, see ValidateDeleteResult); NULL when nothing was deleted.
+        // The checks read the base view, not the table: runtime logins hold SELECT on base views
+        // only, and for a soft-delete entity the view hides the row spDelete just soft-deleted.
+        const sView = `[${entity.EntityInfo.SchemaName}].[${entity.EntityInfo.BaseView}]`;
+        const sWhere = pkRefs.map((pk) => `[${pk.Field.Name}]=${pk.Ref}`).join(' AND ');
+        const sKeyWhen = (flag: string) => pkRefs.map((pk) => `CASE WHEN ${flag} = 1 THEN ${pk.Ref} END AS [${pk.Field.Name}]`).join(', ');
+        sSQL = `
+                    DECLARE @MJDeleteRowExisted BIT = CASE WHEN EXISTS (SELECT 1 FROM ${sView} WHERE ${sWhere}) THEN 1 ELSE 0 END;
+                    SELECT ${sKeyWhen('@MJDeleteRowExisted')};
+
+                    IF @MJDeleteRowExisted = 1
+                        ${sSimpleSQL};
+
+                    DECLARE @MJDeleteRowDeleted BIT = CASE WHEN @MJDeleteRowExisted = 1 AND NOT EXISTS (SELECT 1 FROM ${sView} WHERE ${sWhere}) THEN 1 ELSE 0 END;
+                    IF @MJDeleteRowDeleted = 1
+                    BEGIN
+                        ${recordChangeSQL};
+                    END;
+
+                    SELECT ${sKeyWhen('@MJDeleteRowDeleted')}`;
+        return { fullSQL: sSQL, simpleSQL: sSimpleSQL };
+      }
       sSQL = `
                     IF OBJECT_ID('tempdb..#ResultTable') IS NOT NULL
-                        DROP TABLE #ResultTable
+                        DROP TABLE #ResultTable;
 
                     DECLARE @ResultTable TABLE (
                         ${sTableDeclare}
-                    )
+                    );
 
                     INSERT INTO @ResultTable
-                    ${sSimpleSQL}
+                    ${sSimpleSQL};
 
-                    DECLARE ${sVariableDeclare}
-                    SELECT ${sSelectDeclare} FROM @ResultTable
+                    DECLARE ${sVariableDeclare};
+                    SELECT ${sSelectDeclare} FROM @ResultTable;
                     IF ${sIF}
                     BEGIN
-                        DECLARE @ResultChangesTable TABLE (
-                            ${this.getAllEntityColumnsSQL(recordChangesEntityInfo)}
-                        )
-
-                        INSERT INTO @ResultChangesTable
-                        ${this.GetLogRecordChangeSQL(null /*pass in null for new data for deleted records*/, oldData, entity.EntityInfo.Name, sCombinedPrimaryKey, entity.EntityInfo, 'Delete', user, true, entity.RestoreContext)}
-                    END
+                        ${recordChangeSQL};
+                    END;
 
                     SELECT ${sReturnList}`;
     } else {
@@ -1569,19 +2692,40 @@ export class SQLServerDataProvider
   // above). See plans/sp-save-builder-generic-layer-refactor.md (rev 4).
 
   protected override GenerateDeleteSQL(entity: BaseEntity, user: UserInfo, options?: EntityDeleteOptions): DeleteSQLResult {
-    const sqlDetails = this.GetDeleteSQLWithDetails(entity, user, options?.SkipRecordChanges === true);
+    const params = new SaveParameterCollector();
+    const sqlDetails = this.getDeleteSQLWithDetails(entity, user, options?.SkipRecordChanges === true, params);
+    const fragment = this.toSaveFragment(entity, sqlDetails.fullSQL, params.Parameters, '');
+    let cachedSimpleSQL: string | undefined;
     return {
-      fullSQL: sqlDetails.fullSQL,
-      simpleSQL: sqlDetails.simpleSQL,
+      fullSQL: fragment.sql,
+      get simpleSQL(): string {
+        if (cachedSimpleSQL === undefined) {
+          cachedSimpleSQL = RenderSaveSQL(sqlDetails.simpleSQL, params.Parameters, '');
+        }
+        return cachedSimpleSQL;
+      },
+      parameters: fragment.parameters ?? null,
+      get literalSQL(): string | undefined {
+        return fragment.literalSQL;
+      },
     };
   }
 
   protected override OnSuspendRefresh(): void {
-    this._bAllowRefresh = false;
+    this._refreshSuspendCount++;
   }
 
   protected override OnResumeRefresh(): void {
-    this._bAllowRefresh = true;
+    if (this._refreshSuspendCount === 0) {
+      LogError('SQLServerDataProvider.OnResumeRefresh called with no matching OnSuspendRefresh; ignored');
+      return;
+    }
+    this._refreshSuspendCount--;
+    if (this._refreshSuspendCount === 0) {
+      const waiters = this._refreshResumeWaiters;
+      this._refreshResumeWaiters = [];
+      waiters.forEach((resume) => resume());
+    }
   }
 
   protected override GetTransactionExtraData(_entity: BaseEntity): Record<string, unknown> {
@@ -1619,17 +2763,6 @@ export class SQLServerDataProvider
   /**************************************************************************/
   // START ---- IMetadataProvider
   /**************************************************************************/
-
-  /**
-   * Public backward-compatible wrapper that delegates to PostProcessRows (inherited from GenericDP).
-   * Used by SQLServerTransactionGroup which needs a public entry point for row processing.
-   *
-   * PostProcessRows (GenericDP) handles: AdjustDatetimeFields → encryption decryption.
-   */
-  public async ProcessEntityRows(rows: Record<string, unknown>[], entityInfo: EntityInfo, contextUser?: UserInfo): Promise<Record<string, unknown>[]> {
-    if (!rows || rows.length === 0) return rows;
-    return this.PostProcessRows(rows, entityInfo, contextUser as UserInfo);
-  }
 
   /**
    * SQL Server-specific datetime field adjustments.
@@ -1721,15 +2854,24 @@ export class SQLServerDataProvider
     
     // For transactional queries, use the instance queue to ensure serialization
     // This prevents EREQINPROG errors when multiple queries try to use the same transaction
-    return new Promise((resolve, reject) => {
-      this._sqlQueue$.next({
-        id: uuidv4(),
+    this.initializeQueueProcessor();
+    const queue = this.ensureSqlQueue();
+    const enqueuedDiagnosticContext = options?.diagnosticContext ?? GetDiagnosticContext();
+    const effectiveOptions: InternalSQLOptions | undefined = enqueuedDiagnosticContext
+      ? { ...options, diagnosticContext: enqueuedDiagnosticContext }
+      : options;
+    return new Promise<sql.IResult<any>>((resolve, reject) => {
+      queue.next({
+        kind: 'query',
         query,
         parameters,
         context,
-        options,
+        options: effectiveOptions,
+        // Ours if it is the ambient handle now, or was one that has since ended: a caller holding
+        // the old handle after its commit must be told so, not sent to mssql for ENOTBEGUN.
+        ambient: context.transaction === this._transaction || (!!context.transaction && this._endedHandles.has(context.transaction)),
         resolve,
-        reject
+        reject,
       });
     });
   }
@@ -1753,6 +2895,9 @@ export class SQLServerDataProvider
     return executeSQLCore(query, parameters, context, options);
   }
 
+  private _boundLogSqlStatement?: SQLExecutionContext['logSqlStatement'];
+  private _boundClearTransaction?: () => void;
+
   /**
    * Internal centralized method for executing SQL queries with consistent transaction and connection handling.
    * This method ensures proper request object creation and management to avoid concurrency issues,
@@ -1768,7 +2913,7 @@ export class SQLServerDataProvider
    * @remarks
    * - Always creates a new Request object for each query to avoid "EREQINPROG" errors
    * - Handles both positional (?) and named (@param) parameter styles
-   * - Automatically uses active transaction if one exists, otherwise uses connection pool
+   * - Uses the ambient transaction when the caller is part of it (#4786), otherwise uses connection pool
    * - Handles SQL logging in parallel with query execution
    * - Provides automatic retry with pool connection if transaction fails
    * 
@@ -1783,7 +2928,12 @@ export class SQLServerDataProvider
       ignoreLogging?: boolean;
       isMutation?: boolean;
       simpleSQLFallback?: string;
+      literalSQL?: string;
       contextUser?: UserInfo;
+      /** Run on the pool even while an ambient transaction is open (see ExecuteSQLOptions). */
+      ignoreAmbientTransaction?: boolean;
+      /** Cancel the statement on the server after this many milliseconds (see ExecuteSQLOptions). */
+      timeoutMs?: number;
     }
   ): Promise<sql.IResult<any>> {
     // Handle the connectionSource parameter for backwards compatibility
@@ -1793,19 +2943,32 @@ export class SQLServerDataProvider
     
     if (connectionSource instanceof sql.Transaction) {
       transaction = connectionSource;
-    } else if (!connectionSource) {
+    } else if (!connectionSource && !loggingOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction()) {
+      // A caller outside the open transaction's scope runs on the pool as if none were open (#4786).
       this.AssertAmbientTransactionUsable();
       transaction = this._transaction;
     }
     
+    const shouldLogSql = !loggingOptions?.ignoreLogging && (
+      this.HasActiveSqlLoggingSessions ||
+      Object.prototype.hasOwnProperty.call(this, '_logSqlStatement') ||
+      Object.getPrototypeOf(this) !== SQLServerDataProvider.prototype
+    );
+    if (shouldLogSql && !this._boundLogSqlStatement) {
+      this._boundLogSqlStatement = this._logSqlStatement.bind(this);
+    }
+    if (!this._boundClearTransaction) {
+      this._boundClearTransaction = () => {
+        this._transaction = null;
+      };
+    }
+
     // Create the execution context
     const context: SQLExecutionContext = {
       pool: this._pool,
       transaction: transaction,
-      logSqlStatement: this._logSqlStatement.bind(this),
-      clearTransaction: () => { 
-        this._transaction = null;
-      }
+      logSqlStatement: shouldLogSql ? this._boundLogSqlStatement : undefined,
+      clearTransaction: this._boundClearTransaction
     };
     
     // Convert logging options to internal format
@@ -1813,8 +2976,15 @@ export class SQLServerDataProvider
       description: loggingOptions.description,
       ignoreLogging: loggingOptions.ignoreLogging,
       isMutation: loggingOptions.isMutation,
-      simpleSQLFallback: loggingOptions.simpleSQLFallback,
-      contextUser: loggingOptions.contextUser
+      get simpleSQLFallback(): string | undefined {
+        return loggingOptions.simpleSQLFallback;
+      },
+      get literalSQL(): string | undefined {
+        return loggingOptions.literalSQL;
+      },
+      contextUser: loggingOptions.contextUser,
+      // A statement inside a transaction follows the transaction's limits (see ExecuteSQLOptions).
+      timeoutMs: transaction ? undefined : loggingOptions.timeoutMs
     } : undefined;
     
     // Delegate to instance method
@@ -1825,7 +2995,10 @@ export class SQLServerDataProvider
    * This method can be used to execute raw SQL statements outside of the MJ infrastructure.
    * *CAUTION* - use this method with great care.
    * @param query
-   * @param parameters
+   * @param parameters - Named parameters: an object (`{ name: value }`, referenced `@name`), or a list of
+   *   `NamedQueryParameter` / `TypedQueryParameter`. A plain array of values is the LEGACY positional form:
+   *   it binds `@p0..@pN` and rewrites every `?` in `query`, a `?` inside a string literal, quoted
+   *   identifier or comment included, so it is only safe for statement text with no other `?`.
    * @returns
    */
   public async ExecuteSQL(
@@ -1841,8 +3014,15 @@ export class SQLServerDataProvider
         description: options?.description,
         ignoreLogging: options?.ignoreLogging,
         isMutation: options?.isMutation,
-        simpleSQLFallback: options?.simpleSQLFallback,
-        contextUser: contextUser
+        get simpleSQLFallback(): string | undefined {
+          return options?.simpleSQLFallback;
+        },
+        get literalSQL(): string | undefined {
+          return options?.literalSQL;
+        },
+        contextUser: contextUser,
+        ignoreAmbientTransaction: options?.ignoreAmbientTransaction,
+        timeoutMs: options?.timeoutMs,
       });
       
       // Return recordset for consistency with TypeORM behavior
@@ -1851,6 +3031,26 @@ export class SQLServerDataProvider
     } catch (e) {
       // Error already logged by _internalExecuteSQL
       throw e; // force caller to handle
+    }
+  }
+
+  /**
+   * Describes the first result set of `sqlText` with `sys.dm_exec_describe_first_result_set` (mode 2):
+   * names, order, exact types, nullability and the view or table column each pass-through column
+   * comes from. SQL Server compiles the statement without executing it. A statement the server
+   * cannot compile gives a failure carrying the server's message.
+   */
+  public override async DescribeStatement(sqlText: string, contextUser?: UserInfo): Promise<DescribeStatementResult> {
+    try {
+      const rows: SQLServerDescribeRow[] = await this.ExecuteSQL(
+        SQLSERVER_DESCRIBE_SQL,
+        [new TypedQueryParameter('tsql', 'nvarchar(max)', sqlText)],
+        { description: 'DescribeStatement', ignoreLogging: true },
+        contextUser,
+      );
+      return MapSQLServerDescribeRows(rows);
+    } catch (e) {
+      return DescribeStatementFailure(e instanceof Error ? e.message : String(e));
     }
   }
 
@@ -1920,6 +3120,157 @@ export class SQLServerDataProvider
   }
 
   /**
+   * Builds the combined SQL statement and bound parameter map/list for a multi-query batch.
+   *
+   * When multiple statements in the batch pass `NamedQueryParameter[]` or `TypedQueryParameter[]`
+   * with the same parameter name and identical value/type (such as RunView's `[dataSQL, countSQL, aggregateSQL]`),
+   * they share the single `@name` declaration without rewriting the query text.
+   * If a subsequent statement in the batch binds the same parameter name to a *different* value or SQL type,
+   * the colliding parameter is scoped to `q{queryIndex}_{name}` and rewritten outside string literals,
+   * quoted identifiers, and SQL comments so independent statements in a batch never overwrite or shadow each other.
+   */
+  private static buildBatchExecutionPayload(
+    queries: string[],
+    parameters?: unknown[][],
+  ): { batchSQL: string; effectiveBatchParams: Record<string, unknown> | TypedQueryParameter[] } {
+    let batchSQL = '';
+    const batchParameters: Record<string, unknown> = {};
+    const typedBatchParameters: TypedQueryParameter[] = [];
+    const boundParameterNames = new Set<string>();
+    const boundMeta = new Map<string, { value: unknown; sqlType?: string }>();
+    let globalParamIndex = 0;
+
+    queries.forEach((query, queryIndex) => {
+      let processedQuery = query;
+
+      if (parameters && parameters[queryIndex]) {
+        const queryParams = parameters[queryIndex];
+        if (IsTypedQueryParameterList(queryParams)) {
+          const localNames = new Set(queryParams.map(p => p.Name));
+          for (const p of queryParams) {
+            const existing = boundMeta.get(p.Name);
+            if (!existing) {
+              boundParameterNames.add(p.Name);
+              boundMeta.set(p.Name, { value: p.Value, sqlType: p.SQLType });
+              typedBatchParameters.push(p);
+              batchParameters[p.Name] = p.Value;
+            } else if (Object.is(existing.value, p.Value) && existing.sqlType === p.SQLType) {
+              // Identical name, value, and SQL type across batched statements — share @Name directly
+            } else {
+              const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
+                queryIndex,
+                p.Name,
+                boundParameterNames,
+                localNames,
+              );
+              boundParameterNames.add(scopedName);
+              boundMeta.set(scopedName, { value: p.Value, sqlType: p.SQLType });
+              typedBatchParameters.push(new TypedQueryParameter(scopedName, p.SQLType, p.Value));
+              batchParameters[scopedName] = p.Value;
+              processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
+                processedQuery,
+                p.Name,
+                scopedName,
+                SQLServerDataProvider._dialectInstance,
+              );
+            }
+          }
+        } else if (IsNamedQueryParameterList(queryParams)) {
+          const localNames = new Set(queryParams.map(p => p.Name));
+          for (const p of queryParams) {
+            const existing = boundMeta.get(p.Name);
+            if (!existing) {
+              boundParameterNames.add(p.Name);
+              boundMeta.set(p.Name, { value: p.Value });
+              batchParameters[p.Name] = p.Value;
+            } else if (Object.is(existing.value, p.Value) && existing.sqlType === undefined) {
+              // Identical name and value across batched statements — share @Name directly
+            } else {
+              const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
+                queryIndex,
+                p.Name,
+                boundParameterNames,
+                localNames,
+              );
+              boundParameterNames.add(scopedName);
+              boundMeta.set(scopedName, { value: p.Value });
+              batchParameters[scopedName] = p.Value;
+              processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
+                processedQuery,
+                p.Name,
+                scopedName,
+                SQLServerDataProvider._dialectInstance,
+              );
+            }
+          }
+        } else if (Array.isArray(queryParams)) {
+          // Handle positional parameters
+          queryParams.forEach((value) => {
+            const paramName = `p${globalParamIndex}`;
+            batchParameters[paramName] = value;
+            globalParamIndex++;
+          });
+          // Replace ? placeholders with parameter names
+          let localParamIndex = globalParamIndex - queryParams.length;
+          processedQuery = processedQuery.replace(/\?/g, () => `@p${localParamIndex++}`);
+        } else if (typeof queryParams === 'object') {
+          // Handle named parameters - prefix with query index to avoid conflicts
+          for (const [key, value] of Object.entries(queryParams)) {
+            const paramName = `q${queryIndex}_${key}`;
+            batchParameters[paramName] = value;
+            // Replace parameter references in query
+            // `key` is a caller-supplied parameter name, so it is DATA on both
+            // sides. Escaped before interpolation because a `$` in it acts as an
+            // end-anchor — the pattern then matches nothing, the placeholder is
+            // never rewritten, and mssql fails with "Must declare the scalar
+            // variable" while batchParameters holds the prefixed name. Carried
+            // through a replacement function for the same reason on the other
+            // side. Sibling of the escapeRegExp fix in PostgreSQLDataProvider.
+            // See issue #3171.
+            const prefixed = `@${paramName}`;
+            processedQuery = processedQuery.replace(
+              new RegExp(`@${EscapeRegExpLiteral(key)}\\b`, 'g'),
+              () => prefixed,
+            );
+          }
+        }
+      }
+
+      batchSQL += processedQuery;
+      if (queryIndex < queries.length - 1) {
+        batchSQL += ';\n';
+      }
+    });
+
+    const effectiveBatchParams =
+      typedBatchParameters.length > 0 && typedBatchParameters.length === boundParameterNames.size && globalParamIndex === 0
+        ? typedBatchParameters
+        : batchParameters;
+
+    return { batchSQL, effectiveBatchParams };
+  }
+
+  private static allocateScopedBatchParamName(
+    queryIndex: number,
+    baseName: string,
+    boundNames: ReadonlySet<string>,
+    localNames: ReadonlySet<string>,
+  ): string {
+    const candidate = `q${queryIndex}_${baseName}`;
+    if (!boundNames.has(candidate) && !localNames.has(candidate)) {
+      return candidate;
+    }
+    let suffix = 1;
+    while (
+      boundNames.has(`q${queryIndex}_${suffix}_${baseName}`) ||
+      localNames.has(`q${queryIndex}_${suffix}_${baseName}`)
+    ) {
+      suffix++;
+    }
+    return `q${queryIndex}_${suffix}_${baseName}`;
+  }
+
+  /**
    * Static method to execute a batch of SQL queries using a provided connection source.
    * This allows the batch logic to be reused from external contexts like TransactionGroup.
    * All queries are combined into a single SQL statement and executed together within
@@ -1937,55 +3288,7 @@ export class SQLServerDataProvider
     contextUser?: UserInfo,
   ): Promise<any[][]> {
     try {
-      // Build combined batch SQL and parameters
-      let batchSQL = '';
-      const batchParameters: Record<string, any> = {};
-      let globalParamIndex = 0;
-
-      queries.forEach((query, queryIndex) => {
-        let processedQuery = query;
-        
-        // Add parameters for this query if provided
-        if (parameters && parameters[queryIndex]) {
-          const queryParams = parameters[queryIndex];
-          if (Array.isArray(queryParams)) {
-            // Handle positional parameters
-            queryParams.forEach((value, localIndex) => {
-              const paramName = `p${globalParamIndex}`;
-              batchParameters[paramName] = value;
-              globalParamIndex++;
-            });
-            // Replace ? placeholders with parameter names
-            let localParamIndex = globalParamIndex - queryParams.length;
-            processedQuery = processedQuery.replace(/\?/g, () => `@p${localParamIndex++}`);
-          } else if (typeof queryParams === 'object') {
-            // Handle named parameters - prefix with query index to avoid conflicts
-            for (const [key, value] of Object.entries(queryParams)) {
-              const paramName = `q${queryIndex}_${key}`;
-              batchParameters[paramName] = value;
-              // Replace parameter references in query
-              // `key` is a caller-supplied parameter name, so it is DATA on both
-              // sides. Escaped before interpolation because a `$` in it acts as an
-              // end-anchor — the pattern then matches nothing, the placeholder is
-              // never rewritten, and mssql fails with "Must declare the scalar
-              // variable" while batchParameters holds the prefixed name. Carried
-              // through a replacement function for the same reason on the other
-              // side. Sibling of the escapeRegExp fix in PostgreSQLDataProvider.
-              // See issue #3171.
-              const prefixed = `@${paramName}`;
-              processedQuery = processedQuery.replace(
-                new RegExp(`@${escapeRegExpLiteral(key)}\\b`, 'g'),
-                () => prefixed,
-              );
-            }
-          }
-        }
-
-        batchSQL += processedQuery;
-        if (queryIndex < queries.length - 1) {
-          batchSQL += ';\n';
-        }
-      });
+      const { batchSQL, effectiveBatchParams } = SQLServerDataProvider.buildBatchExecutionPayload(queries, parameters);
 
       // Create execution context for batch SQL
       let pool: sql.ConnectionPool;
@@ -2015,11 +3318,8 @@ export class SQLServerDataProvider
         }
       };
       
-      // Use named parameters for batch SQL
-      const namedParams: Record<string, any> = batchParameters;
-      
       // Execute using the centralized core function
-      const result = await executeSQLCore(batchSQL, namedParams, context, {
+      const result = await executeSQLCore(batchSQL, effectiveBatchParams, context, {
         description: 'Batch execution',
         ignoreLogging: false,
         isMutation: false,
@@ -2059,87 +3359,92 @@ export class SQLServerDataProvider
     contextUser?: UserInfo,
   ): Promise<any[][]> {
     try {
-      this.AssertAmbientTransactionUsable();
-      // Build combined batch SQL and parameters (same as static method)
-      let batchSQL = '';
-      const batchParameters: Record<string, any> = {};
-      let globalParamIndex = 0;
-
-      queries.forEach((query, queryIndex) => {
-        let processedQuery = query;
-        
-        // Add parameters for this query if provided
-        if (parameters && parameters[queryIndex]) {
-          const queryParams = parameters[queryIndex];
-          if (Array.isArray(queryParams)) {
-            // Handle positional parameters
-            queryParams.forEach((value, localIndex) => {
-              const paramName = `p${globalParamIndex}`;
-              batchParameters[paramName] = value;
-              globalParamIndex++;
-            });
-            // Replace ? placeholders with parameter names
-            let localParamIndex = globalParamIndex - queryParams.length;
-            processedQuery = processedQuery.replace(/\?/g, () => `@p${localParamIndex++}`);
-          } else if (typeof queryParams === 'object') {
-            // Handle named parameters - prefix with query index to avoid conflicts
-            for (const [key, value] of Object.entries(queryParams)) {
-              const paramName = `q${queryIndex}_${key}`;
-              batchParameters[paramName] = value;
-              // Replace parameter references in query
-              // `key` is a caller-supplied parameter name, so it is DATA on both
-              // sides. Escaped before interpolation because a `$` in it acts as an
-              // end-anchor — the pattern then matches nothing, the placeholder is
-              // never rewritten, and mssql fails with "Must declare the scalar
-              // variable" while batchParameters holds the prefixed name. Carried
-              // through a replacement function for the same reason on the other
-              // side. Sibling of the escapeRegExp fix in PostgreSQLDataProvider.
-              // See issue #3171.
-              const prefixed = `@${paramName}`;
-              processedQuery = processedQuery.replace(
-                new RegExp(`@${escapeRegExpLiteral(key)}\\b`, 'g'),
-                () => prefixed,
-              );
-            }
-          }
-        }
-
-        batchSQL += processedQuery;
-        if (queryIndex < queries.length - 1) {
-          batchSQL += ';\n';
-        }
-      });
-
-      // Create execution context
-      const context: SQLExecutionContext = {
-        pool: this._pool,
-        transaction: this._transaction,
-        logSqlStatement: this._logSqlStatement.bind(this),
-        clearTransaction: () => { 
-          this._transaction = null;
-        }
-      };
-
-      // Execute using instance method (which handles queue for transactions)
-      const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, {
-        description: options?.description || 'Batch execution',
-        ignoreLogging: options?.ignoreLogging || false,
-        isMutation: options?.isMutation || false,
-        contextUser: contextUser
-      });
-      
-      // Return array of recordsets - one for each query
-      // Handle both single and multiple recordsets
-      if (result.recordsets && Array.isArray(result.recordsets)) {
-        return result.recordsets;
-      } else if (result.recordset) {
-        return [result.recordset];
-      } else {
-        return [];
+      // A batch joins the ambient transaction only when the caller opted in (default) AND is in
+      // its scope (#4786) — a caller outside that scope runs on the pool as if none were open. A
+      // read that does not join it cannot autocommit anything on the pool, which is what the
+      // doomed-transaction assert protects; skip the assert for that case too (#4514).
+      const joinsAmbient = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
+      if (joinsAmbient) {
+        this.AssertAmbientTransactionUsable();
       }
+      const { batchSQL, effectiveBatchParams } = SQLServerDataProvider.buildBatchExecutionPayload(queries, parameters);
+
+      return await this.executeBatchText(batchSQL, effectiveBatchParams, joinsAmbient, options, contextUser);
     } catch (e) {
       LogError(e);
       throw e;
+    }
+  }
+
+  /**
+   * Runs `queries` as one batch whose statements all reference the same `parameters` (the bound
+   * row-filter values of one RunView: its data, count and aggregate statements carry the same
+   * WHERE). The parameters are declared once for the batch, under their own names, so the batch
+   * text is the same for every user.
+   */
+  protected override async ExecuteSQLBatchWithSharedParameters(
+    queries: string[],
+    parameters: RowFilterBoundParameter[],
+    options?: ExecuteSQLBatchOptions,
+    contextUser?: UserInfo,
+  ): Promise<Record<string, unknown>[][]> {
+    try {
+      const joinsAmbient = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
+      if (joinsAmbient) {
+        this.AssertAmbientTransactionUsable();
+      }
+      return await this.executeBatchText(queries.join(';\n'), parameters, joinsAmbient, options, contextUser);
+    } catch (e) {
+      LogError(e);
+      throw e;
+    }
+  }
+
+  /**
+   * Row-filter values bind as `@rls_p<n>` NVARCHAR(4000) parameters. A fixed declared length keeps
+   * the `sp_executesql` signature the same for every user (an inferred one is the value's length);
+   * a longer value stays literal.
+   */
+  protected override CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+    return new RowFilterParameterCollector((index, value) => value.length > 4000
+      ? null
+      : { Placeholder: `@rls_p${index}`, Parameter: new TypedQueryParameter(`rls_p${index}`, 'nvarchar(4000)', value) });
+  }
+
+  /** Executes one batch text with its parameters and returns one recordset per statement. */
+  private async executeBatchText(
+    batchSQL: string,
+    batchParameters: Record<string, unknown> | RowFilterBoundParameter[],
+    joinsAmbient: boolean,
+    options: ExecuteSQLBatchOptions | undefined,
+    contextUser: UserInfo | undefined,
+  ): Promise<any[][]> {
+    // Create execution context
+    const context: SQLExecutionContext = {
+      pool: this._pool,
+      transaction: joinsAmbient ? this._transaction : null,
+      logSqlStatement: this._logSqlStatement.bind(this),
+      clearTransaction: () => {
+        this._transaction = null;
+      }
+    };
+
+    // Execute using instance method (which handles queue for transactions)
+    const result = await this._internalExecuteSQLInstance(batchSQL, batchParameters, context, {
+      description: options?.description || 'Batch execution',
+      ignoreLogging: options?.ignoreLogging || false,
+      isMutation: options?.isMutation || false,
+      contextUser: contextUser
+    });
+
+    // Return array of recordsets - one for each query
+    // Handle both single and multiple recordsets
+    if (result.recordsets && Array.isArray(result.recordsets)) {
+      return result.recordsets;
+    } else if (result.recordset) {
+      return [result.recordset];
+    } else {
+      return [];
     }
   }
 
@@ -2170,8 +3475,20 @@ export class SQLServerDataProvider
       return this._needsDatetimeOffsetAdjustment;
     }
 
-    // Run the test
-    await this.testDatetimeOffsetHandling();
+    // A recent probe failed: keep its safe default until the backoff passes, rather than re-probing
+    // (and logging the failure again) on every call while the database is unreachable.
+    const failedAt = SQLServerDataProvider._datetimeOffsetTestFailedAt;
+    if (failedAt !== null && Date.now() - failedAt < SQLServerDataProvider.DATETIMEOFFSET_PROBE_RETRY_MS) {
+      return this._needsDatetimeOffsetAdjustment;
+    }
+
+    // Deduplicate concurrent tests across per-request provider instances
+    if (!SQLServerDataProvider._datetimeOffsetTestPromise) {
+      SQLServerDataProvider._datetimeOffsetTestPromise = this.testDatetimeOffsetHandling().finally(() => {
+        SQLServerDataProvider._datetimeOffsetTestPromise = null;
+      });
+    }
+    await SQLServerDataProvider._datetimeOffsetTestPromise;
     return this._needsDatetimeOffsetAdjustment;
   }
 
@@ -2222,12 +3539,14 @@ export class SQLServerDataProvider
 
       // Mark the test as complete
       this._datetimeOffsetTestComplete = true;
+      SQLServerDataProvider._datetimeOffsetTestFailedAt = null;
     } catch (e) {
       // If the test fails, log the error but don't prevent initialization
       console.error('SQLServerDataProvider: Failed to test datetimeoffset handling:', e);
-      // Default to assuming adjustment is needed for safety
+      // Default to assuming adjustment is needed for safety on this provider,
+      // but leave _datetimeOffsetTestComplete false so a call after the backoff retries.
       this._needsDatetimeOffsetAdjustment = true;
-      this._datetimeOffsetTestComplete = true;
+      SQLServerDataProvider._datetimeOffsetTestFailedAt = Date.now();
     }
   }
 
@@ -2253,11 +3572,36 @@ export class SQLServerDataProvider
     const unionParts = childEntities
       .filter(child => child.PrimaryKeys.length > 0)
       .map(child => {
-        const schema = child.SchemaName || '__mj';
+        const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
         const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
-        const pkRef = dialect.QuoteIdentifier(child.PrimaryKeys[0].Name);
+        const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
         const nameLit = dialect.QuoteStringLiteral(child.Name);
         return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${pkValueLit}`;
+      });
+
+    if (unionParts.length === 0) return '';
+    return unionParts.join(' UNION ALL ');
+  }
+
+  protected override BuildChildDiscoveryBatchSQL(
+    childEntities: EntityInfo[],
+    recordPKValues: string[]
+  ): string {
+    if (recordPKValues.length === 0) return '';
+    const dialect = this.getDialect();
+    const inList = recordPKValues.map(v => dialect.QuoteStringLiteral(v)).join(', ');
+    const aliasEntityName = dialect.QuoteColumnAlias('EntityName');
+    const aliasRecordPK = dialect.QuoteColumnAlias('RecordPK');
+    const aliasPriority = dialect.QuoteColumnAlias('Priority');
+
+    const unionParts = childEntities
+      .filter(child => child.PrimaryKeys.length > 0)
+      .map((child, idx) => {
+        const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+        const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
+        const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A shared key
+        const nameLit = dialect.QuoteStringLiteral(child.Name);
+        return `SELECT ${nameLit} AS ${aliasEntityName}, CAST(${pkRef} AS NVARCHAR(255)) AS ${aliasRecordPK}, ${idx + 1} AS ${aliasPriority} FROM ${sourceRef} WHERE ${pkRef} IN (${inList})`;
       });
 
     if (unionParts.length === 0) return '';
@@ -2297,16 +3641,30 @@ export class SQLServerDataProvider
     safeChangesJSON: string,
     safeChangesDesc: string,
     safePKValue: string,
-    safeUserId: string
+    safeUserId: string,
+    source?: RecordChangeSource,
+    changeContext?: string | null,
+    integrationID?: string | null,
   ): string {
     const schema = entityInfo.SchemaName || '__mj';
     const view = entityInfo.BaseView;
-    const pkName = entityInfo.PrimaryKeys[0]?.Name ?? 'ID';
+    const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: IS-A sibling shares the parent's single-column key; safePKValue is that one value
     const safeEntityName = entityInfo.Name.replace(/'/g, "''");
 
     const recordID = entityInfo.PrimaryKeys
       .map(pk => `${pk.CodeName}${CompositeKey.DefaultValueDelimiter}${safePKValue}`)
       .join(CompositeKey.DefaultFieldDelimiter);
+
+    const lineageClause = source === 'Clone'
+      ? `,
+        @Source='Clone',
+        @ChangeContext=N'${EscapeSQLString(changeContext)}'`
+      : source === 'Sync'
+      ? `,
+        @Source='Sync',
+        @ChangeContext=N'${EscapeSQLString(changeContext)}'${integrationID ? `,
+        @IntegrationID='${EscapeSQLString(integrationID)}'` : ''}`
+      : '';
 
     return `
 DECLARE ${varName} NVARCHAR(MAX) = (
@@ -2315,15 +3673,17 @@ DECLARE ${varName} NVARCHAR(MAX) = (
 );
 IF ${varName} IS NOT NULL
     EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal
-        @EntityName='${safeEntityName}',
-        @RecordID='${recordID}',
+        @EntityName=N'${safeEntityName}',
+        @EntityID='${entityInfo.ID}',
+        @RecordID=N'${recordID}',
         @UserID='${safeUserId}',
         @Type='Update',
-        @ChangesJSON='${safeChangesJSON}',
-        @ChangesDescription='${safeChangesDesc}',
+        @ChangesJSON=N'${safeChangesJSON}',
+        @ChangesDescription=N'${safeChangesDesc}',
         @FullRecordJSON=${varName},
         @Status='Complete',
-        @Comments=NULL;`;
+        @Comments=NULL,
+        @SuppressReturn=1${lineageClause};`;
   }
 
   protected override get HasPhysicalTransaction(): boolean {
@@ -2340,13 +3700,13 @@ IF ${varName} IS NOT NULL
     const transaction = new sql.Transaction(this._pool);
     await transaction.begin();
     this._transaction = transaction;
-    this._transactionState$.next(true);
+    this.setTransactionActiveState(true);
   }
 
   /**
    * Internal mssql transaction interface to safely inspect `_activeRequest` without `any`.
    */
-  private async waitForActiveRequest(timeoutMs = 2000): Promise<void> {
+  private async waitForActiveRequest(timeoutMs = this._activeRequestWaitMs): Promise<void> {
     if (!this._transaction) {
       return;
     }
@@ -2357,39 +3717,70 @@ IF ${varName} IS NOT NULL
     const start = Date.now();
     while (tx._activeRequest) {
       if (Date.now() - start > timeoutMs) {
-        LogError(`waitForActiveRequest: timed out after ${timeoutMs}ms waiting for active request on transaction`);
-        break;
+        // Do NOT fall through to commit/rollback: with a request still in flight mssql rejects both
+        // ("Can't commit transaction. There is a request in progress."), and the original error then
+        // named a symptom rather than the cause. Commit and rollback run INSIDE the serial queue, so a
+        // request can only still be here if it bypassed the queue; say that (#4447).
+        throw new Error(
+          `A request is still in flight on the transaction after ${timeoutMs}ms; it did not go through ` +
+          `the instance SQL queue. Await every query issued on the transaction before committing or rolling back.`
+        );
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
+  }
+
+  /**
+   * Runs `action` on `handle` from INSIDE the instance SQL queue, so it executes only after every
+   * query enqueued before it has finished, and before anything enqueued after it (#4454). Replaces
+   * the drain-then-act sequence of #4448, which left a microtask window between the drain returning
+   * and the action starting in which a newly enqueued query could still race the handle. `handle` is
+   * passed explicitly because abandon nulls the ambient handle BEFORE enqueuing its rollback, so
+   * that queued ambient queries behind it are rejected rather than run on the doomed handle.
+   */
+  private enqueueTransactionAction(description: string, handle: sql.Transaction, run: () => Promise<void>): Promise<void> {
+    this.initializeQueueProcessor();
+    const queue = this.ensureSqlQueue();
+    return new Promise<void>((resolve, reject) => {
+      queue.next({ kind: 'action', description, handle, run, resolve, reject });
+    });
   }
 
   protected override async CommitPhysicalTransaction(): Promise<void> {
     if (!this._transaction) {
       throw new Error('No active transaction to commit');
     }
-    try {
+    const transaction = this._transaction;
+    await this.enqueueTransactionAction('commit', transaction, async () => {
       await this.waitForActiveRequest();
-      await this._transaction.commit();
-    } finally {
+      try {
+        await transaction.commit();
+      } finally {
+        // Ended either way: committed, or doomed by a failed commit. Marked before the handle is
+        // nulled (success) or left for abandon (failure), so the next dequeued ambient query is
+        // rejected rather than run on it.
+        this._endedHandles.add(transaction);
+      }
+      // Clear the handle only on SUCCESS, and inside the queued action: a query enqueued behind this
+      // commit then finds the handle gone and is rejected with the real cause, instead of reaching
+      // mssql as ENOTBEGUN. On failure the handle must survive so the base class's
+      // AbandonPhysicalTransaction can roll the doomed handle back — nulling it first, as the old
+      // `finally` did, made that abandon a no-op and leaked the server-side transaction (#4447).
       this._transaction = null;
-      this._transactionState$.next(false);
-    }
-  }
-
-  protected override async AfterPhysicalCommit(): Promise<void> {
-    await this.processDeferredTasks();
+      this.setTransactionActiveState(false);
+    });
   }
 
   protected override async AbandonPhysicalTransaction(): Promise<void> {
     const stale = this._transaction;
     this._transaction = null;
-    this._transactionState$.next(false);
-    const deferredCount = this._deferredTasks.length;
-    this._deferredTasks = [];
+    this.setTransactionActiveState(false);
     if (stale) {
       try {
-        await stale.rollback();
+        // Through the queue, like commit and rollback: the handle is already nulled above, so any
+        // ambient query enqueued behind the failed commit is rejected with the real cause instead of
+        // running on the doomed handle beside this rollback (#4454).
+        await this.enqueueTransactionAction('abandon', stale, () => stale.rollback());
       } catch (e) {
         const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
         if (code !== 'EABORT') {
@@ -2397,26 +3788,25 @@ IF ${varName} IS NOT NULL
         }
       }
     }
-    if (deferredCount > 0) {
-      LogStatus(`Cleared ${deferredCount} deferred tasks after abandoning a doomed transaction`);
-    }
   }
 
   protected override async RollbackPhysicalTransaction(): Promise<void> {
     if (!this._transaction) {
       throw new Error('No active transaction to rollback');
     }
+    const transaction = this._transaction;
     try {
-      await this.waitForActiveRequest();
-      await this._transaction.rollback();
+      await this.enqueueTransactionAction('rollback', transaction, async () => {
+        await this.waitForActiveRequest();
+        try {
+          await transaction.rollback();
+        } finally {
+          this._endedHandles.add(transaction);
+        }
+      });
     } finally {
       this._transaction = null;
-      this._transactionState$.next(false);
-      const deferredCount = this._deferredTasks.length;
-      this._deferredTasks = [];
-      if (deferredCount > 0) {
-        LogStatus(`Cleared ${deferredCount} deferred tasks after transaction rollback`);
-      }
+      this.setTransactionActiveState(false);
     }
   }
 
@@ -2427,48 +3817,24 @@ IF ${varName} IS NOT NULL
   /**
    * Override RefreshIfNeeded to skip refresh when a transaction is active
    * This prevents conflicts between metadata refresh operations and active transactions
+   * @param providerToUse - passed through to the base implementation
+   * @param bypassMinCheckInterval - passed through; event-driven callers (a metadata change notice
+   *   from another server) set it so the check throttle cannot drop their check. Dropping the
+   *   arguments here used to discard it.
    * @returns Promise<boolean> - true if refresh was performed, false if skipped or no refresh needed
    */
-  public async RefreshIfNeeded(): Promise<boolean> {
-    // Skip refresh if a transaction is active
-    if (this.isTransactionActive) {
+  public async RefreshIfNeeded(providerToUse?: IMetadataProvider, bypassMinCheckInterval?: boolean): Promise<boolean> {
+    // Only skip for an active transaction when metadata reads would join it. Since #4514,
+    // `datasetReadsOnPool('MJ_Metadata')` routes status and metadata reads onto the connection
+    // pool (`ignoreAmbientTransaction: true`) whenever `!this.MetadataReadsJoinTransaction`, so an
+    // unrelated ambient transaction on the global provider (e.g. a scheduled job writing rows)
+    // must not drop a peer metadata notice or scheduled check.
+    if (this.IsTransactionActive && this.MetadataReadsJoinTransaction) {
       LogStatus('Skipping metadata refresh - transaction is active');
       return false;
     }
 
-    // Call parent implementation if no transaction
-    return super.RefreshIfNeeded();
-  }
-
-  /**
-   * Process any deferred tasks that were queued during a transaction
-   * This is called after a successful transaction commit
-   * @private
-   */
-  private async processDeferredTasks(): Promise<void> {
-    if (this._deferredTasks.length === 0) return;
-
-    LogStatus(`Processing ${this._deferredTasks.length} deferred tasks after transaction commit`);
-    
-    // Copy and clear the deferred tasks array
-    const tasksToProcess = [...this._deferredTasks];
-    this._deferredTasks = [];
-    
-    // Process each deferred task
-    for (const task of tasksToProcess) {
-      try {
-        if (task.type === 'Entity AI Action') {
-          // Process the AI action now that we're outside the transaction
-          await QueueManager.AddTask('Entity AI Action', task.data, task.options, task.user);
-        }
-        // Add other task types here as needed
-      } catch (error) {
-        LogError(`Failed to process deferred ${task.type} task: ${error}`);
-        // Continue processing other tasks even if one fails
-      }
-    }
-    
-    LogStatus(`Completed processing deferred tasks`);
+    return super.RefreshIfNeeded(providerToUse, bypassMinCheckInterval);
   }
 
   override get FileSystemProvider(): IFileSystemProvider {
@@ -2477,8 +3843,48 @@ IF ${varName} IS NOT NULL
     return this._fileSystemProvider;
   }
 
-        public async CreateTransactionGroup(): Promise<TransactionGroupBase> {
-    return new SQLServerTransactionGroup();
+  /**
+   * Returns the currently active physical `mssql.Transaction` handle managed by this provider,
+   * or `null` when no physical transaction is open.
+   */
+  public get ActiveTransactionHandle(): sql.Transaction | null {
+    return this._transaction ?? null;
+  }
+
+  /**
+   * Executes a `mssql` request callback against `transaction`, serialized through this provider's
+   * transaction SQL queue when `transaction` is the provider's active transaction handle.
+   */
+  public async ExecuteOnTransactionHandle<TRow>(
+    transaction: sql.Transaction,
+    description: string,
+    run: (tx: sql.Transaction) => Promise<sql.IResult<TRow>>,
+  ): Promise<sql.IResult<TRow>> {
+    if (this._endedHandles.has(transaction)) {
+      throw new Error(
+        'The ambient transaction ended before this TransactionGroup request ran. ' +
+        'Await every query issued on the transaction before committing or rolling back.'
+      );
+    }
+    if (transaction !== this._transaction) {
+      return run(transaction);
+    }
+    let result!: sql.IResult<TRow>;
+    await this.enqueueTransactionAction(description, transaction, async () => {
+      await this.waitForActiveRequest();
+      if (this._endedHandles.has(transaction) || transaction !== this._transaction) {
+        throw new Error(
+          'The ambient transaction ended before this TransactionGroup request ran. ' +
+          'Await every query issued on the transaction before committing or rolling back.'
+        );
+      }
+      result = await run(transaction);
+    });
+    return result;
+  }
+
+  public async CreateTransactionGroup(): Promise<TransactionGroupBase> {
+    return new SQLServerTransactionGroup(this);
   }
 
   /**************************************************************************/

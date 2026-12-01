@@ -1,5 +1,5 @@
 import { Command, Flags, Args } from '@oclif/core';
-import { TEST_FORMAT_FLAG, TEST_FORMAT_MAP, resolveLegacyFormat } from '../../lib/format-compat.js';
+import { TEST_FORMAT_FLAG, TEST_FORMAT_MAP, ResolveLegacyFormat } from '../../lib/format-compat.js';
 
 export default class TestSuite extends Command {
   static description = 'Execute a test suite';
@@ -9,6 +9,7 @@ export default class TestSuite extends Command {
     '<%= config.bin %> <%= command.id %> --name="Agent Quality Suite"',
     '<%= config.bin %> <%= command.id %> <suite-id> --format=json',
     '<%= config.bin %> <%= command.id %> <suite-id> --output=suite-results.json',
+    '<%= config.bin %> <%= command.id %> --name="MJ Explorer Regression Suite" --test="T001 - Login Smoke"',
   ];
 
   static args = {
@@ -47,6 +48,9 @@ export default class TestSuite extends Command {
       description: 'Maximum number of parallel workers (default 4)',
       default: 4,
     }),
+    rubric: Flags.string({
+      description: 'Rubric override for every test: name or id, optionally @version',
+    }),
     'flaky-check': Flags.integer({
       description: 'Run each test N times to detect flakiness (variance > 0.3 or mixed pass/fail = flaky). Recommended: 3 or 5',
     }),
@@ -62,6 +66,19 @@ export default class TestSuite extends Command {
         'Each export is registered on the engine before the suite runs — used by non-MJ ' +
         'adopters to plug app-specific oracle types without modifying TestingFramework.',
     }),
+    shard: Flags.string({
+      description:
+        'Deterministic shard specification (<index>/<total>, 1-based, e.g. --shard=1/3) for ' +
+        'partitioning suite execution across isolated parallel worker processes using duration-aware LPT balancing.',
+    }),
+    transport: Flags.string({
+      description: 'Filter suite tests by transport layer (server, client, or all).',
+      options: ['server', 'client', 'all'],
+    }),
+    test: Flags.string({
+      description: 'Run only this suite test, by exact name. Repeat the flag to run more than one.',
+      multiple: true,
+    }),
   };
 
   async run(): Promise<void> {
@@ -75,11 +92,11 @@ export default class TestSuite extends Command {
       const suiteCommand = new SuiteCommand();
       await suiteCommand.execute(args.suiteId, {
         name: flags.name,
-        format: resolveLegacyFormat({
-          format: flags.format,
-          legacy: 'console' as const,
-          legacyDefault: 'console' as const,
-          map: TEST_FORMAT_MAP,
+        format: ResolveLegacyFormat({
+          Format: flags.format,
+          Legacy: 'console' as const,
+          LegacyDefault: 'console' as const,
+          Map: TEST_FORMAT_MAP,
         }),
         output: flags.output,
         verbose: flags.verbose,
@@ -87,8 +104,12 @@ export default class TestSuite extends Command {
         parallel: flags.parallel,
         maxParallel: flags['max-parallel'],
         flakyCheck: flags['flaky-check'],
+        rubric: flags.rubric,
         oraclesModule: flags['oracles-module'],
         checksModule: flags['checks-module'],
+        shard: flags.shard,
+        transport: flags.transport as 'server' | 'client' | 'all' | undefined,
+        test: flags.test,
       });
 
     } catch (error) {

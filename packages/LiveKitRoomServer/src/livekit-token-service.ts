@@ -45,6 +45,11 @@ export interface MintTokenParams {
   TtlSeconds?: number;
   /** Extra metadata merged into the participant metadata JSON. */
   Metadata?: Record<string, unknown>;
+  /**
+   * LiveKit participant attributes the participant carries from the moment it joins (e.g. `mj.agentWatches` on an
+   * agent's bot). Attributes are shared with every participant and announced on change.
+   */
+  Attributes?: Record<string, string>;
 }
 
 /** A minted token plus the connection coordinates a client needs to join. */
@@ -57,6 +62,15 @@ export interface MintedToken {
   Identity: string;
   /** The room name the token authorizes. */
   RoomName: string;
+}
+
+/**
+ * The LiveKit participant identity a signed-in MJ user joins a room with. Everything that mints a token for a user, and
+ * everything that later looks for that user in a room (the handoff engine watching for a person to appear), derives it
+ * here so the two can never disagree.
+ */
+export function LiveKitUserIdentity(userID: string): string {
+  return `user-${userID}`.toLowerCase();
 }
 
 /** Mints scoped LiveKit access tokens. Stateless apart from its resolved credentials. */
@@ -93,12 +107,13 @@ export class LiveKitTokenService {
    * @throws {Error} when credentials are not configured.
    */
   public async MintToken(params: MintTokenParams): Promise<MintedToken> {
-    this.assertConfigured();
+    this.AssertConfigured();
     const at = new AccessToken(this.config.ApiKey, this.config.ApiSecret, {
       identity: params.Identity,
       name: params.DisplayName,
       ttl: params.TtlSeconds ?? 3600,
       metadata: this.buildMetadata(params),
+      attributes: params.Attributes,
     });
     at.addGrant(this.buildGrant(params));
     const token = await at.toJwt();
@@ -119,17 +134,20 @@ export class LiveKitTokenService {
 
   /**
    * Mints a token for the AGENT bot (publish + subscribe + data, `agent` role metadata so the UI badges
-   * it correctly). The bridge passes this in its session `Configuration.AccessToken`.
+   * it correctly). Like every MJ token it cannot change its own name, metadata or attributes: when the bot's avatar is
+   * taken down, the server sets `mj.agentAvatar` for it. The bridge passes this in its session
+   * `Configuration.AccessToken`.
    *
    * @param roomName The room to join.
    * @param identity The bot identity.
    * @param displayName The bot display name.
+   * @param attributes Participant attributes the bot carries from the moment it joins (e.g. `mj.agentWatches`).
    */
-  public MintBotToken(roomName: string, identity: string, displayName?: string): Promise<MintedToken> {
-    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'agent' });
+  public MintBotToken(roomName: string, identity: string, displayName?: string, attributes?: Record<string, string>): Promise<MintedToken> {
+    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'agent', Attributes: attributes });
   }
 
-  /** Builds the LiveKit video grant from the params (defaults: publish + subscribe + data all on). */
+  /** Builds the LiveKit video grant from the params (defaults: publish + subscribe + data all on; never own metadata). */
   private buildGrant(params: MintTokenParams): VideoGrant {
     return {
       roomJoin: true,
@@ -145,8 +163,11 @@ export class LiveKitTokenService {
     return JSON.stringify({ mjRole: params.Role ?? 'participant', ...(params.Metadata ?? {}) });
   }
 
-  /** Throws a clear error when credentials are missing. */
-  private assertConfigured(): void {
+  /**
+   * Throws a clear error when credentials are missing. Public so a caller that must fail before doing costly work (the
+   * room coordinator, before it opens a model session) gets the same error minting would.
+   */
+  public AssertConfigured(): void {
     if (!this.IsConfigured) {
       throw new Error(
         'LiveKitTokenService is not configured. Set LIVEKIT_URL, LIVEKIT_API_KEY, and LIVEKIT_API_SECRET ' +

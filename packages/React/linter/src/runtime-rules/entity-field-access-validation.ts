@@ -1,11 +1,11 @@
-import { traverse, NodePath, createViolation, truncateCode, findClosestMatch, findCaseMismatch, NUMERIC_COERCION_FUNCTIONS, NON_ENTITY_PROPERTIES } from '../lint-utils';
+import { Traverse, NodePath, CreateViolation, TruncateCode, FindClosestMatch, FindCaseMismatch, FindSimilarNames, NUMERIC_COERCION_FUNCTIONS, NON_ENTITY_PROPERTIES } from '../lint-utils';
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseLintRule } from '../lint-rule';
-import { Violation } from '../component-linter';
+import { Violation, FieldAccessViolationDetails } from '../component-linter';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { LinterOptions } from '../linter-options';
-import { TypeContext, FieldTypeInfo } from '../type-context';
+import { TypeContext, FieldTypeInfo, EnclosingScopePath } from '../type-context';
 
 /**
  * Rule: entity-field-access-validation
@@ -28,40 +28,16 @@ import { TypeContext, FieldTypeInfo } from '../type-context';
 
 
 /**
- * Looks up a variable's TypeInfo from the TypeContext, including scoped lookups.
+ * Looks up a variable's TypeInfo in the scope where `path` reads it, resolving the name as
+ * JavaScript does (innermost enclosing function first). Two callbacks that each name their
+ * parameter `row` therefore get their own types, never each other's.
  */
 function lookupVariableTypeInfo(
   varName: string,
   typeContext: TypeContext,
   path: NodePath
 ): { type: string; entityName?: string; queryName?: string; fields?: Map<string, FieldTypeInfo>; arrayElementType?: { type: string; entityName?: string; queryName?: string; fields?: Map<string, FieldTypeInfo> } } | null {
-  let varType = typeContext.getVariableType(varName);
-
-  if (!varType || varType.type === 'unknown') {
-    // Try with scope prefix from the path
-    let current: NodePath | null = path;
-    while (current) {
-      if (current.isFunction()) {
-        let fnName: string | undefined;
-        const node = current.node;
-        if (t.isFunctionDeclaration(node) && node.id) {
-          fnName = node.id.name;
-        } else if (t.isArrowFunctionExpression(node) || t.isFunctionExpression(node)) {
-          const parent = current.parent;
-          if (t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
-            fnName = parent.id.name;
-          }
-        }
-        if (fnName) {
-          varType = typeContext.getVariableType(`${fnName}:${varName}`);
-          if (varType && varType.type !== 'unknown') break;
-        }
-      }
-      current = current.parentPath;
-    }
-  }
-
-  return varType ?? null;
+  return typeContext.GetVariableTypeInScope(varName, EnclosingScopePath(path)) ?? null;
 }
 
 /**
@@ -183,7 +159,7 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
 
     // Also discover entity names from RunView calls in the AST
     // (handles fixtures that don't have dataRequirements but do call RunView)
-    traverse(ast, {
+    Traverse(ast, {
       CallExpression(p: NodePath<t.CallExpression>) {
         const callee = p.node.callee;
         if (t.isMemberExpression(callee) && t.isIdentifier(callee.property) && callee.property.name === 'RunView') {
@@ -198,12 +174,12 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
         }
       },
       noScope: true,
-    } as Parameters<typeof traverse>[1]);
+    } as Parameters<typeof Traverse>[1]);
 
     // Emit skip-with-warning for entities discovered in RunView calls but lacking metadata
     for (const entityName of discoveredEntityNames) {
       if (!entityFieldSets.has(entityName) && !specHasFieldMetadata(entityName)) {
-        violations.push(createViolation(
+        violations.push(CreateViolation(
           'entity-field-access-validation', 'low', null,
           `Unable to validate field access on entity '${entityName}' — entity metadata not available. Ensure database connection or add fieldMetadata to dataRequirements for accurate validation.`,
           entityName
@@ -223,7 +199,8 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
       entityName: string,
       validFields: string[],
       objectName: string,
-      propertyName: string
+      propertyName: string,
+      targetType: FieldAccessViolationDetails['TargetType']
     ): void {
       if (validFields.includes(propertyName)) return;
 
@@ -231,32 +208,47 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
       // and would indicate a scope mismatch (variable shadowed by a different context)
       if (NON_ENTITY_PROPERTIES.has(propertyName)) return;
 
-      const caseFix = findCaseMismatch(propertyName, validFields);
+      const details: FieldAccessViolationDetails = {
+        Kind: 'field-access',
+        Field: propertyName,
+        TargetType: targetType,
+        TargetName: entityName,
+        SimilarFields: FindSimilarNames(propertyName, validFields),
+        AvailableFields: [...validFields],
+      };
+
+      const caseFix = FindCaseMismatch(propertyName, validFields);
       if (caseFix) {
-        violations.push(createViolation(
-          'entity-field-access-validation', 'medium', node,
-          `Field "${propertyName}" on entity "${entityName}" has incorrect casing. Did you mean "${caseFix}"?`,
-          `${objectName}.${propertyName}`,
-          { text: `Use the correct casing: "${caseFix}". MemberJunction entity fields use PascalCase.`,
-            example: `// Change:\n${objectName}.${propertyName}\n// To:\n${objectName}.${caseFix}` }
-        ));
+        violations.push({
+          ...CreateViolation(
+            'entity-field-access-validation', 'medium', node,
+            `Field "${propertyName}" on entity "${entityName}" has incorrect casing. Did you mean "${caseFix}"?`,
+            `${objectName}.${propertyName}`,
+            { text: `Use the correct casing: "${caseFix}". MemberJunction entity fields use PascalCase.`,
+              example: `// Change:\n${objectName}.${propertyName}\n// To:\n${objectName}.${caseFix}` }
+          ),
+          Details: details,
+        });
         return;
       }
 
-      const closest = findClosestMatch(propertyName, validFields);
+      const closest = FindClosestMatch(propertyName, validFields);
       const preview = validFields.slice(0, 10).join(', ');
       const more = validFields.length > 10 ? ` and ${validFields.length - 10} more` : '';
 
-      violations.push(createViolation(
-        'entity-field-access-validation', 'high', node,
-        closest
-          ? `Field "${propertyName}" does not exist on entity "${entityName}". Did you mean "${closest}"? Available fields: ${preview}${more}`
-          : `Field "${propertyName}" does not exist on entity "${entityName}". Available fields: ${preview}${more}`,
-        `${objectName}.${propertyName}`,
-        closest
-          ? { text: `Replace "${propertyName}" with "${closest}".`, example: `${objectName}.${closest}` }
-          : { text: `Use one of the valid fields from the "${entityName}" entity.` }
-      ));
+      violations.push({
+        ...CreateViolation(
+          'entity-field-access-validation', 'high', node,
+          closest
+            ? `Field "${propertyName}" does not exist on entity "${entityName}". Did you mean "${closest}"? Available fields: ${preview}${more}`
+            : `Field "${propertyName}" does not exist on entity "${entityName}". Available fields: ${preview}${more}`,
+          `${objectName}.${propertyName}`,
+          closest
+            ? { text: `Replace "${propertyName}" with "${closest}".`, example: `${objectName}.${closest}` }
+            : { text: `Use one of the valid fields from the "${entityName}" entity.` }
+        ),
+        Details: details,
+      });
     }
 
     /**
@@ -275,7 +267,7 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
     }
 
     // Traverse all member expressions and check entity-row typed variables
-    traverse(ast, {
+    Traverse(ast, {
       MemberExpression(path: NodePath<t.MemberExpression>) {
         if (path.node.computed || !t.isIdentifier(path.node.property)) return;
         const propertyName = path.node.property.name;
@@ -297,7 +289,7 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
         if (!validFields) return;
 
         const objectName = t.isIdentifier(path.node.object) ? path.node.object.name : '(expr)';
-        validateFieldAccess(path.node, resolved.entityName, validFields, objectName, propertyName);
+        validateFieldAccess(path.node, resolved.entityName, validFields, objectName, propertyName, resolved.queryName ? 'query' : 'entity');
       },
 
       OptionalMemberExpression(path: NodePath<t.OptionalMemberExpression>) {
@@ -320,7 +312,7 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
         if (!validFields) return;
 
         const objectName = t.isIdentifier(path.node.object) ? path.node.object.name : '(expr)';
-        validateFieldAccess(path.node, resolved.entityName, validFields, objectName, propertyName);
+        validateFieldAccess(path.node, resolved.entityName, validFields, objectName, propertyName, resolved.queryName ? 'query' : 'entity');
       },
 
       // Check for numeric coercion on GUID fields
@@ -337,10 +329,10 @@ export class EntityFieldAccessValidationRule extends BaseLintRule {
 
         const fieldInfo = resolved.fields.get(arg.property.name);
         if (fieldInfo?.sqlType?.toLowerCase() === 'uniqueidentifier') {
-          violations.push(createViolation(
+          violations.push(CreateViolation(
             'entity-field-access-validation', 'medium', path.node,
             `${path.node.callee.name}(${arg.object.name}.${arg.property.name}) coerces a uniqueidentifier (GUID) to a number. GUIDs are strings, not numeric values.`,
-            truncateCode(`${path.node.callee.name}(${arg.object.name}.${arg.property.name})`),
+            TruncateCode(`${path.node.callee.name}(${arg.object.name}.${arg.property.name})`),
             { text: `"${arg.property.name}" is a uniqueidentifier field. Use it as a string directly.`,
               example: `${arg.object.name}.${arg.property.name}  // Already a string` }
           ));

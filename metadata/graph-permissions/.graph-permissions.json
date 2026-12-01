@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Canon",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "Read"
+    },
+    "primaryKey": {
+      "ID": "ABDE453D-DA37-4FE8-ADE8-73BA3A0DF1D5"
+    }
+  }
+]

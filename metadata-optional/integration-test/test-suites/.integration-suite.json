@@ -7,10 +7,6 @@
     },
     "primaryKey": {
       "ID": "96B5E60F-C065-466D-85D9-1ACF778E2870"
-    },
-    "sync": {
-      "lastModified": "2026-06-23T20:46:07.673Z",
-      "checksum": "78c55807c83245a099f50213a6636a793b26bf411849dce92fe29cab188c1cfd"
     }
   },
   {
@@ -53,10 +49,6 @@
           },
           "primaryKey": {
             "ID": "331FAF78-F076-4472-8790-1CAB4CEF3420"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.205Z",
-            "checksum": "d92a64543c9cfc2dbcbc05747711266ebad46eaa752a97fe46bea49fdfaec701"
           }
         },
         {
@@ -68,10 +60,6 @@
           },
           "primaryKey": {
             "ID": "DF73AEAE-42C9-4E83-8A1A-A50AFEBE03E4"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.261Z",
-            "checksum": "edde5c6e849d953ef03ee36501fbfc20a85bb3ed55643b9b926c2b9f4a72b28c"
           }
         },
         {
@@ -83,10 +71,6 @@
           },
           "primaryKey": {
             "ID": "D1A30F38-EF18-49A0-903A-20AAA22C718C"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.215Z",
-            "checksum": "db42b0772a8729e59fe417c0701bd74b5cf8e76472be45b8f1d68a2f7fd919ad"
           }
         },
         {
@@ -98,10 +82,6 @@
           },
           "primaryKey": {
             "ID": "23161CF2-1D81-4CE5-8F84-9758C3EE2185"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.270Z",
-            "checksum": "d22231c21d634bf821f480e5aa98d89db7bc5ca12eb3897189f44201551313bc"
           }
         },
         {
@@ -113,10 +93,6 @@
           },
           "primaryKey": {
             "ID": "16DFE2D7-1A0A-4600-ADDE-998EFAAF7CBC"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.225Z",
-            "checksum": "58c673cd7550d2c446eccf8fb63f9e57e1929128845a6eb1714bbeafee5cea22"
           }
         },
         {
@@ -128,10 +104,6 @@
           },
           "primaryKey": {
             "ID": "75B9E138-17A8-41DD-8D15-3764C94BDE1D"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.234Z",
-            "checksum": "4d0889caa53be14ae02e10b9cef9d0536225eda2b3d9cddf27ca314567414e09"
           }
         },
         {
@@ -143,10 +115,6 @@
           },
           "primaryKey": {
             "ID": "10D4CA32-7DC3-4155-A608-93DEA768FB0C"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.243Z",
-            "checksum": "09518f27ee6c16c789fe5c04083a77c1c5abb21e6b6b1f2bff1179838d4cdcd8"
           }
         },
         {
@@ -158,10 +126,6 @@
           },
           "primaryKey": {
             "ID": "F2DD73D0-1936-42FF-BAE8-15FC99F9ACC8"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.252Z",
-            "checksum": "dd5d92f60b2e20f764c98a8fedb328ec9c96c38668f5df9c1da52887f118271b"
           }
         },
         {
@@ -173,10 +137,6 @@
           },
           "primaryKey": {
             "ID": "59A3D314-5A17-490C-ADC8-6904758E37EF"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.288Z",
-            "checksum": "41f7dc93321ad0b032b38d6223e555b79954f804f6d5549fbeb527ca4b3308fd"
           }
         },
         {
@@ -188,10 +148,6 @@
           },
           "primaryKey": {
             "ID": "4B449D33-5CDF-485D-BEBA-72609E03E62C"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.297Z",
-            "checksum": "62e554ae1a9653bb6a8bfd4bd19a89d4f4004aafbc20f5215c2be9d367a029f3"
           }
         },
         {
@@ -203,10 +159,6 @@
           },
           "primaryKey": {
             "ID": "D522B663-4C94-4483-A299-B82178454863"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.306Z",
-            "checksum": "f9efa1a03b553185fc9316459ab98c1c91629bdd21a97cfa77284c13cd89a871"
           }
         },
         {
@@ -218,10 +170,192 @@
           },
           "primaryKey": {
             "ID": "B18FF73D-D1AC-4D9D-BD3F-09DC97E0A4F7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT195 - Agent Extensions, Configuration Cascade, and Sandbox Enforcement",
+            "Sequence": 49
           },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.315Z",
-            "checksum": "cf3700fc0e485abc120b0d8f35866cd11819a492074f2b0f0e5ea315a50d35aa"
+          "primaryKey": {
+            "ID": "BFE11147-30C5-42C9-A19A-C2D635C54CAD"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT196 - Canon Wave 0 Schema, Metadata, Governance, Memory, Eval, and Gap Alerts",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B196-5017E0196001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT198 - Canon Wave 1 Core Member Adapters, Fingerprinted Staleness, and D20 Stale Policy",
+            "Sequence": 47,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B198-5017E0198001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT199 - Canon Wave 1 Graph-Scoped Concept Lookups By Name",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B199-5017E0199001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT200 - Canon Wave 1 Relational Note Sources, Two-Lane Selection, and 5-Tier Precedence",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B200-5017E0200001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT201 - Canon Wave 1b Model-Only Graph Extraction, Prompt-Injection Resistance, Caching, Cost Caps, and Unconfigured Skips",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "03517058-30A0-4446-B50A-C4D5E18713A7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT203 - Canon Wave 1b Model Tier Config and Baseline Replay Parity",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4C8EBFBA-D23D-4D7F-B588-4F2A166BE81B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT204 - Canon Wave 1b Per-Source Multi-Graph Fan-Out, Authority Tiers, and Reader Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "099C88D5-91B7-4C80-84EC-46887E152C27"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT205 - Canon Wave 1b Multimodal Extraction, Media Hashing, and Injection Defense",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "65BC5D8A-CC17-4059-959E-1E1078C50F39"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT206 - Canon Wave 2 Slice 2.1: U2 Derived Edge Providers and D22 Tags",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2100006-0000-4000-B000-000000000207"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT207 - Canon Wave 2 Slice 2.2: Per-Concept Authority Overrides (AuthoritativeFor and AuthorityTierID)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1700007-0000-4000-B000-000000000208"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT208 - Canon Wave 2 Slice 2.3: Concept Effective Dates (EffectiveFrom and EffectiveTo)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1600008-0000-4000-B000-000000000209"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT209 - Canon Wave 2 Slice 2.4: Entity Indexes, Weighted Path Ranking and D45 Active-Only Guard",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2400009-0000-4000-B000-000000000210"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT210 - Canon Wave 2 Slice 2.5: Graph Links (D70 Polymorphic Metadata, Permissions and Parity)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D7000010-0000-4000-B000-000000000211"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
+            "Sequence": 70,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "110D3047-9312-48BB-881C-7BA9C96F3A46"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT175 - List Refresh From Source",
+            "Sequence": 14,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "079BA540-54B1-4F76-8EBC-22F9E90A741E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT179 - List From Query",
+            "Sequence": 14,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "AC5EA8D1-270C-4C0E-8B2B-6693566F18C4"
           }
         },
         {
@@ -233,10 +367,72 @@
           },
           "primaryKey": {
             "ID": "C772274A-3A0C-424E-B74B-F40235B5F063"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT178 - Open App Install From a Local Folder",
+            "Sequence": 15,
+            "Status": "Active"
           },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.324Z",
-            "checksum": "b21163e3d7b655af9de3ab59bf686882da5e4e80fc02b4dcb9b0131e4bfd5a0c"
+          "primaryKey": {
+            "ID": "AE89BD61-438C-4D5B-AE9A-62E6BF8DA7BC"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT188 - Comms V2 Schema, Seeds and Endpoint Resolution",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C7010AE1-872E-4A24-A5B4-4E69FC625466"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT189 - Comms V2 Compliance Gate and Jurisdiction Rollup",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9F5E95A1-6883-4FE4-A569-62E245D3FB3D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT190 - Comms V2 Send Pipeline and Templated Delivery",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "25202F2D-5B25-45DF-818F-9EBC60C44F71"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT191 - Comms V2 Activity Worker and GDPR Erasure",
+            "Sequence": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6E581282-6ABB-4741-8502-F947BBF7B02E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT192 - Comms V2 Public Routes and Sends over the Wire (client transport)",
+            "Sequence": 87,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E74B8956-FFF5-47FF-B7B2-60EC4CDF3BE7"
           }
         },
         {
@@ -248,10 +444,6 @@
           },
           "primaryKey": {
             "ID": "F125ED7C-18E1-47C9-BC59-925FFA9C86E0"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.351Z",
-            "checksum": "7c8a9667394d0acdc6b263149826ca9db1d8a0972cc041bdaab50491fab03149"
           }
         },
         {
@@ -263,10 +455,6 @@
           },
           "primaryKey": {
             "ID": "9D7CD25F-47C8-42E0-9554-7A02EB006125"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.333Z",
-            "checksum": "ba951ceaffbed77b63c62db4180ae5cfb8cb73c5ca88bf70b6b8aa02d6c9c118"
           }
         },
         {
@@ -278,10 +466,6 @@
           },
           "primaryKey": {
             "ID": "39D089E7-F744-40CB-94AA-0495794933A1"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.342Z",
-            "checksum": "23d12ac59fe0fe3f947326035f782c43940e4e98963b54171b11a71efebbfd54"
           }
         },
         {
@@ -293,10 +477,6 @@
           },
           "primaryKey": {
             "ID": "D1C88805-A90D-4EB8-A57E-AB2F2B7E551B"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T00:04:38.361Z",
-            "checksum": "848da2e19d79578f3695359a604f9dfbb9c84179df8f9423cf6e7640ec648fee"
           }
         },
         {
@@ -308,10 +488,6 @@
           },
           "primaryKey": {
             "ID": "91A74219-775D-455E-ADA4-69805FEBA544"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:28:04.891Z",
-            "checksum": "e61d3254fce24da97496372f751c3e64c00279d38f9b370b9a7cd834c87167f6"
           }
         },
         {
@@ -323,10 +499,6 @@
           },
           "primaryKey": {
             "ID": "BE9B54B5-8835-4885-B433-A2EE54E29797"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:28:04.909Z",
-            "checksum": "a6c803e72b85c540cebaa5f5ab2cdf42c9ae3a97acb7e97670d162b3c42edf6e"
           }
         },
         {
@@ -338,10 +510,6 @@
           },
           "primaryKey": {
             "ID": "CF936AE6-2A05-4967-8949-AE8821F49BE3"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:28:04.919Z",
-            "checksum": "2005380aad0e6a6dd5a7c0436c986ddda0f475230331ff0f2aed2b33e7f29a27"
           }
         },
         {
@@ -353,10 +521,6 @@
           },
           "primaryKey": {
             "ID": "93F42ECB-ADB1-4E02-BD60-4BBBE67A0205"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:28:04.929Z",
-            "checksum": "26e41c525c554bd3f73ab068edf51d37727f9b3d48220aa6eebaf2cae57b3c4a"
           }
         },
         {
@@ -368,10 +532,6 @@
           },
           "primaryKey": {
             "ID": "8F99E7A2-0749-45A7-A129-57F757E07DFB"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:28:04.939Z",
-            "checksum": "a0556709ec7c61eb6af66e7cd82b6bfabc8e5c954163c00b49ca4b0ea4ede413"
           }
         },
         {
@@ -383,10 +543,6 @@
           },
           "primaryKey": {
             "ID": "CAE1E356-285F-44F0-A8F6-F89DAE1A69AB"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:49:20.780Z",
-            "checksum": "c260c7b17790c3e15b4be9b7b34279d1d42c27fcfba76256899226a16d7be3ae"
           }
         },
         {
@@ -398,10 +554,6 @@
           },
           "primaryKey": {
             "ID": "0197C793-4C5F-45A9-8C43-0F88515DAA58"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:49:20.790Z",
-            "checksum": "771b35385acfe12c81f1ca19ee63ea03af3a9c778b2a8627aea85201cb23e636"
           }
         },
         {
@@ -413,10 +565,6 @@
           },
           "primaryKey": {
             "ID": "69A91537-6A3C-4B38-870A-14881CD136CB"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:49:20.800Z",
-            "checksum": "58d17923c787aed712cdaedc02ecd5d2ac65352f85e8b0c7e882daa56e61ca68"
           }
         },
         {
@@ -439,10 +587,6 @@
           },
           "primaryKey": {
             "ID": "ABD94282-37DA-49D1-9F49-E383FE36A61C"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:49:20.809Z",
-            "checksum": "e48ea72ceef718e149ac065cbbf351d1098b5563399046a0b056570e6b97cd3e"
           }
         },
         {
@@ -454,10 +598,6 @@
           },
           "primaryKey": {
             "ID": "F6138849-9D83-4556-AD2F-7175BD7F4C22"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T12:49:20.819Z",
-            "checksum": "a06b0341305ebbd8ade31de44706a910a860f0ce05bbfc511274ca8612d7bba6"
           }
         },
         {
@@ -469,10 +609,6 @@
           },
           "primaryKey": {
             "ID": "2B7841A5-6413-4352-BD9A-72218B0805A2"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T18:38:06.337Z",
-            "checksum": "d5901d62e666b93f5e9be006078f1b43c5eff0d9ec6d0c6535fbbccbdc592b85"
           }
         },
         {
@@ -484,10 +620,6 @@
           },
           "primaryKey": {
             "ID": "7BDD6F3C-9BD8-48EF-B8CA-F8F4E8DD0A4E"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T18:56:36.217Z",
-            "checksum": "8fb9410a6b2676fb95654d82ed4ae46bfa57769d0a51e9fb3e0afa0b214e0326"
           }
         },
         {
@@ -499,10 +631,6 @@
           },
           "primaryKey": {
             "ID": "D7D888D4-CE03-432D-989A-361ACE2563D1"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T18:59:30.687Z",
-            "checksum": "73a34d4ae8c63c51d30720e63b259d4a927a0e165db1b59d271a8828f59661b9"
           }
         },
         {
@@ -525,10 +653,6 @@
           },
           "primaryKey": {
             "ID": "1E50C41A-E29C-4CCA-B04B-31438A547087"
-          },
-          "sync": {
-            "lastModified": "2026-07-31T16:12:26.160Z",
-            "checksum": "9810d9dfac4530c59c7bdb885595c69131833d026c3fd452cad55c782e30c076"
           }
         },
         {
@@ -540,10 +664,6 @@
           },
           "primaryKey": {
             "ID": "3C334350-5AA5-4F9C-94DD-CACCF140D830"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.397Z",
-            "checksum": "ff4f7cbf5fb8ba7e9b4a9186e278208023a081bb7bae7d6e0f4d668fdd0db660"
           }
         },
         {
@@ -566,10 +686,6 @@
           },
           "primaryKey": {
             "ID": "03B972BB-3EC8-463C-A982-140153E65ACC"
-          },
-          "sync": {
-            "lastModified": "2026-08-08T15:50:31.655Z",
-            "checksum": "1507265d2d71dc30e94c9029245664fd0653798aff251b78ca928b8c19765ac5"
           }
         },
         {
@@ -597,16 +713,34 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT180 - Task Graph Waiting Steps",
+            "Sequence": 40,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D7751D35-421F-4F49-B2E4-42AC69FAA51B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT181 - Task Graph Durable Retry",
+            "Sequence": 40,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DBBEF0C4-628A-4310-AFDF-EE86D80AF6D1"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT75 - Entity Actions",
             "Sequence": 41,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "BB2442FB-89D6-45AE-8002-11D2938F004F"
-          },
-          "sync": {
-            "lastModified": "2026-08-08T15:50:31.726Z",
-            "checksum": "91d8a2f26f1f5ec8ceb4f8af36dc42701163fa21b47280d03bb21bdad61289cc"
           }
         },
         {
@@ -670,6 +804,9 @@
             "TestID": "@lookup:MJ: Tests.Name=IT78 - Materialized Entity Base-View Read Redirect",
             "Sequence": 47,
             "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "218C056B-1DFC-483C-A6A7-161F90E15C63"
           }
         },
         {
@@ -678,6 +815,9 @@
             "TestID": "@lookup:MJ: Tests.Name=IT79 - Materialized Read Served From Snapshot",
             "Sequence": 48,
             "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F6BEC2E2-9A83-4EEB-BB05-F3C38B035594"
           }
         },
         {
@@ -686,6 +826,9 @@
             "TestID": "@lookup:MJ: Tests.Name=IT86 - Transaction Group Batched Submit",
             "Sequence": 48,
             "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "81BB0225-AE2A-46E0-B230-36B4F7CBA157"
           }
         },
         {
@@ -694,6 +837,9 @@
             "TestID": "@lookup:MJ: Tests.Name=IT87 - Nested Transactions (ambient savepoints)",
             "Sequence": 47,
             "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3582BC6D-2F90-4FFB-8479-71F20299B057"
           }
         },
         {
@@ -711,292 +857,216 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT03 - Client GraphQL Cache Integrity",
-            "Sequence": 49,
+            "Sequence": 50,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "096429CB-F5BF-4DFF-A2C9-916E75BC6355"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.062Z",
-            "checksum": "741f607de725e0339af695349ae264647b087469acff4199ccedf2de09c10bf2"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT15 - Remote Operations Over-The-Wire Progress",
-            "Sequence": 50,
+            "Sequence": 51,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "42A5263E-E55F-40C6-85C9-0864CE17F09A"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.075Z",
-            "checksum": "3226f990a0c75ff6fc8683b418f8d31e82311112af9561a755503611522643ca"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT23 - RLS Client Smart-Cache Isolation",
-            "Sequence": 51,
+            "Sequence": 52,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "DCF3FFDC-5304-423F-B8F2-F55EB7DB2B30"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.087Z",
-            "checksum": "9f1751844d9d851f876ff3902f67d6d348190f9442dbe496b3cbdb386a863d53"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT25 - View Execution (client-first)",
-            "Sequence": 52,
+            "Sequence": 53,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "D7EBE59F-E879-42F8-9E09-899340484DD7"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.097Z",
-            "checksum": "ed27ea3e5b453b5d0c90e43e3f77272876be75be1f52741b0fa140a79fc78205"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT26 - Application Wiring (all shipped apps)",
-            "Sequence": 53,
+            "Sequence": 54,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "BC2A96AD-CC56-4B42-9ACA-AB28290EBDE8"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.107Z",
-            "checksum": "ccec34bf34b0c5b6d558cd6f1b9bd24549757c3a032a118e1c96077ed307cbd5"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT27 - Core Entity Write-Side",
-            "Sequence": 54,
+            "Sequence": 55,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "20B1EED7-1B55-4129-A8EF-C1A2BA281CC2"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.119Z",
-            "checksum": "ae5233bfa8d97379daefbf9140c0349731e1320c04751529469cad586906d8d0"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT28 - Permission Engine and Scope Enforcement",
-            "Sequence": 55,
+            "Sequence": 56,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "5A354F75-94F6-40D0-9E3D-8751BE3B376C"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.132Z",
-            "checksum": "7b8fd74a17db1e86eb955faebf10072e59a21927e2ac80bab045d45b701a3839"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT31 - RunView Feature Matrix",
-            "Sequence": 56,
+            "Sequence": 57,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "178D5D02-39B7-4A83-B752-D55051D94DC5"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.145Z",
-            "checksum": "195027250ff8119e1fbb1f63541b4ed753a3122ee0ee73b412f503b3bdcf9447"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT32 - RunView Cross-Feature Edges",
-            "Sequence": 57,
+            "Sequence": 58,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "2A0C6DF4-2D79-472F-9319-EFC6AED66E5E"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.223Z",
-            "checksum": "115e485a6bbbdd2264ca4debd08a009014525132e7452ad3b1a471fd272b070e"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT33 - RunQuery Catalog Sweep",
-            "Sequence": 58,
+            "Sequence": 59,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "1DE0D412-E499-4C7F-AD78-A3808C967BCA"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.234Z",
-            "checksum": "b60d307925163fd458f6fc7c322a321d6fd6858ce6d36bed20e8523798c7db2c"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT34 - RunQuery Parameter Permutation",
-            "Sequence": 59,
+            "Sequence": 60,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "CC88929F-11B2-4372-8548-DA7C708DC02F"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.285Z",
-            "checksum": "23ee54fe6105b5532a717f1a9e6d870a086e722f8faf4c627d24cf860b49f59b"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT37 - Subscription Channel Isolation",
-            "Sequence": 60,
+            "Sequence": 61,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "0D88E040-A656-44C5-951D-450A5F562613"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.244Z",
-            "checksum": "b41c5f9075ae1c30fe0cee40d465bb779cbdca1ed91883afbb8beee2173971db"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT40 - Entity-Server Invariants",
-            "Sequence": 61,
+            "Sequence": 62,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "2A8BE4E4-141C-4158-A787-B72171C43F3D"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.254Z",
-            "checksum": "febd81849c04146fe407fcc949c67b6113f264edd9787c7090208461beebfcf5"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT43 - AI Cost Pipeline Integrity",
-            "Sequence": 62,
+            "Sequence": 63,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "FB0673F6-BC43-4D30-BC25-5F9D76313057"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.265Z",
-            "checksum": "008324eb9ab69bbea43a69eda38a321955034f4c7bd6c278bf3c337332423d4e"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT44 - AI Permission Helpers",
-            "Sequence": 63,
+            "Sequence": 64,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "DE873D4D-D11F-4746-8F1F-912A1042DC0C"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.275Z",
-            "checksum": "8b74cf0a5891c7bf901d6fdc76222ec00572cb09870fa65eff29e732abc802c8"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT45 - Embedding Invariants",
-            "Sequence": 64,
+            "Sequence": 65,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "435E0695-3A0F-4155-9F62-7A5C0FBF3CD4"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.300Z",
-            "checksum": "bef7975d2cb0ea824c191e477556bf7d6428cdd6f4f1cda0f3634d4d48630b6e"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT47 - Transaction Group Atomicity",
-            "Sequence": 65,
+            "Sequence": 66,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "BB859AA1-314C-4D30-9906-366EF1EF463B"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.311Z",
-            "checksum": "2a56fc4d7a5be8e86a1b3857aa8bb252d7587f578e08d2e6f194228ad47d1347"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT50 - CodeGen Artifact Consistency",
-            "Sequence": 66,
+            "Sequence": 67,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "0ECD532F-3586-4591-BCBB-34C778DE03D9"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.322Z",
-            "checksum": "3b0dd911ac76610922028e8905f2dbee62c85b03da7780a58e29a7ab0fa8c2f7"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT52 - Unified Search Seams",
-            "Sequence": 67,
+            "Sequence": 68,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "2C88A91E-96C8-4B26-A654-7BB74D571A93"
-          },
-          "sync": {
-            "lastModified": "2026-08-05T22:40:18.386Z",
-            "checksum": "fa7fa67543f7b791dce3ffaa637bc830552c58d9ddeaaf5f770f3919642e16d4"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT73 - Entity Graph (client transport)",
-            "Sequence": 68,
+            "Sequence": 69,
             "Status": "Active"
           },
           "primaryKey": {
@@ -1013,15 +1083,979 @@
           "primaryKey": {
             "ID": "2EE162F6-4504-4FDF-BBFA-48AB414D9590"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT90 - Field-Level Security Enforcement",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8288C0DA-20F3-42ED-8669-734149F2B90D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT91 - FLS Lifecycle and System-User Guards",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5E73D80E-69CB-4E29-B2BC-0D9B86A26F24"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT99 - JSONType Live Sync",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "08315A24-260C-4D22-BC99-7621B41181C8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT100 - JSONType Live Sync (client transport)",
+            "Sequence": 71,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C71E99EA-27E1-4AC8-A156-34C47256365E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT94 - MetadataSync Push Atomicity",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "591A0BE9-9773-4C1F-BAC3-3A6D1E6BDBF7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT92 - FLS Over-The-Wire (client transport)",
+            "Sequence": 70,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "034A5285-F437-4735-8324-9F81893ECB2A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT98 - Rubric Immutability Triggers",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F30C408B-B1CF-47AC-92A4-D1DF726D75F1"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT102 - RunQuery Rendering Matrix",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5A52D768-D266-479F-9722-9D90500FC7F5"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT111 - Realtime Session Config Guard",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C6B1B073-56CC-4F28-B50E-9783D55FE494"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT124 - Feature Pipeline Key, Cache and Versions (core)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CB5BABC8-DCD5-412A-9F6B-29ABF1D9B320"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT126 - Feature Value Only Outputs",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E4D70105-00D2-4F2B-BECA-47FB2A82A390"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT112 - Realtime Session Identity Verification",
+            "Sequence": 50,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7696BECA-B4E1-4531-8348-B6D440F0D27C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT95 - Trailing Runtime State",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "86CEB359-44F9-4DD4-983F-F6753E385F39"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT89 - Role Privilege Elevation Guard",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5345610B-4E73-497C-8994-099492F48C3B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT104 - Form Contributions",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "BE0B5BAB-E7AB-4074-815D-EDE0151ADBEA"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT93 - Prompt Eval Harness",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D09895B7-D4CC-4505-A425-FD97DC0949F8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT97 - Agent Decisions Master Switch",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "859FD956-CAE2-45B0-8E16-E5C7318B571C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT122 - Agent Prompt Cancellation",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7A7D504D-15A9-45A2-9BD7-2F7DB12C3E8F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT108 - Cloudflare Clef Decision Models",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "65821289-4E59-4121-918A-235558EF39A8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT109 - Kev and System One Endpoint Decision Models",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8C476EC0-8B96-476D-81D0-1CDE84141CB7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT110 - Perplexity Decider Decision Model",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3D3B073E-4AE5-4B13-A3C1-62B4B96DFAD3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT121 - SubQ Snap and Mercury Decide Decision Models",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "92D27276-9AD6-4D1F-BA85-7895757F5349"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT96 - Record Cloning",
+            "Sequence": 71,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D0A93B02-FD0F-4B47-89D0-914DC49D13B6"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT105 - Work Queue Runtime (native host, operators, REST)",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B88AFB7E-06E4-47D4-BC45-8DDE8FF215A8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT116 - Search Origin-Record Gate",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7482F42F-151A-4A5B-84D6-D8BE3B407057"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT117 - Agent Pre-Execution RAG Permission Gate",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FFC8D637-7E5C-4984-8001-7F0CA59B7541"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT118 - Search Provider Trust and Unresolvable Scopes",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4A7C2445-4C2A-4E58-ACC2-066293F00776"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT119 - Agent Run Audience",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F7DCC04D-1FDC-451E-A975-FF19E193A30C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT123 - Search Scope Bound",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4CF85E49-88E4-4441-A919-2A3FECD4906D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT153 - Agent Consult",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7FC15E27-D3EB-476B-8D19-538502A134DA"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT154 - Video Data Snapshot",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F1F0B71F-981F-45A4-9140-F59522C06893"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT155 - Video Generation Cost",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "052F7A8C-023F-445C-9DF4-8211307FFC22"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT125 - Agent Handoff",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "30B0A35E-4A91-4897-9C29-B3B53BFA5EC8"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT150 - Video Studio Handoff",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B949FBE1-AD40-4A70-A6E7-9CAAD591573F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT151 - Video Studio Production",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C2B68102-C882-4CD3-99FD-920E19FA980E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT103 - RunQuery Rendering over GraphQL",
+            "Sequence": 72,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F010EDA8-2094-41BA-8E25-0D5EFB0C13FE"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT101 - Binary Fields and Vector Columns",
+            "Sequence": 73,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "80642370-A10B-405B-89CC-536AAAA00397"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT106 - Self-Service Avatar (client transport)",
+            "Sequence": 74,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7364BCB7-A3AA-41D7-B77A-910F0A372E13"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT107 - Cache Architecture Invariants",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3DA009D7-6777-438C-B45A-66BE07808056"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT113 - LiveKit Room Agent Vision Consent",
+            "Sequence": 75,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "84E2D287-9A54-49AC-859C-D796DA5E6182"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT115 - Conversation Message Authorship (client transport)",
+            "Sequence": 76,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3F27D8A1-8E70-49A6-86FF-858A80446494"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT136 - View Properties over GraphQL",
+            "Sequence": 75,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3E05F35F-E69D-49A8-B641-6C8C08BF2243"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT120 - Server-Set Query Parameters and Approvals",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DE6D8FB0-92C7-4454-9618-87412D144E56"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT127 - Calendar Event Links and Sync",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "286A13C7-2C5D-4243-8918-336AF1C8FFB2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT128 - Performance and Agent Overhead Benchmark",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B4E9102C-58D3-4A7E-91F2-3C85A71D6E04"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT130 - Native Tool Loop (scripted model)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "19516008-6F25-49C0-BEAA-59762CC20B21"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT132 - Alternate Base Views",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C855524F-A408-4F8B-BD04-4BE96B59C3C1"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT137 - Content Pipeline Lifecycle",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "34786189-124D-43ED-B148-FACFA4446A51"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT156 - Widget Guest Row Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "51AEF347-7646-43D5-95BD-CA000E453594"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT133 - FLS Close-out (server)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "37C5581A-9E13-4F9F-A6AB-55A4804195DF"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT135 - FLS Close-out (cache segmentation, RunQuery)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "DDD6658B-7337-4F0B-95A5-E1BE7676C3B7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT157 - Chief of Staff Core Layers",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "11AB8052-68A5-4D56-AC6B-CD0A4C29E82A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT183 - Chief of Staff World Seed",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "94286E34-FA78-43FF-AB6B-9DFD04AC9ED6"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT134 - FLS Close-out Over-The-Wire (client transport)",
+            "Sequence": 77,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4A05D640-2DD1-4DC8-A8FC-4F9C48F4550B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT138 - Query Extraction Correctness",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "510C6C04-3845-461E-8DA7-DC343E4BB4FD"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT139 - Query Refresh and Re-bind",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3495CE90-529A-437D-A143-54E58E8A218A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT140 - MetadataSync Declared Query Children",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "86466F49-FA5A-4B12-BE14-3277813C886C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT141 - Query API Lifecycle over GraphQL",
+            "Sequence": 78,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3FC29331-C6D5-4C8B-8083-7FBAE89C6889"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT142 - Query Security",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D5A17CDE-C46C-405A-8156-265CB272B15E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT143 - SQL Pipeline Scenario Matrix",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5D13057D-F57E-4E7D-A760-1D37B38FC47A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT144 - SQL Pipeline Extraction Fixtures",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "13C81E72-03FB-475F-A271-F9DEBD11435F"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT161 - Ciphertext at Rest in the RunView Cache",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2CAD1D25-0F21-4188-BCDF-290EF3FBBE46"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT158 - Optimistic Concurrency over GraphQL",
+            "Sequence": 80,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0704F026-005E-487A-8558-26BA64228AA1"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT159 - Entity Status Push Fan-out over WebSocket",
+            "Sequence": 81,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4F51824A-CAF6-44A8-8D09-7975DB6C5A20"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT160 - Encrypted Field Read over GraphQL",
+            "Sequence": 82,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "221D6079-D7DD-450F-861C-B8505873F32E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT173 - Transaction Group Concurrency over GraphQL",
+            "Sequence": 84,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "48E68478-DD3B-4BE1-AB4F-7E5F974372E0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT146 - SQL Pipeline Scenario Cross Products",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "99D3FE11-6191-46B9-8990-7B70ED3C9B67"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT145 - SQL Pipeline Scenario Matrix over GraphQL",
+            "Sequence": 79,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "07B6EF3D-D0FD-4C75-8CB8-9D1BAA7EBE2E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT147 - Agent Execution Primitives and Multi-Step Loops (deterministic)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "BE16C846-7B58-46CC-8B65-DC6AD0630062"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT162 - Semantic Graph, Graph Concepts, and Content Pipeline Graph Overlay",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "71C5AB97-996D-4FCD-B277-8D86171CC3C2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT163 - Diagnostic Bundles Capture, Assembly and Intake",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B3E731A9-F19F-4DF1-AAA9-A20B77C19FA5"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT174 - Conversation Delete Guard (client transport)",
+            "Sequence": 83,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "02D61BD5-5BE3-4648-A4EE-C2673E136547"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT167 - Graph Runtime Permissions",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "703E84E3-C790-46D7-A694-728E7DA35618"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT168 - Task Graph Security and Saga",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2B6D709B-FD12-41C3-BDB2-3737A9E16195"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT169 - Record Change Snapshots Record the Stored Row",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D3B0B7D3-CE23-4B86-82D2-7F963D217DD2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT166 - Predictive Shadow Scoring and Drift",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B37FAE4E-A419-489E-9669-916DF3776436"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT164 - Work Bus Core Layers",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "61D60AC5-0A31-4257-945E-4901AFB5E8D3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT165 - Integration and Runtime Schema Typing and Auto-Indexing Pipeline",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6C49D2E1-8B37-4A52-9E14-7F08A3C5D9B2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT170 - Collaborative Docs, Slides, Sheets, Working States, and Library Workspace",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "04C2379C-4736-4932-BAEE-0F3E4FCC200C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT171 - Collaborative Docs, Slides, Sheets and Working States over GraphQL and WebSocket",
+            "Sequence": 83,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "78E3D9A1-2C4B-4F6A-9E15-3B8D4C5E6F70"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT177 - Saved-Query Metadata Not Loaded Into Metadata",
+            "Sequence": 85,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6C75CCCD-9D4A-46BD-8E44-C995007B32A0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT176 - Metadata Dataset Rows Reach Clients Once",
+            "Sequence": 86,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9C325FFD-F122-4114-88C6-4FCD88758AF7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT172 - Gemini Decision 1 Decision Model",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "260A41E9-9367-4D7D-AABE-754921CBF6E3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT182 - Archive Runs Page Through Every Eligible Row",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "5941BA01-ECFA-40CF-8B53-4D817EBAC6C2"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT185 - MJ Docs in the Semantic Graph",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "AA08B116-DF0B-4FE8-9D7E-E4C1461639CC"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT186 - Agent Instances and Multi-Level Prototype Inheritance",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D8863BF3-A892-4B2B-A758-B909350DE35D"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT187 - PS Prediction Serving — Zero Schema Change",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "AB9A7DFE-F06B-4759-81F9-5E56175234E6"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT194 - User Impersonation End-to-End Security, Expiry, Audit, and Regression",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "05202785-BC4D-4D08-93C5-8DA405177312"
+          }
         }
       ]
     },
     "primaryKey": {
       "ID": "B87C755D-1113-41BA-9800-B00F748C9221"
-    },
-    "sync": {
-      "lastModified": "2026-07-21T00:04:38.182Z",
-      "checksum": "38e52a726f8d521240750937d584fa00e974497ac2d699eaba778f18ce87ee72"
     }
   },
   {
@@ -1042,10 +2076,6 @@
           },
           "primaryKey": {
             "ID": "0F626BDF-45CC-4371-A9DE-4D9C9358342A"
-          },
-          "sync": {
-            "lastModified": "2026-07-02T19:15:23.497Z",
-            "checksum": "5b8cc14c2fc3ac8a1dcff127b57c953d2f22ca8899862bea5d3a5086480eed64"
           }
         },
         {
@@ -1057,10 +2087,6 @@
           },
           "primaryKey": {
             "ID": "22B681F0-0E3D-4693-AF69-8D42F6A0E67A"
-          },
-          "sync": {
-            "lastModified": "2026-07-02T19:15:23.538Z",
-            "checksum": "92df8baa48bb5113e41c36bb7e099ad2dffb7df6e0d34f48a25eed05bdb51881"
           }
         },
         {
@@ -1072,10 +2098,6 @@
           },
           "primaryKey": {
             "ID": "DA460C1B-168F-4543-94E7-BEDAE0AFA1EA"
-          },
-          "sync": {
-            "lastModified": "2026-07-02T19:15:23.578Z",
-            "checksum": "2bff31a7d5f73854fad3b24cf60f9ec71fce97ae6fbd689ec53c86ff53e956ce"
           }
         },
         {
@@ -1087,10 +2109,6 @@
           },
           "primaryKey": {
             "ID": "650EEA9E-3D73-454B-8071-1F599E271BD7"
-          },
-          "sync": {
-            "lastModified": "2026-07-02T19:15:23.609Z",
-            "checksum": "fa8d05ff1aeb024594774c2059662a885f52725c4097304a804fd5ef7ef19e4e"
           }
         },
         {
@@ -1102,10 +2120,6 @@
           },
           "primaryKey": {
             "ID": "72ABE4CF-7D84-4182-BC53-255BC7D1F7C1"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.020Z",
-            "checksum": "db3a27ffb84d8a3ac98594aed889e34381ad816b87443ac29a496fa4e69d8e32"
           }
         },
         {
@@ -1117,10 +2131,6 @@
           },
           "primaryKey": {
             "ID": "72EBB4EC-2D4E-4EDD-BC85-CDDCDEC0BD69"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.031Z",
-            "checksum": "5f5b8def1fa702b0d040c0fe8a95dd04bd5fd981f045dbbd02d65510fc2d238c"
           }
         },
         {
@@ -1132,10 +2142,6 @@
           },
           "primaryKey": {
             "ID": "237C8312-5498-4BF5-A88A-4A805780034D"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.042Z",
-            "checksum": "ca5ee12bbff9b2b776869870e214cac264fe42b528f1ce10187d330b97c4947e"
           }
         },
         {
@@ -1147,10 +2153,6 @@
           },
           "primaryKey": {
             "ID": "A30B775E-A3A5-491E-8418-02C4C1B8DDA5"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.052Z",
-            "checksum": "c8b90f4fe6d669361805ccaaa4d2d2f229abcaf8ac1ca16d4ceb167c4d7a3353"
           }
         },
         {
@@ -1162,10 +2164,6 @@
           },
           "primaryKey": {
             "ID": "C293DF53-8893-4A0D-A38B-10447C282A84"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.063Z",
-            "checksum": "46b56813e739aead280be41c6fea1c195ec816b0c01ff2036208a5d81dab7ac8"
           }
         },
         {
@@ -1177,10 +2175,6 @@
           },
           "primaryKey": {
             "ID": "346552CF-5CC1-466C-B91D-982060F9D585"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.072Z",
-            "checksum": "548c2eea95bd3d811e16df8d61c3fe6269849971cde530c3d3f508164cdcdb88"
           }
         },
         {
@@ -1192,10 +2186,6 @@
           },
           "primaryKey": {
             "ID": "AA6A2005-4FDD-4F4B-80BD-0C74AB7D7D63"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.081Z",
-            "checksum": "d1747524c03e810532b7ae1940a93b1b85065c86fb24eb20337463f762c510cc"
           }
         },
         {
@@ -1207,10 +2197,6 @@
           },
           "primaryKey": {
             "ID": "76765FE2-9521-4287-A51A-6ED4509467E1"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.091Z",
-            "checksum": "b9b199df9a7edd39cddfcc8d332045e99072640baf336326d50bddca3fc31b61"
           }
         },
         {
@@ -1222,10 +2208,6 @@
           },
           "primaryKey": {
             "ID": "DC6C43B5-EB91-4749-A3B3-76955CAB9601"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.103Z",
-            "checksum": "a13ff89b289a3146faf7f9497a08864e20db3b2b0bc94aed740c7bbcf7489247"
           }
         },
         {
@@ -1237,25 +2219,17 @@
           },
           "primaryKey": {
             "ID": "40C884BC-BB3E-4657-9559-69494CFF637F"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T14:29:29.113Z",
-            "checksum": "4d0df2547b32c9e2c09eac7a0ab83197d41b92b2fc63b13acca3636789e919d2"
           }
         },
         {
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT63 - Agent Wire Callback (fire-and-forget)",
-            "Sequence": 16,
+            "Sequence": 20,
             "Status": "Active"
           },
           "primaryKey": {
             "ID": "CD1B0205-30A3-4C61-BF68-86A9153FD3DB"
-          },
-          "sync": {
-            "lastModified": "2026-07-21T17:00:43.506Z",
-            "checksum": "cca8635d3caea633ae50889f69a1cbfd137c8f0acaeeb1aa345a52d121da36cb"
           }
         },
         {
@@ -1268,15 +2242,99 @@
           "primaryKey": {
             "ID": "4F970B91-8661-49AB-81E4-68F4A8803F87"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT114 - AI Vendor Effort Levels",
+            "Sequence": 16,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B3816AC6-B2DA-43DD-A091-34A51B833CF0"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT152 - Video Studio Live Smoke",
+            "Sequence": 18,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2944155-33FC-4CCF-9225-DA59DE5A1A61"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT129 - Native Tool Calling and Action Param Schemas",
+            "Sequence": 17,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "275B45D4-EB50-4AC0-8872-E04845D47A24"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT131 - Native Tool Loop (live providers)",
+            "Sequence": 18,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "B4E0BF50-AACE-4F59-9B07-F3CA6EE1EC7C"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT148 - Agent Execution Primitives and Multi-Step Loops (live providers)",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A75E0239-7423-476F-B9C1-24F44E373ED7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT184 - Chief of Staff Live Agent Execution",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E5058DEF-D4C4-4C13-86C5-4364E862EDAF"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT197 - Canon Live-Model Per-Graph Answer Evaluation",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "834FB70B-FFED-4D41-A97B-982E0DD3D2A3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F2997625-E4E9-4855-926E-7FC133240867"
+          }
         }
       ]
     },
     "primaryKey": {
       "ID": "9609098B-7D9C-439C-AA0B-8E49857BFB5A"
-    },
-    "sync": {
-      "lastModified": "2026-07-02T19:15:23.134Z",
-      "checksum": "3161146ec9323cc6f3d4374c7ee66118fde3876866f0571fa32486f75b4a00a2"
     }
   }
 ]

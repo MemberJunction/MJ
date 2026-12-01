@@ -1,16 +1,21 @@
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { UserInfo, Metadata, RunView } from '@memberjunction/core';
+import { MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import { ExecuteAgentResult, AgentExecutionProgressCallback, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { AuditAnalyzer } from '../lib/audit-analyzer';
 import { ExecutionLogger } from '../lib/execution-logger';
-import { initializeMJProvider } from '../lib/mj-provider';
+import { InitializeMJProvider } from '../lib/mj-provider';
 import { AgentInfo, ExecutionResult } from '../lib/output-formatter';
 import { ConsoleManager } from '../lib/console-manager';
 import chalk from 'chalk';
 
 export interface AgentExecutionOptions {
-  verbose?: boolean;
-  timeout?: number;
-  conversationMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  verbose?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  timeout?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  conversationMessages?: Array<{ role: 'user' | 'assistant'; content: string }>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Suppresses stdout progress updates (e.g. when `--format json` requires pure JSON stdout). */
+  SuppressProgress?: boolean;
 }
 
 export class AgentService {
@@ -18,11 +23,11 @@ export class AgentService {
   private contextUser?: UserInfo;
   private metadata?: Metadata;
 
-  async initialize(): Promise<void> {
+  async Initialize(): Promise<void> {
     if (this.initialized) return;
 
     try {
-      await initializeMJProvider();
+      await InitializeMJProvider();
       this.metadata = new Metadata(); // global-provider-ok: CLI tool, single-provider context
       this.contextUser = await this.getContextUser();
       this.initialized = true;
@@ -31,7 +36,12 @@ export class AgentService {
     }
   }
 
-  async listAgents(): Promise<AgentInfo[]> {
+  /** @deprecated Use {@link Initialize}. */
+  async initialize(): Promise<void> {
+    return this.Initialize();
+  }
+
+  async ListAgents(): Promise<AgentInfo[]> {
     await this.ensureInitialized();
 
     try {
@@ -72,7 +82,12 @@ For help with agent configuration, see the MJ documentation.`);
     }
   }
 
-  async findAgent(agentName: string): Promise<MJAIAgentEntityExtended | null> {
+  /** @deprecated Use {@link ListAgents}. */
+  async listAgents(): Promise<AgentInfo[]> {
+    return this.ListAgents();
+  }
+
+  async FindAgent(agentName: string): Promise<MJAIAgentEntityExtended | null> {
     await this.ensureInitialized();
 
     try {
@@ -94,7 +109,12 @@ For help with agent configuration, see the MJ documentation.`);
     }
   }
 
-  async executeAgent(
+  /** @deprecated Use {@link FindAgent}. */
+  async findAgent(agentName: string): Promise<MJAIAgentEntityExtended | null> {
+    return this.FindAgent(agentName);
+  }
+
+  async ExecuteAgent(
     agentName: string, 
     prompt: string, 
     options: AgentExecutionOptions = {}
@@ -107,7 +127,7 @@ For help with agent configuration, see the MJ documentation.`);
     try {
       // Find the agent
       logger.logStep('INFO', 'SYSTEM', 'Finding agent', { agentName });
-      const agent = await this.findAgent(agentName);
+      const agent = await this.FindAgent(agentName);
       
       if (!agent) {
         const suggestions = await this.getSimilarAgentNames(agentName);
@@ -159,6 +179,10 @@ Next steps:
       let lastProgressOutput = '';
       const callbacks = {
         onProgress: ((progress) => {
+          if (options.SuppressProgress) {
+            return;
+          }
+
           const stepIcons: Record<string, string> = {
             'initialization': '🚀',
             'validation': '✓',
@@ -214,14 +238,16 @@ Next steps:
         }) as AgentExecutionProgressCallback
       };
 
-      // Suppress console output during agent execution unless verbose
+      // Suppress console output during agent execution unless verbose (and not suppressing stdout noise)
+      // CLI executions always run Flow agents in-process ('inRun') so the caller receives the final result synchronously
       let executionResult: ExecuteAgentResult;
-      if (options.verbose) {
+      if (options.verbose && !options.SuppressProgress) {
         executionResult = await agentRunner.RunAgent({
           agent: agent,
           conversationMessages,
           contextUser: this.contextUser!,
-          onProgress: callbacks.onProgress
+          onProgress: callbacks.onProgress,
+          agentTypeParams: { executionMode: 'inRun' }
         });
       } else {
         executionResult = await ConsoleManager.withSuppressedOutput(async () => {
@@ -229,7 +255,8 @@ Next steps:
             agent: agent,
             conversationMessages,
             contextUser: this.contextUser!,
-            onProgress: callbacks.onProgress
+            onProgress: callbacks.onProgress,
+            agentTypeParams: { executionMode: 'inRun' }
           });
         });
       }
@@ -237,19 +264,27 @@ Next steps:
       const duration = Date.now() - startTime;
 
       // Clear any remaining progress output
-      if (lastProgressOutput && !options.verbose) {
+      if (lastProgressOutput && !options.verbose && !options.SuppressProgress) {
         process.stdout.write('\r' + ' '.repeat(lastProgressOutput.length) + '\r');
       }
 
+      await this.populateExecutionMetrics(logger, executionResult);
+
       if (executionResult && executionResult.success) {
-        // Get the result from Message field first, then FinalPayload if Message is empty
-        let resultContent: any = executionResult.agentRun.Message;
+        // Get the result from Message field first, then FinalPayload if Message is empty or generic Flow completion text
+        const defaultFlowMessage = 'Flow completed - no more paths to follow';
+        let resultContent: unknown =
+          executionResult.agentRun.Message && executionResult.agentRun.Message !== defaultFlowMessage
+            ? executionResult.agentRun.Message
+            : undefined;
         
         if (!resultContent && executionResult.agentRun.FinalPayload) {
           // Parse FinalPayload if Message is not available
           try {
             const finalPayload = JSON.parse(executionResult.agentRun.FinalPayload);
-            resultContent = finalPayload;
+            if (finalPayload && (typeof finalPayload !== 'object' || Object.keys(finalPayload).length > 0)) {
+              resultContent = finalPayload;
+            }
           } catch {
             resultContent = executionResult.agentRun.FinalPayload;
           }
@@ -257,7 +292,12 @@ Next steps:
         
         // Use payload if neither Message nor FinalPayload has content
         if (!resultContent && executionResult.payload) {
-          resultContent = executionResult.payload;
+          if (typeof executionResult.payload !== 'object' || Object.keys(executionResult.payload).length > 0) {
+            resultContent = executionResult.payload;
+          }
+        }
+        if (!resultContent && executionResult.agentRun.Message) {
+          resultContent = executionResult.agentRun.Message;
         }
 
         logger.logStep('SUCCESS', 'AGENT', 'Agent execution completed', {
@@ -345,9 +385,18 @@ Log file: ${logger.getLogFilePath()}${stackInfo}`);
     }
   }
 
+  /** @deprecated Use {@link ExecuteAgent}. */
+  async executeAgent(
+    agentName: string, 
+    prompt: string, 
+    options: AgentExecutionOptions = {}
+  ): Promise<ExecutionResult> {
+    return this.ExecuteAgent(agentName, prompt, options);
+  }
+
   private async getSimilarAgentNames(searchName: string): Promise<string[]> {
     try {
-      const agents = await this.listAgents();
+      const agents = await this.ListAgents();
       const searchLower = searchName.toLowerCase();
       
       return agents
@@ -402,8 +451,6 @@ Log file: ${logger.getLogFilePath()}${stackInfo}`);
   }
 
   private async getContextUser(): Promise<UserInfo> {
-    const { UserCache } = await import('@memberjunction/generic-database-provider');
-    
     if (!UserCache.Users || UserCache.Users.length === 0) {
       throw new Error(`❌ No users found in UserCache
 
@@ -418,10 +465,18 @@ Next steps:
 This is typically a configuration or database setup issue.`);
     }
 
-    // For CLI usage, we'll use the first available user
-    // In a real application, you might want to configure which user to use
-    const user = UserCache.Users[0];
-    
+    const activeUsers = UserCache.Users.filter(
+      (u) => u.IsActive && u.Name?.trim().toLowerCase() !== 'system'
+    );
+    const defaultAdmin = activeUsers.find(
+      (u) => u.Email?.trim().toLowerCase() === 'admin@memberjunction.org'
+    );
+    const developerUser = activeUsers.find((u) =>
+      u.UserRoles?.some((r) => r.Role?.trim().toLowerCase() === 'developer')
+    );
+    const ownerUser = activeUsers.find((u) => u.Type?.trim().toLowerCase() === 'owner');
+    const user = defaultAdmin ?? developerUser ?? ownerUser ?? activeUsers[0] ?? UserCache.Users[0];
+
     if (!user) {
       throw new Error('No valid user found for execution context');
     }
@@ -429,9 +484,63 @@ This is typically a configuration or database setup issue.`);
     return user;
   }
 
+  private async populateExecutionMetrics(
+    logger: ExecutionLogger,
+    executionResult: ExecuteAgentResult | undefined
+  ): Promise<void> {
+    const agentRun = executionResult?.agentRun;
+    if (!agentRun) {
+      return;
+    }
+
+    let steps: ReadonlyArray<Pick<MJAIAgentRunStepEntity, 'StepType' | 'StepName' | 'InputData'>> =
+      agentRun.Steps ?? [];
+    if (steps.length === 0 && agentRun.ID) {
+      try {
+        const rv = new RunView();
+        const stepsRes = await rv.RunView<MJAIAgentRunStepEntity>(
+          {
+            EntityName: 'MJ: AI Agent Run Steps',
+            ExtraFilter: `AgentRunID = '${agentRun.ID}'`,
+            OrderBy: 'StepNumber',
+            ResultType: 'simple',
+          },
+          this.contextUser
+        );
+        if (stepsRes.Success && stepsRes.Results) {
+          steps = stepsRes.Results;
+        }
+      } catch {
+        // Best-effort step metrics lookup
+      }
+    }
+
+    const analyzer = new AuditAnalyzer();
+    const promptStepsCount = steps.filter((s) => s.StepType === 'Prompt').length;
+    const totalTokens = agentRun.TotalTokensUsed ?? agentRun.TotalTokensUsedRollup ?? 0;
+    const promptIterations = agentRun.TotalPromptIterations ?? 0;
+    const aiModelCalls =
+      promptStepsCount > 0
+        ? promptStepsCount
+        : promptIterations > 0
+          ? promptIterations
+          : totalTokens > 0
+            ? 1
+            : 0;
+
+    const toolsUsed = analyzer.ExtractActionNames(steps, true);
+    const subAgentsUsed = analyzer.ExtractSubAgentNames(steps);
+
+    logger.SetExecutionMetrics({
+      aiModelCalls,
+      toolsUsed,
+      subAgentsUsed,
+    });
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (!this.initialized) {
-      await this.initialize();
+      await this.Initialize();
     }
   }
 }

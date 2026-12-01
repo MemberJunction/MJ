@@ -69,6 +69,11 @@ export interface IQueryFieldInfoBase {
      * Description of the summary calculation
      */
     SummaryDescription: string;
+    /**
+     * Whether this output column is produced by every template branch variant of the query.
+     * Defaults to true; when false, the column is only present when a conditional branch is taken.
+     */
+    InAllBranchVariants?: boolean;
 }
 
 /**
@@ -132,9 +137,17 @@ export interface IQueryEntityInfoBase {
      */
     EntityID: string;
     /**
+     * Optional foreign key to the specific EntityAlternateBaseView referenced in the query SQL
+     */
+    AlternateBaseViewID?: string | null;
+    /**
      * Name of the referenced entity
      */
     Entity: string;
+    /**
+     * Name of the referenced alternate base view, when AlternateBaseViewID is set
+     */
+    AlternateBaseView?: string | null;
 }
 
 /**
@@ -250,6 +263,12 @@ export interface IQueryInfoBase {
      * Automatically set to true when the SQL column contains Nunjucks template markers like {{paramName}}
      */
     UsesTemplate: boolean;
+    /**
+     * Optional JSON configuration bag defining query-level policies and semantic capabilities (shape = IQueryConfiguration).
+     * Includes Priority (1-100) for ground-truth ranking in the semantic layer, LogExecution to control query execution logging,
+     * AlternativeQuestions for multi-phrasing vector recall, UsageGuidance and WhenNotToUse bounds for AI agents, and DomainScope.
+     */
+    Configuration?: string | null;
     /**
      * Whether this query has been formally approved for production use.
      * Derived from `Status === 'Approved'`.

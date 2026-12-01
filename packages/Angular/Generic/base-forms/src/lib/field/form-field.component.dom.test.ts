@@ -1,11 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output, Pipe, PipeTransform } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, queryAll, text, click, typeInto, capture, hasClass } from '@memberjunction/ng-test-utils';
-import { BaseEntity, EntityInfo } from '@memberjunction/core';
+import { BaseEntity, DocumentNumberingEngine, EntityInfo, UserInfo } from '@memberjunction/core';
+import { ValidationErrorInfo } from '@memberjunction/global';
 import { MJViewToggleComponent } from '@memberjunction/ng-ui-components';
 import { MjFormFieldComponent } from './form-field.component';
+import { MjRecordLinkDirective } from '../links/record-link.directive';
+import { FORM_SECTION_FIELD_HOST, type FormSectionFieldHost } from '../section-indicators/form-section-field-host';
+import { FormFieldEditCoordinator, type FormFieldEdit } from '../form-field-edit.coordinator';
 
 /**
  * DOM-level spec for <mj-form-field> — the single most-used component in MJ forms.
@@ -105,6 +109,7 @@ function makeWidgetEntityInfo(): EntityInfo {
       { ID: 'F10', Name: 'PhotoURL', Type: 'nvarchar', Length: 8000, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Image' },
       { ID: 'F11', Name: 'ThemeColor', Type: 'nvarchar', Length: 40, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'Color' },
       { ID: 'F12', Name: 'ConfigJSON', Type: 'nvarchar', Length: -1, AllowsNull: true, AllowUpdateAPI: true, ExtendedType: 'JSON' },
+      { ID: 'F13', Name: 'OrderNumber', DisplayName: 'Order Number', Type: 'nvarchar', Length: 20, AllowsNull: false, AllowUpdateAPI: true },
     ],
   });
 }
@@ -121,7 +126,7 @@ function render(
   setup?: (c: MjFormFieldComponent) => void,
 ): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
-    declarations: [MjFormFieldComponent],
+    declarations: [MjFormFieldComponent, MjRecordLinkDirective],
     imports: [CommonModule, MJViewToggleComponent, StubMarkdownComponent, StubCodeEditorComponent, StubRichTextEditorComponent, StubSafeRichHtmlPipe],
     inputs,
     setup,
@@ -153,6 +158,28 @@ describe('MjFormFieldComponent (DOM)', () => {
       const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', ShowLabel: false });
       expect(query(f, '.mj-forms-field-label')).toBeNull();
       expect(text(f, '.mj-forms-field-value')).toBe('Gadget');
+    });
+
+    it('marks a label-less field so its value takes the whole row, not the label column', () => {
+      const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', ShowLabel: false });
+      expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--no-label')).toBe(true);
+    });
+
+    it('keeps the two-column layout when the label shows', () => {
+      const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox' });
+      expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--no-label')).toBe(false);
+    });
+
+    it('hides a named field from FormContext even while the form is editing', () => {
+      const f = render({
+        Record: makeWidget(),
+        FieldName: 'Name',
+        Type: 'textbox',
+        EditMode: true,
+        FormContext: { hiddenFieldNames: ['Name'] },
+      });
+      expect(f.componentInstance.ShouldHideField).toBe(true);
+      expect(query(f, '.mj-forms-field')).toBeNull();
     });
 
     it('hides an empty field entirely by default (HideWhenEmptyInReadOnlyMode)', () => {
@@ -280,6 +307,13 @@ describe('MjFormFieldComponent (DOM)', () => {
   });
 
   describe('edit mode', () => {
+    it('marks a label-less field in edit mode too, so its input takes the whole row', () => {
+      const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, ShowLabel: false });
+      expect(query(f, '.mj-forms-field-label')).toBeNull();
+      expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--no-label')).toBe(true);
+      expect(query(f, 'input.mj-forms-field-input')).not.toBeNull();
+    });
+
     it('renders a text input for textbox and typing emits ValueChange with Old/New values and writes through to the record', () => {
       const record = makeWidget();
       const f = render({ Record: record, FieldName: 'Name', Type: 'textbox', EditMode: true });
@@ -453,9 +487,49 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(text(f, '.mj-forms-field-value')).toBe(WIDGET_ID);
     });
 
-    it('flags a required (non-nullable) field with the required-empty modifier when empty', () => {
-      const f = render({ Record: makeWidget({ Name: '' }), FieldName: 'Name', Type: 'textbox', EditMode: true });
+    it('flags a required (non-nullable) field with the required-empty modifier when it has no value', () => {
+      const f = render({ Record: makeWidget({ Name: null }), FieldName: 'Name', Type: 'textbox', EditMode: true });
       expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+    });
+
+    it('does NOT flag a required field holding an empty string — that is a value, not absence (#4359)', () => {
+      // A NOT NULL string column accepts '' in SQL Server and in EntityField.Validate(), so the
+      // form must not paint red a value the save will happily accept. Requiring text is a separate
+      // constraint, not an inference from nullability.
+      const f = render({ Record: makeWidget({ Name: '' }), FieldName: 'Name', Type: 'textbox', EditMode: true });
+      expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(false);
+    });
+
+    describe('a field an AutoNumber policy fills (#4001)', () => {
+      afterEach(() => DocumentNumberingEngine.Instance.UnregisterPolicy('Test Widgets'));
+      const policy = () => DocumentNumberingEngine.Instance.RegisterPolicy('Test Widgets', { targetField: 'OrderNumber', pattern: 'ORD-{SEQ:4}' });
+      /** An unsaved record: never hydrated with replaceOldValues, so IsSaved is false. */
+      const newWidget = () => new TestWidgetEntity(makeWidgetEntityInfo());
+
+      it('is not marked required-empty on a new record', () => {
+        policy();
+        const f = render({ Record: newWidget(), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(f.componentInstance.IsRequired).toBe(false);
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(false);
+      });
+
+      it('is still marked required-empty on a saved record', () => {
+        policy();
+        const f = render({ Record: makeWidget({ OrderNumber: null }), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(f.componentInstance.IsRequired).toBe(true);
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
+
+      it('without a policy, the same field on a new record is marked required-empty', () => {
+        const f = render({ Record: newWidget(), FieldName: 'OrderNumber', Type: 'textbox', EditMode: true });
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
+
+      it('another NOT NULL field on the same new record stays required', () => {
+        policy();
+        const f = render({ Record: newWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true });
+        expect(hasClass(f, '.mj-forms-field', 'mj-forms-field--required-empty')).toBe(true);
+      });
     });
 
     it('does not flag a required field as required-empty when it has a value', () => {
@@ -576,6 +650,7 @@ describe('date-only fields are a calendar day, not an instant', () => {
             const shown = text(f, '.mj-forms-field-value');
             expect(shown, 'a datetime must keep local-time rendering').toMatch(/\d{1,2}:\d{2}/);
         });
+    });
 });
 
 describe('an unreadable stored date is announced, not hidden (bc-aidp-next-golive#185)', () => {
@@ -670,4 +745,511 @@ describe('an unreadable stored date is announced, not hidden (bc-aidp-next-goliv
         expect(text(f, '.mj-forms-field-value')).toContain('Invalid Date');
     });
 });
+
+// ─── Field-level security ─────────────────────────────────────────────────
+//
+// BaseEntity.Get() THROWS for a field the current user cannot read, so a form that rendered a
+// denied field would take out the whole form rather than hide a column. These tests pin the
+// gate that prevents that, and pin that it fails open — the server is the real boundary, so a
+// form hiding fields because no user resolved yet would be worse than one showing them.
+
+describe('MjFormFieldComponent — field-level security', () => {
+  const HR_ROLE_ID = 'A0000000-0000-0000-0000-000000000001';
+  const INTERN_ROLE_ID = 'A0000000-0000-0000-0000-000000000003';
+
+  /** Widget metadata with field security ON and `Description` readable only by HR. */
+  function makeSecuredEntityInfo(): EntityInfo {
+    const openTo = (fieldId: string, roles: string[]) =>
+      roles.map((roleId, i) => ({
+        ID: `${fieldId}-open-${i}`,
+        EntityFieldID: fieldId,
+        RoleID: roleId,
+        ReadAccess: 'Allow',
+        UpdateAccess: 'Allow',
+        CreateAccess: 'Allow',
+      }));
+
+    return new EntityInfo({
+      ID: 'E0000001-0000-0000-0000-000000000001',
+      Name: 'Test Widgets',
+      Status: 'Active',
+      BaseTable: 'TestWidget',
+      BaseView: 'vwTestWidgets',
+      EnableFieldLevelSecurity: true,
+      Permissions: [
+        { RoleID: HR_ROLE_ID, CanRead: true, CanUpdate: true, CanCreate: true, CanDelete: true },
+        { RoleID: INTERN_ROLE_ID, CanRead: true, CanUpdate: true, CanCreate: true, CanDelete: true },
+      ],
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false },
+        { ID: 'F2', Name: 'Name', DisplayName: 'Widget Name', Type: 'nvarchar', Length: 200, AllowsNull: false, AllowUpdateAPI: true, EntityFieldPermissions: openTo('F2', [HR_ROLE_ID, INTERN_ROLE_ID]) },
+        { ID: 'F3', Name: 'Description', Type: 'nvarchar', Length: 200, AllowsNull: true, AllowUpdateAPI: true, EntityFieldPermissions: openTo('F3', [HR_ROLE_ID]) },
+        // Readable by the intern but NOT updatable or creatable — the see-but-not-touch case.
+        { ID: 'F4', Name: 'Notes', Type: 'nvarchar', Length: 200, AllowsNull: true, AllowUpdateAPI: true, EntityFieldPermissions: [
+            ...openTo('F4', [HR_ROLE_ID]),
+            { ID: 'F4-ro', EntityFieldID: 'F4', RoleID: INTERN_ROLE_ID, ReadAccess: 'Allow', UpdateAccess: 'No Access', CreateAccess: 'No Access' },
+        ] },
+      ],
+    });
+  }
+
+  function makeSecuredWidget(user: UserInfo | null): BaseEntity {
+    const entity = new TestWidgetEntity(makeSecuredEntityInfo());
+    entity.SetMany({ ID: WIDGET_ID, Name: 'Gadget', Description: 'secret', Notes: 'jotting' }, true, true);
+    // The ENTITY resolves its own acting user for BaseEntity.Get()'s gate. Set it explicitly so
+    // the component's provider and the entity agree — otherwise the component would allow a
+    // render that the entity then refuses, which is exactly the crash being guarded against.
+    if (user) {
+      entity.ContextCurrentUser = user;
+    }
+    return entity;
+  }
+
+  /**
+   * Stands in for the provider's signed-in user.
+   *
+   * The widening cast lives HERE, once, rather than at each assignment. `satisfies` keeps the
+   * literal honest against the real `UserInfo` members this double claims to stand in for, so a
+   * rename or retype on `UserInfo` still breaks this file — which a blanket cast at the call
+   * sites would have silently swallowed. Only `UserRoles` needs the seam: the aggregation reads
+   * `RoleID` off each entry, and building real `UserRoleInfo` instances would pull in metadata
+   * construction this spec has no use for.
+   */
+  function userWithRoles(roleIds: string[]): UserInfo {
+    const user = {
+      ID: 'C0000000-0000-0000-0000-000000000001',
+      Name: 'Test User',
+      Email: 'test@example.com',
+      IsActive: true,
+      UserRoles: roleIds.map((RoleID) => ({ RoleID, Role: `Role-${RoleID}` })),
+    } satisfies Pick<UserInfo, 'ID' | 'Name' | 'Email' | 'IsActive'> & {
+      UserRoles: ReadonlyArray<{ RoleID: string; Role: string }>;
+    };
+    return user as unknown as UserInfo;
+  }
+
+  function renderAs(fieldName: string, roleIds: string[] | null): ComponentFixture<MjFormFieldComponent> {
+    const user = roleIds ? userWithRoles(roleIds) : null;
+    // Provider is an @Input, so it is bound BEFORE the first change detection — which matters,
+    // because the readability answer is memoized on first read.
+    return render({
+      Record: makeSecuredWidget(user),
+      FieldName: fieldName,
+      Type: 'textbox',
+      Provider: { CurrentUser: user },
+    });
+  }
+
+  it('renders nothing at all for a field the user cannot read', () => {
+    const f = renderAs('Description', [INTERN_ROLE_ID]);
+    expect(query(f, '.mj-forms-field')).toBeNull();
+    expect(query(f, '.mj-forms-field-label')).toBeNull();
+  });
+
+  it('renders normally for a user who may read the field', () => {
+    const f = renderAs('Description', [HR_ROLE_ID]);
+    expect(text(f, '.mj-forms-field-value')).toBe('secret');
+  });
+
+  it('leaves unrestricted fields on the same entity alone', () => {
+    const f = renderAs('Name', [INTERN_ROLE_ID]);
+    expect(text(f, '.mj-forms-field-value')).toBe('Gadget');
+  });
+
+  it('FAILS OPEN when no user has resolved yet', () => {
+    // Asserted on the gate rather than the DOM: with no user on the component's provider the
+    // ENTITY still falls back to the global provider to resolve its own acting user, so a
+    // render would exercise that fallback rather than this decision. The component's answer is
+    // what this test is about — the server is the real boundary, and a form that hid fields
+    // because no user had resolved yet would be worse than one that shows them.
+    const f = render({ Record: makeSecuredWidget(null), FieldName: 'Description', Type: 'textbox', Provider: { CurrentUser: null } });
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(true);
+  });
+
+  it('FAILS OPEN on an entity with field security switched off', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Description', Type: 'textbox', Provider: { CurrentUser: userWithRoles([INTERN_ROLE_ID]) } });
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(true);
+  });
+
+  it('never calls Get() for a denied field — rendering one would throw', () => {
+    // The whole point of gating in the template rather than catching downstream: a single
+    // denied field must not be able to take out the form it sits in.
+    const f = renderAs('Description', [INTERN_ROLE_ID]);
+    expect(() => f.detectChanges()).not.toThrow();
+  });
+
+  it('ShouldHideField answers for a denied field WITHOUT reading its value', () => {
+    // The template guards rendering behind IsFieldReadableByUser, but ShouldHideField is also
+    // called PROGRAMMATICALLY — MjCollapsiblePanelComponent.hasRenderableContent() sweeps
+    // `FieldComponents.some(f => !f.ShouldHideField)` to decide whether a section has anything
+    // to show. That path skips the template guard entirely, so before this was fixed the getter
+    // fell through to `this.Value` → BaseEntity.Get() → FieldSecurityError, thrown fresh on
+    // EVERY change-detection cycle for as long as the record stayed open.
+    const f = renderAs('Description', [INTERN_ROLE_ID]);
+    expect(() => f.componentInstance.ShouldHideField).not.toThrow();
+    expect(f.componentInstance.ShouldHideField).toBe(true);
+  });
+
+  it('ShouldHideField still reflects emptiness for a READABLE field', () => {
+    // The denied short-circuit must not swallow the ordinary hide-when-empty behaviour.
+    const f = renderAs('Description', [HR_ROLE_ID]);
+    f.componentInstance.HideWhenEmptyInReadOnlyMode = true;
+    expect(f.componentInstance.ShouldHideField).toBe(false); // 'secret' is present
+  });
+
+  // ---- write gate: readable but not writable ----
+
+  it('marks a readable-but-not-updatable field read-only on a SAVED record', () => {
+    // Without this the user types into a control the server will reject on save, and the error
+    // names a field they had every reason to think was editable.
+    const f = renderAs('Notes', [INTERN_ROLE_ID]);
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(true);
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(false);
+    expect(f.componentInstance.IsFieldReadOnly).toBe(true);
+  });
+
+  it('leaves the field writable for a role that may update it', () => {
+    const f = renderAs('Notes', [HR_ROLE_ID]);
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(true);
+    expect(f.componentInstance.IsFieldReadOnly).toBe(false);
+  });
+
+  it('uses the CREATE verb on an unsaved record, not the update verb', () => {
+    // Create denial does not raise a server error — the value is silently dropped and the column
+    // takes its default. The read-only control is the only signal the user gets.
+    const user = userWithRoles([INTERN_ROLE_ID]);
+    const entity = new TestWidgetEntity(makeSecuredEntityInfo());
+    entity.ContextCurrentUser = user;
+    entity.NewRecord();
+    const f = render({ Record: entity, FieldName: 'Notes', Type: 'textbox', Provider: { CurrentUser: user } });
+    expect(f.componentInstance.Record.IsSaved).toBe(false);
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(false);
+  });
+
+  it('re-evaluates the write gate when a new record becomes saved', () => {
+    // IsSaved flips WITHOUT ngOnChanges firing — the Record input is the same object. A plain
+    // memo would answer with the create-time verb for the rest of the form's life.
+    const user = userWithRoles([HR_ROLE_ID]);
+    const entity = new TestWidgetEntity(makeSecuredEntityInfo());
+    entity.ContextCurrentUser = user;
+    entity.NewRecord();
+    const f = render({ Record: entity, FieldName: 'Notes', Type: 'textbox', Provider: { CurrentUser: user } });
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(true);
+    entity.SetMany({ ID: WIDGET_ID, Name: 'Gadget', Notes: 'jotting' }, true, true);
+    expect(f.componentInstance.Record.IsSaved).toBe(true);
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(true);
+  });
+
+  it('FAILS OPEN on the write gate when no user has resolved', () => {
+    const f = render({ Record: makeSecuredWidget(null), FieldName: 'Notes', Type: 'textbox', Provider: { CurrentUser: null } });
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(true);
+  });
+
+  // ---- IS-A: a child whose own flag is off inherits its parent's rules ----
+
+  /**
+   * An IS-A child of the secured widget, with field security switched OFF on the child itself.
+   * Each parent field is mirrored on the child, read from the same row, so the parent's rules
+   * still apply to it — the same rule `BaseEntity.Get()` enforces.
+   */
+  function makeIsAChildWidget(user: UserInfo): BaseEntity {
+    const parent = makeSecuredEntityInfo();
+    const child = new EntityInfo({
+      ID: 'E0000002-0000-0000-0000-000000000002',
+      Name: 'Test Special Widgets',
+      Status: 'Active',
+      BaseTable: 'TestSpecialWidget',
+      BaseView: 'vwTestSpecialWidgets',
+      EnableFieldLevelSecurity: false,
+      ParentID: parent.ID,
+      Fields: parent.Fields.map((f) => ({ ID: `C-${f.ID}`, Name: f.Name, Type: f.Type, Length: f.Length, AllowsNull: f.AllowsNull, IsPrimaryKey: f.IsPrimaryKey, AllowUpdateAPI: f.AllowUpdateAPI })),
+    });
+    Object.defineProperty(child, 'ParentEntityInfo', { get: () => parent });
+    const entity = new TestWidgetEntity(child);
+    entity.SetMany({ ID: WIDGET_ID, Name: 'Gadget', Description: 'secret', Notes: 'jotting' }, true, true);
+    entity.ContextCurrentUser = user;
+    return entity;
+  }
+
+  function renderIsAChildAs(fieldName: string, roleIds: string[]): ComponentFixture<MjFormFieldComponent> {
+    const user = userWithRoles(roleIds);
+    return render({ Record: makeIsAChildWidget(user), FieldName: fieldName, Type: 'textbox', Provider: { CurrentUser: user } });
+  }
+
+  it("REGRESSION: hides an IS-A child's field that its parent denies, though the child's own flag is off", () => {
+    const f = renderIsAChildAs('Description', [INTERN_ROLE_ID]);
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(false);
+    expect(query(f, '.mj-forms-field')).toBeNull();
+  });
+
+  it("REGRESSION: marks an IS-A child's field read-only when its parent denies the update", () => {
+    const f = renderIsAChildAs('Notes', [INTERN_ROLE_ID]);
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(true);
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(false);
+  });
+
+  it("renders an IS-A child's field normally for a role the parent allows", () => {
+    const f = renderIsAChildAs('Description', [HR_ROLE_ID]);
+    expect(text(f, '.mj-forms-field-value')).toBe('secret');
+    expect(f.componentInstance.IsFieldWritableByUser).toBe(true);
+  });
 });
+
+describe('a server-reported validation error paints the field the way a local one does', () => {
+  /**
+   * A `ValidateAsync()` refusal runs on the SERVER; the client cannot recompute it. It reaches the
+   * form as `FormContext.validationErrors` after the failed save — the same channel a local
+   * `Validate()` refusal uses. The gotcha this pins: `FieldErrors` used to return only the field's
+   * own local validation once the field was touched, so an error the server reported for the very
+   * field the user had just typed in never showed. `validationRevision` fixes the tie-break — an edit
+   * made BEFORE the failure must not hide it, an edit made AFTER it addresses it.
+   */
+  const ERROR_CLASS = 'mj-forms-field--has-error';
+  const MESSAGE = '.mj-forms-field-validation--error';
+  const SERVER_MESSAGE = 'Widget Name "Gadget" is already registered to another tenant.';
+  const serverError = () => new ValidationErrorInfo('Name', SERVER_MESSAGE, 'Gadget');
+  const failed = (revision: number, errors: ValidationErrorInfo[] = [serverError()]) => ({ showValidation: true, validationErrors: errors, validationRevision: revision });
+  const clean = { showValidation: false, validationErrors: [] as ValidationErrorInfo[], validationRevision: 0 };
+
+  it('an UNTOUCHED field named by the error shows the red border and the message', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: failed(1) });
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(true);
+    expect(text(f, MESSAGE)).toContain(SERVER_MESSAGE);
+  });
+
+  it('a field the user edited BEFORE the failed save still shows it (the real gotcha)', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: clean });
+    typeInto(f, 'input.mj-forms-field-input', 'Gadget');
+    f.detectChanges();
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS), 'precondition: a valid local edit shows nothing').toBe(false);
+
+    // The save fails server-side and the form publishes the refusal under a new revision.
+    f.componentRef.setInput('FormContext', failed(1));
+    f.detectChanges();
+
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(true);
+    expect(text(f, MESSAGE)).toContain(SERVER_MESSAGE);
+  });
+
+  it('a later valid edit clears it — the user is addressing the error, live validation takes over', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: failed(1) });
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS), 'precondition: shown').toBe(true);
+
+    typeInto(f, 'input.mj-forms-field-input', 'Gadget Mk II');
+    f.detectChanges();
+
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(false);
+    expect(query(f, MESSAGE)).toBeNull();
+  });
+
+  it('a later INVALID edit swaps the server message for the live local one', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: failed(1) });
+    typeInto(f, 'input.mj-forms-field-input', 'x'.repeat(201)); // Name is nvarchar(200) — real BaseEntity.Validate() refuses this
+    f.detectChanges();
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(true);
+    expect(text(f, MESSAGE)).toContain('cannot be longer than'); // nvarchar(200) is 100 characters — the number is MJ's, the swap is what is under test
+    expect(text(f, MESSAGE)).not.toContain(SERVER_MESSAGE);
+  });
+
+  it('a NEW failure after the edit shows again — each failed save is a fresh revision', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: failed(1) });
+    typeInto(f, 'input.mj-forms-field-input', 'Gadget');
+    f.detectChanges();
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS), 'precondition: cleared by the edit').toBe(false);
+
+    f.componentRef.setInput('FormContext', failed(2));
+    f.detectChanges();
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(true);
+  });
+
+  it('an error with no field source paints NO field — it is toast-only', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: failed(1, [new ValidationErrorInfo('', 'Record-level refusal', null)]) });
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(false);
+    expect(query(f, MESSAGE)).toBeNull();
+  });
+
+  it('an error naming a DIFFERENT field does not paint this one', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Description', Type: 'textbox', EditMode: true, FormContext: failed(1) });
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(false);
+  });
+
+  it('a FormContext without a revision (older hosts) still behaves: untouched shows, touched-after clears', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true, FormContext: { showValidation: true, validationErrors: [serverError()] } });
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(true);
+    typeInto(f, 'input.mj-forms-field-input', 'Gadget Mk II');
+    f.detectChanges();
+    expect(hasClass(f, '.mj-forms-field', ERROR_CLASS)).toBe(false);
+  });
+});
+
+/**
+ * A contribution can stand in for one field. The panel then draws at the top of the
+ * section that held it, so the field itself must not draw at all — in either mode, or the
+ * record shows the same value twice, once in a panel and once as an input.
+ */
+describe('MjFormFieldComponent (DOM) — a field a panel stands in for', () => {
+  it('renders nothing when the form context names it', () => {
+    const f = render({
+      Record: makeWidget(), FieldName: 'Name', Type: 'textbox',
+      FormContext: { claimedFieldNames: ['Name'] },
+    });
+    expect(f.componentInstance.IsClaimedByContribution).toBe(true);
+    expect(text(f, '.mj-forms-field')).toBe('');
+  });
+
+  it('still renders in edit mode, where ShouldHideField alone would not hide it', () => {
+    const f = render({
+      Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true,
+      FormContext: { claimedFieldNames: ['Name'] },
+    });
+    expect(queryAll(f, 'input').length).toBe(0);
+  });
+
+  it('leaves every other field alone', () => {
+    const f = render({
+      Record: makeWidget(), FieldName: 'Name', Type: 'textbox',
+      FormContext: { claimedFieldNames: ['Description'] },
+    });
+    expect(f.componentInstance.IsClaimedByContribution).toBe(false);
+    expect(query(f, '.mj-forms-field')).not.toBeNull();
+  });
+
+  it('carries its name and label on the element, so a form can be read from the DOM', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox' });
+    // The fixture's own root IS the component host, so the bindings land there.
+    const host = f.nativeElement as HTMLElement;
+    expect(host.getAttribute('data-field-name')).toBe('Name');
+    expect(host.getAttribute('data-field-label')).toBe('Widget Name');
+  });
+});
+
+/**
+ * golive #255 — a field tells the section it renders inside about itself through the injector,
+ * because the section's content query cannot see a field declared in a child component's view.
+ * The panel's half (counting and owning such a field) is in collapsible-panel.component.dom.test.ts;
+ * this pins the field's half: register on construction, withdraw on destroy, and do neither when
+ * no section is in scope.
+ */
+describe('MjFormFieldComponent — declaring itself to its section', () => {
+  function spyHost(): FormSectionFieldHost {
+    return { RegisterField: vi.fn(), UnregisterField: vi.fn(), NotifyFieldChanged: vi.fn() };
+  }
+
+  it('registers with the enclosing FORM_SECTION_FIELD_HOST as soon as it is constructed', () => {
+    const host = spyHost();
+    const f = renderComponentFixture(MjFormFieldComponent, {
+      declarations: [MjFormFieldComponent],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
+      inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
+    });
+    expect(host.RegisterField).toHaveBeenCalledTimes(1);
+    expect(host.RegisterField).toHaveBeenCalledWith(f.componentInstance);
+    expect(f.componentInstance.HostElement).toBe(f.nativeElement);
+    expect(host.UnregisterField).not.toHaveBeenCalled();
+  });
+
+  it('tells the section when its inputs change, since the section may already have been checked', () => {
+    const host = spyHost();
+    const f = renderComponentFixture(MjFormFieldComponent, {
+      declarations: [MjFormFieldComponent],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
+      inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
+    });
+    const afterRender = vi.mocked(host.NotifyFieldChanged).mock.calls.length;
+    expect(afterRender).toBeGreaterThan(0);
+    f.componentRef.setInput('EditMode', true);
+    f.detectChanges();
+    expect(vi.mocked(host.NotifyFieldChanged).mock.calls.length).toBe(afterRender + 1);
+    expect(host.NotifyFieldChanged).toHaveBeenLastCalledWith(f.componentInstance);
+  });
+
+  it('stays quiet when only the FormContext object identity changes, since the form rebuilds it every pass', () => {
+    const host = spyHost();
+    const f = renderComponentFixture(MjFormFieldComponent, {
+      declarations: [MjFormFieldComponent],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
+      inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox', FormContext: { showValidation: false, validationRevision: 0 } },
+    });
+    const afterRender = vi.mocked(host.NotifyFieldChanged).mock.calls.length;
+
+    f.componentRef.setInput('FormContext', { showValidation: false, validationRevision: 0 });
+    f.detectChanges();
+    expect(vi.mocked(host.NotifyFieldChanged).mock.calls.length, 'same content, new object').toBe(afterRender);
+
+    f.componentRef.setInput('FormContext', { showValidation: true, validationRevision: 1 });
+    f.detectChanges();
+    expect(vi.mocked(host.NotifyFieldChanged).mock.calls.length, 'a failed save publishes').toBe(afterRender + 1);
+  });
+
+  it('withdraws on destroy', () => {
+    const host = spyHost();
+    const f = renderComponentFixture(MjFormFieldComponent, {
+      declarations: [MjFormFieldComponent],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      providers: [{ provide: FORM_SECTION_FIELD_HOST, useValue: host }],
+      inputs: { Record: makeWidget(), FieldName: 'Name', Type: 'textbox' },
+    });
+    f.destroy();
+    expect(host.UnregisterField).toHaveBeenCalledWith(f.componentInstance);
+  });
+
+  it('renders normally with no section in scope — the token is optional', () => {
+    const f = render({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox' });
+    expect(text(f, '.mj-forms-field-value')).toBe('Gadget');
+  });
+});
+
+/**
+ * A person's edit reaches the form through the `FormFieldEditCoordinator` that
+ * `mj-record-form-container` provides; it starts the entry-time duplicate check on a new record.
+ */
+describe('MjFormFieldComponent — reporting edits to the form', () => {
+  function renderWithEdits(inputs: Record<string, unknown>): { fixture: ComponentFixture<MjFormFieldComponent>; edits: FormFieldEdit[] } {
+    const coordinator = new FormFieldEditCoordinator();
+    const edits: FormFieldEdit[] = [];
+    coordinator.Edited$.subscribe((edit) => edits.push(edit));
+    const fixture = renderComponentFixture(MjFormFieldComponent, {
+      declarations: [MjFormFieldComponent],
+      imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+      providers: [{ provide: FormFieldEditCoordinator, useValue: coordinator }],
+      inputs,
+    });
+    return { fixture, edits };
+  }
+
+  it('reports each edit a person makes, by field name', () => {
+    const { fixture, edits } = renderWithEdits({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox', EditMode: true });
+
+    typeInto(fixture, 'input.mj-forms-field-input', 'Gizmo');
+
+    expect(edits).toEqual([{ FieldName: 'Name' }]);
+  });
+
+  it('reports nothing when only its inputs change', () => {
+    const { fixture, edits } = renderWithEdits({ Record: makeWidget(), FieldName: 'Name', Type: 'textbox' });
+
+    fixture.componentRef.setInput('EditMode', true);
+    fixture.detectChanges();
+
+    expect(edits).toEqual([]);
+  });
+});
+
+describe('MjFormFieldComponent — deprecated and disabled fields', () => {
+  it('hides a Deprecated field and does not read its value via Record.Get()', () => {
+    const record = makeWidget();
+    const fieldInfo = record.EntityInfo.Fields.find(f => f.Name === 'Description')!;
+    Object.defineProperty(fieldInfo, 'Status', { value: 'Deprecated', configurable: true });
+    const getSpy = vi.spyOn(record, 'Get');
+
+    const f = render({ Record: record, FieldName: 'Description', Type: 'textbox' });
+    expect(f.componentInstance.IsFieldDeprecatedOrDisabled).toBe(true);
+    expect(f.componentInstance.ShouldHideField).toBe(true);
+    expect(query(f, '.mj-forms-field')).toBeNull();
+    expect(getSpy).not.toHaveBeenCalledWith('Description');
+  });
+});
+

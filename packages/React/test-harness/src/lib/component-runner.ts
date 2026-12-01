@@ -1,5 +1,13 @@
 import { createRequire } from 'module';
 import { BrowserManager } from './browser-context';
+import { CreateRunViewResultNormalizer, ROW_TYPE_HINTS_KEY, WithRowTypeHints } from './row-type-shaping';
+import type { HintedRunViewResult, RowTypeHintParams, RunViewBridge, RunViewResultNormalizer } from './row-type-shaping';
+import {
+  RunAccessibilityAudit,
+  ToHarnessAccessibilityViolations,
+  type AccessibilityAuditOptions,
+  type AccessibilityAuditResult,
+} from './accessibility-audit';
 import { Metadata, RunView, RunQuery, LogError } from '@memberjunction/core';
 
 // ESM compatibility: require is not available in ESM, use createRequire
@@ -19,10 +27,87 @@ import {
   SimpleEntityInfo
 } from '@memberjunction/interactive-component-types';
 import { MJComponentLibraryEntity, ComponentMetadataEngine } from '@memberjunction/core-entities';
+import type { ExternalLibraryConfig } from '@memberjunction/react-runtime';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
  
+
+/**
+ * Field properties carried into the browser's mock metadata.
+ *
+ * `EntityFieldInfo` exposes ~77 own properties at runtime. The list below is the subset the
+ * in-page React runtime actually reads — derived from its bundle, not assumed — plus a few
+ * cheap scalars component code plausibly touches (`Sequence`, `AllowsNull`, `DefaultInView`,
+ * `Description`). Everything omitted is a server-side concern: search predicates, generated
+ * form layout, schema auto-update settings. None of it is reachable from component code.
+ *
+ * Note that several of the most frequently read names — `CodeName`, `TSType`,
+ * `DisplayNameOrName`, `NeedsQuotes` — are prototype GETTERS. Serialization to the browser
+ * has never carried prototype members, so they are already `undefined` in the page today;
+ * they are listed here only so that a build which promotes them to own properties keeps
+ * working.
+ */
+const BROWSER_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
+  'ID', 'EntityID', 'Name', 'DisplayName', 'Description', 'Sequence',
+  'Type', 'Length', 'MaxLength', 'Precision', 'Scale', 'AllowsNull', 'DefaultValue',
+  'IsPrimaryKey', 'IsUnique', 'IsVirtual', 'IsNameField', 'DefaultInView',
+  'ExtendedType', 'ValueListType', 'EntityFieldValues',
+  'RelatedEntityID', 'RelatedEntity', 'RelatedEntityFieldName',
+  'CodeName', 'TSType',
+]);
+
+/**
+ * Builds the entity metadata handed to the browser context.
+ *
+ * Replaces a `JSON.parse(JSON.stringify(entities))` deep clone, which was there to strip
+ * functions before the value reached `page.evaluate`. Playwright already does that — it
+ * serializes the argument itself and takes only own enumerable properties — so the round
+ * trip was redundant, and strictly worse in one respect: `JSON.stringify` throws on a
+ * circular graph, and the caller's catch then yields an EMPTY entity list silently, where
+ * Playwright would have handled the cycle by reference.
+ *
+ * The projection matters more than the clone removal. `page.evaluate` does not JSON-encode
+ * its argument; it walks the graph building a tagged protocol representation, so every
+ * property becomes additional objects and the cost scales with NODE COUNT rather than byte
+ * size. Field objects dominate that count: an entity with 1,043 fields at ~77 properties
+ * each contributes ~80,000 property slots on its own.
+ *
+ * Measured against a client with 363 entities and 32,209 fields: the injection blocked the
+ * event loop for ~18s and allocated ~2.6GB, tripping the caller's memory watchdog before the
+ * component rendered. With the caller also narrowing to the 7 entities a component declares,
+ * projecting fields took that injection from 1,059ms to 321ms — 23 of 77 properties kept,
+ * 75% smaller — and halved total component-test time.
+ *
+ * Entity-level properties are preserved as-is; only `Fields` is projected. The input is never
+ * mutated.
+ */
+function projectEntitiesForBrowser(entities: readonly unknown[]): unknown[] {
+  if (!Array.isArray(entities) || entities.length === 0) {
+    return entities as unknown[];
+  }
+
+  return entities.map(entity => {
+    if (!entity || typeof entity !== 'object') return entity;
+
+    const source = entity as Record<string, unknown>;
+    const projected: Record<string, unknown> = { ...source };
+    const fields = source.Fields;
+
+    if (Array.isArray(fields)) {
+      projected.Fields = fields.map(field => {
+        if (!field || typeof field !== 'object') return field;
+        const slim: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(field as Record<string, unknown>)) {
+          if (BROWSER_FIELD_PROPERTIES.has(key)) slim[key] = value;
+        }
+        return slim;
+      });
+    }
+
+    return projected;
+  });
+}
 
 /**
  * Pre-resolve a component spec for browser execution
@@ -50,6 +135,321 @@ async function preResolveComponentSpec(
 
   // For other types, return as-is
   return spec;
+}
+
+/**
+ * Row ceilings applied to the data bridges the component under test calls through
+ * (`__mjRunView`, `__mjRunViews`, `__mjRunQuery`).
+ *
+ * A test run only needs enough rows to render and be looked at, so the harness does not
+ * honour an unbounded request. `MaxRows` is applied at the SQL level by the provider, so
+ * the surplus is never produced rather than fetched and discarded — which matters because
+ * a bridge result is serialized in Node, shipped over CDP and rehydrated in Chromium,
+ * leaving several resident copies of the same data.
+ */
+export interface DataCapOptions {
+  /** Ceiling for `RunView` / `RunViews`. @default 1000 */
+  runViewMaxRows?: number;
+  /** Ceiling for `RunQuery`. @default 1000 */
+  runQueryMaxRows?: number;
+}
+
+/**
+ * One data call made by the component under test, recorded by the harness bridges.
+ *
+ * Lets a caller tell apart failure modes that a screenshot alone cannot: a component
+ * showing no data because its query returned zero rows is an upstream data or parameter
+ * problem, while one showing no data after rows *were* returned is a render or binding
+ * bug.
+ */
+/**
+ * Machine-readable identity of what a data call resolved to.
+ *
+ * Field names mirror `ComponentSpec.dataRequirements` (`ComponentQueryDataRequirement.name`
+ * / `.categoryPath`, `ComponentEntityDataRequirement.name`) so a caller can correlate what
+ * a component declared against what it actually called, without parsing a display string.
+ *
+ * It mirrors that vocabulary rather than referencing the spec, because a record must be
+ * able to describe a call that appears nowhere in `dataRequirements`.
+ */
+export interface DataAccessIdentity {
+  /** Entity name — corresponds to `ComponentEntityDataRequirement.name`. */
+  entityName?: string;
+  /** Query name — corresponds to `ComponentQueryDataRequirement.name`. Not unique alone. */
+  queryName?: string;
+  /** Category path that disambiguates `queryName` — `ComponentQueryDataRequirement.categoryPath`. */
+  categoryPath?: string;
+  /** Present when the call named a query by ID, which takes precedence over name. */
+  queryId?: string;
+  /** Present when the call named a saved view by ID. */
+  viewId?: string;
+  /** Present when the call named a saved view by name. */
+  viewName?: string;
+}
+
+export interface DataAccessRecord {
+  kind: 'RunView' | 'RunViews' | 'RunQuery';
+  /**
+   * Human/LLM-readable rendering of {@link identity} — a category-qualified query path,
+   * or the view/entity a `RunView` resolved to. For display and prompts; use `identity`
+   * for matching.
+   */
+  target: string;
+  /** Structured identity, for correlating against declared data requirements. */
+  identity: DataAccessIdentity;
+  /** Rows actually handed to the component. */
+  rowsReturned: number;
+  /**
+   * Rows the query would have produced without the harness ceiling, when the provider
+   * reports it (`TotalRowCount`). Equal to `rowsReturned` when nothing was capped.
+   */
+  totalRowCount?: number;
+  /** True when the harness ceiling reduced the result below what the source held. */
+  capped: boolean;
+  /** Ceiling actually applied to this call. */
+  appliedMaxRows?: number;
+  /** `MaxRows` the component asked for, when it asked for one. */
+  requestedMaxRows?: number;
+  /** Wall-clock duration of the call, in milliseconds. */
+  durationMs: number;
+  /** Present when the call failed; the bridge returns an empty result set in that case. */
+  error?: string;
+}
+
+/** Default row ceiling for `RunView` / `RunViews`. @see DataCapOptions */
+export const DEFAULT_RUN_VIEW_MAX_ROWS = 1000;
+
+/** Default row ceiling for `RunQuery`. @see DataCapOptions */
+export const DEFAULT_RUN_QUERY_MAX_ROWS = 1000;
+
+/**
+ * Resolves the `MaxRows` to send for one data call.
+ *
+ * Clamps downward only: a component asking for 50 rows still gets 50, while one asking for
+ * nothing or for more than the ceiling gets the ceiling. A nonsensical request (zero,
+ * negative, non-numeric) is treated as absent.
+ *
+ * Returns the requested value alongside the applied one, so a capped call can report what
+ * the component wanted.
+ *
+ * Pure (no I/O) so it can be unit-tested without launching a browser.
+ */
+export function ResolveDataCapMaxRows(
+  requested: number | undefined,
+  ceiling: number
+): { applied: number; requested?: number } {
+  const validRequest =
+    typeof requested === 'number' && Number.isFinite(requested) && requested > 0 ? requested : undefined;
+  return {
+    applied: validRequest === undefined ? ceiling : Math.min(validRequest, ceiling),
+    requested: validRequest,
+  };
+}
+
+/**
+ * Builds a {@link DataAccessRecord} from a completed provider call.
+ *
+ * `TotalRowCount` is the provider's count of rows the query would have produced without
+ * paging, making it the denominator for "capped at N of M". Providers that omit it, or
+ * leave it equal to `RowCount`, yield `capped: false` rather than a guess.
+ *
+ * A result with `Success: false` is a failed call, not an empty one: its `ErrorMessage` is
+ * recorded as `error`. Providers return a client-database timeout this way rather than
+ * throwing, and recording it as a 0-row success reads as "no data" downstream.
+ *
+ * Pure (no I/O) so it can be unit-tested without launching a browser.
+ */
+export function BuildDataAccessRecord(
+  kind: DataAccessRecord['kind'],
+  resolved: { target: string; identity: DataAccessIdentity },
+  result: { Success?: boolean; ErrorMessage?: string; Results?: any[]; TotalRowCount?: number } | undefined,
+  maxRows: { applied: number; requested?: number },
+  durationMs: number
+): DataAccessRecord {
+  const rowsReturned = result?.Results?.length ?? 0;
+  const total = typeof result?.TotalRowCount === 'number' ? result.TotalRowCount : undefined;
+  return {
+    kind,
+    target: resolved.target,
+    identity: resolved.identity,
+    rowsReturned,
+    totalRowCount: total,
+    capped: total !== undefined && total > rowsReturned,
+    appliedMaxRows: maxRows.applied,
+    requestedMaxRows: maxRows.requested,
+    durationMs,
+    ...(result?.Success === false && { error: result.ErrorMessage || 'the call failed with no error message' }),
+  };
+}
+
+/** Start time of each data call that has not returned yet. */
+const pendingDataCalls = new WeakMap<DataAccessRecord, number>();
+/** Records that are final: returned, or reported as still running when the test ended. */
+const settledDataCalls = new WeakSet<DataAccessRecord>();
+
+/**
+ * Adds a record for a data call as it starts, so a call still running when the test ends is
+ * reported instead of missing. {@link SettleDataAccessRecord} fills it in when the call returns;
+ * {@link FinalizePendingDataAccess} marks it if it has not by the time the result is built.
+ */
+export function StartDataAccessRecord(
+  dataAccess: DataAccessRecord[],
+  kind: DataAccessRecord['kind'],
+  resolved: { target: string; identity: DataAccessIdentity },
+  maxRows: { applied: number; requested?: number },
+  now: number = Date.now()
+): DataAccessRecord {
+  const record: DataAccessRecord = {
+    kind,
+    target: resolved.target,
+    identity: resolved.identity,
+    rowsReturned: 0,
+    capped: false,
+    appliedMaxRows: maxRows.applied,
+    requestedMaxRows: maxRows.requested,
+    durationMs: 0,
+  };
+  pendingDataCalls.set(record, now);
+  dataAccess.push(record);
+  return record;
+}
+
+/**
+ * Completes a started record with the call's outcome. A record already reported as still running
+ * is left as it was: the result the caller received said so, and must not change afterwards.
+ */
+export function SettleDataAccessRecord(placeholder: DataAccessRecord, outcome: DataAccessRecord): void {
+  if (settledDataCalls.has(placeholder)) return;
+  pendingDataCalls.delete(placeholder);
+  settledDataCalls.add(placeholder);
+  Object.assign(placeholder, outcome);
+}
+
+/**
+ * Marks every call still running when the test finishes as failed, with how long it had run.
+ * Without this, a slow query reads as "the component made no data calls".
+ */
+export function FinalizePendingDataAccess(dataAccess: DataAccessRecord[], now: number = Date.now()): void {
+  for (const record of dataAccess) {
+    const startedAt = pendingDataCalls.get(record);
+    if (startedAt === undefined) continue;
+    pendingDataCalls.delete(record);
+    settledDataCalls.add(record);
+    record.durationMs = now - startedAt;
+    record.error = `still running after ${(record.durationMs / 1000).toFixed(1)}s when the test finished`;
+  }
+}
+
+/** Debug-log suffix naming the cap, e.g. ` (capped at 1000 of 205802)`. Empty when uncapped. */
+export function DescribeDataCap(record: DataAccessRecord): string {
+  return record.capped ? ` (capped at ${record.rowsReturned} of ${record.totalRowCount})` : '';
+}
+
+/**
+ * Normalizes a category path and appends a leaf name, e.g. (`/MJ/AI/Agents/`, `Foo`) →
+ * `/MJ/AI/Agents/Foo`. Tolerates missing or doubled slashes on either side.
+ */
+function joinCategoryPath(categoryPath: string, name: string): string {
+  // Trimmed by scanning rather than /^\/+|\/+$/g, which backtracks quadratically on long runs of '/'
+  let start = 0;
+  let end = categoryPath.length;
+  while (start < end && categoryPath[start] === '/') start++;
+  while (end > start && categoryPath[end - 1] === '/') end--;
+  const trimmed = categoryPath.slice(start, end);
+  return trimmed.length === 0 ? `/${name}` : `/${trimmed}/${name}`;
+}
+
+/**
+ * Names the query a `RunQuery` call resolved to, as both a display string and a structured
+ * {@link DataAccessIdentity}.
+ *
+ * A query name is not unique on its own — name and category path identify a query together
+ * — so the display form is category-qualified.
+ *
+ * Precedence mirrors how `RunQuery` itself resolves: `QueryID` wins and `QueryName` is
+ * ignored when both are supplied, so the ID is reported as the identity and the supplied
+ * name is kept only as a label. `identity` retains every part the caller passed, so a
+ * correlation by name and path still works when an ID drove the resolution.
+ */
+export function ResolveQueryTarget(params: {
+  QueryID?: string;
+  QueryName?: string;
+  CategoryPath?: string;
+  CategoryID?: string;
+}): { target: string; identity: DataAccessIdentity } {
+  // `identity` records what the caller supplied, so a correlation against declared
+  // requirements can match on name+categoryPath even when an ID drove the resolution.
+  const identity: DataAccessIdentity = {};
+  if (params.QueryID) identity.queryId = params.QueryID;
+  if (params.QueryName) identity.queryName = params.QueryName;
+  if (params.CategoryPath) identity.categoryPath = params.CategoryPath;
+
+  if (params.QueryID) {
+    return {
+      target: params.QueryName
+        ? `${params.QueryName} (resolved by QueryID ${params.QueryID})`
+        : `QueryID ${params.QueryID}`,
+      identity,
+    };
+  }
+  if (params.QueryName) {
+    if (params.CategoryPath) {
+      return { target: joinCategoryPath(params.CategoryPath, params.QueryName), identity };
+    }
+    if (params.CategoryID) {
+      return { target: `${params.QueryName} (CategoryID ${params.CategoryID})`, identity };
+    }
+    // Neither qualifier given: the name is all the caller supplied, so it is all we can
+    // report — flagged, because this is the ambiguous case rather than a resolved identity.
+    return { target: `${params.QueryName} (uncategorized)`, identity };
+  }
+  return { target: 'unknown', identity };
+}
+
+/** Display-only form of {@link ResolveQueryTarget}. */
+export function DescribeQueryTarget(params: {
+  QueryID?: string;
+  QueryName?: string;
+  CategoryPath?: string;
+  CategoryID?: string;
+}): string {
+  return ResolveQueryTarget(params).target;
+}
+
+/**
+ * Names the view a `RunView` call resolved to, as both a display string and a structured
+ * {@link DataAccessIdentity}.
+ *
+ * Follows `RunViewParams`' own precedence — `ViewEntity` → `ViewID` → `ViewName` →
+ * `EntityName` — where each earlier field causes the later ones to be ignored. Reporting
+ * `EntityName` regardless would name something the call did not resolve by.
+ */
+export function ResolveViewTarget(params: {
+  ViewEntity?: unknown;
+  ViewID?: string;
+  ViewName?: string;
+  EntityName?: string;
+}): { target: string; identity: DataAccessIdentity } {
+  const identity: DataAccessIdentity = {};
+  if (params.EntityName) identity.entityName = params.EntityName;
+  if (params.ViewID) identity.viewId = params.ViewID;
+  if (params.ViewName) identity.viewName = params.ViewName;
+
+  const entitySuffix = params.EntityName ? ` on ${params.EntityName}` : '';
+  if (params.ViewEntity) return { target: `saved view via ViewEntity${entitySuffix}`, identity };
+  if (params.ViewID) return { target: `ViewID ${params.ViewID}${entitySuffix}`, identity };
+  if (params.ViewName) return { target: `view "${params.ViewName}"${entitySuffix}`, identity };
+  return { target: params.EntityName || 'unknown', identity };
+}
+
+/** Display-only form of {@link ResolveViewTarget}. */
+export function DescribeViewTarget(params: {
+  ViewEntity?: unknown;
+  ViewID?: string;
+  ViewName?: string;
+  EntityName?: string;
+}): string {
+  return ResolveViewTarget(params).target;
 }
 
 /**
@@ -150,6 +550,101 @@ export interface ComponentExecutionOptions extends LinterOptions {
    * @default 15000
    */
   dataIdleTimeoutMs?: number;
+
+  /**
+   * Row ceilings for the data bridges. Omitted fields fall back to
+   * {@link DEFAULT_RUN_VIEW_MAX_ROWS} /
+   * {@link DEFAULT_RUN_QUERY_MAX_ROWS} (1000).
+   *
+   * A component asking for fewer rows than the ceiling keeps its own smaller number;
+   * the ceiling only ever clamps downward.
+   */
+  dataCaps?: DataCapOptions;
+
+  /**
+   * Optional accessibility audit executed against the rendered Playwright page
+   * using axe-core. Pass `true` for default WCAG 2.0/2.1 AA serious/critical blocking
+   * checks, or an options object for custom rules/tags/thresholds.
+   */
+  accessibilityAudit?: boolean | AccessibilityAuditOptions;
+}
+
+/**
+ * One error recorded inside the page for {@link ComponentRunner} to collect after the run.
+ * `type` selects the rule the error is reported under.
+ */
+interface BrowserRuntimeErrorEntry {
+  message: string;
+  stack?: string;
+  type: string;
+  phase?: string;
+  source?: Violation['source'];
+}
+
+/** One distinct runtime error collected from the page, with how often it occurred. */
+interface CollectedRuntimeError {
+  /** The message as reported, with "(occurred N times)" appended when N > 1. */
+  message: string;
+  /** The message without the occurrence suffix, which identifies the error across collections. */
+  baseMessage: string;
+  stack?: string;
+  componentStack?: string;
+  source?: string;
+  type?: string;
+  rule?: string;
+  occurrences: number;
+}
+
+/** A runtime error as reported in {@link ComponentExecutionResult.errors}. */
+type RuntimeErrorViolation = {
+  message: string;
+  severity: Violation['severity'];
+  rule: string;
+  line: number;
+  column: number;
+  source?: Violation['source'];
+  stack?: string;
+  componentStack?: string;
+};
+
+/** The harness's own globals on the page's `window`. */
+interface HarnessPageGlobals {
+  __testHarnessRuntimeErrors?: BrowserRuntimeErrorEntry[];
+  __testHarnessTestFailed?: boolean;
+}
+
+/** One failed entry in the component manager's load result. */
+interface ComponentLoadFailure {
+  componentName: string;
+  error: string;
+  phase?: string;
+}
+
+/**
+ * Rule for a call to a component utility the harness was not given (for example
+ * `utilities.ai` when the caller passes no AI tools). The call cannot be tested here,
+ * which is a limit of the harness, not a defect in the component.
+ */
+export const SANDBOX_UTILITY_UNAVAILABLE_RULE = 'sandbox-utility-unavailable';
+
+/**
+ * Rule of the warning raised when the component made a request the harness's network allowlist
+ * refused. The page may reach only the runtime and component-library CDNs; data comes through the
+ * harness's exposed functions, so a component has no legitimate reason to call any other host.
+ */
+export const NETWORK_REQUEST_BLOCKED_RULE = 'network-request-blocked';
+
+/** Every URL the core runtime libraries load from: each primary CDN URL and its fallbacks. */
+export function CoreRuntimeNetworkUrls(libraries: readonly Pick<ExternalLibraryConfig, 'cdnUrl' | 'fallbackCdnUrls'>[]): string[] {
+  return libraries.flatMap(lib => [lib.cdnUrl, ...(lib.fallbackCdnUrls ?? [])]).filter(url => url.length > 0);
+}
+
+/** Every script and stylesheet URL the registered component libraries load from. */
+export function LibraryNetworkUrls(libraries: readonly Pick<MJComponentLibraryEntity, 'CDNUrl' | 'CDNCssUrl'>[]): string[] {
+  return libraries.flatMap(lib => [
+    ...(lib.CDNUrl ? [lib.CDNUrl] : []),
+    ...(lib.CDNCssUrl ? lib.CDNCssUrl.split(',').map(url => url.trim()).filter(url => url.length > 0) : []),
+  ]);
 }
 
 export interface ComponentExecutionResult {
@@ -188,6 +683,33 @@ export interface ComponentExecutionResult {
    * This field gives you the "did the code work?" answer directly.
    */
   codeExecutionSuccess?: boolean;
+
+  /**
+   * Every data call the component made, in the order the bridges served them.
+   *
+   * Empty when the component fetched nothing — itself a useful signal, and distinct from
+   * a component whose calls all returned zero rows.
+   */
+  dataAccess?: DataAccessRecord[];
+
+  /**
+   * Requests the page made that the network allowlist refused, as origin + path (the query
+   * string is dropped). Empty when nothing was blocked or the filter is off.
+   */
+  blockedNetworkRequests?: string[];
+
+  /**
+   * Requests the allowlisting proxy refused while this run was in progress, as distinct origin + path.
+   * They bypassed request routing (a Speculation Rules prefetch, a WebRTC TURN connection), so
+   * the page that made them is not known: another page running at the same time, or the
+   * browser's own background traffic, can appear here too. They raise no warning.
+   */
+  proxyBlockedNetworkRequests?: string[];
+
+  /**
+   * Result of the axe-core accessibility audit when `accessibilityAudit` was requested.
+   */
+  accessibilityAudit?: AccessibilityAuditResult;
 }
 
 /**
@@ -212,6 +734,7 @@ export class ComponentRunner {
   // detection to distinguish real infinite loops from large but finite renders.
   private static readonly MAX_RENDER_COUNT = 50000;
 
+
   // Browser/page crash patterns - these are infrastructure issues, not code errors
   private static readonly BROWSER_CRASH_PATTERNS = [
     'target page, context or browser has been closed',
@@ -233,6 +756,118 @@ export class ComponentRunner {
     return ComponentRunner.BROWSER_CRASH_PATTERNS.some(pattern =>
       lowerMessage.includes(pattern)
     );
+  }
+
+  /**
+   * Occurrences of one JSX element-type error at which it stops being treated as noise and
+   * fails the run.
+   *
+   * These errors can be spurious: a child component that resolves a moment late produces one
+   * or two before settling, which is why they were once dropped entirely. But dropping them
+   * has no limit. A component rendering an object where a component belongs throws one per
+   * render, and runs have reached thousands in a single component while reporting success.
+   * A handful is a race; a few dozen is a defect.
+   */
+  private static readonly JSX_ERROR_FAILURE_THRESHOLD = 25;
+
+  /** Whether `e` is an "invalid JSX element type" or "undefined component" error. */
+  private static isJSXElementError(e: Pick<CollectedRuntimeError, 'type' | 'rule'>): boolean {
+    return e.type === 'invalid-element-type' || e.type === 'undefined-component' ||
+      e.rule === 'invalid-jsx-element' || e.rule === 'undefined-jsx-component';
+  }
+
+  /** A JSX element-type error rare enough to be treated as a transient resolution miss. */
+  private static isSuppressibleJSXError(e: CollectedRuntimeError): boolean {
+    return ComponentRunner.isJSXElementError(e) && e.occurrences < ComponentRunner.JSX_ERROR_FAILURE_THRESHOLD;
+  }
+
+  /**
+   * Folds an error from the second (post-async) collection into the first. Collection is
+   * cumulative, so a JSX error seen again carries a higher count and a different message: it
+   * replaces its earlier entry instead of being added beside it, and it counts toward the
+   * run's errors once it reaches the threshold.
+   */
+  private static mergeAsyncRuntimeError(err: CollectedRuntimeError, errors: string[], collected: CollectedRuntimeError[]): void {
+    if (!ComponentRunner.isJSXElementError(err)) {
+      if (!errors.includes(err.message)) {
+        errors.push(err.message);
+        collected.push(err);
+      }
+      return;
+    }
+    const index = collected.findIndex(e => e.type === err.type && e.baseMessage === err.baseMessage);
+    if (index >= 0) {
+      const previousMessage = errors.indexOf(collected[index].message);
+      if (previousMessage >= 0) errors.splice(previousMessage, 1);
+      collected[index] = err;
+    } else {
+      collected.push(err);
+    }
+    if (!ComponentRunner.isSuppressibleJSXError(err)) errors.push(err.message);
+  }
+
+  /**
+   * The reported violation for a collected runtime error. Most are critical. A JSX
+   * element-type error is low below the threshold, so it stays visible without failing the
+   * run, and high at or above it, which fails `codeExecutionSuccess`.
+   */
+  private static buildRuntimeErrorViolation(e: CollectedRuntimeError, debug: boolean): RuntimeErrorViolation {
+    const isJSXError = ComponentRunner.isJSXElementError(e);
+    const isFailingJSXError = isJSXError && !ComponentRunner.isSuppressibleJSXError(e);
+    const severity: Violation['severity'] = !isJSXError ? 'critical' : isFailingJSXError ? 'high' : 'low';
+    if (isJSXError && debug) {
+      console.log(`📝 JSX element error (${e.occurrences}x, severity=${severity}):`, e.message);
+    }
+    return {
+      message: isFailingJSXError
+        ? `${e.message} — repeated ${e.occurrences} times, which indicates a genuinely invalid element type rather than a transient resolution miss`
+        : e.message,
+      severity,
+      rule: e.rule || 'runtime-error',  // Use specific rule from collectRuntimeErrors
+      line: 0,
+      column: 0,
+      source: e.source as Violation['source'],
+      stack: e.stack,
+      componentStack: e.componentStack,
+    };
+  }
+
+  /**
+   * One warning per distinct blocked request. The request may come from the component's own code
+   * or from a library it loads (map tiles, web fonts, telemetry), so the message says both and
+   * tells the reader how to tell them apart rather than calling the component defective.
+   */
+  private static buildBlockedRequestWarnings(blocked: string[]): Violation[] {
+    return [...new Set(blocked)].map(url => ({
+      message:
+        `A request to ${url} was blocked by the test harness, which lets the page reach only the ` +
+        `runtime and component-library CDNs. If the component's own code calls this host, change it ` +
+        `to get data through the provided utilities. If the call comes from a library the component ` +
+        `uses, the component is not at fault; the host can be allowed with allowedNetworkHosts.`,
+      severity: 'medium' as const,
+      rule: NETWORK_REQUEST_BLOCKED_RULE,
+      line: 0,
+      column: 0,
+      source: 'test-harness' as const
+    }));
+  }
+
+  /**
+   * One warning per utility the component called that this harness was not given. They are
+   * warnings rather than errors so they never fail the run or reach a fixer as a defect:
+   * the call was not tested, and the component may well be correct.
+   */
+  private static buildUnavailableUtilityWarnings(unavailableUtilities: Set<string>): Violation[] {
+    return [...unavailableUtilities].map(name => ({
+      message:
+        `${name} is not available in the test harness, so this call was not tested. ` +
+        `This is a limit of the harness, not a defect in the component.`,
+      severity: 'medium' as const,
+      rule: SANDBOX_UTILITY_UNAVAILABLE_RULE,
+      line: 0,
+      column: 0,
+      source: 'test-harness' as const
+    }));
   }
 
   /**
@@ -264,7 +899,7 @@ export class ComponentRunner {
   /**
    * Lint component code before execution
    */
-  async lintComponent(
+  async LintComponent(
     componentCode: string, 
     componentName: string,
     componentSpec?: any,
@@ -290,12 +925,26 @@ export class ComponentRunner {
     };
   }
 
-  async executeComponent(options: ComponentExecutionOptions): Promise<ComponentExecutionResult> {
+  /** @deprecated Use {@link LintComponent}. */
+  async lintComponent(
+    componentCode: string, 
+    componentName: string,
+    componentSpec?: any,
+    isRootComponent?: boolean,
+    contextUser?: UserInfo,
+    options?: any
+  ): Promise<{ violations: Violation[]; hasErrors: boolean }> {
+    return this.LintComponent(componentCode, componentName, componentSpec, isRootComponent, contextUser, options);
+  }
+
+  async ExecuteComponent(options: ComponentExecutionOptions): Promise<ComponentExecutionResult> {
     const startTime = Date.now();
     const errors: string[] = [];
     const warnings: string[] = [];
     const consoleLogs: { type: string; text: string }[] = [];
     const dataErrors: string[] = []; // Track data access errors from RunView/RunQuery
+    const unavailableUtilities = new Set<string>(); // Utilities the component called that this harness was not given
+    const dataAccess: DataAccessRecord[] = []; // Track every data call: target, rows, cap state
     let renderCount = 0;
     
     const debug = options.debug !== false; // Default to true for debugging
@@ -309,6 +958,7 @@ export class ComponentRunner {
 
     // Get a fresh page for this test execution
     const page = await this.browserManager.getPage();
+    const proxyBlockedBefore = this.browserManager.GetProxyBlockedRequests().length;
     
     // Set default timeout for all page operations (Recommendation #2)
     page.setDefaultTimeout(globalTimeout);
@@ -316,6 +966,7 @@ export class ComponentRunner {
     // Load component metadata and libraries first (needed for library loading)
     await ComponentMetadataEngine.Instance.Config(false, options.contextUser);
     const allLibraries = ComponentMetadataEngine.Instance.ComponentLibraries.map(c=>c.GetAll()) as MJComponentLibraryEntity[];
+    this.browserManager.AllowNetworkUrls(LibraryNetworkUrls(allLibraries));
 
     try {
       
@@ -379,7 +1030,7 @@ export class ComponentRunner {
       this.setupConsoleLogging(page, consoleLogs, warnings);
       
       // Expose MJ utilities to the page
-      await this.exposeMJUtilities(page, options, dataErrors, debug)
+      await this.exposeMJUtilities(page, options, dataErrors, unavailableUtilities, dataAccess, debug)
       if (debug) {
         console.log('📤 NODE: About to call page.evaluate with:');
         console.log('  - spec.name:', options.componentSpec.name);
@@ -420,12 +1071,23 @@ export class ComponentRunner {
         
         // Declare renderCheckInterval at the top scope for cleanup
         let renderCheckInterval: any;
-        
+        const harnessWindow = window as Window & HarnessPageGlobals;
+
+        // A failure the harness can name is thrown with that name, so the catch below can
+        // report it under its own rule instead of the catch-all 'execution-error'.
+        // HarnessSetupError: the page itself is not ready, so the component never ran.
+        // ComponentLoadError: the component compiled but did not yield a usable root.
+        const namedError = (name: 'HarnessSetupError' | 'ComponentLoadError', message: string): Error => {
+          const error = new Error(message);
+          error.name = name;
+          return error;
+        };
+
         try {
           // Access the real runtime classes
           const MJRuntime = (window as any).MJReactRuntime;
           if (!MJRuntime) {
-            throw new Error('React runtime not loaded');
+            throw namedError('HarnessSetupError', 'React runtime not loaded');
           }
 
           const {
@@ -466,7 +1128,7 @@ export class ComponentRunner {
           if (!(window as any).React) {
             console.error('🔴 CRITICAL: React is NULL when creating runtimeContext!');
             console.error('Window keys:', Object.keys(window).filter(k => k.toLowerCase().includes('react')));
-            throw new Error('React is not available in window context');
+            throw namedError('HarnessSetupError', 'React is not available in window context');
           }
           
           if (debug) {
@@ -524,7 +1186,7 @@ export class ComponentRunner {
           // Don't call createRuntimeUtilities() as it tries to create new Metadata() which fails
           const utilities = (window as any).__mjUtilities;
           if (!utilities) {
-            throw new Error('Utilities not found - exposeMJUtilities may have failed');
+            throw namedError('HarnessSetupError', 'Utilities not found - exposeMJUtilities may have failed');
           }
           
           // The test harness renders components in isolation without the MJExplorer
@@ -677,7 +1339,25 @@ export class ComponentRunner {
           }
 
           if (!registrationResult.success) {
-            throw new Error('Component registration failed: ' + JSON.stringify(registrationResult.errors));
+            // One entry per failed component, naming it and the phase that failed, so
+            // unrelated failures are reported (and grouped by consumers) separately.
+            const failures: ComponentLoadFailure[] = registrationResult.errors;
+            harnessWindow.__testHarnessRuntimeErrors = harnessWindow.__testHarnessRuntimeErrors || [];
+            for (const failure of failures) {
+              const who = failure.componentName ? `Component "${failure.componentName}"` : 'A component';
+              harnessWindow.__testHarnessRuntimeErrors.push({
+                message: `${who} failed during ${failure.phase || 'registration'}: ${failure.error || 'no error message was reported'}`,
+                type: 'registration-error',
+                phase: failure.phase,
+                source: 'runtime-wrapper'
+              });
+            }
+            harnessWindow.__testHarnessTestFailed = true;
+            return {
+              success: false,
+              error: `Component registration failed for ${failures.length} component(s)`,
+              componentCount: 0
+            };
           }
 
           if (debug) {
@@ -688,7 +1368,7 @@ export class ComponentRunner {
 
           // NEW: With ComponentManager, we already have the components from loadResult
           if (!loadResult) {
-            throw new Error('Component loading failed - no result returned');
+            throw namedError('ComponentLoadError', 'Component loading failed - no result returned');
           }
           
           const RootComponentObject = loadResult.rootComponent;
@@ -696,13 +1376,13 @@ export class ComponentRunner {
             // Enhanced error message with debugging info
             console.error('Failed to load component:', spec.name);
             console.error('Load errors:', loadResult.errors);
-            throw new Error('Root component not loaded: ' + spec.name);
+            throw namedError('ComponentLoadError', `Root component "${spec.name}" was not loaded`);
           }
           
           // Extract the React component from the ComponentObject
           const RootComponent = RootComponentObject.component;
           if (!RootComponent || typeof RootComponent !== 'function') {
-            throw new Error('Component object does not contain a valid React component');
+            throw namedError('ComponentLoadError', `Component "${spec.name}" does not contain a valid React component`);
           }
 
           // Get all loaded components from the result
@@ -756,6 +1436,13 @@ export class ComponentRunner {
 
             // Wrap React.createElement to detect invalid element types
             const originalCreateElement = (window as any).React?.createElement;
+            // React.memo, forwardRef, lazy and context providers/consumers are objects tagged
+            // with one of these symbols, and are valid element types. Library components are
+            // often built this way, so treating every object as invalid flagged working code.
+            const reactComponentObjectTags = new Set(
+              ['react.memo', 'react.forward_ref', 'react.lazy', 'react.provider', 'react.context', 'react.consumer']
+                .map(tag => Symbol.for(tag))
+            );
             if (originalCreateElement) {
               (window as any).React.createElement = function(type: any, props: any, ...children: any[]) {
                 (window as any).__testHarnessRenderCount++;
@@ -765,7 +1452,8 @@ export class ComponentRunner {
                   const typeOf = typeof type;
                   
                   // Check for the common "object instead of component" error
-                  if (typeOf === 'object' && !(window as any).React.isValidElement(type)) {
+                  if (typeOf === 'object' && !(window as any).React.isValidElement(type) &&
+                      !reactComponentObjectTags.has(type.$$typeof)) {
                     // Try to get a meaningful name for the object
                     let objectInfo = 'unknown object';
                     try {
@@ -957,6 +1645,10 @@ export class ComponentRunner {
               this.state = { hasError: false, error: null };
             }
             
+            // React reads this static into a local and calls it UNBOUND
+            // (`var f = fiber.type.getDerivedStateFromError; f(error)`), so a stub
+            // that forwards through `this` throws before the capture below can run —
+            // the harness would then miss the user component's error entirely.
             static getDerivedStateFromError(error: any) {
               // Capture the actual error message IMMEDIATELY
               (window as any).__testHarnessRuntimeErrors = (window as any).__testHarnessRuntimeErrors || [];
@@ -1040,14 +1732,16 @@ export class ComponentRunner {
           console.error('🔴 BROWSER: Error type:', typeof error);
           console.error('🔴 BROWSER: Error stringified:', JSON.stringify(error, null, 2));
           
-          (window as any).__testHarnessRuntimeErrors = (window as any).__testHarnessRuntimeErrors || [];
-          (window as any).__testHarnessRuntimeErrors.push({
+          const isSetupError = error?.name === 'HarnessSetupError';
+          const isLoadError = error?.name === 'ComponentLoadError';
+          harnessWindow.__testHarnessRuntimeErrors = harnessWindow.__testHarnessRuntimeErrors || [];
+          harnessWindow.__testHarnessRuntimeErrors.push({
             message: error.message || String(error),
             stack: error.stack,
-            type: 'execution-error',
-            source: 'runtime-wrapper'
+            type: isSetupError ? 'harness-setup-error' : isLoadError ? 'component-load-error' : 'execution-error',
+            source: isSetupError ? 'test-harness' : 'runtime-wrapper'
           });
-          (window as any).__testHarnessTestFailed = true;
+          harnessWindow.__testHarnessTestFailed = true;
           
           return {
             success: false,
@@ -1137,14 +1831,9 @@ export class ComponentRunner {
 
       // Collect all errors with source information
       const runtimeErrorsWithSource = await this.collectRuntimeErrors(page);
-      // Filter out JSX element type errors when adding to errors array
+      // Low-volume JSX element-type errors stay out of the error count (see JSX_ERROR_FAILURE_THRESHOLD)
       errors.push(...runtimeErrorsWithSource
-        .filter(e => {
-          // Skip JSX element type errors from error count
-          const isJSXError = e.type === 'invalid-element-type' || 
-                            e.type === 'undefined-component';
-          return !isJSXError;
-        })
+        .filter(e => !ComponentRunner.isSuppressibleJSXError(e))
         .map(e => e.message)); // Extract messages for backward compat
 
       // Collect warnings (separate from errors)
@@ -1156,18 +1845,7 @@ export class ComponentRunner {
       await page.waitForTimeout(asyncWaitTime);
       
       const asyncErrors = await this.collectRuntimeErrors(page);
-      // Only add new errors (excluding JSX element type errors)
-      asyncErrors.forEach(err => {
-        const isJSXError = err.type === 'invalid-element-type' || 
-                          err.type === 'undefined-component';
-        if (!isJSXError && !errors.includes(err.message)) {
-          errors.push(err.message);
-          runtimeErrorsWithSource.push(err); // Keep the structured version too
-        } else if (isJSXError && !runtimeErrorsWithSource.some(e => e.message === err.message)) {
-          // Still track JSX errors for logging but don't add to errors array
-          runtimeErrorsWithSource.push(err);
-        }
-      });
+      asyncErrors.forEach(err => ComponentRunner.mergeAsyncRuntimeError(err, errors, runtimeErrorsWithSource));
       
       // Also check for new warnings
       const asyncWarnings = await this.collectWarnings(page);
@@ -1217,18 +1895,30 @@ export class ComponentRunner {
       let screenshot: Buffer;
 
       try {
-        // Try to get HTML content with a reasonable size limit
-        html = await page.content();
+        // Backstop only — the row ceilings on the data bridges (see DataCapOptions) stop a
+        // runaway result set before it reaches the DOM. Deliberately far below Node's ~536MB
+        // string limit: the harness shares a heap with the host process, so by the time a
+        // page serializes to tens of megabytes the run is pathological whether or not the
+        // string itself fits.
+        const maxSafeSize = 25 * 1024 * 1024; // 25MB
 
-        // Check if HTML is excessively large (>100MB is suspicious)
-        const htmlSizeEstimate = Buffer.byteLength(html, 'utf8');
-        const maxSafeSize = 100 * 1024 * 1024; // 100MB
+        // Measure and slice IN THE PAGE. `page.content()` materialises the entire document
+        // as a Node string first, so the ceiling below used to be enforced only after the
+        // allocation it exists to prevent — and beyond Node's string limit the transfer
+        // throws before any check can run. Extracting a bounded slice keeps this side
+        // bounded by the cap no matter how large the document is; the true length still
+        // crosses, so an oversized render is just as visible in the error.
+        const extracted: { length: number; html: string } = await page.evaluate((limit: number) => {
+          const full = document.documentElement.outerHTML;
+          return { length: full.length, html: full.length > limit ? full.slice(0, limit) : full };
+        }, maxSafeSize);
 
-        if (htmlSizeEstimate > maxSafeSize) {
-          console.warn(`⚠️ HTML content is very large (${Math.round(htmlSizeEstimate / 1024 / 1024)}MB). Truncating to prevent crashes.`);
-          // Truncate to a safe size
-          html = html.substring(0, maxSafeSize) + '\n<!-- TRUNCATED: Content exceeded safe size limit -->';
-          errors.push(`HTML content too large (${Math.round(htmlSizeEstimate / 1024 / 1024)}MB). This may indicate excessive data or a render issue.`);
+        html = extracted.html;
+
+        if (extracted.length > maxSafeSize) {
+          console.warn(`⚠️ HTML content is very large (${Math.round(extracted.length / 1024 / 1024)}MB). Truncating to prevent crashes.`);
+          html += '\n<!-- TRUNCATED: Content exceeded safe size limit -->';
+          errors.push(`HTML content too large (${Math.round(extracted.length / 1024 / 1024)}MB). This may indicate excessive data or a render issue.`);
         }
       } catch (error: unknown) {
         const errorMsg = error instanceof Error ? error.message : String(error);
@@ -1280,39 +1970,10 @@ export class ComponentRunner {
       // Combine runtime errors with data errors
       const allErrors = [...errors, ...dataErrors];
       
-      // Map runtime errors with source info and specific rules
-      // Filter out JSX element type errors - they're too noisy and often false positives
-      const errorViolations = runtimeErrorsWithSource
-        .filter(e => {
-          // Skip JSX element type errors - still logged but not reported as violations
-          const isJSXError = e.rule === 'invalid-jsx-element' || 
-                            e.rule === 'undefined-jsx-component' ||
-                            e.type === 'invalid-element-type' ||
-                            e.type === 'undefined-component';
-          if (isJSXError && debug) {
-            console.log('📝 JSX element error detected but not reported as violation:', e.message);
-          }
-          return !isJSXError;
-        })
-        .map(e => ({
-          message: e.message,
-          severity: 'critical' as const,
-          rule: e.rule || 'runtime-error',  // Use specific rule from collectRuntimeErrors
-          line: 0,
-          column: 0,
-          source: e.source as ('user-component' | 'runtime-wrapper' | 'react-framework' | 'test-harness' | undefined),
-          stack: (e as any).stack as string | undefined,
-          componentStack: (e as any).componentStack as string | undefined,
-        })) as Array<{
-          message: string;
-          severity: 'critical';
-          rule: string;
-          line: number;
-          column: number;
-          source?: 'user-component' | 'runtime-wrapper' | 'react-framework' | 'test-harness';
-          stack?: string;
-          componentStack?: string;
-        }>;
+      // Map runtime errors with source info and specific rules. JSX element-type errors are
+      // graded by volume rather than dropped (see JSX_ERROR_FAILURE_THRESHOLD).
+      const errorViolations: RuntimeErrorViolation[] = runtimeErrorsWithSource
+        .map(e => ComponentRunner.buildRuntimeErrorViolation(e, debug));
       
       // Add timeout error if detected
       if (hasTimeout) {
@@ -1385,24 +2046,87 @@ export class ComponentRunner {
       );
       const codeExecutionSuccess = nonCrashCriticalHighErrors.length === 0;
 
-      const result: ComponentExecutionResult = {
-        success: success && dataErrors.length === 0 && criticalWarningViolations.length === 0, // Fail on critical warnings too
-        html,
-        errors: allErrorViolations,
-        browserCrash: hasBrowserCrash,
-        warnings: regularWarnings.map(w => ({
-          message: w,
-          severity: 'low' as const,
-          rule: 'warning',
+      FinalizePendingDataAccess(dataAccess);
+
+      // Surface capped data calls as their own warnings, so a downstream evaluator does not
+      // read a deliberately truncated render as a defect.
+      const capWarnings: Violation[] = dataAccess
+        .filter(d => d.capped)
+        .map(d => ({
+          message:
+            `Data capped: ${d.kind} "${d.target}" returned ${d.rowsReturned} of ${d.totalRowCount} rows ` +
+            `(harness ceiling ${d.appliedMaxRows}). Values aggregated in the component from this ` +
+            `result are computed over partial data.`,
+          severity: 'medium' as const,
+          rule: 'data-row-cap',
           line: 0,
           column: 0
-        })),
+        }));
+
+      let accessibilityAudit: AccessibilityAuditResult | undefined;
+      const accessibilityErrorViolations: Violation[] = [];
+      const accessibilityWarningViolations: Violation[] = [];
+      if (options.accessibilityAudit) {
+        const auditOptions: AccessibilityAuditOptions =
+          options.accessibilityAudit === true ? {} : { ...options.accessibilityAudit, throwOnFailure: false };
+        try {
+          accessibilityAudit = await RunAccessibilityAudit(page, auditOptions);
+          const mappedA11y = ToHarnessAccessibilityViolations(accessibilityAudit);
+          for (const violation of mappedA11y) {
+            if (violation.severity === 'critical' || violation.severity === 'high') {
+              accessibilityErrorViolations.push(violation);
+            } else {
+              accessibilityWarningViolations.push(violation);
+            }
+          }
+        } catch (auditError: unknown) {
+          const auditMsg = auditError instanceof Error ? auditError.message : String(auditError);
+          accessibilityErrorViolations.push({
+            rule: 'a11y/audit-runner-error',
+            severity: 'high',
+            message: `Accessibility audit failed to execute: ${auditMsg}`,
+            line: 0,
+            column: 0,
+            source: 'test-harness',
+          });
+        }
+      }
+
+      const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
+      const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
+      const result: ComponentExecutionResult = {
+        success:
+          success &&
+          dataErrors.length === 0 &&
+          criticalWarningViolations.length === 0 &&
+          (accessibilityAudit ? accessibilityAudit.passed : true) &&
+          accessibilityErrorViolations.length === 0, // Fail on critical warnings and blocking a11y findings
+        html,
+        errors: [...allErrorViolations, ...accessibilityErrorViolations],
+        browserCrash: hasBrowserCrash,
+        warnings: [
+          ...regularWarnings.map(w => ({
+            message: w,
+            severity: 'low' as const,
+            rule: 'warning',
+            line: 0,
+            column: 0
+          })),
+          ...capWarnings,
+          ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
+          ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
+          ...accessibilityWarningViolations,
+        ],
         console: consoleLogs,
         screenshot,
         executionTime: Date.now() - startTime,
         renderCount,
         codeExecutionSuccess,
+        dataAccess,
+        blockedNetworkRequests,
+        proxyBlockedNetworkRequests,
         sourceMaps: (this as any)._lastSourceMaps,
+        ...(accessibilityAudit ? { accessibilityAudit } : {}),
       };
 
       if (debug) {
@@ -1466,23 +2190,34 @@ export class ComponentRunner {
         (e.severity === 'critical' || e.severity === 'high') && e.rule !== 'browser-crash'
       );
       const codeExecutionSuccess = nonCrashCriticalHighErrors.length === 0;
+      FinalizePendingDataAccess(dataAccess);
 
+      const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
+      const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
       const result: ComponentExecutionResult = {
         success: false,
         html: '',
         errors: errorViolations,
-        warnings: warnings.map(w => ({
-          message: w,
-          severity: 'low' as const,
-          rule: 'warning',
-          line: 0,
-          column: 0
-        })),
+        warnings: [
+          ...warnings.map(w => ({
+            message: w,
+            severity: 'low' as const,
+            rule: 'warning',
+            line: 0,
+            column: 0
+          })),
+          ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
+          ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
+        ],
         console: consoleLogs,
         executionTime: Date.now() - startTime,
         renderCount,
         browserCrash: hasBrowserCrash,
-        codeExecutionSuccess
+        codeExecutionSuccess,
+        // Data calls made before the failure still describe what the component reached for.
+        dataAccess,
+        blockedNetworkRequests,
+        proxyBlockedNetworkRequests,
       };
 
       if (debug) {
@@ -1501,7 +2236,7 @@ export class ComponentRunner {
       // This is important because getPage() now creates a new page each time
       // Closing the page ensures clean isolation between test runs
       try {
-        await page.close();
+        await this.browserManager.ClosePage(page);
       } catch (closeError) {
         // Ignore errors when closing the page
         if (debug) {
@@ -1509,6 +2244,11 @@ export class ComponentRunner {
         }
       }
     }
+  }
+
+  /** @deprecated Use {@link ExecuteComponent}. */
+  async executeComponent(options: ComponentExecutionOptions): Promise<ComponentExecutionResult> {
+    return this.ExecuteComponent(options);
   }
 
   /**
@@ -1521,6 +2261,7 @@ export class ComponentRunner {
     // environment with window/document, but we're in Node.js with Playwright
     const { getCoreRuntimeLibraries } = await import('@memberjunction/react-runtime');
     const coreLibraries = getCoreRuntimeLibraries(debug);
+    this.browserManager.AllowNetworkUrls(CoreRuntimeNetworkUrls(coreLibraries));
     
     // Helper function to load scripts with timeout
     const loadScriptWithTimeout = async (url: string, timeout: number = 10000) => {
@@ -1992,7 +2733,7 @@ export class ComponentRunner {
   /**
    * Collect runtime errors from the page
    */
-  private async collectRuntimeErrors(page: any): Promise<Array<{message: string; source?: string; type?: string; rule?: string}>> {
+  private async collectRuntimeErrors(page: any): Promise<CollectedRuntimeError[]> {
     const errorData = await page.evaluate(() => {
       return {
         runtimeErrors: (window as any).__testHarnessRuntimeErrors || [],
@@ -2050,6 +2791,12 @@ export class ComponentRunner {
         case 'execution-error':
           rule = 'execution-error';
           break;
+        case 'harness-setup-error':
+          rule = 'harness-setup-error';
+          break;
+        case 'component-load-error':
+          rule = 'component-load-error';
+          break;
         case 'runtime':
           rule = 'runtime-error';
           break;
@@ -2100,14 +2847,7 @@ export class ComponentRunner {
     });
 
     // Convert map to array with occurrence counts
-    const errors: Array<{
-      message: string;
-      stack?: string;
-      componentStack?: string;
-      source?: string;
-      type?: string;
-      rule?: string;
-    }> = [];
+    const errors: CollectedRuntimeError[] = [];
     errorMap.forEach(({error, count}) => {
       // Append count if > 1
       const message = count > 1
@@ -2116,7 +2856,10 @@ export class ComponentRunner {
 
       errors.push({
         ...error,
-        message
+        message,
+        baseMessage: error.message,
+        // Carried as a field, not only in the message, so severity can threshold on volume
+        occurrences: count
       });
     });
 
@@ -2152,23 +2895,53 @@ export class ComponentRunner {
     consoleLogs: { type: string; text: string }[],
     warnings: string[]
   ): void {
+    // Ceilings, not trimming. Normal runs land far below both — a passing component test was
+    // observed at ~1,800 messages and 0.7MB — so these exist only to stop a component stuck
+    // in a render or error loop from growing this array without bound. The harness shares a
+    // heap with its host process, so an unbounded collector here is the host's problem too.
+    const MAX_CONSOLE_MESSAGES = 5000;
+    const MAX_MESSAGE_CHARS = 32 * 1024;
+
+    // Membership test, not a linear scan: `warnings.includes` made de-duplication O(n^2) in
+    // the number of distinct warnings, on the event loop everything else shares. `warnings`
+    // stays an array because callers index it.
+    const seenWarnings = new Set<string>(warnings);
+    let overflowed = false;
+
+    const record = (type: string, text: string): void => {
+      const clipped = typeof text === 'string' && text.length > MAX_MESSAGE_CHARS
+        ? `${text.slice(0, MAX_MESSAGE_CHARS)}… [truncated, ${text.length} chars]`
+        : text;
+
+      if (consoleLogs.length < MAX_CONSOLE_MESSAGES) {
+        consoleLogs.push({ type, text: clipped });
+      } else if (!overflowed) {
+        // Record the overflow once, so a truncated run is never mistaken for a quiet one.
+        overflowed = true;
+        consoleLogs.push({
+          type: 'warning',
+          text: `[harness] console output exceeded ${MAX_CONSOLE_MESSAGES} messages; further `
+              + `messages are not retained. This usually indicates a render or error loop.`,
+        });
+      }
+    };
+
     page.on('console', (msg: any) => {
       const type = msg.type();
       const text = msg.text();
-      
-      consoleLogs.push({ type, text });
-      
+
+      record(type, text);
+
       // Note: We're already handling warnings in our console.error override
       // This catches any direct console.warn() calls
-      if (type === 'warning') {
-        if (!warnings.includes(text)) {
-          warnings.push(text);
-        }
+      if (type === 'warning' && !seenWarnings.has(text)) {
+        seenWarnings.add(text);
+        warnings.push(text);
       }
     });
 
     page.on('pageerror', (error: Error) => {
-      consoleLogs.push({ type: 'error', text: error.message });
+      record('error', error.message);
     });
   }
 
@@ -2320,7 +3093,7 @@ export class ComponentRunner {
           // Generate embeddings for all texts
           const embeddings: number[][] = [];
           for (const text of texts) {
-            const result = await aiEngine.EmbedText(model, text);
+            const result = await aiEngine.EmbedText(model, text, undefined, { inputType: params.inputType });
             if (result && result.vector) {
               embeddings.push(result.vector);
             } else {
@@ -2351,7 +3124,18 @@ export class ComponentRunner {
   /**
    * Expose MJ utilities to the browser context
    */
-  private async exposeMJUtilities(page: any, options: ComponentExecutionOptions, dataErrors: string[], debug: boolean = false): Promise<void> {
+  private async exposeMJUtilities(
+    page: any,
+    options: ComponentExecutionOptions,
+    dataErrors: string[],
+    unavailableUtilities: Set<string>,
+    dataAccess: DataAccessRecord[],
+    debug: boolean = false
+  ): Promise<void> {
+    // Row ceilings for this run, resolved once rather than per call.
+    const viewCeiling = options.dataCaps?.runViewMaxRows ?? DEFAULT_RUN_VIEW_MAX_ROWS;
+    const queryCeiling = options.dataCaps?.runQueryMaxRows ?? DEFAULT_RUN_QUERY_MAX_ROWS;
+
     // Don't check if already exposed - we always start fresh after goto('about:blank')
     // The page.exposeFunction calls need to be made for each new page instance
 
@@ -2364,13 +3148,15 @@ export class ComponentRunner {
 
     // Create a lightweight mock metadata object with serializable data
     // This avoids authentication/provider issues in the browser context
-    let entitiesData: any[] = [];
+    let entitiesData: unknown[] = [];
     try {
       // Try to get entities if available, otherwise use empty array
       if (util.md?.Entities) {
-        // Serialize the entities data (remove functions, keep data)
-        entitiesData = JSON.parse(JSON.stringify(util.md.Entities));
-        // Serialized entities for browser context
+        // Project to the properties the in-page runtime reads, rather than deep-cloning the
+        // whole EntityInfo graph. See `projectEntitiesForBrowser` for why this matters: the
+        // value goes to `page.evaluate`, whose cost scales with NODE COUNT, and field
+        // objects dominate that count on a wide schema.
+        entitiesData = projectEntitiesForBrowser(util.md.Entities);
       } else {
         // Metadata.Entities not available, using empty array
       }
@@ -2445,56 +3231,95 @@ export class ComponentRunner {
     });
 
     await page.exposeFunction('__mjRunView', async (params: RunViewParams) => {
+      const viewTarget = ResolveViewTarget(params);
+      const maxRows = ResolveDataCapMaxRows(params.MaxRows, viewCeiling);
+      const startedAt = Date.now();
+      const placeholder = StartDataAccessRecord(dataAccess, 'RunView', viewTarget, maxRows, startedAt);
       try {
-        const result = await util.rv.RunView(params, options.contextUser);
-        
-        // Debug logging for successful calls
+        const result = await util.rv.RunView({ ...params, MaxRows: maxRows.applied }, options.contextUser);
+
+        const record = BuildDataAccessRecord('RunView', viewTarget, result, maxRows, Date.now() - startedAt);
+        SettleDataAccessRecord(placeholder, record);
+
+        // Debug logging for completed calls
         if (debug) {
-          const rowCount = result.Results?.length || 0;
-          console.log(`💾 RunView SUCCESS: Entity="${params.EntityName}" Rows=${rowCount}`);
+          console.log(record.error
+            ? `❌ RunView FAILED: View="${viewTarget.target}" — ${record.error}`
+            : `💾 RunView SUCCESS: View="${viewTarget.target}" Rows=${record.rowsReturned}${DescribeDataCap(record)}`);
           if (params.ExtraFilter) {
             console.log(`   Filter: ${params.ExtraFilter}`);
           }
         }
-        
-        return result;
+
+        // Field-type hints so the page can hand the component Explorer-shaped rows.
+        return WithRowTypeHints(result, util.md?.Entities, params);
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        
+
+        SettleDataAccessRecord(placeholder, {
+          kind: 'RunView', target: viewTarget.target, identity: viewTarget.identity, rowsReturned: 0, capped: false,
+          appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+          durationMs: Date.now() - startedAt, error: errorMessage,
+        });
+
         // Debug logging for errors
         if (debug) {
-          console.log(`❌ RunView FAILED: Entity="${params.EntityName || 'unknown'}"`);
+          console.log(`❌ RunView FAILED: View="${viewTarget.target}"`);
           console.log(`   Error: ${errorMessage}`);
         } else {
           console.error('Error in __mjRunView:', errorMessage);
         }
-        
+
         // Collect this error for the test report
-        dataErrors.push(`RunView error: ${errorMessage} (Entity: ${params.EntityName || 'unknown'})`);
-        
+        dataErrors.push(`RunView error: ${errorMessage} (View: ${viewTarget.target})`);
+
         // Return error result that won't crash the component
         return { Success: false, ErrorMessage: errorMessage, Results: [] };
       }
     });
 
     await page.exposeFunction('__mjRunViews', async (params: RunViewParams[]) => {
+      const perCallMaxRows = params.map(p => ResolveDataCapMaxRows(p.MaxRows, viewCeiling));
+      const startedAt = Date.now();
+      const placeholders = params.map((p, i) =>
+        StartDataAccessRecord(dataAccess, 'RunViews', ResolveViewTarget(p), perCallMaxRows[i], startedAt)
+      );
       try {
-        const results = await util.rv.RunViews(params, options.contextUser);
-        
-        // Debug logging for successful calls
+        const results = await util.rv.RunViews(
+          params.map((p, i) => ({ ...p, MaxRows: perCallMaxRows[i].applied })),
+          options.contextUser
+        );
+
+        // One record per view in the batch — a batch that partially returns data is a
+        // meaningfully different signal from one that returns none.
+        const elapsed = Date.now() - startedAt;
+        const records = params.map((p, i) => BuildDataAccessRecord(
+          'RunViews', ResolveViewTarget(p), results[i], perCallMaxRows[i], elapsed
+        ));
+        records.forEach((r, i) => SettleDataAccessRecord(placeholders[i], r));
+
+        // Debug logging for completed calls
         if (debug) {
-          console.log(`💾 RunViews SUCCESS: ${params.length} queries executed`);
-          params.forEach((p, i) => {
-            const rowCount = results[i]?.Results?.length || 0;
-            console.log(`   [${i+1}] Entity="${p.EntityName}" Rows=${rowCount}`);
+          console.log(`💾 RunViews completed: ${params.length} queries executed`);
+          records.forEach((r, i) => {
+            console.log(r.error
+              ? `   [${i+1}] Entity="${r.target}" FAILED — ${r.error}`
+              : `   [${i+1}] Entity="${r.target}" Rows=${r.rowsReturned}${DescribeDataCap(r)}`);
           });
         }
-        
-        return results;
+
+        return results.map((r, i) => WithRowTypeHints(r, util.md?.Entities, params[i]));
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        const entities = params.map(p => p.EntityName || 'unknown').join(', ');
-        
+        const entities = params.map(p => DescribeViewTarget(p)).join(', ');
+
+        // RunViews fails as a batch, so every view in it failed.
+        params.forEach((p, i) => SettleDataAccessRecord(placeholders[i], {
+          kind: 'RunViews', ...ResolveViewTarget(p), rowsReturned: 0, capped: false,
+          appliedMaxRows: perCallMaxRows[i].applied, requestedMaxRows: perCallMaxRows[i].requested,
+          durationMs: Date.now() - startedAt, error: errorMessage,
+        }));
+
         // Debug logging for errors
         if (debug) {
           console.log(`❌ RunViews FAILED: Entities=[${entities}]`);
@@ -2512,34 +3337,46 @@ export class ComponentRunner {
     });
 
     await page.exposeFunction('__mjRunQuery', async (params: RunQueryParams) => {
+      const queryIdentifier = ResolveQueryTarget(params);
+      const maxRows = ResolveDataCapMaxRows(params.MaxRows, queryCeiling);
+      const startedAt = Date.now();
+      const placeholder = StartDataAccessRecord(dataAccess, 'RunQuery', queryIdentifier, maxRows, startedAt);
       try {
-        const result = await util.rq.RunQuery(params, options.contextUser);
-        
-        // Debug logging for successful calls
+        const result = await util.rq.RunQuery({ ...params, MaxRows: maxRows.applied }, options.contextUser);
+
+        const record = BuildDataAccessRecord('RunQuery', queryIdentifier, result, maxRows, Date.now() - startedAt);
+        SettleDataAccessRecord(placeholder, record);
+
+        // Debug logging for completed calls
         if (debug) {
-          const queryIdentifier = params.QueryName || params.QueryID || 'unknown';
-          const rowCount = result.Results?.length || 0;
-          console.log(`💾 RunQuery SUCCESS: Query="${queryIdentifier}" Rows=${rowCount}`);
+          console.log(record.error
+            ? `❌ RunQuery FAILED: Query="${queryIdentifier.target}" — ${record.error}`
+            : `💾 RunQuery SUCCESS: Query="${queryIdentifier.target}" Rows=${record.rowsReturned}${DescribeDataCap(record)}`);
           if (params.Parameters && Object.keys(params.Parameters).length > 0) {
             console.log(`   Parameters:`, params.Parameters);
           }
         }
-        
+
         return result;
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
-        const queryIdentifier = params.QueryName || params.QueryID || 'unknown';
-        
+
+        SettleDataAccessRecord(placeholder, {
+          kind: 'RunQuery', target: queryIdentifier.target, identity: queryIdentifier.identity, rowsReturned: 0, capped: false,
+          appliedMaxRows: maxRows.applied, requestedMaxRows: maxRows.requested,
+          durationMs: Date.now() - startedAt, error: errorMessage,
+        });
+
         // Debug logging for errors
         if (debug) {
-          console.log(`❌ RunQuery FAILED: Query="${queryIdentifier}"`);
+          console.log(`❌ RunQuery FAILED: Query="${queryIdentifier.target}"`);
           console.log(`   Error: ${errorMessage}`);
         } else {
           console.error('Error in __mjRunQuery:', errorMessage);
         }
         
         // Collect this error for the test report
-        dataErrors.push(`RunQuery error: ${errorMessage} (Query: ${queryIdentifier})`);
+        dataErrors.push(`RunQuery error: ${errorMessage} (Query: ${queryIdentifier.target})`);
         
         // Return error result that won't crash the component
         return { Success: false, ErrorMessage: errorMessage, Results: [] };
@@ -2548,10 +3385,11 @@ export class ComponentRunner {
 
     // Expose AI tools
     await page.exposeFunction('__mjExecutePrompt', async (params: SimpleExecutePromptParams) => {
+      if (typeof util.ai?.ExecutePrompt !== 'function') {
+        unavailableUtilities.add('utilities.ai.ExecutePrompt');
+        return { success: false, result: 'AI tools are not available in the test harness', modelName: '' };
+      }
       try {
-        if (!util.ai) {
-          throw new Error('AI tools not available');
-        }
         // Add contextUser to params if not provided
         const paramsWithUser = { ...params, contextUser: options.contextUser };
         const result = await util.ai.ExecutePrompt(paramsWithUser);
@@ -2579,10 +3417,11 @@ export class ComponentRunner {
     });
 
     await page.exposeFunction('__mjEmbedText', async (params: SimpleEmbedTextParams) => {
+      if (typeof util.ai?.EmbedText !== 'function') {
+        unavailableUtilities.add('utilities.ai.EmbedText');
+        throw new Error('AI tools are not available in the test harness');
+      }
       try {
-        if (!util.ai) {
-          throw new Error('AI tools not available');
-        }
         // Add contextUser to params if not provided
         const paramsWithUser = { ...params, contextUser: options.contextUser };
         const result = await util.ai.EmbedText(paramsWithUser);
@@ -2607,6 +3446,12 @@ export class ComponentRunner {
       }
     });
 
+    // The page-side half of Explorer-shaped RunView rows (see row-type-shaping.ts). Injected by
+    // source because it runs in the browser.
+    await page.evaluate(
+      `window.__mjNormalizeRunViewResult = (${CreateRunViewResultNormalizer.toString()})(${JSON.stringify(ROW_TYPE_HINTS_KEY)});`
+    );
+
     // Make them available in utilities with the mock metadata
     await page.evaluate(() => {
       // Use the mock metadata for synchronous access
@@ -2617,9 +3462,19 @@ export class ComponentRunner {
       const VectorService = (window as any).MJReactRuntime?.SimpleVectorService || 
                            class { 
                              // Stub implementation if not available
-                             cosineSimilarity(_a: number[], _b: number[]): number { return 0; }
+                             CosineSimilarity(_a: number[], _b: number[]): number { return 0; }
+
+                             /** @deprecated Use {@link CosineSimilarity}. */
+                             cosineSimilarity(_a: number[], _b: number[]): number {
+                               return this.CosineSimilarity(_a, _b);
+                             }
                            };
       
+      // Installed by the evaluate above; a missing one leaves rows as the bridge returned them.
+      const normalizeViewResult: RunViewResultNormalizer =
+        (window as Window & { __mjNormalizeRunViewResult?: RunViewResultNormalizer }).__mjNormalizeRunViewResult
+        ?? ((_params, result) => result);
+
       (window as any).__mjUtilities = {
         md: {
           // Use the mock metadata's Entities directly (synchronous)
@@ -2634,8 +3489,15 @@ export class ComponentRunner {
             await (window as any).__mjGetEntityObject(entityName)
         },
         rv: {
-          RunView: async (params: any) => await (window as any).__mjRunView(params),
-          RunViews: async (params: any) => await (window as any).__mjRunViews(params)
+          // Rows shaped as Explorer returns them: typed dates/numbers, getter-only entity objects.
+          RunView: async (params: RowTypeHintParams) =>
+            normalizeViewResult(params, await (window as Window & Partial<RunViewBridge>).__mjRunView!(params)),
+          RunViews: async (params: RowTypeHintParams[]) => {
+            const results: HintedRunViewResult[] = await (window as Window & Partial<RunViewBridge>).__mjRunViews!(params);
+            return Array.isArray(results)
+              ? results.map((r, i) => normalizeViewResult(params?.[i], r))
+              : results;
+          }
         },
         rq: {
           RunQuery: async (params: any) => await (window as any).__mjRunQuery(params)

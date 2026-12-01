@@ -12,8 +12,9 @@
  * @module @memberjunction/server/widget
  */
 
-import { buildSessionClaims } from '../auth/magicLink/magicLinkCore.js';
+import { BuildSessionClaims, IsRoleGrantable } from '../auth/magicLink/magicLinkCore.js';
 import type { MagicLinkJWTClaims } from '../auth/magicLink/types.js';
+import { NormalizeOrigin } from '../requestOrigin.js';
 
 /**
  * The magic-link resource-scope `resourceType` used for a widget guest session. Pairs with the
@@ -31,7 +32,28 @@ export type WidgetMintErrorCode =
     | 'host_assertion_invalid'
     | 'upgrade_not_enabled'
     | 'invalid_email'
+    | 'guest_role_not_isolated'
     | 'server_error';
+
+/**
+ * The one stock role whose row filters key on the per-visitor scope id (`{{ScopeResourceID}}`) rather than on
+ * `UserID`. Every anonymous widget guest authenticates as the ONE shared Anonymous user, so a role whose filters
+ * compare `UserID` (the stock `UI` role, for instance) lets every guest read and update every other guest's rows
+ * through the generic API (MJ#6043). A widget may therefore grant only this role, or a role the deployment has
+ * explicitly listed as safe for anonymous visitors — the same opt-in list magic-link invites use.
+ */
+export const WIDGET_GUEST_ROLE_NAME = 'Widget Guest';
+
+/** Which roles, beyond {@link WIDGET_GUEST_ROLE_NAME}, a deployment allows a widget to hand to an anonymous guest. */
+export interface GuestRolePolicy {
+  /** Role names (case-insensitive) the deployment has opted in, normally `magicLink.grantableRoleNames`. */
+  GrantableRoleNames: readonly string[];
+}
+
+/** Pure check: may a widget grant `roleName` to an anonymous guest under `policy`? See {@link WIDGET_GUEST_ROLE_NAME}. */
+export function IsIsolatedGuestRole(roleName: string | null | undefined, policy: GuestRolePolicy): boolean {
+  return IsRoleGrantable(roleName, WIDGET_GUEST_ROLE_NAME, policy.GrantableRoleNames);
+}
 
 /** The minimal widget-instance shape the pure validators need (a subset of the entity). */
 export interface WidgetInstanceEligibilityInput {
@@ -46,7 +68,7 @@ export interface WidgetInstanceEligibilityInput {
  * comma-separated string (tolerated). Returns an empty array for null/blank/garbage
  * — which makes the allowlist FAIL-CLOSED (no origin is allowed) by construction.
  */
-export function parseAllowedOrigins(allowedOrigins: string | null | undefined): string[] {
+export function ParseAllowedOrigins(allowedOrigins: string | null | undefined): string[] {
   const raw = allowedOrigins?.trim();
   if (!raw) {
     return [];
@@ -56,17 +78,17 @@ export function parseAllowedOrigins(allowedOrigins: string | null | undefined): 
     list = JSON.parse(raw);
   } catch {
     // Not JSON — tolerate a CSV form.
-    return raw.split(',').map((s) => normalizeOrigin(s)).filter((s): s is string => !!s);
+    return raw.split(',').map((s) => NormalizeOrigin(s)).filter((s): s is string => !!s);
   }
   if (!Array.isArray(list)) {
     return [];
   }
-  return list.filter((s): s is string => typeof s === 'string').map(normalizeOrigin).filter((s): s is string => !!s);
+  return list.filter((s): s is string => typeof s === 'string').map(NormalizeOrigin).filter((s): s is string => !!s);
 }
 
-/** Lowercases + trims an origin and strips a trailing slash for stable comparison. */
-function normalizeOrigin(origin: string): string {
-  return origin.trim().toLowerCase().replace(/\/+$/, '');
+/** @deprecated Use {@link ParseAllowedOrigins}. */
+export function parseAllowedOrigins(allowedOrigins: string | null | undefined): string[] {
+  return ParseAllowedOrigins(allowedOrigins);
 }
 
 /**
@@ -74,7 +96,7 @@ function normalizeOrigin(origin: string): string {
  * JSON array (preferred, e.g. `["Whiteboard"]`) or a comma-separated string (tolerated). Returns an
  * empty array for null/blank/garbage — the backwards-compatible default (no channels attached).
  */
-export function parseEnabledChannels(enabledChannels: string | null | undefined): string[] {
+export function ParseEnabledChannels(enabledChannels: string | null | undefined): string[] {
   const raw = enabledChannels?.trim();
   if (!raw) {
     return [];
@@ -89,26 +111,41 @@ export function parseEnabledChannels(enabledChannels: string | null | undefined)
   }
 }
 
+/** @deprecated Use {@link ParseEnabledChannels}. */
+export function parseEnabledChannels(enabledChannels: string | null | undefined): string[] {
+  return ParseEnabledChannels(enabledChannels);
+}
+
 /**
  * FAIL-CLOSED origin check. The request's `Origin` header must exactly match one of
  * the widget's allowed origins (after normalization). A missing request origin, or
  * an empty allowlist, is rejected — a public mint endpoint must never accept "*".
  */
-export function isOriginAllowed(requestOrigin: string | null | undefined, allowedOrigins: readonly string[]): boolean {
+export function IsOriginAllowed(requestOrigin: string | null | undefined, allowedOrigins: readonly string[]): boolean {
   if (!requestOrigin || allowedOrigins.length === 0) {
     return false;
   }
-  const candidate = normalizeOrigin(requestOrigin);
+  const candidate = NormalizeOrigin(requestOrigin);
   return allowedOrigins.some((o) => o === candidate);
 }
 
+/** @deprecated Use {@link IsOriginAllowed}. */
+export function isOriginAllowed(requestOrigin: string | null | undefined, allowedOrigins: readonly string[]): boolean {
+  return IsOriginAllowed(requestOrigin, allowedOrigins);
+}
+
 /** True when the requested modality (or the widget's default render) is enabled by the instance. */
-export function isModalityEnabled(widgetModality: string, requested: 'Text' | 'Voice'): boolean {
+export function IsModalityEnabled(widgetModality: string, requested: 'Text' | 'Voice'): boolean {
   const m = widgetModality.trim().toLowerCase();
   if (m === 'both') {
     return true;
   }
   return m === requested.toLowerCase();
+}
+
+/** @deprecated Use {@link IsModalityEnabled}. */
+export function isModalityEnabled(widgetModality: string, requested: 'Text' | 'Voice'): boolean {
+  return IsModalityEnabled(widgetModality, requested);
 }
 
 /**
@@ -117,17 +154,25 @@ export function isModalityEnabled(widgetModality: string, requested: 'Text' | 'V
  * router can map it to a precise HTTP status. Modality is checked separately by the
  * voice path (W4) since a text mint is always permitted for an enabled widget.
  */
-export function evaluateWidgetMint(
+export function EvaluateWidgetMint(
   widget: WidgetInstanceEligibilityInput,
   requestOrigin: string | null | undefined,
 ): { ok: boolean; errorCode?: WidgetMintErrorCode } {
   if (widget.Status.trim().toLowerCase() !== 'active') {
     return { ok: false, errorCode: 'disabled' };
   }
-  if (!isOriginAllowed(requestOrigin, parseAllowedOrigins(widget.AllowedOrigins))) {
+  if (!IsOriginAllowed(requestOrigin, ParseAllowedOrigins(widget.AllowedOrigins))) {
     return { ok: false, errorCode: 'origin_not_allowed' };
   }
   return { ok: true };
+}
+
+/** @deprecated Use {@link EvaluateWidgetMint}. */
+export function evaluateWidgetMint(
+  widget: WidgetInstanceEligibilityInput,
+  requestOrigin: string | null | undefined,
+): { ok: boolean; errorCode?: WidgetMintErrorCode } {
+  return EvaluateWidgetMint(widget, requestOrigin);
 }
 
 /**
@@ -148,12 +193,17 @@ const BOT_USER_AGENT_MARKERS = [
  * known automation marker. Deliberately conservative to avoid false positives on real browsers; pair
  * with the origin allowlist + rate limits, which are the hard controls.
  */
-export function looksLikeBot(userAgent: string | null | undefined): boolean {
+export function LooksLikeBot(userAgent: string | null | undefined): boolean {
   const ua = (userAgent ?? '').trim().toLowerCase();
   if (!ua) {
     return true;
   }
   return BOT_USER_AGENT_MARKERS.some((marker) => ua.includes(marker));
+}
+
+/** @deprecated Use {@link LooksLikeBot}. */
+export function looksLikeBot(userAgent: string | null | undefined): boolean {
+  return LooksLikeBot(userAgent);
 }
 
 /**
@@ -163,6 +213,82 @@ export function looksLikeBot(userAgent: string | null | undefined): boolean {
  * principal is locked to one widget instance. The role name carried here is the
  * widget's restricted guest role (D5 backstop).
  */
+export function BuildWidgetGuestClaims(args: {
+  issuer: string;
+  audience: string;
+  widgetId: string;
+  sessionId: string;
+  anonymousEmail: string;
+  applicationId: string;
+  guestRoleName: string;
+  nowSeconds: number;
+  ttlSeconds: number;
+  /** When `sessionId` was first minted (`mj_sid_iat`); a refresh passes the original. Defaults to `nowSeconds`. */
+  sessionStartedAtSeconds?: number;
+  /** Thumbprint of the widget's proof key (`cnf.jkt`). Without it the token cannot be refreshed. */
+  proofKeyThumbprint?: string;
+  /**
+   * Host-asserted identity for a `host-identity` session. Its email/name are carried as
+   * INFORMATIONAL claims only — the principal-resolving `email`/`sub` remain the shared
+   * Anonymous principal, so a host can never escalate a guest into a real account.
+   */
+  hostIdentity?: { email: string; firstName?: string; lastName?: string };
+  /**
+   * Returning-visitor anchor + linked identity (RV1/RV2/RV4) carried as claims so the VOICE path
+   * (server-created conversation) stamps the same fields the text path stamps client-side. Set only
+   * when the widget remembers returning visitors. Omitted ⇒ no returning-visitor claims (default off).
+   */
+  returningVisitor?: {
+    visitorKey?: string;
+    lastConversationId?: string;
+    linkedEntityId?: string;
+    linkedRecordId?: string;
+  };
+}): MagicLinkJWTClaims {
+  const claims = BuildSessionClaims({
+    issuer: args.issuer,
+    audience: args.audience,
+    // No invite row for a direct-mint guest; the opaque session id stands in as the
+    // subject discriminator (sub = `magic-link|<sessionId>`) and scope-entry id.
+    inviteId: args.sessionId,
+    // ALWAYS the Anonymous principal email — never the host-provided one (that would let
+    // the auth middleware resolve to a real user and leak its permissions).
+    email: args.anonymousEmail,
+    applicationId: args.applicationId,
+    roleName: args.guestRoleName,
+    anonymous: true,
+    sessionId: args.sessionId,
+    // Per-session resource scope → MagicLinkScope.ResourceID on the synthesized principal.
+    // This is what the Widget Guest RLS filters key on ({{ScopeResourceID}}) to isolate one
+    // anonymous guest's conversations from another's despite the shared Anonymous UserID.
+    // It rides the SIGNED token, so a guest cannot forge another session's scope.
+    resourceType: WIDGET_SESSION_RESOURCE_TYPE,
+    resourceId: args.sessionId,
+    nowSeconds: args.nowSeconds,
+    ttlSeconds: args.ttlSeconds,
+  });
+  // Additive widget claim — lets the synthesized principal be bound to one widget.
+  claims.mj_widget_id = args.widgetId;
+  claims.mj_sid_iat = args.sessionStartedAtSeconds ?? args.nowSeconds;
+  if (args.proofKeyThumbprint) {
+    claims.cnf = { jkt: args.proofKeyThumbprint };
+  }
+  if (args.hostIdentity) {
+    claims.given_name = args.hostIdentity.firstName ?? claims.given_name;
+    claims.family_name = args.hostIdentity.lastName ?? claims.family_name;
+    claims.name = [args.hostIdentity.firstName, args.hostIdentity.lastName].filter(Boolean).join(' ') || claims.name;
+    claims.mj_host_email = args.hostIdentity.email;
+  }
+  if (args.returningVisitor) {
+    claims.mj_visitor_key = args.returningVisitor.visitorKey;
+    claims.mj_last_conversation_id = args.returningVisitor.lastConversationId;
+    claims.mj_linked_entity_id = args.returningVisitor.linkedEntityId;
+    claims.mj_linked_record_id = args.returningVisitor.linkedRecordId;
+  }
+  return claims;
+}
+
+/** @deprecated Use {@link BuildWidgetGuestClaims}. */
 export function buildWidgetGuestClaims(args: {
   issuer: string;
   audience: string;
@@ -191,41 +317,5 @@ export function buildWidgetGuestClaims(args: {
     linkedRecordId?: string;
   };
 }): MagicLinkJWTClaims {
-  const claims = buildSessionClaims({
-    issuer: args.issuer,
-    audience: args.audience,
-    // No invite row for a direct-mint guest; the opaque session id stands in as the
-    // subject discriminator (sub = `magic-link|<sessionId>`) and scope-entry id.
-    inviteId: args.sessionId,
-    // ALWAYS the Anonymous principal email — never the host-provided one (that would let
-    // the auth middleware resolve to a real user and leak its permissions).
-    email: args.anonymousEmail,
-    applicationId: args.applicationId,
-    roleName: args.guestRoleName,
-    anonymous: true,
-    sessionId: args.sessionId,
-    // Per-session resource scope → MagicLinkScope.ResourceID on the synthesized principal.
-    // This is what the Widget Guest RLS filters key on ({{ScopeResourceID}}) to isolate one
-    // anonymous guest's conversations from another's despite the shared Anonymous UserID.
-    // It rides the SIGNED token, so a guest cannot forge another session's scope.
-    resourceType: WIDGET_SESSION_RESOURCE_TYPE,
-    resourceId: args.sessionId,
-    nowSeconds: args.nowSeconds,
-    ttlSeconds: args.ttlSeconds,
-  });
-  // Additive widget claim — lets the synthesized principal be bound to one widget.
-  claims.mj_widget_id = args.widgetId;
-  if (args.hostIdentity) {
-    claims.given_name = args.hostIdentity.firstName ?? claims.given_name;
-    claims.family_name = args.hostIdentity.lastName ?? claims.family_name;
-    claims.name = [args.hostIdentity.firstName, args.hostIdentity.lastName].filter(Boolean).join(' ') || claims.name;
-    claims.mj_host_email = args.hostIdentity.email;
-  }
-  if (args.returningVisitor) {
-    claims.mj_visitor_key = args.returningVisitor.visitorKey;
-    claims.mj_last_conversation_id = args.returningVisitor.lastConversationId;
-    claims.mj_linked_entity_id = args.returningVisitor.linkedEntityId;
-    claims.mj_linked_record_id = args.returningVisitor.linkedRecordId;
-  }
-  return claims;
+  return BuildWidgetGuestClaims(args);
 }

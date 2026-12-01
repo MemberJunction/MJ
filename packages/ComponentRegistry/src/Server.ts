@@ -12,7 +12,7 @@ import { MJComponentEntity, MJComponentRegistryEntity } from '@memberjunction/co
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
 import sql from 'mssql';
-import { configInfo, componentRegistrySettings, dbDatabase, dbHost, dbPort, dbUsername, dbReadOnlyUsername, dbReadOnlyPassword } from './config.js';
+import { configInfo, componentRegistrySettings, dbDatabase, dbHost, dbPort, dbUsername, DbReadOnlyUsername, DbReadOnlyPassword } from './config.js';
 import createMSSQLConfig from './orm.js';
 import { DataSourceInfo, ComponentRegistryServerOptions, ComponentFeedbackParams, ComponentFeedbackResponse, FeedbackHandler } from './types.js';
 
@@ -90,7 +90,7 @@ export class ComponentRegistryAPIServer {
    * @returns The Express Router with all registry routes configured
    * @throws Error if called in standalone mode
    */
-  public getRouter(): express.Router {
+  public GetRouter(): express.Router {
     if (this.options.mode !== 'router') {
       throw new Error('getRouter() is only available in router mode');
     }
@@ -100,6 +100,11 @@ export class ComponentRegistryAPIServer {
     return this.router;
   }
 
+  /** @deprecated Use {@link GetRouter}. */
+  public getRouter(): express.Router {
+    return this.GetRouter();
+  }
+
   /**
    * Initialize the server, including database connection, middleware, and routes.
    * This method should be called before starting the server.
@@ -107,7 +112,7 @@ export class ComponentRegistryAPIServer {
    * @returns Promise that resolves when initialization is complete
    * @throws Error if database connection fails or registry cannot be loaded
    */
-  public async initialize(): Promise<void> {
+  public async Initialize(): Promise<void> {
     // Setup database connection only if not skipped
     if (!this.options.skipDatabaseSetup) {
       await this.setupDatabase();
@@ -122,6 +127,11 @@ export class ComponentRegistryAPIServer {
     this.setupMiddleware();
     this.setupRoutes();
   }
+
+  /** @deprecated Use {@link Initialize}. */
+  public async initialize(): Promise<void> {
+    return this.Initialize();
+  }
   
   /**
    * Start the Express server on the configured port.
@@ -129,7 +139,7 @@ export class ComponentRegistryAPIServer {
    *
    * @returns Promise that resolves when the server is listening
    */
-  public async start(): Promise<void> {
+  public async Start(): Promise<void> {
     if (this.options.mode !== 'standalone') {
       throw new Error('start() is only available in standalone mode. Use getRouter() in router mode.');
     }
@@ -147,6 +157,11 @@ export class ComponentRegistryAPIServer {
         resolve();
       });
     });
+  }
+
+  /** @deprecated Use {@link Start}. */
+  public async start(): Promise<void> {
+    return this.Start();
   }
   
   /**
@@ -197,11 +212,11 @@ export class ComponentRegistryAPIServer {
     })];
     
     // Establish a second read-only connection if credentials are provided
-    if (dbReadOnlyUsername && dbReadOnlyPassword) {
+    if (DbReadOnlyUsername && DbReadOnlyPassword) {
       const readOnlyConfig = {
         ...createMSSQLConfig(),
-        user: dbReadOnlyUsername,
-        password: dbReadOnlyPassword,
+        user: DbReadOnlyUsername,
+        password: DbReadOnlyPassword,
       };
       this.readOnlyPool = new sql.ConnectionPool(readOnlyConfig);
       this.readOnlyPool.on('error', (err) => {
@@ -216,7 +231,7 @@ export class ComponentRegistryAPIServer {
         host: dbHost, 
         port: dbPort, 
         database: dbDatabase, 
-        userName: dbReadOnlyUsername
+        userName: DbReadOnlyUsername
       }));
       LogStatus('Read-only connection pool has been initialized.');
     }
@@ -273,21 +288,24 @@ export class ComponentRegistryAPIServer {
 
     // Auth middleware applies in both modes (if enabled)
     if (componentRegistrySettings?.requireAuth) {
+      const boundAuth = this.authMiddleware.bind(this);
       // In router mode, paths are relative to where router is mounted
       // In standalone mode, use full paths
       if (this.options.mode === 'router') {
-        // Apply auth to all /components routes relative to router mount point
-        target.use('/components', this.authMiddleware.bind(this));
+        // Apply auth to all /components and /feedback routes relative to router mount point
+        target.use('/components', boundAuth);
+        target.use('/feedback', boundAuth);
       } else {
-        // Apply auth to full path in standalone mode
-        target.use(`${this.options.basePath}/components`, this.authMiddleware.bind(this));
+        // Apply auth to full paths in standalone mode
+        target.use(`${this.options.basePath}/components`, boundAuth);
+        target.use(`${this.options.basePath}/feedback`, boundAuth);
       }
     }
   }
   
   /**
    * Authentication middleware that calls the checkAPIKey method.
-   * This middleware is automatically applied to /api/v1/components routes when requireAuth is true.
+   * This middleware is automatically applied to /components and /feedback routes when requireAuth is true.
    * 
    * @protected
    */
@@ -307,7 +325,8 @@ export class ComponentRegistryAPIServer {
   
   /**
    * Check if the API key in the request is valid.
-   * By default, this method always returns true (no authentication).
+   * By default, this method fails closed (returns `false`) and logs an error so enabling
+   * `requireAuth` without overriding `checkAPIKey` never silently admits unauthenticated callers.
    * 
    * Override this method to implement custom authentication logic.
    * Common patterns include:
@@ -334,9 +353,16 @@ export class ComponentRegistryAPIServer {
    * ```
    */
   protected async checkAPIKey(req: Request): Promise<boolean> {
-    // Default implementation: no authentication required
-    // Override this method in a subclass to implement custom authentication
-    return true;
+    // Fail closed: this base implementation validates nothing, so when requireAuth is on and no
+    // subclass has overridden this method, every request must be REFUSED rather than silently
+    // admitted. Returning true here would make `requireAuth: true` cosmetic — the registry would
+    // look protected while accepting any caller.
+    LogError(
+      'ComponentRegistryAPIServer.checkAPIKey: requireAuth is enabled but no checkAPIKey override is ' +
+      'registered — refusing the request. Subclass ComponentRegistryAPIServer and implement checkAPIKey ' +
+      'to validate your API keys.'
+    );
+    return false;
   }
   
   /**
@@ -426,7 +452,7 @@ export class ComponentRegistryAPIServer {
       const result = await rv.RunView({
         EntityName: 'MJ: Components',
         ExtraFilter: this.getComponentFilter(),
-        MaxRows: 1
+        ResultType: 'count_only'
       });
       
       res.json({
@@ -595,7 +621,8 @@ export class ComponentRegistryAPIServer {
         EntityName: 'MJ: Components',
         ExtraFilter: filter,
         OrderBy: 'VersionSequence DESC',
-        MaxRows: 1
+        MaxRows: 1,
+        SkipTotalRowCount: true
       });
       
       if (!result.Success || !result.Results?.length) {
@@ -698,8 +725,13 @@ export class ComponentRegistryAPIServer {
    * });
    * ```
    */
-  public setFeedbackHandler(handler: FeedbackHandler): void {
+  public SetFeedbackHandler(handler: FeedbackHandler): void {
     this.feedbackHandler = handler;
+  }
+
+  /** @deprecated Use {@link SetFeedbackHandler}. */
+  public setFeedbackHandler(handler: FeedbackHandler): void {
+    return this.SetFeedbackHandler(handler);
   }
 
   /**
@@ -751,7 +783,7 @@ export class ComponentRegistryAPIServer {
  * @returns Promise that resolves when the server is running
  * @throws Error if initialization or startup fails
  */
-export async function startComponentRegistryServer(): Promise<void> {
+export async function StartComponentRegistryServer(): Promise<void> {
   if (!componentRegistrySettings?.enableRegistry) {
     LogStatus('Component Registry Server is disabled in configuration');
     return;
@@ -760,4 +792,9 @@ export async function startComponentRegistryServer(): Promise<void> {
   const server = new ComponentRegistryAPIServer();
   await server.initialize();
   await server.start();
+}
+
+/** @deprecated Use {@link StartComponentRegistryServer}. */
+export async function startComponentRegistryServer(): Promise<void> {
+  return StartComponentRegistryServer();
 }

@@ -38,10 +38,14 @@ vi.mock('@pinecone-database/pinecone', () => {
 });
 
 vi.mock('../config', () => ({
-  pineconeDefaultIndex: 'test-default-index',
-  openAIAPIKey: 'fake-openai-key',
-  pineconeHost: 'fake-host',
-  pineconeAPIKey: 'fake-pinecone-key',
+  PineconeDefaultIndex: 'test-default-index',
+    get pineconeDefaultIndex() { return this.PineconeDefaultIndex; },
+  OpenAIAPIKey: 'fake-openai-key',
+    get openAIAPIKey() { return this.OpenAIAPIKey; },
+  PineconeHost: 'fake-host',
+    get pineconeHost() { return this.PineconeHost; },
+  PineconeAPIKey: 'fake-pinecone-key',
+    get pineconeAPIKey() { return this.PineconeAPIKey; },
 }));
 
 vi.mock('dotenv', () => ({
@@ -116,6 +120,12 @@ describe('PineconeDatabase', () => {
       const result = db.GetIndex();
       expect(result.success).toBe(true);
       expect(mockIndex).toHaveBeenCalledWith('test-default-index');
+    });
+
+    it('should create the SDK Index object once per index name', () => {
+      db.GetIndex({ id: 'my-index' } as never);
+      db.GetIndex({ id: 'my-index' } as never);
+      expect(mockIndex).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -249,6 +259,12 @@ describe('PineconeDatabase', () => {
       expect(mockNsDeleteAll).toHaveBeenCalled();
     });
 
+    it('should create the SDK namespace object once per namespace', async () => {
+      await db.DeleteAllRecords('mj-knowledge-index', 'my-namespace');
+      await db.DeleteAllRecords('mj-knowledge-index', 'my-namespace');
+      expect(mockIndexInstance.namespace).toHaveBeenCalledTimes(1);
+    });
+
     it('should return failure on error', async () => {
       mockIndexInstance.deleteAll.mockRejectedValueOnce(new Error('delete all fail'));
       const result = await db.DeleteAllRecords('bad-index');
@@ -304,6 +320,34 @@ describe('PineconeDatabase', () => {
       mockIndexInstance.fetch.mockResolvedValueOnce({ records: {} });
       const result = await db.GetRecords({ id: 'idx', data: ['r1'] } as never);
       expect(result.success).toBe(true);
+      expect(mockIndexInstance.fetch).toHaveBeenCalledWith(['r1']);
+    });
+
+    it('should route fetch through providerConfig.namespace when specified', async () => {
+      const mockNsFetch = vi.fn().mockResolvedValueOnce({ records: { r1: { id: 'r1', values: [0.1, 0.2] } } });
+      mockIndexInstance.namespace.mockReturnValueOnce({ fetch: mockNsFetch });
+      const result = await db.GetRecords({
+        id: 'idx',
+        data: ['r1'],
+        providerConfig: { namespace: 'canon-ns' },
+      });
+      expect(result.success).toBe(true);
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('canon-ns');
+      expect(mockNsFetch).toHaveBeenCalledWith(['r1']);
+      expect(mockIndexInstance.fetch).not.toHaveBeenCalled();
+    });
+
+    it('should extract ids array when params.data is an object with ids and honor providerConfig.namespace', async () => {
+      const mockNsFetch = vi.fn().mockResolvedValueOnce({ records: { r1: { id: 'r1', values: [0.5] } } });
+      mockIndexInstance.namespace.mockReturnValueOnce({ fetch: mockNsFetch });
+      const result = await db.GetRecords({
+        id: 'idx',
+        data: { indexName: 'idx', ids: ['r1', 'r2'] },
+        providerConfig: { namespace: 'tenant-1' },
+      });
+      expect(result.success).toBe(true);
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('tenant-1');
+      expect(mockNsFetch).toHaveBeenCalledWith(['r1', 'r2']);
     });
 
     // Regression: a thrown fetch error must surface as a FAILURE, not a success with null data.
@@ -566,4 +610,49 @@ describe('PineconeDatabase', () => {
       expect(result.success).toBe(false);
     });
   });
+
+  /* ---- Update / delete routing (content pipeline round 2) ---- */
+  describe('UpdateRecords', () => {
+    const namespaced = { update: vi.fn(), deleteMany: vi.fn(), deleteOne: vi.fn() };
+
+    beforeEach(() => {
+      namespaced.update.mockReset().mockResolvedValue(undefined);
+      namespaced.deleteMany.mockReset().mockResolvedValue(undefined);
+      mockIndexInstance.namespace.mockReturnValue(namespaced);
+    });
+
+    it('AWAITS a metadata-only update and sends no values, so the stored vector is untouched', async () => {
+      const result = await db.UpdateRecords([{ id: 'v1', metadata: { Title: 'New' } }], 'idx');
+      expect(result.success).toBe(true);
+      expect(mockIndexInstance.update).toHaveBeenCalledWith({ id: 'v1', metadata: { Title: 'New' } });
+    });
+
+    it('routes each record to its own namespace and strips the directives', async () => {
+      await db.UpdateRecords(
+        [{ id: 'v1', metadata: { Title: 'A' }, providerTemporaryDirectives: { namespace: 'org-1' } }],
+        'idx',
+      );
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('org-1');
+      expect(namespaced.update).toHaveBeenCalledWith({ id: 'v1', metadata: { Title: 'A' } });
+    });
+
+    it('falls back to the configured namespace, the same one CreateRecords writes to', async () => {
+      await db.UpdateRecords([{ id: 'v1', metadata: {} }], 'idx', { namespace: 'shared' });
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('shared');
+    });
+
+    it('reports a failure rather than swallowing it', async () => {
+      mockIndexInstance.update.mockRejectedValueOnce(new Error('dimension mismatch'));
+      const result = await db.UpdateRecord({ id: 'v1', metadata: {} });
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('dimension mismatch');
+    });
+
+    it('deletes within the configured namespace when records carry no directive', async () => {
+      await db.DeleteRecords([{ id: 'r1' }] as never, 'idx', { namespace: 'shared' });
+      expect(mockIndexInstance.namespace).toHaveBeenCalledWith('shared');
+      expect(namespaced.deleteMany).toHaveBeenCalledWith(['r1']);
+    });
+  });
 });
+

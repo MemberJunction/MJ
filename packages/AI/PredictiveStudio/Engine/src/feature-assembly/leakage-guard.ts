@@ -12,7 +12,7 @@
  * 2. **Single-feature-dominance detection (post-train).** After training, if one
  *    feature's importance exceeds a threshold (e.g. >0.6), the run is flagged as
  *    suspicious → warn loudly + block promotion until a human signs off. The
- *    detection itself ({@link detectSingleFeatureDominance}) runs post-train
+ *    detection itself ({@link DetectSingleFeatureDominance}) runs post-train
  *    (importance only exists after a model is fit); the executor only enforces
  *    the deny-list at assembly time.
  */
@@ -46,7 +46,7 @@ export class LeakageGuardEnforcer {
    *
    * @param fieldName candidate column/feature name
    */
-  public isFieldAllowed(fieldName: string): boolean {
+  public IsFieldAllowed(fieldName: string): boolean {
     return !this.denyFields.has(normalizeName(fieldName));
   }
 
@@ -55,7 +55,7 @@ export class LeakageGuardEnforcer {
    *
    * @param sourceRef the source's `Ref` (entity name / Query id / etc.)
    */
-  public isSourceAllowed(sourceRef: string): boolean {
+  public IsSourceAllowed(sourceRef: string): boolean {
     return !this.denySources.has(normalizeName(sourceRef));
   }
 
@@ -67,11 +67,11 @@ export class LeakageGuardEnforcer {
    * @param columns candidate column names
    * @returns `{ allowed, denied }` partition
    */
-  public partitionColumns(columns: string[]): { allowed: string[]; denied: string[] } {
+  public PartitionColumns(columns: string[]): { allowed: string[]; denied: string[] } {
     const allowed: string[] = [];
     const denied: string[] = [];
     for (const c of columns) {
-      (this.isFieldAllowed(c) ? allowed : denied).push(c);
+      (this.IsFieldAllowed(c) ? allowed : denied).push(c);
     }
     return { allowed, denied };
   }
@@ -113,7 +113,7 @@ export interface DominanceResult {
  * @param threshold dominance threshold (e.g. `0.6` from `LeakageGuard.SingleFeatureDominanceThreshold`)
  * @returns the {@link DominanceResult}
  */
-export function detectSingleFeatureDominance(featureImportance: FeatureImportance, threshold: number): DominanceResult {
+export function DetectSingleFeatureDominance(featureImportance: FeatureImportance, threshold: number): DominanceResult {
   const effectiveThreshold = clampDominanceThreshold(threshold);
   const entries = Object.entries(featureImportance ?? {});
   if (entries.length === 0) {

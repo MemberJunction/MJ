@@ -1,7 +1,8 @@
 import type { BaseEntity } from "./baseEntity";
 import type { EntityInfo } from "./entityInfo";
-import type { IEntityDataProvider, IMetadataProvider } from "./interfaces";
+import type { IEntityDataProvider, IMetadataProvider, IRunViewProvider } from "./interfaces";
 import { LogError } from "./logging";
+import { NormalizeUUID } from '@memberjunction/global';
 import type { UserInfo } from "./securityInfo";
 import {
     IsBooleanSQLType,
@@ -16,6 +17,65 @@ import {
     IsStringSQLType,
     IsUuidSQLType,
 } from "@memberjunction/sql-dialect";
+
+/**
+ * Canonical lookup key for a primary-key value when rows from different sources (a probe's
+ * `RecordPK` column, a loaded row, a `CompositeKey`) must be matched by value.
+ *
+ * UUID keys are case-insensitive by definition (SQL Server returns them upper-case, PostgreSQL
+ * lower-case), so they are normalized with {@link NormalizeUUID}. Every other type keeps its
+ * exact text after trimming: lower-casing a case-sensitive `nvarchar`/`text` key would merge
+ * `'ABC'` and `'abc'` into one record.
+ *
+ * Both sides of a match must use this function with the same `isUuid` for the same field.
+ */
+export function CanonicalPrimaryKeyValue(value: string, isUuid: boolean): string {
+    const text = value.trim();
+    return isUuid ? NormalizeUUID(text) : text;
+}
+
+function instantiateEntityForHydration<T extends BaseEntity>(
+    md: IMetadataProvider,
+    entityName: string,
+    contextUser?: UserInfo
+): Promise<T> {
+    if (md.GetEntityObjectWithOptions) {
+        return md.GetEntityObjectWithOptions<T>(entityName, { SkipNewRecord: true }, contextUser);
+    }
+    return md.GetEntityObject<T>(entityName, contextUser);
+}
+
+/**
+ * Whether a SQL type is the date-only `date` type: a calendar day with no time and no zone, as
+ * opposed to any of the timestamp types, which name an instant. The distinction decides which
+ * zone a value may be rendered in, and getting it wrong moves the day (see FormatDateOnly).
+ * The same spelling covers SQL Server and PostgreSQL.
+ */
+export function IsDateOnlySQLType(sqlType: string | null | undefined): boolean {
+    return (sqlType ?? '').trim().toLowerCase() === 'date';
+}
+
+/**
+ * Formats a date-only value as the calendar day it stores, in the reader's locale format.
+ *
+ * A `date` column arrives as a Date at UTC midnight. Passing that through a local-time formatter
+ * subtracts the reader's offset and lands on the previous day for everyone west of Greenwich: a
+ * stored 2026-11-20 renders as 11/19/2026 in America/New_York, and 2026-01-01 as 12/31/2025, the
+ * wrong year. Pinning the zone to UTC rather than switching to toISOString() keeps the reader's
+ * locale format (a US reader still sees 11/20/2026, a UK reader 20/11/2026) and changes only the
+ * zone the day is computed in. Any `options` the caller passes are honoured except the zone.
+ *
+ * @param value A Date, an epoch number, or a date string; an unparseable value is returned as-is
+ * @param options Intl date options (month/day/year styles, dateStyle, weekday); timeZone is always UTC
+ * @param locale Locale for the format; defaults to the runtime's locale
+ */
+export function FormatDateOnly(value: Date | string | number, options?: Intl.DateTimeFormatOptions, locale?: string | string[]): string {
+    const date = value instanceof Date ? value : new Date(value);
+    if (isNaN(date.getTime())) {
+        return String(value);
+    }
+    return date.toLocaleDateString(locale, { ...options, timeZone: 'UTC' });
+}
 
 /**
  * Minimal structural shape consulted by `RunMaybeSerial`. Anything that exposes
@@ -114,6 +174,10 @@ function FormatValueInternal(sqlType: string,
         }).format(value);
     }
 
+    if (IsDateOnlySQLType(sqlType)) {
+        return FormatDateOnly(value);
+    }
+
     if (IsDateSQLType(sqlType) || IsIntervalSQLType(sqlType)) {
         return new Intl.DateTimeFormat().format(new Date(value));
     }
@@ -162,6 +226,12 @@ export function SQLFullType(baseType: string, length: number, precision: number,
         sOutput += `(${length > 0 ? length / 2 : 'MAX'})`; // nvarchar divide the system length by 2 to get the actual length for the output
     else if (type === 'char')
         sOutput += `(${length})`;
+    else if (type === 'varbinary')
+        // A bare `varbinary` parameter or variable means varbinary(1) in T-SQL, which silently
+        // truncates every value to one byte — so always emit the length, MAX when unbounded (-1).
+        sOutput += `(${length > 0 ? length : 'MAX'})`;
+    else if (type === 'binary')
+        sOutput += `(${length > 0 ? length : 1})`;
     else if (type === 'nchar')
         sOutput += `(${length / 2})`; // nchar divide the system length by 2 to get the actual length for the output
     else if (type === 'decimal' || type === 'numeric')
@@ -197,6 +267,21 @@ export function SQLMaxLength(sqlBaseType: string, sqlLength: number): number {
             return 36; // UUID string representation: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
         default:
             return 0;
+    }
+}
+
+/**
+ * Byte cap of a binary column, or 0 when it has none. `varbinary(MAX)` reports -1 and PostgreSQL
+ * `bytea` reports no length. SQL Server `image` reports 16 in `sys.columns.max_length`, which is the
+ * size of its text pointer rather than a limit, so it is unbounded here too.
+ */
+export function SQLMaxByteLength(sqlBaseType: string, sqlLength: number): number {
+    switch (sqlBaseType.trim().toLowerCase()) {
+        case 'binary':
+        case 'varbinary':
+            return sqlLength > 0 ? sqlLength : 0; // -1 means MAX
+        default:
+            return 0; // image, bytea and anything else: no byte cap
     }
 }
 
@@ -447,7 +532,13 @@ export function StripContainingParens(value: string): string {
  * // entities is MyEntity[] — fully usable with .Save(), .Load(), etc.
  * ```
  */
-export async function TransformSimpleObjectToEntityObject<T extends BaseEntity>(md: IMetadataProvider, entityName: string, items: Array<Record<string, unknown>>, contextUser?: UserInfo): Promise<Array<T>> {
+export async function TransformSimpleObjectToEntityObject<T extends BaseEntity>(
+    md: IMetadataProvider,
+    entityName: string,
+    items: Array<Record<string, unknown>>,
+    contextUser?: UserInfo,
+    batchUnfilteredCache?: ReadonlyMap<string, ReadonlyArray<BaseEntity | Record<string, unknown>>>
+): Promise<Array<T>> {
     if (items.length === 0) return [];
 
     // Look up EntityInfo once via the O(1) name map. Inside GetEntityObject this
@@ -486,7 +577,7 @@ export async function TransformSimpleObjectToEntityObject<T extends BaseEntity>(
             // own constructor, skipping the per-row Config / InitializeParentEntity
             // awaits (both no-ops for non-IS-A entities).
             if (!prototype) {
-                prototype = await md.GetEntityObject<T>(entityName, contextUser);
+                prototype = await instantiateEntityForHydration<T>(md, entityName, contextUser);
                 if (!prototype) {
                     // GetEntityObject returned null (its outer catch swallows instantiation
                     // failures to null). Fail with a clear, actionable message rather than
@@ -500,6 +591,9 @@ export async function TransformSimpleObjectToEntityObject<T extends BaseEntity>(
             }
 
             const e = new SubClassCtor!(entityInfo, provider);
+            if (provider && typeof (e as unknown as { BindProvider?: (p: IEntityDataProvider) => void }).BindProvider === 'function' && (e as unknown as { BoundProvider?: IEntityDataProvider | null }).BoundProvider !== provider) {
+                (e as unknown as { BindProvider: (p: IEntityDataProvider) => void }).BindProvider(provider);
+            }
             if (contextUser) {
                 (e as unknown as { ContextCurrentUser?: UserInfo }).ContextCurrentUser = contextUser;
             }
@@ -513,14 +607,52 @@ export async function TransformSimpleObjectToEntityObject<T extends BaseEntity>(
         return results;
     }
 
-    // Slow / correct path: IS-A entities (need parent/child chain built) and
-    // mocks that don't implement EntityByName. Per-row async — preserves the
-    // original semantics exactly.
+    // Batched IS-A parent hydration: when the provider implements batched `RunViews`
+    // (DatabaseProviderBase / GraphQLDataProvider), hydrate all N parent records and
+    // resolve/load their child hierarchy level-by-level in O(depth) queries instead of O(2N).
+    // Minimal test providers without `RunViews` (e.g. LoadHintTestProvider) fall through
+    // to the per-row path below.
+    if (
+        entityInfo?.IsParentType &&
+        items.length > 0 &&
+        typeof (md as Partial<IRunViewProvider>).RunViews === 'function'
+    ) {
+        type PlainRow = Record<string, string | number | boolean | Date | object | null | undefined>;
+        const results: T[] = new Array(items.length);
+        const pendingPeers: Array<{ entity: BaseEntity; data: PlainRow }> = [];
+
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            if (typeof (item as { Save?: () => Promise<boolean> }).Save === 'function') {
+                results[i] = item as T;
+                continue;
+            }
+            const entity = await instantiateEntityForHydration<T>(md, entityName, contextUser);
+            if (!entity) {
+                throw new Error(`TransformSimpleObjectToEntityObject: could not instantiate an entity object for '${entityName}' — GetEntityObject returned null.`);
+            }
+            results[i] = entity;
+            pendingPeers.push({ entity, data: item as PlainRow });
+        }
+
+        if (pendingPeers.length > 0) {
+            const coordinator = pendingPeers[0].entity;
+            if (typeof coordinator.LoadFromDataBatchAsISAParent === 'function') {
+                await coordinator.LoadFromDataBatchAsISAParent(pendingPeers, md, contextUser, batchUnfilteredCache);
+            } else {
+                await Promise.all(pendingPeers.map(p => p.entity.LoadFromData(p.data)));
+            }
+        }
+        return results;
+    }
+
+    // Slow / correct path: IS-A child entities, minimal providers without RunViews, and
+    // mocks that don't implement EntityByName. Per-row async — preserves original semantics.
     const entityPromises = items.map(async (item) => {
         if (typeof (item as { Save?: unknown }).Save === 'function') {
             return item as unknown as T;
         }
-        const entity = await md.GetEntityObject<T>(entityName, contextUser);
+        const entity = await instantiateEntityForHydration<T>(md, entityName, contextUser);
         await entity.LoadFromData(item);
         return entity;
     });

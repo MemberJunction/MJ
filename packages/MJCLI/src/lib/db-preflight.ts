@@ -13,7 +13,7 @@
  * @module lib/db-preflight
  */
 
-import { openConnection, type DbConnectionParams } from '../baseline/connection';
+import { OpenConnection, type DbConnectionParams } from '../baseline/connection';
 import type { Dialect } from '../baseline/types';
 import type { MJConfig } from '../config';
 
@@ -62,6 +62,11 @@ function isUntrustedCertError(message: string): boolean {
 }
 
 /** True when the error indicates a credentials / login problem. */
+/** PostgreSQL refusing a plain-TCP connection because its pg_hba.conf allows only `hostssl`. */
+function isUnencryptedRejectedError(message: string): boolean {
+  return message.toLowerCase().includes('no encryption');
+}
+
 function isAuthError(message: string): boolean {
   const m = message.toLowerCase();
   return m.includes('login failed') || m.includes('password authentication failed');
@@ -77,6 +82,25 @@ function isUnreachableError(message: string): boolean {
 
 /** Turn a connection error message into a classified, actionable result. */
 function classifyFailure(message: string, config: DbConnectionConfig): DbPreflightResult {
+  if (isUntrustedCertError(message) && config.dbPlatform === 'postgresql') {
+    return {
+      Ok: false,
+      Reason: 'tls-untrusted-cert',
+      Message: message,
+      Suggestion:
+        'The PostgreSQL server presents a certificate that is not signed by a CA Node trusts. Point ' +
+        'PG_SSL_CA_FILE at the CA bundle that signed it (for RDS, Azure or HorizonDB, their published ' +
+        'root bundle). Only for a development server, PG_SSL_MODE=require skips the check.',
+    };
+  }
+  if (isUnencryptedRejectedError(message)) {
+    return {
+      Ok: false,
+      Reason: 'other',
+      Message: message,
+      Suggestion: 'The PostgreSQL server only accepts TLS connections. Set PG_SSL_MODE=verify-full (and PG_SSL_CA_FILE if its CA is not public).',
+    };
+  }
   if (isUntrustedCertError(message)) {
     // Only suggest trusting the cert when we aren't already trusting it — otherwise
     // the problem is a different cert issue and that advice would mislead.
@@ -111,21 +135,21 @@ function classifyFailure(message: string, config: DbConnectionConfig): DbPreflig
  * trivial query, and report success or a classified failure. Always closes the
  * connection it opened.
  */
-export async function verifyDatabaseConnection(config: DbConnectionConfig): Promise<DbPreflightResult> {
+export async function VerifyDatabaseConnection(config: DbConnectionConfig): Promise<DbPreflightResult> {
   const params: DbConnectionParams = {
-    dialect: dialectFor(config.dbPlatform),
-    host: config.dbHost,
+    Dialect: dialectFor(config.dbPlatform),
+    Host: config.dbHost,
     port: config.dbPort,
-    user: config.codeGenLogin,
-    password: config.codeGenPassword,
-    database: config.dbDatabase,
+    User: config.codeGenLogin,
+    Password: config.codeGenPassword,
+    Database: config.dbDatabase,
     encrypt: config.dbEncrypt,
     trustServerCertificate: config.dbTrustServerCertificate,
   };
 
   let conn: { close(): Promise<void> } | undefined;
   try {
-    const runner = await openConnection(params);
+    const runner = await OpenConnection(params);
     conn = runner;
     await runner.query('SELECT 1');
     return { Ok: true };
@@ -134,6 +158,11 @@ export async function verifyDatabaseConnection(config: DbConnectionConfig): Prom
   } finally {
     await closeQuietly(conn);
   }
+}
+
+/** @deprecated Use {@link VerifyDatabaseConnection}. */
+export async function verifyDatabaseConnection(config: DbConnectionConfig): Promise<DbPreflightResult> {
+  return VerifyDatabaseConnection(config);
 }
 
 /** Best-effort close of a preflight connection; a teardown error must not mask the verdict. */

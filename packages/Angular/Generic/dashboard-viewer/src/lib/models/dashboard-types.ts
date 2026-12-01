@@ -9,10 +9,18 @@
  */
 
 import { ResolvedLayoutConfig } from 'golden-layout';
+import type { DashboardProperty, DashboardWire } from './dashboard-properties';
+import type { CardGridLayoutConfig } from './card-grid-layout';
 
 // ========================================
 // Dashboard Configuration
 // ========================================
+
+/**
+ * Layout engine mode for a dashboard.
+ * Defaults to `'golden-layout'` when omitted to preserve 100% backward compatibility.
+ */
+export type DashboardLayoutMode = 'golden-layout' | 'card-grid';
 
 /**
  * Root configuration for a dashboard.
@@ -28,8 +36,26 @@ export interface DashboardConfig {
      * Stored as GL's native format for lossless persistence
      */
     layout: ResolvedLayoutConfig | null;
+    /** Optional layout mode ('golden-layout' | 'card-grid'). Defaults to 'golden-layout'. */
+    layoutMode?: DashboardLayoutMode;
+    /** Optional layered Card Grid layout configuration used when `layoutMode === 'card-grid'`. */
+    cardGrid?: CardGridLayoutConfig;
     /** Dashboard-level settings (not per-panel) */
     settings: DashboardSettings;
+    /**
+     * The dashboard's properties: values a host sets once (the viewer's `Properties` input) and each
+     * part maps onto its own inputs (`inputMappings` in the part's config). Absent: none.
+     */
+    Properties?: DashboardProperty[];
+    /** Wires: a part's event sets a dashboard property. Absent: none. */
+    Wires?: DashboardWire[];
+}
+
+/**
+ * Resolves the effective layout mode for a {@link DashboardConfig}, defaulting to `'golden-layout'`.
+ */
+export function ResolveDashboardLayoutMode(config: DashboardConfig | null | undefined): DashboardLayoutMode {
+    return config?.layoutMode === 'card-grid' ? 'card-grid' : 'golden-layout';
 }
 
 /**
@@ -268,25 +294,35 @@ export interface ValidationWarning {
 /**
  * Creates a default dashboard configuration with empty layout
  */
-export function createDefaultDashboardConfig(): DashboardConfig {
+export function CreateDefaultDashboardConfig(): DashboardConfig {
     return {
         layout: null,
         settings: { ...DEFAULT_DASHBOARD_SETTINGS }
     };
 }
 
+/** @deprecated Use {@link CreateDefaultDashboardConfig}. */
+export function createDefaultDashboardConfig(): DashboardConfig {
+    return CreateDefaultDashboardConfig();
+}
+
 /**
  * Generates a unique panel ID
  */
-export function generatePanelId(): string {
+export function GeneratePanelId(): string {
     return `panel-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+}
+
+/** @deprecated Use {@link GeneratePanelId}. */
+export function generatePanelId(): string {
+    return GeneratePanelId();
 }
 
 /**
  * Extract all panels from a Golden Layout config.
  * Walks the layout tree and extracts DashboardPanel from each component's componentState.
  */
-export function extractPanelsFromLayout(layout: ResolvedLayoutConfig | null): DashboardPanel[] {
+export function ExtractPanelsFromLayout(layout: ResolvedLayoutConfig | null): DashboardPanel[] {
     if (!layout?.root) {
         return [];
     }
@@ -317,11 +353,21 @@ export function extractPanelsFromLayout(layout: ResolvedLayoutConfig | null): Da
     return panels;
 }
 
+/** @deprecated Use {@link ExtractPanelsFromLayout}. */
+export function extractPanelsFromLayout(layout: ResolvedLayoutConfig | null): DashboardPanel[] {
+    return ExtractPanelsFromLayout(layout);
+}
+
 /**
  * Find a panel in the layout by ID
  */
-export function findPanelInLayout(layout: ResolvedLayoutConfig | null, panelId: string): DashboardPanel | null {
-    const panels = extractPanelsFromLayout(layout);
+export function FindPanelInLayout(layout: ResolvedLayoutConfig | null, panelId: string): DashboardPanel | null {
+    const panels = ExtractPanelsFromLayout(layout);
     return panels.find(p => p.id === panelId) || null;
+}
+
+/** @deprecated Use {@link FindPanelInLayout}. */
+export function findPanelInLayout(layout: ResolvedLayoutConfig | null, panelId: string): DashboardPanel | null {
+    return FindPanelInLayout(layout, panelId);
 }
 

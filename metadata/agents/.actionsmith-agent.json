@@ -21,7 +21,21 @@
       "PayloadSelfWritePaths": "[\"name\", \"description\", \"inputSchema\", \"outputSchema\", \"permissions\", \"resultCodes\", \"testCases\", \"limits\", \"code\", \"testResults\", \"iterationsUsed\", \"actionId\", \"approvalStatus\", \"status\", \"message\"]",
       "FinalPayloadValidation": "{\"status\": \"string:!empty\", \"actionId\": \"any\", \"testResults\": \"any\"}",
       "FinalPayloadValidationMode": "Warn",
-      "MaxIterationsPerRun": 20
+      "MaxIterationsPerRun": 20,
+      "TypeConfiguration": {
+        "realtime": {
+          "directActions": {
+            "enabled": true,
+            "timeoutMs": 5000,
+            "actionNames": [
+              "Find Candidate Actions",
+              "Find Candidate Agents",
+              "Get Entity List",
+              "Get Entity Details"
+            ]
+          }
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Agent Prompts": [
@@ -99,7 +113,9 @@
           }
         },
         {
-          "_comment": "Cached metadata enumeration — Name/Schema/Description for every entity. Used by ActionSmith at design time to pick which entities the new Runtime action will touch and to scope `permissions.allowedEntities` to real entity names that exist in this system.",
+          "_comments": [
+            "Cached metadata enumeration — Name/Schema/Description for every entity. Used by ActionSmith at design time to pick which entities the new Runtime action will touch and to scope `permissions.allowedEntities` to real entity names that exist in this system."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "ActionID": "@lookup:MJ: Actions.Name=Get Entity List",
@@ -114,7 +130,9 @@
           }
         },
         {
-          "_comment": "Deep-dive on a single entity — fields, types, descriptions, relationships, plus top 3 rows of real data. ActionSmith calls this after picking candidate entities from Get Entity List to understand field shape before drafting the code contract.",
+          "_comments": [
+            "Deep-dive on a single entity — fields, types, descriptions, relationships, plus top 3 rows of real data. ActionSmith calls this after picking candidate entities from Get Entity List to understand field shape before drafting the code contract."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "ActionID": "@lookup:MJ: Actions.Name=Get Entity Details",
@@ -127,11 +145,83 @@
             "lastModified": "2026-04-23T21:33:34.810Z",
             "checksum": "92455f8e2545c27c8abcae2c023f2fd838e5b780c9430bf238fe308effa4eccd"
           }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Find Candidate Skills",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6A3F8E02-1C5B-4B42-8F23-9A1B2C3D4E51"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:44.541Z",
+            "checksum": "cda9942b77df5bf18543cecf844b5b0279354a7fd0ed0d42b888c67f3459f923"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=GitHub - Get Repository Context",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6A3F8E02-1C5B-4B42-8F23-9A1B2C3D4E52"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:44.573Z",
+            "checksum": "27eed7ee1038b7087d138952493af65bffbbc20e6b948a55b9e094d72db9d1ec"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=GitHub - List Repository Tree",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6A3F8E02-1C5B-4B42-8F23-9A1B2C3D4E53"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:44.606Z",
+            "checksum": "7fdec842c13f3fa34c4d95fe73bf659b09f27c31d14f9b87305017545b14e94a"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=GitHub - Read Repository File",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6A3F8E02-1C5B-4B42-8F23-9A1B2C3D4E54"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:44.638Z",
+            "checksum": "bf41c9ddfeac74e6541ee3d43bf88748fd224ac7e61c74d27a34da25df9a8cac"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=GitHub - Search Code",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "6A3F8E02-1C5B-4B42-8F23-9A1B2C3D4E55"
+          },
+          "sync": {
+            "lastModified": "2026-11-10T23:41:44.668Z",
+            "checksum": "66266f81ea95d036c707b2a62967e0f02a56001f6bd82d9cd9c640ca2df9585d"
+          }
         }
       ],
       "MJ: AI Agent Relationships": [
         {
-          "_comment": "Codesmith is a referenced sub-agent — it remains a top-level agent with its own ExposeAsAction=true, while also being callable from ActionSmith for delegated code generation. SubAgentOutputMapping pulls Codesmith's top-level `code` field directly into ActionSmith's payload under `code` — without this, ActionSmith has to manually re-read the Codesmith response text across multiple LLM iterations to extract the code, wasting tokens and iterations.",
+          "_comments": [
+            "Codesmith is a referenced sub-agent — it remains a top-level agent with its own ExposeAsAction=true, while also being callable from ActionSmith for delegated code generation. SubAgentOutputMapping pulls Codesmith's top-level `code` field directly into ActionSmith's payload under `code` — without this, ActionSmith has to manually re-read the Codesmith response text across multiple LLM iterations to extract the code, wasting tokens and iterations."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "SubAgentID": "@lookup:MJ: AI Agents.Name=Codesmith Agent",
@@ -147,7 +237,9 @@
           }
         },
         {
-          "_comment": "Database Research Agent — escalation path for when the user's request is vague about which entities/fields are involved. ActionSmith should call this ONLY when Get Entity List + Get Entity Details aren't enough (e.g., 'build an action that analyzes customer revenue' when revenue could live on Orders, Invoices, LineItems, or a view). DRA runs open-ended SQL exploration and returns a synthesized schema summary. SubAgentOutputMapping pulls its findings into ActionSmith's payload under `schemaResearch` so ActionSmith can reference them when defining the contract.",
+          "_comments": [
+            "Database Research Agent — escalation path for when the user's request is vague about which entities/fields are involved. ActionSmith should call this ONLY when Get Entity List + Get Entity Details aren't enough (e.g., 'build an action that analyzes customer revenue' when revenue could live on Orders, Invoices, LineItems, or a view). DRA runs open-ended SQL exploration and returns a synthesized schema summary. SubAgentOutputMapping pulls its findings into ActionSmith's payload under `schemaResearch` so ActionSmith can reference them when defining the contract."
+          ],
           "fields": {
             "AgentID": "@parent:ID",
             "SubAgentID": "@lookup:MJ: AI Agents.Name=Database Research Agent",
@@ -162,14 +254,57 @@
             "checksum": "913cc4254ee7a0a969b5bf5a069060aac35b7e18418b002360513066aaad2e17"
           }
         }
+      ],
+      "MJ: AI Agent Rubrics": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "RubricID": "@lookup:MJ: Rubrics.Name=Catalog contract",
+            "Purpose": "Evaluation",
+            "IsDefault": true,
+            "Status": "Active",
+            "EvaluatorConfig": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - ActionSmith"
+            }
+          },
+          "primaryKey": {
+            "ID": "74F68F51-FDDB-4268-8240-DA19715F5545"
+          },
+          "sync": {
+            "lastModified": "2026-10-06T20:21:55.174Z",
+            "checksum": "f8b540fb3d5888baffdc80914e179381aa77eecd522a3b96c30dcd5633540a8f"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "RubricID": "@lookup:MJ: Rubrics.Name=Catalog contract",
+            "Purpose": "SelfCheck",
+            "IsDefault": true,
+            "Status": "Disabled",
+            "MaxSelfCheckAttempts": 1,
+            "EvaluatorConfig": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - ActionSmith"
+            }
+          },
+          "primaryKey": {
+            "ID": "4B435F6F-4193-4968-BE50-A35F98E55E99"
+          },
+          "sync": {
+            "lastModified": "2026-10-06T20:21:55.185Z",
+            "checksum": "bce08375b3aab3f0389e795889a1e946bf92cfc88de7211d01f51b2cacaa61a8"
+          }
+        }
       ]
     },
     "primaryKey": {
       "ID": "AF804075-E543-46E5-8D8F-2A0B8094628C"
     },
     "sync": {
-      "lastModified": "2026-04-23T23:50:59.984Z",
-      "checksum": "7998c7f1c9b16a43b1971328f80d5d8cccaf136ac3712789da904fa466d25105"
+      "lastModified": "2026-09-12T15:03:56.757Z",
+      "checksum": "20e19c356f5c074a49cc9c86bc4b77fbbeb53cae6b8e0bc9bfae70a080dbff12"
     }
   }
 ]

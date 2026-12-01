@@ -1,5 +1,6 @@
 import { v4 } from 'uuid';
 import _ from 'lodash';
+import { ExtractJavaScriptFences, FindJsonFence } from './util/MarkdownFences';
 
 /**
  * Type definition for the global object store that allows arbitrary string indexing.
@@ -46,6 +47,14 @@ export function GetGlobalObjectStore(): GlobalObjectStore | null {
         __globalObjectStore = null;
     }
     return __globalObjectStore;
+}
+
+/**
+ * Returns `true` when executing in a browser environment (where the global `window` object is
+ * defined and non-null), and `false` in Node.js or other non-browser runtimes.
+ */
+export function IsBrowser(): boolean {
+    return typeof window !== 'undefined' && Boolean(window);
 }
 
 
@@ -95,6 +104,71 @@ export function GetGlobalObjectStore(): GlobalObjectStore | null {
  */
 export function IsPlainObject(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Deep-merges plain-object layers, EARLIEST first — later layers win per key — into a fresh object,
+ * without prototype pollution.
+ *
+ * Merge rules (per key):
+ * - plain object vs plain object → recursive per-key merge;
+ * - a plain object over anything else → a deep copy of the incoming object REPLACES;
+ * - arrays → a shallow copy (`slice()`) of the incoming array REPLACES;
+ * - anything else (strings, numbers, booleans, `null`) → the incoming value REPLACES;
+ * - `undefined` incoming values are skipped;
+ * - `__proto__`, `constructor` and `prototype` keys are skipped at every depth, so untrusted JSON
+ *   (e.g. a client-supplied override layer) cannot write into `Object.prototype`.
+ *
+ * Layers that are not plain objects (`null`, `undefined`, arrays, scalars) are skipped. Inputs are
+ * never mutated.
+ *
+ * @param layers - The layers to merge, base first, most specific last
+ * @returns The merged object (an empty object when no layer contributes)
+ *
+ * @example
+ * ```typescript
+ * SafeDeepMerge({ a: { x: 1, y: 2 } }, { a: { y: 3 } });   // { a: { x: 1, y: 3 } }
+ * SafeDeepMerge({}, JSON.parse('{"__proto__":{"p":1}}'));   // {} — Object.prototype untouched
+ * ```
+ */
+export function SafeDeepMerge(...layers: ReadonlyArray<unknown>): Record<string, unknown> {
+    const result: Record<string, unknown> = {};
+    for (const layer of layers) {
+        if (IsPlainObject(layer)) {
+            safeMergeInto(result, layer);
+        }
+    }
+    return result;
+}
+
+/** Recursive worker for {@link SafeDeepMerge} — merges `source` into `target` in place. */
+function safeMergeInto(target: Record<string, unknown>, source: Record<string, unknown>): void {
+    for (const key of Object.keys(source)) {
+        // Keys a deep merge must never write: assigning through them reaches `Object.prototype` (or a
+        // constructor's prototype) instead of creating an own property. `JSON.parse('{"__proto__":{}}')`
+        // produces an own `__proto__` key, so parsed input can carry them. Written as inline equality
+        // checks, not a Set lookup, because CodeQL (js/prototype-pollution-utility) only recognizes
+        // this form as a guard.
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+            continue;
+        }
+        const incoming = source[key];
+        if (incoming === undefined) {
+            continue;
+        }
+        const existing = target[key];
+        if (IsPlainObject(existing) && IsPlainObject(incoming)) {
+            safeMergeInto(existing, incoming);
+        } else if (IsPlainObject(incoming)) {
+            const copy: Record<string, unknown> = {};
+            safeMergeInto(copy, incoming);
+            target[key] = copy;
+        } else if (Array.isArray(incoming)) {
+            target[key] = incoming.slice();
+        } else {
+            target[key] = incoming;
+        }
+    }
 }
 
 export function CopyScalarsAndArrays<T extends object>(
@@ -644,16 +718,11 @@ function escapeJSONStringChar(char: string): string {
  * @returns
  */
 export function CleanJavaScript(javaScriptCode: string): string {
-    // Regular expression to match JavaScript code blocks within Markdown fences
-    // This regex looks for ``` optionally followed by js or javascript (case-insensitive), then captures until the closing ```
-    const markdownRegex = /```(?:js|javascript)?\s*([\s\S]*?)```/gi;
+    const blocks = ExtractJavaScriptFences(javaScriptCode);
 
-    // Check if the input contains Markdown code fences for JavaScript
-    const matches = Array.from(javaScriptCode.matchAll(markdownRegex));
-
-    if (matches.length > 0) {
-        // If there are matches, concatenate all captured groups (in case there are multiple code blocks)
-        return matches.map(match => match[1].trim()).join('\n');
+    if (blocks.length > 0) {
+        // If there are fenced blocks, concatenate them (in case there are multiple code blocks)
+        return blocks.join('\n');
     } else {
         // If there are no Markdown code fences, assume the input is plain JavaScript code
         return javaScriptCode.trim();
@@ -748,7 +817,7 @@ export interface EntityNamingOptions {
  * @param s - The database identifier to convert
  * @param options - Optional naming configuration. When omitted, ALL CAPS normalization and compound splitting are enabled by default.
  */
-export function createDisplayName(s: string, options?: EntityNamingOptions): string {
+export function CreateDisplayName(s: string, options?: EntityNamingOptions): string {
     const normalizeAllCaps = options?.normalizeAllCaps ?? true;
     const splitCompoundWords = options?.splitCompoundWords ?? true;
 
@@ -767,7 +836,12 @@ export function createDisplayName(s: string, options?: EntityNamingOptions): str
         // Entire string is ALL CAPS with no delimiters
         s = normalizeAllCapsWord(s, splitCompoundWords, options?.additionalDomainWords);
     }
-    return convertCamelCaseToHaveSpaces(s);
+    return ConvertCamelCaseToHaveSpaces(s);
+}
+
+/** @deprecated Use {@link CreateDisplayName}. */
+export function createDisplayName(s: string, options?: EntityNamingOptions): string {
+  return CreateDisplayName(s, options);
 }
 
 /**
@@ -1085,7 +1159,7 @@ const __builtInDictionaryWords = [
 * "DatabaseVersion" -> "Database Version"
 * "AIAgentLearningCycle" -> "AI Agent Learning Cycle"
 */
-export function convertCamelCaseToHaveSpaces(s: string): string {
+export function ConvertCamelCaseToHaveSpaces(s: string): string {
     let result = '';
     for (let i = 0; i < s.length; ++i) {
        if (
@@ -1099,6 +1173,11 @@ export function convertCamelCaseToHaveSpaces(s: string): string {
        result += s[i];
     }
     return result;
+}
+
+/** @deprecated Use {@link ConvertCamelCaseToHaveSpaces}. */
+export function convertCamelCaseToHaveSpaces(s: string): string {
+  return ConvertCamelCaseToHaveSpaces(s);
 }
 
 
@@ -1115,12 +1194,46 @@ export function convertCamelCaseToHaveSpaces(s: string): string {
  * stripWhitespace(""); // ""
  * ```
  */
-export function stripWhitespace(s: string): string {
+export function StripWhitespace(s: string): string {
     if (!s) {
         // Return the original string if it is null, undefined, or empty
         return s;
     }
     return s.replace(/\s+/g, ''); // Use \s+ for efficiency in case of consecutive whitespace
+}
+
+/** @deprecated Use {@link StripWhitespace}. */
+export function stripWhitespace(s: string): string {
+  return StripWhitespace(s);
+}
+
+/**
+ * Removes one pair of double quotes that wraps a whole search term: `"Steering Review"` and
+ * `“Steering Review”` both become `Steering Review`.
+ *
+ * In full-text search syntax the quotes mark a phrase, and agents and people write searches that way.
+ * A substring search (SQL `LIKE '%term%'`, or `includes`) has no phrase syntax: it looks for the quote
+ * marks themselves and finds nothing, while the unquoted words, matched as one substring, already are
+ * the phrase.
+ *
+ * Only a wrapping pair is removed, and only when it holds something besides whitespace. A quote inside
+ * the term (`6" pipe`) stays, and `""` or `" "` come back unchanged, so the result is never an empty
+ * pattern that matches everything. Straight and curly double quotes are accepted at either end; single
+ * quotes are not, since they are apostrophes.
+ *
+ * @param term - The search term as typed.
+ * @returns The term without its wrapping quotes, trimmed, or `term` unchanged.
+ *
+ * @example
+ * ```typescript
+ * UnwrapPhraseQuotes('"Executive Steering Review"'); // 'Executive Steering Review'
+ * UnwrapPhraseQuotes('6" pipe');                     // '6" pipe'
+ * UnwrapPhraseQuotes('""');                          // '""'
+ * ```
+ */
+export function UnwrapPhraseQuotes(term: string): string {
+    const inner = /^\s*["“”]([\s\S]*)["“”]\s*$/.exec(term)?.[1].trim();
+    return inner ? inner : term;
 }
 
 
@@ -1204,8 +1317,13 @@ const __irregularPlurals: Record<string, string> = {
  * getIrregularPlural('dog'); // returns null
  * ```
  */
-export function getIrregularPlural(singularName: string): string | null {
+export function GetIrregularPlural(singularName: string): string | null {
     return __irregularPlurals[singularName.toLowerCase()] || null;
+}
+
+/** @deprecated Use {@link GetIrregularPlural}. */
+export function getIrregularPlural(singularName: string): string | null {
+  return GetIrregularPlural(singularName);
 }
 
 /**
@@ -1246,39 +1364,108 @@ function getSingularForm(word: string): string | null {
 
 
 /**
- * Converts a singular word to its plural form, handling common pluralization rules 
- * and irregular plurals.
- * 
- * @param singularName - The singular form of the word to pluralize.
- * @returns The plural form of the word.
- * 
+ * Converts a singular name to its plural form. The head of the name is kept
+ * verbatim, including the separator that ends it, and only the tail is pluralized.
+ * The tail keeps its own case. A linear scan finds the tail: the last space,
+ * underscore, or hyphen, or else the last Unicode capital that starts a word.
+ * A regex over ASCII letters is not used, because it drops a leading character
+ * such as Ä and it erases the underscore that distinguishes user_profile from
+ * userProfile.
+ *
+ * @param singularName - The singular form of the name to pluralize.
+ * @returns The plural form of the name.
+ *
  * @example
  * ```typescript
- * generatePluralName('child'); // returns 'children'
- * generatePluralName('box'); // returns 'boxes'
- * generatePluralName('party'); // returns 'parties'
- * generatePluralName('dog'); // returns 'dogs'
+ * GeneratePluralName('child'); // returns 'children'
+ * GeneratePluralName('box'); // returns 'boxes'
+ * GeneratePluralName('party'); // returns 'parties'
+ * GeneratePluralName('dog'); // returns 'dogs'
+ * GeneratePluralName('Contact Person'); // returns 'Contact People'
+ * GeneratePluralName('user_profile', { capitalizeFirstLetterOnly: true }); // returns 'user_Profiles'
  * ```
  */
-export function generatePluralName(singularName: string, options? : { capitalizeFirstLetterOnly?: boolean, capitalizeEntireWord?: boolean }): string {
+export function GeneratePluralName(singularName: string, options? : { capitalizeFirstLetterOnly?: boolean, capitalizeEntireWord?: boolean }): string {
+    const name = singularName.trim();
+    if (name.length === 0) return name;
+    const { head, tail } = splitPluralTail(name);
+    if (tail.length === 0) {
+        return options?.capitalizeEntireWord ? name.toUpperCase() : name;
+    }
+    // capitalizeEntireWord applies to the whole name, not only the tail.
+    const tailOptions = options?.capitalizeEntireWord
+        ? { ...options, capitalizeEntireWord: false }
+        : options;
+    const joined = head + pluralizeOneWord(tail, tailOptions);
+    return options?.capitalizeEntireWord ? joined.toUpperCase() : joined;
+}
+
+function isUnicodeLetter(ch: string): boolean {
+    return ch.toLowerCase() !== ch.toUpperCase();
+}
+
+function isUnicodeUpper(ch: string): boolean {
+    return isUnicodeLetter(ch) && ch === ch.toUpperCase();
+}
+
+function isUnicodeLower(ch: string): boolean {
+    return isUnicodeLetter(ch) && ch === ch.toLowerCase();
+}
+
+/**
+ * Head is everything through the last separator, kept verbatim. With no
+ * separator, the tail starts at the last capital that begins a new word
+ * (a capital after a lowercase letter, or a capital whose next letter is
+ * lowercase, so an acronym stays on the head).
+ */
+function splitPluralTail(name: string): { head: string; tail: string } {
+    for (let i = name.length - 1; i >= 0; i--) {
+        const ch = name[i];
+        if (ch === ' ' || ch === '_' || ch === '-' || ch === '\t') {
+            return { head: name.slice(0, i + 1), tail: name.slice(i + 1) };
+        }
+    }
+    let tailStart = 0;
+    for (let i = 1; i < name.length; i++) {
+        const current = name[i];
+        if (!isUnicodeUpper(current)) continue;
+        const next = i + 1 < name.length ? name[i + 1] : '';
+        if (isUnicodeLower(name[i - 1]) || isUnicodeLower(next)) tailStart = i;
+    }
+    if (tailStart > 0) return { head: name.slice(0, tailStart), tail: name.slice(tailStart) };
+    return { head: '', tail: name };
+}
+
+function matchTailCase(source: string, pluralLower: string): string {
+    const letters = [...source].filter(isUnicodeLetter);
+    if (letters.length > 0 && letters.every(isUnicodeUpper)) return pluralLower.toUpperCase();
+    const first = source.charAt(0);
+    if (first && isUnicodeUpper(first)) {
+        return pluralLower.charAt(0).toUpperCase() + pluralLower.slice(1);
+    }
+    return pluralLower;
+}
+
+function pluralizeOneWord(singularName: string, options? : { capitalizeFirstLetterOnly?: boolean, capitalizeEntireWord?: boolean }): string {
     // Check if it's already plural
     const detectedSingular = getSingularForm(singularName);
     if (!detectedSingular) {
         // if we did NOT find a singular, assume it is already plural
-        return adjustCasing(singularName, options); 
+        return AdjustCasing(singularName, options); 
     }
     else if (detectedSingular.trim().toLowerCase() !== singularName.trim().toLowerCase()) {
         // here we did detect a singular form. Check to see if it is DIFFERENT from
         // the provided value. Because we're supposed to be provided a singular to this
         // function if we are given a plural - like Customers - we want to just throw it back
         // but if we were passed a true singular, then we keep on going
-        return adjustCasing(singularName, options);
+        return AdjustCasing(singularName, options);
     }
 
-    // Check for irregular plurals
-    const irregularPlural = getIrregularPlural(singularName);
+    // The irregular map stores lowercase values. Restore the tail's case so
+    // "Person" becomes "People" and "PERSON" becomes "PEOPLE".
+    const irregularPlural = GetIrregularPlural(singularName);
     if (irregularPlural) {
-        return adjustCasing(irregularPlural, options);
+        return AdjustCasing(matchTailCase(singularName, irregularPlural), options);
     }
 
     // Handle common pluralization rules
@@ -1286,20 +1473,25 @@ export function generatePluralName(singularName: string, options? : { capitalize
         const secondLastChar = singularName[singularName.length - 2].toLowerCase();
         if ('aeiou'.includes(secondLastChar)) {
             // Ends with a vowel + y, just add 's'
-            return adjustCasing(singularName + 's', options);
+            return AdjustCasing(singularName + 's', options);
         } else {
             // Ends with a consonant + y, replace 'y' with 'ies'
-            return adjustCasing(singularName.slice(0, -1) + 'ies', options);
+            return AdjustCasing(singularName.slice(0, -1) + 'ies', options);
         }
     }
 
     if (/(s|ch|sh|x|z)$/.test(singularName)) {
         // Ends with 's', 'ch', 'sh', 'x', or 'z', add 'es'
-        return adjustCasing(singularName + 'es', options);
+        return AdjustCasing(singularName + 'es', options);
     }
 
     // Default case: Add 's' to the singular name
-    return adjustCasing(singularName + 's', options);
+    return AdjustCasing(singularName + 's', options);
+}
+
+/** @deprecated Use {@link GeneratePluralName}. */
+export function generatePluralName(singularName: string, options? : { capitalizeFirstLetterOnly?: boolean, capitalizeEntireWord?: boolean }): string {
+  return GeneratePluralName(singularName, options);
 }
 
 /**
@@ -1310,7 +1502,7 @@ export function generatePluralName(singularName: string, options? : { capitalize
  * @param options 
  * @returns 
  */
-export function adjustCasing(word: string, options?: { 
+export function AdjustCasing(word: string, options?: { 
     capitalizeFirstLetterOnly?: boolean, 
     capitalizeEntireWord?: boolean
     forceRestOfWordLowerCase?: boolean }): string {
@@ -1338,6 +1530,14 @@ export function adjustCasing(word: string, options?: {
     }
 }
 
+/** @deprecated Use {@link AdjustCasing}. */
+export function adjustCasing(word: string, options?: { 
+    capitalizeFirstLetterOnly?: boolean, 
+    capitalizeEntireWord?: boolean
+    forceRestOfWordLowerCase?: boolean }): string {
+  return AdjustCasing(word, options);
+}
+
 
 
 /**
@@ -1356,7 +1556,7 @@ export function adjustCasing(word: string, options?: {
  * stripTrailingChars(".txt", ".txt", true);         // ".txt" (exact match, not stripped)
  * ```
  */
-export function stripTrailingChars(s: string, charsToStrip: string, skipIfExactMatch: boolean): string {
+export function StripTrailingChars(s: string, charsToStrip: string, skipIfExactMatch: boolean): string {
     if (!s || !charsToStrip) {
         // Return the original string if either input is empty
         return s;
@@ -1371,6 +1571,125 @@ export function stripTrailingChars(s: string, charsToStrip: string, skipIfExactM
     }
 
     return s;
+}
+
+/** @deprecated Use {@link StripTrailingChars}. */
+export function stripTrailingChars(s: string, charsToStrip: string, skipIfExactMatch: boolean): string {
+  return StripTrailingChars(s, charsToStrip, skipIfExactMatch);
+}
+
+/**
+ * Removes every trailing `/` from a string, typically a base URL before a path is joined onto it.
+ *
+ * Linear in the length of the input. The regex `/\/+$/` is not: on a string holding many slashes that
+ * are NOT at the end, it backtracks quadratically, which makes it a denial-of-service vector on any
+ * caller-supplied URL.
+ *
+ * @example
+ * ```typescript
+ * TrimTrailingSlashes('http://localhost:4000///'); // 'http://localhost:4000'
+ * TrimTrailingSlashes('/');                        // ''
+ * ```
+ */
+export function TrimTrailingSlashes(s: string): string {
+    return TrimTrailingChars(s, '/');
+}
+
+/**
+ * Removes every trailing character that appears in `chars`, the linear-time replacement for an
+ * end-anchored run such as `/=+$/`, `/ +$/` or `/[-_]+$/`.
+ *
+ * Those regexes backtrack quadratically on a string holding many of the characters that are NOT
+ * at the end: the engine retries the run from each one. This walks back from the end once.
+ *
+ * @param s - The string to trim.
+ * @param chars - Every character to strip; `'='` strips `=` only, `'-_'` strips both.
+ *
+ * @example
+ * ```typescript
+ * TrimTrailingChars('abc===', '=');   // 'abc'
+ * TrimTrailingChars('a-b-_-', '-_');  // 'a-b'
+ * ```
+ */
+export function TrimTrailingChars(s: string, chars: string): string {
+    let end = s.length;
+    while (end > 0 && chars.includes(s[end - 1])) {
+        end--;
+    }
+    return end === s.length ? s : s.substring(0, end);
+}
+
+/**
+ * Removes every leading character that appears in `chars`. The start-anchored counterpart of
+ * {@link TrimTrailingChars}.
+ *
+ * @example
+ * ```typescript
+ * TrimLeadingChars('//a/b', '/'); // 'a/b'
+ * ```
+ */
+export function TrimLeadingChars(s: string, chars: string): string {
+    let start = 0;
+    while (start < s.length && chars.includes(s[start])) {
+        start++;
+    }
+    return start === 0 ? s : s.substring(start);
+}
+
+/**
+ * Removes every leading and trailing character that appears in `chars`, the linear-time
+ * replacement for `/^x+|x+$/g`.
+ *
+ * @example
+ * ```typescript
+ * TrimChars('//a/b//', '/');  // 'a/b'
+ * TrimChars('--a-b--', '-');  // 'a-b'
+ * ```
+ */
+export function TrimChars(s: string, chars: string): string {
+    return TrimTrailingChars(TrimLeadingChars(s, chars), chars);
+}
+
+/**
+ * Whether a string has the loose `local@domain.tld` shape: no whitespace, exactly one `@`, a
+ * non-empty local part, and a domain with a `.` that is neither its first nor its last character.
+ * Not RFC validation.
+ *
+ * Accepts exactly what `/^[^\s@]+@[^\s@]+\.[^\s@]+$/` accepts, but checks by index: that regex's
+ * overlapping classes make a crafted value cost quadratic time.
+ *
+ * @example
+ * ```typescript
+ * IsEmailShaped('a@b.co');   // true
+ * IsEmailShaped('a@b.');     // false
+ * IsEmailShaped('a b@c.co'); // false
+ * ```
+ */
+export function IsEmailShaped(value: string): boolean {
+    if (/\s/.test(value)) return false;
+    const at = value.indexOf('@');
+    if (at <= 0 || value.indexOf('@', at + 1) !== -1) return false;
+    const domain = value.substring(at + 1);
+    const dot = domain.indexOf('.', 1);
+    return dot > 0 && dot < domain.length - 1;
+}
+
+/**
+ * Prepares a caller-supplied string for a log line: caps its length, then strips every CR and LF
+ * so the value cannot start a forged log entry.
+ *
+ * @param value - The string to log.
+ * @param maxLength - Characters kept before the value is cut off. Default 10,000.
+ * @returns The value on one line, with `…[truncated]` appended when it was cut off.
+ *
+ * @example
+ * ```typescript
+ * SanitizeForLog('bob\n[ERROR] forged'); // 'bob[ERROR] forged'
+ * ```
+ */
+export function SanitizeForLog(value: string, maxLength: number = 10_000): string {
+    const capped = value.length > maxLength ? `${value.substring(0, maxLength)}…[truncated]` : value;
+    return capped.replace(/[\r\n]/g, '');
 }
 
 
@@ -1389,7 +1708,7 @@ export function stripTrailingChars(s: string, charsToStrip: string, skipIfExactM
  * replaceAllSpaces("");                 // ""
  * ```
  */
-export function replaceAllSpaces(s: string): string {
+export function ReplaceAllSpaces(s: string): string {
     if (!s) {
         // Handle null, undefined, or empty string cases
         return s;
@@ -1397,11 +1716,16 @@ export function replaceAllSpaces(s: string): string {
 
     if (s.includes(' ')) {
         // Recursive case: Replace a single space and call the function again
-        return replaceAllSpaces(s.replace(' ', ''));
+        return ReplaceAllSpaces(s.replace(' ', ''));
     }
 
     // Base case: No spaces left to replace
     return s;
+}
+
+/** @deprecated Use {@link ReplaceAllSpaces}. */
+export function replaceAllSpaces(s: string): string {
+  return ReplaceAllSpaces(s);
 }
  
 
@@ -1409,8 +1733,13 @@ export function replaceAllSpaces(s: string): string {
  * Generates a version 4 UUID (Universally Unique Identifier) using the uuid library.
  * @returns the generated UUID as a string.
  */
-export function uuidv4(): string {
+export function Uuidv4(): string {
     return v4();
+}
+
+/** @deprecated Use {@link Uuidv4}. */
+export function uuidv4(): string {
+  return Uuidv4();
 }
 
 
@@ -1424,7 +1753,7 @@ export function uuidv4(): string {
  * @param str2 
  * @returns An array of strings representing the differences found between the two input strings. If array is empty, it means no differences were found.
  */
-export function compareStringsByLine(str1: string, str2: string, logToConsole: boolean = true): string[] {
+export function CompareStringsByLine(str1: string, str2: string, logToConsole: boolean = true): string[] {
     const lines1 = str1.split('\n');
     const lines2 = str2.split('\n');
     const maxLines = Math.max(lines1.length, lines2.length);
@@ -1468,6 +1797,11 @@ export function compareStringsByLine(str1: string, str2: string, logToConsole: b
         }
     }
     return returnArray;
+}
+
+/** @deprecated Use {@link CompareStringsByLine}. */
+export function compareStringsByLine(str1: string, str2: string, logToConsole: boolean = true): string[] {
+  return CompareStringsByLine(str1, str2, logToConsole);
 }
 
 
@@ -1723,7 +2057,7 @@ const WEAK_MARKDOWN_PATTERNS: readonly RegExp[] = [
  * @param maxScanLength - Leading characters to inspect. Defaults to {@link DEFAULT_RICH_TEXT_SCAN_LENGTH} (500).
  * @returns `'markdown'`, `'html'`, or `'plain'`.
  */
-export function detectRichTextFormat(
+export function DetectRichTextFormat(
     value: string | null | undefined,
     maxScanLength: number = DEFAULT_RICH_TEXT_SCAN_LENGTH
 ): RichTextFormat {
@@ -1740,6 +2074,14 @@ export function detectRichTextFormat(
     if (countHtmlTags(sample) >= 2) return 'html';
 
     return 'plain';
+}
+
+/** @deprecated Use {@link DetectRichTextFormat}. */
+export function detectRichTextFormat(
+    value: string | null | undefined,
+    maxScanLength: number = DEFAULT_RICH_TEXT_SCAN_LENGTH
+): RichTextFormat {
+  return DetectRichTextFormat(value, maxScanLength);
 }
 
 /** True when the sample shows a strong Markdown signal, or two or more weak signals. */
@@ -1897,12 +2239,12 @@ function recursiveReplaceString(str: string, options: Required<ParseJSONOptions>
   if (options?.extractInlineJson) {
       // Look for JSON patterns within the string
       // First try ```json blocks
-      const codeBlockMatch = str.match(/```json\s*\n([\s\S]*?)\n```/);
-      if (codeBlockMatch) {
+      const codeBlock = FindJsonFence(str);
+      if (codeBlock) {
         try {
-          const parsedJson = JSON.parse(codeBlockMatch[1]);
+          const parsedJson = JSON.parse(codeBlock.Body);
           return {
-            text: str.replace(codeBlockMatch[0], '').trim(),
+            text: str.replace(codeBlock.Whole, '').trim(),
             json: parseJSONRecursiveWithDepth(parsedJson, options, depth + 1, `${path}[embedded-json]`)
           };
         } catch (e) {
@@ -1950,13 +2292,56 @@ export function ToEpochMs(value: Date | string | number | null | undefined): num
 }
 
 /**
+ * Compares two values for equality, including cross-representation `Date` comparisons
+ * where one or both values may be `Date` instances, ISO date strings, or numeric epoch
+ * timestamps (e.g., comparing in-memory entity field values before and after database or
+ * JSON wire serialization).
+ *
+ * Returns `true` when:
+ * - `a === b` (strict identity for primitives and references)
+ * - Both `a` and `b` are `Date` instances with identical `.getTime()` epoch milliseconds
+ * - One side is a `Date` and the other is a `string` or `number` that parses to the same
+ *   epoch milliseconds as the `Date`
+ *
+ * @param a - First value to compare
+ * @param b - Second value to compare
+ * @returns `true` if the values are equal, `false` otherwise
+ *
+ * @example
+ * ```typescript
+ * ValuesEqual(42, 42); // true
+ * ValuesEqual(new Date('2026-08-01T00:00:00.000Z'), new Date('2026-08-01T00:00:00.000Z')); // true
+ * ValuesEqual(new Date('2026-08-01T00:00:00.000Z'), '2026-08-01T00:00:00.000Z'); // true
+ * ValuesEqual('a', 'b'); // false
+ * ```
+ */
+export function ValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) {
+        return a.getTime() === b.getTime();
+    }
+    if (a instanceof Date && (typeof b === 'string' || typeof b === 'number')) {
+        return a.getTime() === new Date(b).getTime();
+    }
+    if (b instanceof Date && (typeof a === 'string' || typeof a === 'number')) {
+        return new Date(a).getTime() === b.getTime();
+    }
+    return false;
+}
+
+/**
  * Locale-independent total order on strings (UTF-16 code units). Use for every sort whose
  * result is EMITTED (generated code, SQL, file names, migration captures). Not for UI display —
  * users expect locale collation there. `localeCompare` without a locale argument follows the
  * process ICU default and is not reproducible across machines.
  */
-export function ordinalCompare(a: string | null | undefined, b: string | null | undefined): number {
+export function OrdinalCompare(a: string | null | undefined, b: string | null | undefined): number {
     const sa = a ?? '';
     const sb = b ?? '';
     return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+
+/** @deprecated Use {@link OrdinalCompare}. */
+export function ordinalCompare(a: string | null | undefined, b: string | null | undefined): number {
+  return OrdinalCompare(a, b);
 }

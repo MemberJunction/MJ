@@ -187,6 +187,18 @@ const CreatePreAuthUploadUrlMutationSchema = z.object({
 });
 
 /**
+ * True when an upload URL points at Azure Blob Storage (host ends with `.blob.core.windows.net`).
+ * Compares the parsed hostname, so the domain appearing in a path or query does not count.
+ */
+export function IsAzureBlobUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase().endsWith('.blob.core.windows.net');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * World-class Angular component for displaying, previewing, uploading,
  * and managing file attachments linked to an entity record.
  *
@@ -288,8 +300,26 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   // Internal State
   // ────────────────────────────────────────────────────────────────────
 
-  @ViewChild('fileInputRef') fileInputRef?: ElementRef<HTMLInputElement>;
-  @ViewChild('replaceInputRef') replaceInputRef?: ElementRef<HTMLInputElement>;
+  @ViewChild('fileInputRef') FileInputRef?: ElementRef<HTMLInputElement>;
+
+  /** @deprecated Use {@link FileInputRef}. */
+  get fileInputRef(): ElementRef<HTMLInputElement> | undefined {
+    return this.FileInputRef;
+  }
+  /** @deprecated Use {@link FileInputRef}. */
+  set fileInputRef(value: ElementRef<HTMLInputElement> | undefined) {
+    this.FileInputRef = value;
+  }
+  @ViewChild('replaceInputRef') ReplaceInputRef?: ElementRef<HTMLInputElement>;
+
+  /** @deprecated Use {@link ReplaceInputRef}. */
+  get replaceInputRef(): ElementRef<HTMLInputElement> | undefined {
+    return this.ReplaceInputRef;
+  }
+  /** @deprecated Use {@link ReplaceInputRef}. */
+  set replaceInputRef(value: ElementRef<HTMLInputElement> | undefined) {
+    this.ReplaceInputRef = value;
+  }
 
   public IsLoading: boolean = false;
   public IsUploading: boolean = false;
@@ -338,8 +368,8 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   // ────────────────────────────────────────────────────────────────────
 
   async ngOnInit(): Promise<void> {
-    this.RestoreUserPreferences();
-    await this.CheckStorageAndPermissions();
+    this.restoreUserPreferences();
+    await this.checkStorageAndPermissions();
     if (this.Attachments.length === 0 && (this.Record || (this.EntityID && this.RecordID))) {
       await this.Refresh();
     }
@@ -357,7 +387,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   // Preferences & Permissions
   // ────────────────────────────────────────────────────────────────────
 
-  private RestoreUserPreferences(): void {
+  private restoreUserPreferences(): void {
     const savedWidth = UserInfoEngine.Instance.GetSetting(RecordAttachmentsComponent.PREF_WIDTH_KEY);
     if (savedWidth && !this.WidthPx) {
       this.WidthPx = parseInt(savedWidth, 10) || 520;
@@ -384,7 +414,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     this.cdr.markForCheck();
   }
 
-  private async CheckStorageAndPermissions(): Promise<void> {
+  private async checkStorageAndPermissions(): Promise<void> {
     try {
       await FileStorageEngineBase.Instance.Config(false);
       this.ActiveProviders = FileStorageEngineBase.Instance.Providers.filter((p) => p.IsActive !== false);
@@ -525,7 +555,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     this.cdr.markForCheck();
 
     try {
-      await this.CheckStorageAndPermissions();
+      await this.checkStorageAndPermissions();
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const linksResult = await rv.RunView<MJFileEntityRecordLinkEntity>({
@@ -687,7 +717,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
         // ─────────────────────────────────────────────────────────────────────
         // 1. Try Direct Binary Upload via Pre-Authenticated URL (for S3, Azure Blob, GCS)
         // ─────────────────────────────────────────────────────────────────────
-        const supportsDirectPreAuth = this.ProviderSupportsDirectUpload(targetAccount?.provider);
+        const supportsDirectPreAuth = this.providerSupportsDirectUpload(targetAccount?.provider);
         if (supportsDirectPreAuth) {
           try {
             console.log(`[RecordAttachmentsComponent] [${fileIndex}/${files.length}] Requesting pre-auth upload URL for '${file.name}' on account '${targetAccountID}'...`);
@@ -1042,7 +1072,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
    * Prefers the inline streaming endpoint (/media/:fileId?token=...) so the browser renders
    * the document/media natively without triggering forced attachment downloads or Save As dialogs.
    */
-  private async GetInlineFileUrl(fileId: string): Promise<string | null> {
+  private async getInlineFileUrl(fileId: string): Promise<string | null> {
     try {
       const mediaResult = await GraphQLDataProvider.ExecuteGQL(CreateMediaAccessTokenMutation, { fileId });
       const parsedMedia = CreateMediaAccessTokenMutationSchema.safeParse(mediaResult);
@@ -1075,7 +1105,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     if (beforeEvent.Cancel) return false;
 
     try {
-      const url = await this.GetInlineFileUrl(attachment.FileID);
+      const url = await this.getInlineFileUrl(attachment.FileID);
       if (url) {
         // Open directly in a new tab so the browser displays the document
         window.open(url, '_blank', 'noopener,noreferrer');
@@ -1110,7 +1140,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     this.cdr.markForCheck();
 
     try {
-      const url = await this.GetInlineFileUrl(attachment.FileID);
+      const url = await this.getInlineFileUrl(attachment.FileID);
       if (url) {
         this.ActivePreviewUrl = url;
         this.ActivePreviewSafeUrl = this.sanitizer.bypassSecurityTrustResourceUrl(url);
@@ -1162,7 +1192,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
    */
   public OpenAttachmentRecord(attachment: RecordAttachmentItem): void {
     if (attachment.FileID) {
-      const pkey = CompositeKey.FromID(attachment.FileID);
+      const pkey = CompositeKey.FromID(attachment.FileID); // first-pk-ok: FileID is the FK to MJ: Files (opened two lines below) — core entity keyed by ID
       if (this.navigationService) {
         this.navigationService.OpenEntityRecord('MJ: Files', pkey);
       } else {
@@ -1180,7 +1210,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
    */
   public RequestReplace(attachment: RecordAttachmentItem): void {
     this.pendingReplaceItem = attachment;
-    this.replaceInputRef?.nativeElement.click();
+    this.ReplaceInputRef?.nativeElement.click();
   }
 
   /**
@@ -1413,7 +1443,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     return 'fa-solid fa-cloud';
   }
 
-  private ProviderSupportsDirectUpload(provider?: MJFileStorageProviderEntity | null): boolean {
+  private providerSupportsDirectUpload(provider?: MJFileStorageProviderEntity | null): boolean {
     if (!provider) return false;
     const key = (provider.ServerDriverKey || '').toLowerCase();
     const name = (provider.Name || '').toLowerCase();
@@ -1428,7 +1458,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
     );
   }
 
-  private TriggerBrowserDownload(url: string, fileName: string): void {
+  private triggerBrowserDownload(url: string, fileName: string): void {
     const link = document.createElement('a');
     link.href = url;
     link.download = fileName;
@@ -1454,7 +1484,7 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
       xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
 
       // For Azure Blob Storage SAS uploads, add the required block blob header
-      if (uploadUrl.includes('.blob.core.windows.net')) {
+      if (IsAzureBlobUrl(uploadUrl)) {
         xhr.setRequestHeader('x-ms-blob-type', 'BlockBlob');
       }
 
@@ -1498,8 +1528,12 @@ export class RecordAttachmentsComponent extends BaseAngularComponent implements 
   ): Promise<string> {
     return new Promise((resolve, reject) => {
       let uploadUrl = '/media/upload-stage';
-      const gqlUrl = GraphQLDataProvider.Instance?.ConfigData?.URL;
-      if (gqlUrl && gqlUrl.startsWith('http')) {
+      // The configured MJAPI URL (MJAPI_URI, MJ #5674); otherwise the pre-#5674 derivation from the GraphQL URL.
+      const configData = GraphQLDataProvider.Instance?.ConfigData;
+      const gqlUrl = configData?.URL;
+      if (configData?.MJAPIURL) {
+        uploadUrl = `${configData.MJAPIURL}/media/upload-stage`;
+      } else if (gqlUrl && gqlUrl.startsWith('http')) {
         uploadUrl = gqlUrl.replace(/\/graphql\/?$/i, '').replace(/\/+$/, '') + '/media/upload-stage';
       }
 

@@ -20,6 +20,8 @@
  * @module @memberjunction/ai-core-plus
  */
 import type { AgentSpec, AgentStep, AgentStepPath } from '../agent-spec';
+import { RewriteDecisionReferences } from './decision-conditions';
+import { FLOW_DECISION_KEY_PATTERN, type FlowDecisionStepConfiguration } from './flow-decision-step';
 import { ConfigOf, NormalizeDependency, type TaskGraphSpec, type TaskGraphSpecNode } from './task-graph-spec';
 
 /** What the caller must supply that a runtime graph does not carry. */
@@ -51,7 +53,17 @@ export type SaveAsWorkflowLoss =
     | { Kind: 'HumanTask'; TempId: string; Detail: string }
     | { Kind: 'UnknownAgent'; TempId: string; Detail: string }
     | { Kind: 'Continuation'; Detail: string }
-    | { Kind: 'InputPayload'; TempId: string; Detail: string };
+    | { Kind: 'InputPayload'; TempId: string; Detail: string }
+    /**
+     * A Decision node names a prompt that could not be resolved to an ID, so the saved step runs on
+     * `Default Decision` instead of the prompt the graph chose.
+     */
+    | { Kind: 'UnknownPrompt'; TempId: string; Detail: string }
+    /**
+     * An Action node names an action that could not be resolved to an ID, so the saved step has no
+     * action to run until one is chosen in the editor.
+     */
+    | { Kind: 'UnknownAction'; TempId: string; Detail: string };
 
 export type SaveAsWorkflowResult = {
     Success: boolean;
@@ -94,19 +106,16 @@ export function ConvertTaskGraphToAgentSpec(
         graph.tasks.filter((t) => (t.dependsOn ?? []).length > 0).map((t) => t.tempId),
     );
 
+    // A graph's conditions name a Decision node by tempId; a flow's name a Decision step by key.
+    const decisionKeys = assignDecisionKeys(graph.tasks);
+
     for (const node of graph.tasks) {
-        // Human and External have no design-time equivalent — reported, never emitted as an empty
-        // step, which would look like a workflow that runs unattended. Every OTHER kind maps to a
-        // step type: reading only `agentName` used to mislabel action, prompt and loop nodes as
-        // "human task" losses and drop them.
-        if (node.kind === 'Human' || node.kind === 'External') {
-            losses.push({
-                Kind: 'HumanTask',
-                TempId: node.tempId,
-                Detail: node.kind === 'Human'
-                    ? `"${node.name}" is a person's step and has no design-time equivalent yet; it is omitted from the workflow.`
-                    : `"${node.name}" is completed by an external system and has no design-time equivalent; it is omitted from the workflow.`,
-            });
+        // A kind with no design-time step type is reported, never emitted as an empty step, which
+        // would look like a workflow that runs unattended. Today every kind maps to a step type;
+        // Human, External and Wait included.
+        const omitted = noDesignTimeEquivalent(node);
+        if (omitted) {
+            losses.push({ Kind: 'HumanTask', TempId: node.tempId, Detail: omitted });
             continue;
         }
 
@@ -135,6 +144,10 @@ export function ConvertTaskGraphToAgentSpec(
             });
         }
 
+        const unresolvedPrompt = unresolvedDecisionPrompt(node, options);
+        if (unresolvedPrompt) losses.push(unresolvedPrompt);
+        losses.push(...unresolvedActions(node, options));
+
         const stepID = options.NextID();
         stepIdByTempId.set(node.tempId, stepID);
         steps.push({
@@ -142,7 +155,7 @@ export function ConvertTaskGraphToAgentSpec(
             Name: node.name,
             Description: node.description,
             StartingStep: !hasDependency.has(node.tempId),
-            ...stepShapeFor(node, subAgentID, options),
+            ...stepShapeFor(node, subAgentID, options, decisionKeys.get(node.tempId) ?? node.tempId),
             // Policy and geometry are presentation/execution settings the graph carries; dropping
             // them here would make Save-as-Workflow quietly lossy.
             TimeoutSeconds: node.policy?.timeoutSeconds,
@@ -189,7 +202,7 @@ export function ConvertTaskGraphToAgentSpec(
                 // The direction flip: dependsOn points backwards, a flow path points forwards.
                 OriginStepID: originStepID,
                 DestinationStepID: destinationStepID,
-                Condition: dep.condition,
+                Condition: withDecisionKeys(dep.condition, decisionKeys),
                 // The graph's own ranking, carried through. Hardcoding 0 here used to flatten every
                 // branch to equal priority, so a saved workflow could take a different branch than
                 // the graph it came from. `exclusiveGroup`/`sequence` are deliberately NOT carried:
@@ -215,6 +228,7 @@ export function ConvertTaskGraphToAgentSpec(
         Description: graph.reasoning || `Saved from a task graph: ${graph.workflowName}`,
         TypeID: options.FlowAgentTypeID,
         Status: 'Active',
+        ...(graph.isolation ? { Isolation: graph.isolation } : {}),
         // A saved workflow inherits no payload contract from the graph it came from — a runtime
         // graph never had one. 'Warn' rather than 'Fail' so a first invocation surfaces a mismatch
         // instead of refusing to run something the user just watched succeed.
@@ -232,15 +246,123 @@ export function FormatSaveAsWorkflowLosses(losses: SaveAsWorkflowLoss[]): string
 }
 
 /**
+ * Why a node cannot become a Flow step, or `null` when it can.
+ *
+ * Every kind has a design-time equivalent now: Human steps since flows gained them, and External and
+ * Wait since `AIAgentStep.StepType` accepted both. Kept as the one place to say so if a future kind
+ * arrives before its step type does.
+ */
+function noDesignTimeEquivalent(_node: TaskGraphSpecNode): string | null {
+    return null;
+}
+
+/**
+ * The key each Decision node's step is saved under, by tempId.
+ *
+ * A flow's path conditions name a Decision step by key (`decisions.<key>.<question>`), and a key has
+ * to be an identifier. A tempId that already is one is kept, so the graph's conditions read the same
+ * in the workflow. Any other is replaced by one derived from it, unique among the graph's Decision
+ * steps, and {@link withDecisionKeys} rewrites every condition that names it.
+ */
+function assignDecisionKeys(tasks: readonly TaskGraphSpecNode[]): Map<string, string> {
+    const tempIds = tasks.filter((t) => t.kind === 'Decision').map((t) => t.tempId);
+    const taken = new Set(tempIds.filter((id) => FLOW_DECISION_KEY_PATTERN.test(id)));
+    const keys = new Map<string, string>();
+    for (const tempId of tempIds) {
+        if (FLOW_DECISION_KEY_PATTERN.test(tempId)) {
+            keys.set(tempId, tempId);
+            continue;
+        }
+        const key = unusedKey(keyFrom(tempId), taken);
+        taken.add(key);
+        keys.set(tempId, key);
+    }
+    return keys;
+}
+
+/** A valid key built from a tempId that is not one: every other character becomes `_`. */
+function keyFrom(tempId: string): string {
+    const cleaned = tempId.replace(/[^A-Za-z0-9_]/g, '_');
+    return /^[A-Za-z_]/.test(cleaned) ? cleaned : `step_${cleaned}`;
+}
+
+/** `base`, or `base_2`, `base_3`… — the first one no other Decision step has. */
+function unusedKey(base: string, taken: ReadonlySet<string>): string {
+    let key = base;
+    for (let n = 2; taken.has(key); n++) key = `${base}_${n}`;
+    return key;
+}
+
+/** A condition with each Decision node's tempId replaced by its step's key. */
+function withDecisionKeys(condition: string | undefined, keyByTempId: ReadonlyMap<string, string>): string | undefined {
+    if (!condition) return condition;
+    return RewriteDecisionReferences(condition, (tempId) => keyByTempId.get(tempId)).Expression;
+}
+
+/**
+ * A loss when a Decision node names a prompt that cannot be resolved, or `null`.
+ *
+ * Saving it with no `PromptID` would run the step on `Default Decision`, which is a different model
+ * binding from the one the graph chose, so it is said rather than done quietly.
+ */
+function unresolvedDecisionPrompt(node: TaskGraphSpecNode, options: SaveAsWorkflowOptions): SaveAsWorkflowLoss | null {
+    const promptName = ConfigOf(node, 'Decision')?.promptName;
+    if (!promptName || options.ResolvePromptID?.(promptName)) return null;
+    return {
+        Kind: 'UnknownPrompt',
+        TempId: node.tempId,
+        Detail: `Decision prompt "${promptName}" could not be resolved; "${node.name}" is saved to use the Default Decision prompt.`,
+    };
+}
+
+/**
+ * Losses when an Action node (or action-bodied ForEach/While node) names actions that cannot be
+ * resolved to IDs.
+ *
+ * The step is still saved — its mappings and position are the author's work — but any unresolved
+ * action is surfaced rather than dropped quietly.
+ */
+function unresolvedActions(node: TaskGraphSpecNode, options: SaveAsWorkflowOptions): SaveAsWorkflowLoss[] {
+    const names: string[] = [];
+    if (node.kind === 'Action') {
+        const actionName = ConfigOf(node, 'Action')?.actionName;
+        if (actionName) names.push(actionName);
+    } else if (node.kind === 'ForEach' || node.kind === 'While') {
+        const loopCfg = node.kind === 'ForEach' ? ConfigOf(node, 'ForEach') : ConfigOf(node, 'While');
+        if (loopCfg?.action?.name) names.push(loopCfg.action.name);
+        if (loopCfg?.steps?.length) {
+            for (const s of loopCfg.steps) {
+                if (s?.name) names.push(s.name);
+            }
+        }
+    }
+
+    const losses: SaveAsWorkflowLoss[] = [];
+    for (const actionName of new Set(names)) {
+        if (!options.ResolveActionID?.(actionName)) {
+            losses.push({
+                Kind: 'UnknownAction',
+                TempId: node.tempId,
+                Detail: `Action "${actionName}" could not be resolved; "${node.name}" is saved with no action, so choose one in the workflow editor.`,
+            });
+        }
+    }
+    return losses;
+}
+
+/**
  * The step fields that depend on a node's kind.
  *
  * One place where `kind` becomes `StepType`, so a new kind is a compile error here rather than a
  * step that silently converts to the wrong type.
+ *
+ * @param decisionKey the key a Decision node's step is saved under; unused for other kinds
  */
 function stepShapeFor(
     node: TaskGraphSpecNode,
     subAgentID: string | null,
     options: SaveAsWorkflowOptions,
+    decisionKey: string,
 ): Partial<AgentStep> & Pick<AgentStep, 'StepType'> {
     switch (node.kind) {
         case 'Agent':
@@ -264,21 +386,94 @@ function stepShapeFor(
                 PromptName: promptName,
             };
         }
-        case 'ForEach':
+        case 'ForEach': {
+            const cfg = ConfigOf(node, 'ForEach');
+            const primaryActionName = cfg?.action?.name ?? cfg?.steps?.[0]?.name;
             return {
                 StepType: 'ForEach',
-                LoopBodyType: ConfigOf(node, 'ForEach')?.action ? 'Action' : 'Sub-Agent',
-                Configuration: JSON.stringify(ConfigOf(node, 'ForEach') ?? {}),
+                LoopBodyType: (cfg?.action || cfg?.steps?.length) ? 'Action' : cfg?.prompt ? 'Prompt' : 'Sub-Agent',
+                ...(primaryActionName ? { ActionID: options.ResolveActionID?.(primaryActionName) ?? undefined } : {}),
+                ...(cfg?.action ? {
+                    ActionInputMapping: JSON.stringify(cfg.action.params ?? {}),
+                    ActionOutputMapping: cfg.action.outputMapping,
+                } : {}),
+                ...(cfg?.prompt ? {
+                    PromptID: options.ResolvePromptID?.(cfg.prompt.name) ?? undefined,
+                    ActionOutputMapping: cfg.prompt.outputMapping,
+                } : {}),
+                ...(cfg?.subAgent ? {
+                    SubAgentID: options.ResolveAgentID(cfg.subAgent.name) ?? undefined,
+                } : {}),
+                Configuration: JSON.stringify(cfg ?? {}),
             };
-        case 'While':
+        }
+        case 'While': {
+            const cfg = ConfigOf(node, 'While');
+            const primaryActionName = cfg?.action?.name ?? cfg?.steps?.[0]?.name;
             return {
                 StepType: 'While',
-                LoopBodyType: ConfigOf(node, 'While')?.action ? 'Action' : 'Sub-Agent',
-                Configuration: JSON.stringify(ConfigOf(node, 'While') ?? {}),
+                LoopBodyType: (cfg?.action || cfg?.steps?.length) ? 'Action' : cfg?.prompt ? 'Prompt' : 'Sub-Agent',
+                ...(primaryActionName ? { ActionID: options.ResolveActionID?.(primaryActionName) ?? undefined } : {}),
+                ...(cfg?.action ? {
+                    ActionInputMapping: JSON.stringify(cfg.action.params ?? {}),
+                    ActionOutputMapping: cfg.action.outputMapping,
+                } : {}),
+                ...(cfg?.prompt ? {
+                    PromptID: options.ResolvePromptID?.(cfg.prompt.name) ?? undefined,
+                    ActionOutputMapping: cfg.prompt.outputMapping,
+                } : {}),
+                ...(cfg?.subAgent ? {
+                    SubAgentID: options.ResolveAgentID(cfg.subAgent.name) ?? undefined,
+                } : {}),
+                Configuration: JSON.stringify(cfg ?? {}),
             };
+        }
+        case 'Decision': {
+            const cfg = ConfigOf(node, 'Decision');
+            const configuration: FlowDecisionStepConfiguration = {
+                key: decisionKey,
+                ...(cfg?.state !== undefined ? { state: cfg.state } : {}),
+                questions: cfg?.questions ?? {},
+            };
+            return {
+                StepType: 'Decision',
+                // No prompt means Default Decision, which is also what a NULL PromptID means.
+                PromptID: cfg?.promptName ? options.ResolvePromptID?.(cfg.promptName) ?? undefined : undefined,
+                Configuration: JSON.stringify(configuration),
+            };
+        }
+        case 'Human': {
+            const cfg = ConfigOf(node, 'Human');
+            return {
+                StepType: 'Human',
+                // The step's description IS what the person is asked to do — the convention the flow
+                // compiler reads it back with.
+                Description: cfg?.instructions ?? node.description,
+                Configuration: JSON.stringify(omitUndefined({
+                    assignToUserID: cfg?.assignToUserID,
+                    expiresInHours: cfg?.expiresInHours,
+                    provider: cfg?.provider,
+                    providerConfiguration: cfg?.providerConfiguration,
+                })),
+            };
+        }
+        case 'External':
+            return { StepType: 'External', Configuration: JSON.stringify(ConfigOf(node, 'External') ?? { domain: 'external' }) };
+        case 'Enqueue':
+            return {
+                StepType: 'External',
+                Configuration: JSON.stringify({ stepKind: 'Enqueue', enqueue: ConfigOf(node, 'Enqueue') ?? {} }),
+            };
+        case 'Wait':
+            return { StepType: 'Wait', Configuration: JSON.stringify(ConfigOf(node, 'Wait') ?? {}) };
         default:
-            // Human/External are filtered out before this point; the fallback keeps the function
-            // total rather than letting a future kind fall through as undefined.
+            // Every kind is handled above; the fallback keeps the function total rather than letting
+            // a future kind fall through as undefined.
             return { StepType: 'Sub-Agent', SubAgentID: subAgentID ?? undefined };
     }
+}
+
+/** Drops undefined members, so a saved step's configuration carries only what was set. */
+function omitUndefined(value: Record<string, unknown>): Record<string, unknown> {
+    return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined));
 }

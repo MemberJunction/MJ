@@ -1,13 +1,13 @@
-import { SetProvider, Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { SetProvider, Metadata, StartupManager, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 // `UserCache` moved to generic-database-provider upstream (dialect-neutral Refresh); the rest of
 // this line is this branch's PG-parity work, which the merged body below still uses.
-import { UserCache, resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
+import { UserCache, resolveDbPlatformFromEnv, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 import dotenv from 'dotenv';
 import path from 'path';
-import { loadMJConfig, type MJConfig } from '../utils/config-loader';
+import { LoadMJConfig, type MJConfig } from '../utils/config-loader';
 import { DiscoverMJConfig, EffectiveProcessId, LoadDynamicPackages, StderrDynamicPackagesLogger } from '@memberjunction/dynamic-packages';
 
 // Load environment variables from .env file.
@@ -24,10 +24,11 @@ dotenv.config({ path: path.resolve(process.cwd(), '.env'), quiet: true });
 
 let isInitialized = false;
 let connectionPool: sql.ConnectionPool | null = null;
+let activeProvider: IMetadataProvider | null = null;
 /** Set only on the PostgreSQL path; there is no mssql pool to close in that case. */
 let pgProvider: { Close?: () => Promise<void> } | null = null;
 
-export async function initializeMJProvider(): Promise<void> {
+export async function InitializeMJProvider(): Promise<void> {
   if (isInitialized) {
     return;
   }
@@ -35,12 +36,13 @@ export async function initializeMJProvider(): Promise<void> {
   // Check if MJ provider is already initialized
   if (Metadata.Provider) { // global-provider-ok: CLI tool, single-provider context
     console.log('MJ Provider already initialized');
+    activeProvider = Metadata.Provider; // global-provider-ok: CLI tool, single-provider context
     isInitialized = true;
     return;
   }
 
   try {
-    const config = await loadMJConfig();
+    const config = await LoadMJConfig();
 
     // Installed Open App server packages register their entity/action subclasses here, before the
     // provider exists. When this CLI runs inside `mj`, the prerun hook has already loaded them and
@@ -148,6 +150,7 @@ For security, use environment variables:
       );
 
       await setupSQLServerClient(providerConfig);
+      activeProvider = Metadata.Provider; // global-provider-ok: CLI just installed this single provider
     }
 
     // Debug: Log entity counts
@@ -203,6 +206,11 @@ For debugging, run with --verbose flag for detailed error information.`);
   }
 }
 
+/** @deprecated Use {@link InitializeMJProvider}. */
+export async function initializeMJProvider(): Promise<void> {
+  return InitializeMJProvider();
+}
+
 /** Connection details shared by both platform initializers. */
 type ResolvedDbConfig = {
   dbName: string;
@@ -240,10 +248,24 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
     coreSchema,
     1, // must be > 0 or PostgreSQLDataProvider skips the initial metadata load
   ));
-  SetProvider(provider as unknown as IMetadataProvider);
+  activeProvider = provider as unknown as IMetadataProvider;
+  SetProvider(activeProvider);
   pgProvider = provider as unknown as { Close?: () => Promise<void> };
 
   await refreshUserCacheFromPG(provider, coreSchema);
+  await runStartupEngines(provider);
+}
+
+/**
+ * Runs the registered startup engines against the PostgreSQL provider, as `setupSQLServerClient`
+ * does on SQL Server. Engines load once and stay bound to the provider they first load on, so
+ * without this they would first load later, on whatever provider is installed by then (in a
+ * client-transport run, the GraphQL provider), and every engine reload would go through MJAPI
+ * on PostgreSQL while it stays in this process on SQL Server.
+ */
+async function runStartupEngines(provider: IMetadataProvider): Promise<void> {
+  const systemUser = GetServerPrincipal() ?? undefined;
+  await StartupManager.Instance.Startup(false, systemUser, provider);
 }
 
 /**
@@ -271,7 +293,13 @@ async function refreshUserCacheFromPG(provider: { ExecuteSQL: <T>(sql: string) =
   UserCache.Instance.SetUsers(userInfos);
 }
 
-export function getConnectionPool(): sql.ConnectionPool {
+/** The provider InitializeMJProvider just installed. CLI commands use this instead of the global. */
+export function GetMJProvider(): IMetadataProvider {
+  if (!activeProvider) throw new Error('MJ Provider not initialized. Call InitializeMJProvider() first.');
+  return activeProvider;
+}
+
+export function GetConnectionPool(): sql.ConnectionPool {
   if (!connectionPool) {
     throw new Error(`❌ MJ Provider not initialized
 
@@ -284,7 +312,12 @@ This is an internal error. Please report this issue.`);
   return connectionPool;
 }
 
-export async function closeMJProvider(): Promise<void> {
+/** @deprecated Use {@link GetConnectionPool}. */
+export function getConnectionPool(): sql.ConnectionPool {
+  return GetConnectionPool();
+}
+
+export async function CloseMJProvider(): Promise<void> {
   if (connectionPool) {
     await connectionPool.close();
     connectionPool = null;
@@ -297,47 +330,33 @@ export async function closeMJProvider(): Promise<void> {
   }
 }
 
+/** @deprecated Use {@link CloseMJProvider}. */
+export async function closeMJProvider(): Promise<void> {
+  return CloseMJProvider();
+}
+
 /**
  * Get a context user for CLI operations
- * Tries to get the "System" user first, falls back to first available user
+ * Tries the user named "System" first, then the active system user, then the lowest-ID active Owner
  */
-export async function getContextUser(): Promise<import('@memberjunction/core').UserInfo> {
+export async function GetContextUser(): Promise<import('@memberjunction/core').UserInfo> {
   // Try to get the System user like other CLIs do
   let user = UserCache.Instance.UserByName("System", false);
 
-  // Then the well-known System ID, then the first active Owner. `Type` is space-padded in both
-  // ledgers (`'Owner          '`) and UserInfo never trims it, so trim before comparing. Ordering
-  // the fallbacks this way keeps the resolved user identical on both platforms, rather than
-  // depending on whatever row the database happens to return first.
+  // Then the active system user, else the lowest-ID active Owner (`Type` is space-padded in both
+  // ledgers; the shared ladder trims it). Never an arbitrary cached user.
   if (!user) {
-    user = UserCache.Instance.GetSystemUser();
-  }
-  if (!user) {
-    user = UserCache.Instance.Users?.find(u => u.IsActive && u.Type?.trim() === 'Owner');
+    user = GetServerPrincipal() ?? undefined;
   }
 
   if (!user) {
-    // Fallback to first available user if System user doesn't exist
-    if (!UserCache.Instance.Users || UserCache.Instance.Users.length === 0) {
-      throw new Error(`❌ No users found in UserCache
-
-Problem: UserCache is empty or not properly initialized
-Likely cause: Database connection or UserCache refresh issue
-
-Next steps:
-1. Verify database connection is working
-2. Check that Users table has data
-3. Ensure UserCache.Refresh() was called during initialization
-
-This is typically a configuration or database setup issue.`);
-    }
-
-    user = UserCache.Instance.Users[0];
-  }
-
-  if (!user) {
-    throw new Error('No valid user found for execution context');
+    throw new Error('No active system user or Owner found for the execution context');
   }
 
   return user;
+}
+
+/** @deprecated Use {@link GetContextUser}. */
+export async function getContextUser(): Promise<import('@memberjunction/core').UserInfo> {
+  return GetContextUser();
 }

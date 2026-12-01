@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="agentRelationship"
         SectionName="Agent Relationship"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -50,7 +50,7 @@
     <mj-collapsible-panel
         SectionKey="payloadMappingContext"
         SectionName="Payload Mapping & Context"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -84,7 +84,7 @@
     <mj-collapsible-panel
         SectionKey="conversationSettings"
         SectionName="Conversation Settings"
-        Icon="fa fa-comment"
+        Icon="fa-solid fa-comment"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -106,11 +106,38 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ChatHandlingOption"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ConfigurationPresetID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

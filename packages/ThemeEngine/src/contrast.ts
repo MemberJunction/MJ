@@ -6,7 +6,7 @@
  * @module @memberjunction/theme-engine
  */
 
-import { contrastRatio, hexToOKLCH, oklchToHex, relativeLuminance } from './color.js';
+import { ContrastRatio, HexToOKLCH, OklchToHex, RelativeLuminance } from './color.js';
 
 /** WCAG AA thresholds. Normal text 4.5:1; large text / UI affordances 3:1. */
 export const AA_TEXT = 4.5;
@@ -53,15 +53,15 @@ export interface PairSpec {
  * value that reaches `target` contrast against `other`. Returns null if unreachable.
  */
 function clampLightness(color: string, other: string, target: number): string | null {
-  const base = hexToOKLCH(color);
+  const base = HexToOKLCH(color);
   // Move away from the other color's luminance: if we're already the darker of the
   // pair, get darker still; otherwise get lighter. (Moving toward it lowers contrast.)
-  const goDarker = relativeLuminance(color) <= relativeLuminance(other);
+  const goDarker = RelativeLuminance(color) <= RelativeLuminance(other);
   const steps = 100;
   for (let i = 1; i <= steps; i++) {
     const l = goDarker ? base.l - (base.l * i) / steps : base.l + ((1 - base.l) * i) / steps;
-    const candidate = oklchToHex({ l, c: base.c, h: base.h });
-    if (contrastRatio(candidate, other) >= target) return candidate;
+    const candidate = OklchToHex({ l, c: base.c, h: base.h });
+    if (ContrastRatio(candidate, other) >= target) return candidate;
   }
   return null;
 }
@@ -69,7 +69,7 @@ function clampLightness(color: string, other: string, target: number): string | 
 /** Evaluate one list of pairs. */
 function evaluate(pairs: PairSpec[]): ContrastCheck[] {
   return pairs.map((p) => {
-    const ratio = contrastRatio(p.fg, p.bg);
+    const ratio = ContrastRatio(p.fg, p.bg);
     const passes = ratio >= p.required;
     const check: ContrastCheck = {
       name: p.name,
@@ -90,20 +90,90 @@ function evaluate(pairs: PairSpec[]): ContrastCheck[] {
 }
 
 /** Build and evaluate the report from resolved per-mode token maps. */
-export function buildContrastReport(
+export function BuildContrastReport(
   light: Record<string, string>,
   dark: Record<string, string>,
 ): ContrastReport {
-  const pairsFor = (t: Record<string, string>): PairSpec[] => [
-    { name: 'text-on-primary', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary'], required: AA_LARGE, clamp: 'bg' },
-    { name: 'text-on-primary (hover)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-hover'], required: AA_LARGE, clamp: 'bg' },
-    { name: 'text-on-accent', fg: t['--mj-brand-on-accent'], bg: t['--mj-brand-accent'], required: AA_LARGE, clamp: 'bg' },
-    { name: 'text-primary-on-surface', fg: t['--mj-text-primary'], bg: t['--mj-bg-surface'], required: AA_TEXT, clamp: 'fg' },
-    { name: 'text-secondary-on-surface', fg: t['--mj-text-secondary'], bg: t['--mj-bg-surface'], required: AA_TEXT, clamp: 'fg' },
-    { name: 'link-on-surface', fg: t['--mj-text-link'], bg: t['--mj-bg-surface'], required: AA_TEXT, clamp: 'fg' },
-    { name: 'link-on-surface (hover)', fg: t['--mj-text-link-hover'], bg: t['--mj-bg-surface'], required: AA_TEXT, clamp: 'fg' },
-  ];
+  const pairsFor = (t: Record<string, string>): PairSpec[] => {
+    const canvasBg = t['--mj-bg-canvas'];
+    const sunkenBg = t['--mj-surface-sunken-bg'] ?? t['--mj-bg-surface-sunken'];
+    const baseBg = t['--mj-surface-base-bg'] ?? t['--mj-bg-surface'];
+    const elevatedBg = t['--mj-surface-elevated-bg'] ?? t['--mj-bg-surface-elevated'] ?? t['--mj-bg-surface'];
+    const overlayBg = t['--mj-surface-overlay-bg'] ?? t['--mj-bg-surface-overlay'] ?? elevatedBg;
+
+    const pairs: PairSpec[] = [
+      { name: 'text-on-primary', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary'], required: AA_LARGE, clamp: 'bg' },
+      { name: 'text-on-primary (hover)', fg: t['--mj-brand-on-primary'], bg: t['--mj-brand-primary-hover'], required: AA_LARGE, clamp: 'bg' },
+      { name: 'text-on-accent', fg: t['--mj-brand-on-accent'], bg: t['--mj-brand-accent'], required: AA_LARGE, clamp: 'bg' },
+      { name: 'text-primary-on-surface', fg: t['--mj-text-primary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'text-secondary-on-surface', fg: t['--mj-surface-base-text-secondary'] ?? t['--mj-text-secondary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'text-muted-on-surface', fg: t['--mj-surface-base-text-muted'] ?? t['--mj-text-muted'] ?? t['--mj-text-secondary'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'link-on-surface', fg: t['--mj-surface-base-text-link'] ?? t['--mj-text-link'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'link-on-surface (hover)', fg: t['--mj-surface-base-text-link-hover'] ?? t['--mj-text-link-hover'], bg: baseBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'text-primary-on-elevated', fg: t['--mj-text-primary'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'text-secondary-on-elevated', fg: t['--mj-surface-elevated-text-secondary'] ?? t['--mj-text-secondary'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'text-muted-on-elevated', fg: t['--mj-surface-elevated-text-muted'] ?? t['--mj-text-muted'] ?? t['--mj-text-secondary'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'link-on-elevated', fg: t['--mj-surface-elevated-text-link'] ?? t['--mj-text-link'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
+      { name: 'link-on-elevated (hover)', fg: t['--mj-surface-elevated-text-link-hover'] ?? t['--mj-text-link-hover'], bg: elevatedBg, required: AA_TEXT, clamp: 'fg' },
+    ];
+
+    if (canvasBg && t['--mj-text-primary'] && t['--mj-text-secondary']) {
+      pairs.push(
+        { name: 'text-primary-on-canvas', fg: t['--mj-text-primary'], bg: canvasBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'text-secondary-on-canvas', fg: t['--mj-text-secondary'], bg: canvasBg, required: AA_TEXT, clamp: 'fg' },
+      );
+    }
+    if (sunkenBg && t['--mj-text-primary']) {
+      pairs.push(
+        { name: 'text-primary-on-sunken', fg: t['--mj-text-primary'], bg: sunkenBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'text-secondary-on-sunken', fg: t['--mj-surface-sunken-text-secondary'] ?? t['--mj-text-secondary'], bg: sunkenBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'text-muted-on-sunken', fg: t['--mj-surface-sunken-text-muted'] ?? t['--mj-text-muted'] ?? t['--mj-text-secondary'], bg: sunkenBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'link-on-sunken', fg: t['--mj-surface-sunken-text-link'] ?? t['--mj-text-link'], bg: sunkenBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'link-on-sunken (hover)', fg: t['--mj-surface-sunken-text-link-hover'] ?? t['--mj-text-link-hover'], bg: sunkenBg, required: AA_TEXT, clamp: 'fg' },
+      );
+    }
+    if (overlayBg && t['--mj-text-primary']) {
+      pairs.push(
+        { name: 'text-primary-on-overlay', fg: t['--mj-text-primary'], bg: overlayBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'text-secondary-on-overlay', fg: t['--mj-surface-overlay-text-secondary'] ?? t['--mj-surface-elevated-text-secondary'] ?? t['--mj-text-secondary'], bg: overlayBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'text-muted-on-overlay', fg: t['--mj-surface-overlay-text-muted'] ?? t['--mj-surface-elevated-text-muted'] ?? t['--mj-text-muted'] ?? t['--mj-text-secondary'], bg: overlayBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'link-on-overlay', fg: t['--mj-surface-overlay-text-link'] ?? t['--mj-surface-elevated-text-link'] ?? t['--mj-text-link'], bg: overlayBg, required: AA_TEXT, clamp: 'fg' },
+        { name: 'link-on-overlay (hover)', fg: t['--mj-surface-overlay-text-link-hover'] ?? t['--mj-surface-elevated-text-link-hover'] ?? t['--mj-text-link-hover'], bg: overlayBg, required: AA_TEXT, clamp: 'fg' },
+      );
+    }
+    if (t['--mj-surface-base-bg-selected'] && t['--mj-surface-text-muted-selected']) {
+      pairs.push({
+        name: 'text-muted-on-base (selected)',
+        fg: t['--mj-surface-text-muted-selected'],
+        bg: t['--mj-surface-base-bg-selected'],
+        required: AA_TEXT,
+        clamp: 'fg',
+      });
+    }
+    if (t['--mj-surface-elevated-bg-selected'] && t['--mj-surface-text-muted-selected']) {
+      pairs.push({
+        name: 'text-muted-on-elevated (selected)',
+        fg: t['--mj-surface-text-muted-selected'],
+        bg: t['--mj-surface-elevated-bg-selected'],
+        required: AA_TEXT,
+        clamp: 'fg',
+      });
+    }
+
+    return pairs;
+  };
   const l = evaluate(pairsFor(light));
   const d = evaluate(pairsFor(dark));
   return { light: l, dark: d, passes: [...l, ...d].every((c) => c.passes) };
 }
+
+/** @deprecated Use {@link BuildContrastReport}. */
+export function buildContrastReport(
+  light: Record<string, string>,
+  dark: Record<string, string>,
+): ContrastReport {
+  return BuildContrastReport(light, dark);
+}
+
+/** Alias for {@link BuildContrastReport} matching Phase 0 WS6b spec naming. */
+export const CheckDerivedThemeContrast = BuildContrastReport;

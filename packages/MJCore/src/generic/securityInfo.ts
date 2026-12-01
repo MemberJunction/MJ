@@ -7,7 +7,7 @@ import { LogError } from "./logging";
 // class-field initialisation time), so the modules are fully
 // evaluated before any getter is invoked.  This is the same
 // pattern already used by queryInfo.ts ↔ metadata.ts.
-import { Metadata } from "./metadata";
+import { MetadataProviderFor } from "./infoProviderResolution";
 import { DatabasePlatform } from "./platformSQL";
 import { ParsePlatformVariants, PlatformVariantsJSON, ResolvePlatformVariant } from "./platformVariants";
 import { UUIDsEqual } from "@memberjunction/global";
@@ -85,6 +85,25 @@ export interface APIKeyActingContext {
      * filter to `(1=0)` (match nothing), same as any unresolved token.
      */
     ActingCompanyIDs?: string[];
+}
+
+/**
+ * Per-request server-stamped user impersonation context, carried on a cloned {@link UserInfo}
+ * so record-change tracking (`MJ: Record Changes`) and audit logs can permanently record the
+ * impersonating actor alongside the impersonated target user.
+ *
+ * TRUST BOUNDARY: populated strictly server-side from verified impersonation API keys;
+ * never a database/GraphQL field and never client-settable.
+ */
+export interface ImpersonationSessionContext {
+    /** Authenticated actor user ID who initiated the impersonation session (null for legacy keys). */
+    readonly ActorUserID: string | null;
+    /** Target user ID being impersonated. */
+    readonly TargetUserID: string;
+    /** `MJ: API Keys.ID` of the temporary impersonation key. */
+    readonly APIKeyID: string;
+    /** Impersonation execution mode (`'ViewAs'` read-only or `'ActAs'` write-enabled). */
+    readonly Mode: 'ViewAs' | 'ActAs';
 }
 
 /**
@@ -180,6 +199,12 @@ export class UserInfo extends BaseInfo {
      * Whether this user account is currently active and can log in
      */
     IsActive: boolean = null
+
+    /**
+     * Whether this user is a template: an account set up to be copied to new users (its pinned apps,
+     * views, settings, dashboards and conversations). Explorer warns while a template user is signed in.
+     */
+    IsTemplate: boolean = null
     
     /**
      * Type of record this user is linked to (None, Employee, Contact, etc.)
@@ -194,12 +219,12 @@ export class UserInfo extends BaseInfo {
     /**
      * Foreign key reference to the Entities table
      */
-    LinkedEntityID: number = null
+    LinkedEntityID: string = null
     
     /**
      * ID of the specific record this user is linked to
      */
-    LinkedEntityRecordID: number = null
+    LinkedEntityRecordID: string = null
     
     /**
      * Timestamp when the user record was created
@@ -242,7 +267,7 @@ export class UserInfo extends BaseInfo {
      */
     EmployeeSupervisorEmail: string = null
 
-    private _TenantContext?: TenantContext = undefined;
+    private _tenantContext?: TenantContext = undefined;
 
     /**
      * Tenant context for multi-tenant data isolation.
@@ -254,13 +279,13 @@ export class UserInfo extends BaseInfo {
      * and TenantContext is not a database/GraphQL field.
      */
     public get TenantContext(): TenantContext | undefined {
-        return this._TenantContext;
+        return this._tenantContext;
     }
     public set TenantContext(value: TenantContext | undefined) {
-        this._TenantContext = value;
+        this._tenantContext = value;
     }
 
-    private _MagicLinkScope?: MagicLinkScope = undefined;
+    private _magicLinkScope?: MagicLinkScope = undefined;
 
     /**
      * Per-session resource scope for a magic-link share. Set at request time from the
@@ -272,13 +297,13 @@ export class UserInfo extends BaseInfo {
      * TenantContext — it is not a database/GraphQL field.
      */
     public get MagicLinkScope(): MagicLinkScope | undefined {
-        return this._MagicLinkScope;
+        return this._magicLinkScope;
     }
     public set MagicLinkScope(value: MagicLinkScope | undefined) {
-        this._MagicLinkScope = value;
+        this._magicLinkScope = value;
     }
 
-    private _APIKeyActingContext?: APIKeyActingContext = undefined;
+    private _aPIKeyActingContext?: APIKeyActingContext = undefined;
 
     /**
      * Per-request acting context for an API-key session. Set server-side in the
@@ -290,13 +315,28 @@ export class UserInfo extends BaseInfo {
      * not a DB/GraphQL field, and it must NEVER be exposed via a resolver.
      */
     public get APIKeyActingContext(): APIKeyActingContext | undefined {
-        return this._APIKeyActingContext;
+        return this._aPIKeyActingContext;
     }
     public set APIKeyActingContext(value: APIKeyActingContext | undefined) {
-        this._APIKeyActingContext = value;
+        this._aPIKeyActingContext = value;
     }
 
-    private _APIKeyRowFilters?: APIKeyRowFilterBinding[] = undefined;
+    private _impersonationContext?: ImpersonationSessionContext = undefined;
+
+    /**
+     * Per-request impersonation attribution context stamped server-side onto cloned `UserInfo`
+     * instances for active impersonation sessions. Consumed by `DatabaseProviderBase.BuildRecordChangePayload`
+     * so `MJ: Record Changes` rows written during `ActAs` record both the target user and the
+     * impersonating actor. Not a DB/GraphQL field and never exposed to clients.
+     */
+    public get ImpersonationContext(): ImpersonationSessionContext | undefined {
+        return this._impersonationContext;
+    }
+    public set ImpersonationContext(value: ImpersonationSessionContext | undefined) {
+        this._impersonationContext = value;
+    }
+
+    private _aPIKeyRowFilters?: APIKeyRowFilterBinding[] = undefined;
 
     /**
      * Row-filter bindings for the API key this session authenticated with,
@@ -309,13 +349,13 @@ export class UserInfo extends BaseInfo {
      * exposed to or settable by a client.
      */
     public get APIKeyRowFilters(): APIKeyRowFilterBinding[] | undefined {
-        return this._APIKeyRowFilters;
+        return this._aPIKeyRowFilters;
     }
     public set APIKeyRowFilters(value: APIKeyRowFilterBinding[] | undefined) {
-        this._APIKeyRowFilters = value;
+        this._aPIKeyRowFilters = value;
     }
 
-    private _ReturningVisitorContext?: ReturningVisitorContext = undefined;
+    private _returningVisitorContext?: ReturningVisitorContext = undefined;
 
     /**
      * Returning-visitor context for a public web-widget guest session. Set at request time from the
@@ -325,13 +365,13 @@ export class UserInfo extends BaseInfo {
      * client-side. Same getter/setter (non-enumerable) rationale as MagicLinkScope — not a DB/GraphQL field.
      */
     public get ReturningVisitorContext(): ReturningVisitorContext | undefined {
-        return this._ReturningVisitorContext;
+        return this._returningVisitorContext;
     }
     public set ReturningVisitorContext(value: ReturningVisitorContext | undefined) {
-        this._ReturningVisitorContext = value;
+        this._returningVisitorContext = value;
     }
 
-    private _WidgetGuestContext?: WidgetGuestContext = undefined;
+    private _widgetGuestContext?: WidgetGuestContext = undefined;
 
     /**
      * Widget-instance identity for a public web-widget guest session. Set at request time from the
@@ -340,13 +380,13 @@ export class UserInfo extends BaseInfo {
      * id). Same getter/setter (non-enumerable) rationale as MagicLinkScope — not a DB/GraphQL field.
      */
     public get WidgetGuestContext(): WidgetGuestContext | undefined {
-        return this._WidgetGuestContext;
+        return this._widgetGuestContext;
     }
     public set WidgetGuestContext(value: WidgetGuestContext | undefined) {
-        this._WidgetGuestContext = value;
+        this._widgetGuestContext = value;
     }
 
-    private _IsMagicLinkAnonymous: boolean = false;
+    private _isMagicLinkAnonymous: boolean = false;
 
     /**
      * True when this request resolves to the shared Anonymous magic-link principal whose
@@ -357,13 +397,30 @@ export class UserInfo extends BaseInfo {
      * rationale as TenantContext/MagicLinkScope — it is not a database/GraphQL field.
      */
     public get IsMagicLinkAnonymous(): boolean {
-        return this._IsMagicLinkAnonymous;
+        return this._isMagicLinkAnonymous;
     }
     public set IsMagicLinkAnonymous(value: boolean) {
-        this._IsMagicLinkAnonymous = value;
+        this._isMagicLinkAnonymous = value;
     }
 
-    private _UserRoles: UserRoleInfo[] = []
+    private _anonymousVisitorID?: string = undefined;
+
+    /**
+     * Per-token identity for an anonymous magic-link or widget guest session, set at request time
+     * from the verified session token's `mj_sid` claim. When the token carries no resource scope
+     * (`MagicLinkScope.ResourceID`), this is what tells one anonymous visitor's realtime sessions and
+     * conversations (`Conversation.ExternalID`) apart from other visitors sharing the Anonymous user row;
+     * a resource scope, when present, takes precedence (see `ResolveSessionScopeIdentity` in `@memberjunction/server`).
+     * Same getter/setter (non-enumerable) rationale as TenantContext/MagicLinkScope — not a database/GraphQL field.
+     */
+    public get AnonymousVisitorID(): string | undefined {
+        return this._anonymousVisitorID;
+    }
+    public set AnonymousVisitorID(value: string | undefined) {
+        this._anonymousVisitorID = value;
+    }
+
+    private _UserRoles: UserRoleInfo[] = []  // case-violation-ok-legacy-back-compat: reached by bracket access outside the declaring class, where a same-named key on an unrelated object is indistinguishable
     /**
      * Gets the roles assigned to this user.
      * @returns {UserRoleInfo[]} Array of user role assignments
@@ -381,6 +438,7 @@ export class UserInfo extends BaseInfo {
      */
     constructor (md: IMetadataProvider = null, initData: any = null) {
         super();
+        this.SetOwningProvider(md);
         this.copyInitData(initData);
         if (initData){
             this._UserRoles = initData.UserRoles || initData._UserRoles;
@@ -523,7 +581,7 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
     /**
      * Lazily parses and caches the PlatformVariants JSON.
      */
-    private get ParsedVariants(): PlatformVariantsJSON | null {
+    private get parsedVariants(): PlatformVariantsJSON | null {
         if (this._parsedVariants === undefined) {
             this._parsedVariants = ParsePlatformVariants(this.PlatformVariants);
         }
@@ -537,7 +595,7 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      * @returns The appropriate filter text for the platform
      */
     public GetPlatformFilterText(platform: DatabasePlatform): string {
-        const variant = ResolvePlatformVariant(this.ParsedVariants, 'FilterText', platform);
+        const variant = ResolvePlatformVariant(this.parsedVariants, 'FilterText', platform);
         return variant ?? this.FilterText;
     }
 
@@ -548,7 +606,48 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      * @returns {string} The filter text with all user tokens replaced with actual values
      */
     public MarkupFilterText(user: UserInfo, options?: MarkupFilterOptions): string {
-        let ret = this.FilterText
+        const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
+        const ret = this.substituteTokens(rawFilterText, user);
+        const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
+        if (unresolvedMatch) {
+            if (options?.unresolvedBehavior === 'match-nothing') {
+                // API-key row filters fail closed AND diagnosably: '' substitution is only
+                // safe for equality shapes (Col <> '' or LIKE '%%' match everything), so an
+                // unresolved token collapses the ENTIRE filter to a predicate that matches
+                // nothing regardless of the expression's operators.
+                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+                return '(1=0)';
+            }
+            LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
+        }
+        return ret;
+    }
+
+    /**
+     * {@link MarkupFilterText} with the user's values bound as query parameters where that cannot
+     * change the filter's meaning (#5713): a token that is a whole quoted literal on its own
+     * (`'{{UserID}}'`, `N'{{UserEmail}}'`, `'{{ScopeResourceID}}'`, a scalar `'{{Acting…}}'`) is
+     * replaced, quotes included, by the placeholder `binder` returns. Every other placement (inside a
+     * `LIKE` pattern, unquoted, the `{{ActingCompanyIDs}}` list) keeps literal text, escaped as in
+     * {@link MarkupFilterText}. Unresolved tokens are handled exactly as there, and a filter that
+     * resolves to `(1=0)` binds nothing.
+     *
+     * The text is the same for every user whose tokens resolve, so SQL Server compiles one plan per
+     * query shape instead of one per user. Placeholders follow the order tokens appear in, so the
+     * same filters always produce the same text.
+     */
+    public MarkupFilterParameterized(user: UserInfo, binder: RowFilterParameterBinder, options?: MarkupFilterOptions): string {
+        const literal = this.MarkupFilterText(user, options);
+        if (!user || (literal === '(1=0)' && options?.unresolvedBehavior === 'match-nothing')) {
+            return literal;
+        }
+        const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
+        return this.substituteTokens(this.bindWholeLiteralTokens(rawFilterText, user, binder), user);
+    }
+
+    /** Substitutes every token the user resolves as escaped literal text; unresolved tokens are left in place. */
+    private substituteTokens(text: string, user: UserInfo): string {
+        let ret = text
         if (user) {
             const keys = Object.keys(user)
             for (let i = 0; i < keys.length; i++) {
@@ -583,19 +682,109 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
 
             ret = this.resolveActingTokens(ret, user);
         }
-        const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
-        if (unresolvedMatch) {
-            if (options?.unresolvedBehavior === 'match-nothing') {
-                // API-key row filters fail closed AND diagnosably: '' substitution is only
-                // safe for equality shapes (Col <> '' or LIKE '%%' match everything), so an
-                // unresolved token collapses the ENTIRE filter to a predicate that matches
-                // nothing regardless of the expression's operators.
-                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + this.FilterText);
-                return '(1=0)';
-            }
-            LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + this.FilterText);
-        }
         return ret;
+    }
+
+    /**
+     * The value a scalar token resolves to for `user`, unescaped, or undefined when it does not
+     * resolve (or is the list token, which stays literal). Same rules as {@link substituteTokens}.
+     */
+    private scalarTokenValue(token: string, user: UserInfo): string | undefined {
+        if (token === 'ScopeResourceID') {
+            return user.MagicLinkScope?.ResourceID ?? '';
+        }
+        if (token === 'ScopeResourceType') {
+            return user.MagicLinkScope?.ResourceType ?? '';
+        }
+        if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
+            const value = user.APIKeyActingContext?.[token];
+            return value != null && value.length > 0 ? value : undefined;
+        }
+        if (token.startsWith('User')) {
+            const key = token.slice('User'.length);
+            if (!Object.keys(user).includes(key)) {
+                return undefined;
+            }
+            const val = (user as unknown as Record<string, unknown>)[key];
+            return val != null && typeof val !== 'object' ? String(val) : undefined;
+        }
+        return undefined;
+    }
+
+    /**
+     * Replaces each string literal whose whole content is one resolvable scalar token with the
+     * placeholder `binder` gives for its value. Walks the text the way the SQL parser does (string
+     * literals with `''` escapes, `[...]` and `"..."` identifiers, `--` and block comments), so a
+     * token is bound only where it is a complete literal.
+     */
+    private bindWholeLiteralTokens(text: string, user: UserInfo, binder: RowFilterParameterBinder): string {
+        let out = '';
+        let i = 0;
+        while (i < text.length) {
+            const ch = text[i];
+            const skipTo = RowLevelSecurityFilterInfo.endOfNonLiteralSpan(text, i);
+            if (skipTo > i) {
+                out += text.slice(i, skipTo);
+                i = skipTo;
+                continue;
+            }
+            if (ch !== "'") {
+                out += ch;
+                i++;
+                continue;
+            }
+            let end = i + 1;
+            while (end < text.length) {
+                if (text[end] === "'" && text[end + 1] === "'") {
+                    end += 2;
+                } else if (text[end] === "'") {
+                    break;
+                } else {
+                    end++;
+                }
+            }
+            const literal = text.slice(i, end + 1);
+            const tokenMatch = /^'\{\{(\w+)\}\}'$/.exec(literal);
+            const value = tokenMatch ? this.scalarTokenValue(tokenMatch[1], user) : undefined;
+            const placeholder = tokenMatch && value !== undefined ? binder.Bind(tokenMatch[1], value) : null;
+            if (placeholder !== null) {
+                // An N'' prefix belongs to the literal being replaced.
+                if (/[Nn]$/.test(out) && !/[\w@#$]$/.test(out.slice(0, -1))) {
+                    out = out.slice(0, -1);
+                }
+                out += placeholder;
+            } else {
+                out += literal;
+            }
+            i = end + 1;
+        }
+        return out;
+    }
+
+    /**
+     * Where a bracketed or double-quoted identifier or a comment starting at `i` ends; `i` when none
+     * starts there. Inside an identifier a doubled closing character (`]]`, `""`) is an escaped
+     * character of the name, not its end.
+     */
+    private static endOfNonLiteralSpan(text: string, i: number): number {
+        const ch = text[i];
+        if (ch === '[' || ch === '"') {
+            const closeChar = ch === '[' ? ']' : '"';
+            let close = text.indexOf(closeChar, i + 1);
+            while (close >= 0 && text[close + 1] === closeChar) {
+                close = text.indexOf(closeChar, close + 2);
+            }
+            return close < 0 ? text.length : close + 1;
+        }
+        if (ch === '-' && text[i + 1] === '-') {
+            const eol = text.indexOf('\n', i);
+            return eol < 0 ? text.length : eol;
+        }
+        if (ch === '/' && text[i + 1] === '*') {
+            const close = text.indexOf('*/', i + 2);
+            return close < 0 ? text.length : close + 2;
+        }
+        return i;
     }
 
     /**
@@ -635,6 +824,20 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
 }
 
 /**
+ * Receives the values {@link RowLevelSecurityFilterInfo.MarkupFilterParameterized} binds instead of
+ * writing them into the SQL text. The data provider implements it: it chooses the placeholder form
+ * its driver binds and keeps the parameter list it passes with the statement.
+ */
+export interface RowFilterParameterBinder {
+    /**
+     * Records one occurrence of `token` with `value` and returns the placeholder to write in its
+     * place, or null to keep the value as literal text (for example a value the parameter type
+     * cannot hold).
+     */
+    Bind(token: string, value: string): string | null;
+}
+
+/**
  * Options for {@link RowLevelSecurityFilterInfo.MarkupFilterText}.
  */
 export interface MarkupFilterOptions {
@@ -648,6 +851,13 @@ export interface MarkupFilterOptions {
      *   expression's operator shapes.
      */
     unresolvedBehavior?: 'legacy' | 'match-nothing';
+    /**
+     * Optional target database platform (`'sqlserver'` | `'postgresql'`).
+     * When provided, resolves `PlatformVariants.FilterText[platform]` via
+     * {@link RowLevelSecurityFilterInfo.GetPlatformFilterText} before token substitution,
+     * falling back to base `FilterText` when no platform variant is defined.
+     */
+    platform?: DatabasePlatform;
 }
 
 /**
@@ -703,13 +913,13 @@ export class AuthorizationInfo extends BaseInfo {
     /**
      * Returns the role assignments for this authorization.
      *
-     * **Lazy resolution** — filters from the global `Metadata.Provider.AuthorizationRoles`
-     * collection on every call, like `QueryInfo.Permissions` filters from
-     * `Metadata.Provider.QueryPermissions`.  No result caching is applied because
+     * **Lazy resolution** — filters the owning provider's `AuthorizationRoles` collection
+     * (see {@link BaseInfo.OwningProvider}; the global provider only when there is no owner) on
+     * every call, like `QueryInfo.Permissions` filters `QueryPermissions`.  No result caching is applied because
      * `AuthorizationRoleInfo` objects are lightweight and the collection is small.
      */
     public get Roles(): AuthorizationRoleInfo[] {
-        return Metadata.Provider?.AuthorizationRoles?.filter( // global-provider-ok: AuthorizationInfo is a metadata DTO — resolves roles from the global provider like QueryInfo.Permissions
+        return MetadataProviderFor(this)?.AuthorizationRoles?.filter(
             ar => UUIDsEqual(ar.AuthorizationID, this.ID)
         ) ?? [];
     }
@@ -717,12 +927,13 @@ export class AuthorizationInfo extends BaseInfo {
     /**
      * @param initData - Raw data row from the metadata dataset / database view.
      *   `copyInitData` maps this into the typed properties (ID, Name, ParentID, etc.).
-     * @param _md - Accepted but unused; retained so the signature matches the universal
+     * @param md - The provider that owns this metadata (the universal
      *   `new m.class(dataRow, metadataProvider)` convention used by
-     *   `MetadataFromSimpleObjectWithoutUser`.
+     *   `MetadataFromSimpleObjectWithoutUser`); {@link Roles} resolves through it.
      */
-    constructor (initData: any = null, _md?: IMetadataProvider) {
+    constructor (initData: any = null, md?: IMetadataProvider) {
         super()
+        this.SetOwningProvider(md)
         this.copyInitData(initData)
     }
 
@@ -823,17 +1034,22 @@ export class AuthorizationRoleInfo extends BaseInfo {
      */
     Role: string
 
-    private _RoleInfo: RoleInfo = null
+    private _roleInfo: RoleInfo = null
     public get RoleInfo(): RoleInfo {
-        return this._RoleInfo
+        return this._roleInfo
     }
 
     public AuthorizationType(): AuthorizationRoleType {
         return this.Type.trim().toLowerCase() === 'allow' ? AuthorizationRoleType.Allow : AuthorizationRoleType.Deny
     }
 
+    SetRole(role: RoleInfo) {
+        this._roleInfo = role
+    }
+
+    /** @deprecated Use {@link SetRole}. */
     _setRole(role: RoleInfo) {
-        this._RoleInfo = role
+        return this.SetRole(role);
     }
 
     constructor (initData: any) {

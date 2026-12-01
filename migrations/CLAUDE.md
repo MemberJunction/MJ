@@ -42,9 +42,8 @@ there without this file needing an edit.
 > `filesystem:./migrations`, scanned recursively, and the version comes from the *filename* —
 > so a migration in the wrong era folder still executes in the right order. What breaks is
 > **PostgreSQL parity**: counterparts are paired per folder (`migrations/vN` ↔ `migrations-pg/vN`).
-> A misfiled migration strands the counterpart the
-> build engineer later generates for it — you do not write that counterpart yourself, see
-> [PostgreSQL counterparts are BUILD-ENGINEER work](#-postgresql-counterparts-are-build-engineer-work--do-not-author-one-in-a-feature-pr).
+> A misfiled migration strands its paired PostgreSQL counterpart — see
+> [PostgreSQL counterparts MUST ship with the migration PR](#-postgresql-counterparts-must-ship-with-the-migration-pr).
 > Two 6.1.x migrations landed in `v5/` this way in Aug 2026, following this file's stale guidance.
 
 ## Version 3.0 Baseline Migration
@@ -117,57 +116,34 @@ V[YYYYMMDDHHMM]__v[VERSION].x_[DESCRIPTION].sql
 2. **sp_addextendedproperty** calls for column/table descriptions
 3. **Schema changes only** - NO data manipulation beyond what's required for the schema change
 
+**New string columns declare their collation.** Every `NVARCHAR`/`VARCHAR`/`NCHAR`/`CHAR` column in a `CREATE TABLE` or `ALTER TABLE … ADD` writes `COLLATE SQL_Latin1_General_CP1_CI_AS`, as the baseline columns do; without it the column follows the database default, so on a case-sensitive database uniqueness and lookups differ from every baseline column (MJ#6111). Enforced by the `migration-string-collation` standard.
+
 **NEVER INCLUDE IN MIGRATIONS:**
+- **Existence guards** — no `IF OBJECT_ID(...) IS NULL`, `IF COL_LENGTH(...) IS NULL`, `IF NOT EXISTS (SELECT … FROM sys.…)` or `DROP … IF EXISTS` around DDL or descriptions. Skyway runs each migration exactly once, so a guard only hides schema drift and complicates the PostgreSQL conversion. Use `CREATE OR ALTER` to replace a hand-written view or procedure. Enforced by the `migration-existence-guards` standard; see [`guides/SCHEMA_AND_CODE_AUTHORING_GUIDE.md`](../guides/SCHEMA_AND_CODE_AUTHORING_GUIDE.md), which also covers writing CHECK-list values for people (`'Opted In'`, not `'OptedIn'`).
 - **Metadata-record inserts via `*__Metadata_Sync.sql` migrations** — metadata changes (new AI models, prompts, agents, etc.) ship ONLY as declarative JSON under `/metadata/` (with CLI-`uuidgen` primaryKey UUIDs, no `sync` blocks). At release time the build engineer runs `mj sync push` against a clean DB at the last released version, generating ONE consolidated metadata-sync migration per build (SS + PG) and writing back the `sync` blocks. Do not hand-author per-PR sync migrations. See `metadata/CLAUDE.md` rule 1b.
-- View creation/updates (handled by CodeGen)
-- EntityField inserts/updates — **including `ValueListType` and `EntityFieldValue` rows** (handled by CodeGen)
+- Generated base view creation/updates (handled by CodeGen). **Exceptions**: hand-authored **Layered Base Views** (wrapping `GeneratedBaseViewName`) and **Alternate Base Views** (`CREATE OR ALTER VIEW [schema].[vw...] AS SELECT v.* FROM [schema].[vwBase] AS v WHERE ...` — see [`guides/ALTERNATE_BASE_VIEWS_GUIDE.md`](../guides/ALTERNATE_BASE_VIEWS_GUIDE.md)) are physical SQL views authored in migrations, while their metadata registrations live in `metadata/entities/` (such as `metadata/entities/.alternate-base-views.json` — never inline `INSERT INTO EntityAlternateBaseView` in migrations).
+- EntityField inserts/updates — **including `ValueListType`, `EntityFieldValue` rows, and `EntityIDFieldName` polymorphic FK links** (CodeGen owns initial `EntityField` creation; `EntityIDFieldName` decorations belong in `metadata/entities/.polymorphic-fk-entity-fields.json` and ship via release-time `mj sync push`)
 - Entity metadata changes (handled by CodeGen)
 - Stored procedure creation/updates (handled by CodeGen)
 - Any MemberJunction metadata updates (handled by CodeGen)
 
 > 🚨 **Value lists / dropdowns / generated unions come FROM THE SCHEMA, not from hand-written metadata.** A field's `EntityFieldValue` list, its `EntityField.ValueListType`, and its generated TypeScript union are all **derived by CodeGen from the column's CHECK constraint**. To change the allowed values of such a field, **drop the old CHECK constraint and add a new one (with the changed value set) in a SINGLE migration**, then run `mj codegen` — which re-syncs the `EntityFieldValue` rows + `ValueListType` and regenerates the union automatically. **NEVER `INSERT`/`UPDATE` `EntityFieldValue`, and NEVER `UPDATE EntityField.ValueListType`, directly in a migration** — that bypasses the source of truth and silently drifts from (or is overwritten by) CodeGen. (To allow values beyond the listed set, that's a CodeGen/metadata concern — don't force it with hand-written rows.)
 
-### 🚨 PostgreSQL counterparts are BUILD-ENGINEER work — do NOT author one in a feature PR
+### 🚨 PostgreSQL counterparts MUST ship with the migration PR
 
-**A feature PR ships the T-SQL migration ONLY.** Do not hand-write, generate, or commit the
-`migrations-pg/vN/*.pg.sql` counterpart for your own migration, and do not run `/pg-migrate*`
-to produce one.
+**PostgreSQL: a pull request that adds a migration MUST ship its PostgreSQL migration (`migrations-pg/vN/*.pg.sql`), produced and proven by the `pg-migrate-v2` skill** (deterministic `mj migrate convert --split --bake-codegen` conversion + fresh PostgreSQL apply & parity verification — never freehand translation or legacy `mj sql-convert`).
 
-**Nor do you build tooling for it.** Do not write scripts that check, generate, diff, or gate PG
-parity. T-SQL → PG is *deterministic transpilation* — `mj migrate convert`, the `SQLConverter`
-package's AST dialect, and the `/pg-migrate-v2` process own it end to end. Hand-rolled helpers and
-LLM-inferred PG SQL are precisely what that toolchain replaces: they drift from the converter's
-behavior, they gate feature PRs on release work, and they rot silently (a parity gate lived here for
-months, was never wired in, and when it finally was it started failing PRs for migrations their
-authors were never meant to convert). If conversion output looks wrong, **fix the converter** or
-hand it to the build engineer — do not route around it with a bespoke script.
+**How to produce and prove the PostgreSQL migration in a migration PR:**
 
-The PostgreSQL set is produced by the **build engineer at release time**, on the same cadence and
-for the same reason as the consolidated metadata-sync migration (see the rule above): conversion is
-accurate only with the whole release's DDL in view. Per-PR conversion is worse than no conversion —
-it is generated against a moving schema, it churns on every rebase, and a migration that later moves
-folders or gets squashed strands the counterpart it was paired with.
+1. Write the T-SQL migration in `migrations/vN/`, run CodeGen, and append its output.
+2. Run the `pg-migrate-v2` skill (`.claude/commands/pg-migrate-v2.md`), which invokes `mj migrate convert --split --bake-codegen` to produce `migrations-pg/vN/<same-name>.pg.sql` with CodeGen baked inline. If the converter emits `.pg.sql.needs-hand` for procedural residue (`PROCEDURE`/`FUNCTION`/`TRIGGER`), finish only that `NEEDS HAND-AUTHORING` block, rename to `.pg.sql`, apply the hand DDL to the working PG DB, and run `mj migrate rebake --capture-only`.
+3. Prove the migration by applying it cleanly to a fresh PostgreSQL database (`mj migrate` + `mj sync push --dir=metadata --ci` without deploy-time `mj codegen`) and verifying content/delete parity (`node scripts/check-pg-migration-content.mjs`).
 
-So, in a feature PR:
+**Converter discipline & immutability:**
 
-- ✅ Write the T-SQL migration in `migrations/vN/`, run CodeGen, append its output, done.
-- ❌ Do NOT create `migrations-pg/vN/<same-name>.pg.sql`.
-- ✅ Do say in the PR description that the PG counterpart is deferred to the release build, so a
-  reviewer does not read the gap as an oversight.
-
-**There is no counterpart-existence gate, by design.** A `check-pg-migration-parity.mjs` script used
-to fail CI for exactly this, which taught engineers to convert against a moving schema; it was
-removed. What CI still runs is `scripts/check-pg-migration-content.mjs` — it inspects only the
-counterparts that *exist* and fails an empty stub, which is a real defect at any time (a 126-byte
-`.pg.sql` against 12,041 lines of T-SQL shipped a silently broken v5.45).
-
-The `.github/workflows/pg-migrations.yml` workflow is scoped to match: it triggers on
-`migrations-pg/**` and on the conversion toolchain — **not** on `migrations/**` — so it runs on the
-release/build PR that carries the converted set, and on manual dispatch, but never on a feature PR
-that merely adds a T-SQL migration.
-
-Counterpart coverage is reconciled at release time by the build engineer, who clears the whole set
-in one pass (`mj migrate convert`, `mj migrate rebake`, `/pg-migrate-v2`) before cutting the build.
+- **Never freehand-translate** a `.pg.sql` migration from scratch, never invoke legacy `mj sql-convert` on schema migrations containing CodeGen blocks, and do not build bespoke scripts to bypass the converter. T-SQL → PG is deterministic AST transpilation (`@memberjunction/sql-converter` / `SQLDialect`) — if conversion output looks wrong, **fix the converter**.
+- **Committed historical baselines are immutable**: never reconvert existing `migrations-pg/v5/*.pg.sql` or `*.pg-only.sql` files.
+- **CI content & delete parity**: `scripts/check-pg-migration-content.mjs` (run by `.github/workflows/pg-migrations.yml` when `migrations-pg/**` or the converter changes) rejects empty/stubbed `.pg.sql` counterparts and DELETE-parity mismatches.
 
 ### 🚨 Appending CodeGen Output to a Migration — Separator Convention (REQUIRED)
 
@@ -432,30 +408,19 @@ ALTER TABLE ${flyway:defaultSchema}.TableName ADD Column3 UNIQUEIDENTIFIER NULL;
 
 ### 2. Modifying Existing Fields
 
-When modifying existing fields, **always drop existing extended properties first**:
+When changing the description of an existing field, **update it in place with `sp_updateextendedproperty`**. Migrations run in order against a known schema, so you know whether the column already has a description: update it if it does, add it with `sp_addextendedproperty` if it doesn't. Never wrap either call in an `IF EXISTS (SELECT … FROM sys.extended_properties …)` guard (see **NEVER INCLUDE IN MIGRATIONS** above).
 ```sql
--- Drop existing extended property if it exists
-IF EXISTS (SELECT * FROM sys.extended_properties 
-           WHERE major_id = OBJECT_ID('${flyway:defaultSchema}.TableName') 
-           AND minor_id = (SELECT column_id FROM sys.columns 
-                          WHERE object_id = OBJECT_ID('${flyway:defaultSchema}.TableName') 
-                          AND name = 'ColumnName')
-           AND name = 'MS_Description')
-BEGIN
-    EXEC sp_dropextendedproperty 
-        @name = N'MS_Description',
-        @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
-        @level1type = N'TABLE', @level1name = 'TableName',
-        @level2type = N'COLUMN', @level2name = 'ColumnName';
-END
-
--- Then add the new extended property
-EXEC sp_addextendedproperty 
+-- ✅ CORRECT - the column already has a description
+EXEC sp_updateextendedproperty
     @name = N'MS_Description',
     @value = N'New description',
     @level0type = N'SCHEMA', @level0name = '${flyway:defaultSchema}',
     @level1type = N'TABLE', @level1name = 'TableName',
     @level2type = N'COLUMN', @level2name = 'ColumnName';
+
+-- ❌ WRONG - a guard turns a schema mismatch into a silent no-op
+IF EXISTS (SELECT * FROM sys.extended_properties WHERE ... AND name = 'MS_Description')
+    EXEC sp_dropextendedproperty ...;
 ```
 
 ### 3. Use Hardcoded UUIDs

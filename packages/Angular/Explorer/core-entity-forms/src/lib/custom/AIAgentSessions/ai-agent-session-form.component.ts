@@ -6,6 +6,8 @@ import { BaseFormComponent, CUSTOM_LAYOUT_TOOLBAR_CONFIG } from '@memberjunction
 import { SharedService, NavigationService } from '@memberjunction/ng-shared';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJAIAgentSessionFormComponent } from '../../generated/Entities/MJAIAgentSession/mjaiagentsession.form.component';
+import { JoinHeroSummary, CountLabel } from '../../shared/phone-hero';
+import { SectionPickerItem } from '@memberjunction/ng-ui-components';
 
 /**
  * Authoritative shape persisted in `AIAgentSession.Config` for a client-direct
@@ -82,24 +84,24 @@ interface CoAgentPromptRunRow {
 /** A flattened node in the session run tree (depth-first order, indented by depth). */
 export interface SessionRunTreeItem {
     /** 'run' = AIAgentRun row, 'promptRun' = the co-agent's streaming model leg */
-    kind: 'run' | 'promptRun';
-    id: string;
-    entityName: string;
-    title: string;
-    subtitle: string;
-    status: string;
-    startedAt: DateLike | null;
-    completedAt: DateLike | null;
-    tokens: number | null;
-    cost: number | null;
-    depth: number;
-    isCoAgentRun: boolean;
+    kind: 'run' | 'promptRun';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    id: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    entityName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    title: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    subtitle: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    status: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    startedAt: DateLike | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    completedAt: DateLike | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    tokens: number | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    cost: number | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    depth: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    isCoAgentRun: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /** Channel row decorated with its definition's transport type for display. */
 export interface SessionChannelDisplayRow {
-    row: SessionChannelRow;
-    transportType: string | null;
+    row: SessionChannelRow;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    transportType: string | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -113,9 +115,29 @@ export interface SessionChannelDisplayRow {
     standalone: false,
     selector: 'mj-ai-agent-session-form',
     templateUrl: './ai-agent-session-form.component.html',
-    styleUrls: ['./ai-agent-session-form.component.css']
+    styleUrls: ['./ai-agent-session-form.component.css', '../../shared/phone-hero.css']
 })
 export class MJAIAgentSessionFormComponentExtended extends MJAIAgentSessionFormComponent implements OnInit {
+
+    /** Phone hero (6A): whether the summary line is expanded to show the rest of the hero. */
+    public HeroDetailsOpen = false;
+
+    /** Toggles the phone hero between its compact identity row and the full hero. */
+    public ToggleHeroDetails(): void {
+        this.HeroDetailsOpen = !this.HeroDetailsOpen;
+        this.cdr.markForCheck();
+    }
+
+    /** The phone hero's one-line summary of what the compact hero leaves out. */
+    public get HeroSummary(): string {
+        const agent = this.TargetAgentName ? `${this.record.Agent} → ${this.TargetAgentName}` : this.record.Agent;
+        return JoinHeroSummary([
+            agent,
+            this.SessionDuration,
+            CountLabel(this.Channels.length, 'channel'),
+            this.DelegatedRunCount > 0 ? CountLabel(this.DelegatedRunCount, 'delegated run') : null,
+        ]);
+    }
     public record!: MJAIAgentSessionEntity;
 
     /** Hide the generated-section controls — this form has a fully custom layout. */
@@ -123,6 +145,9 @@ export class MJAIAgentSessionFormComponentExtended extends MJAIAgentSessionFormC
 
     /** Sessions read best full-width, like the agent-run form. */
     public override getDefaultFormWidthMode(): 'centered' | 'full-width' { return 'full-width'; }
+
+    /** Custom-layout form owns its entire body; suppress auto-filled relationship sections. */
+    public override get OwnsEntireFormBody(): boolean { return true; }
 
     // UI state
     public ActiveTab: 'runs' | 'channels' | 'transcript' | 'details' = 'runs';
@@ -360,6 +385,25 @@ export class MJAIAgentSessionFormComponentExtended extends MJAIAgentSessionFormC
         this.ActiveTab = tab;
     }
 
+    /** The tab strip as `mj-section-picker` items: strip order, a count only where the tab has rows. */
+    public get SectionPickerItems(): SectionPickerItem[] {
+        const count = (n: number): number | null => (n > 0 ? n : null);
+        return [
+            { Key: 'runs', Title: 'Runs', Icon: 'fas fa-diagram-project', Count: count(this.RunTree.length) },
+            { Key: 'channels', Title: 'Channels', Icon: 'fas fa-plug', Count: count(this.Channels.length) },
+            { Key: 'transcript', Title: 'Transcript', Icon: 'fas fa-comments', Count: count(this.Transcript.length) },
+            { Key: 'details', Title: 'Details', Icon: 'fas fa-info-circle', Count: null },
+        ];
+    }
+
+    /** A pick from the phone section sheet; goes through ChangeTab. An unknown key is ignored. */
+    public OnSectionPicked(key: string): void {
+        const tab = MJAIAgentSessionFormComponentExtended.phoneTabs.find((t) => t === key);
+        if (tab) this.ChangeTab(tab);
+    }
+
+    private static readonly phoneTabs: ReadonlyArray<MJAIAgentSessionFormComponentExtended['ActiveTab']> = ['runs', 'channels', 'transcript', 'details'];
+
     public GetStatusIcon(status: string | null): string {
         switch (status) {
             case 'Active': return 'fa-tower-broadcast';
@@ -444,7 +488,7 @@ export class MJAIAgentSessionFormComponentExtended extends MJAIAgentSessionFormC
 
     public OpenEntityRecord(entityName: string, recordId: string | null): void {
         if (recordId) {
-            SharedService.Instance.OpenEntityRecord(entityName, CompositeKey.FromID(recordId));
+            SharedService.Instance.OpenEntityRecord(entityName, CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(entityName), recordId));
         }
     }
 

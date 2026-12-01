@@ -31,11 +31,23 @@
  */
 
 export { BaseServerExtension } from './BaseServerExtension.js';
-export { ServerExtensionLoader } from './ServerExtensionLoader.js';
+export { ServerExtensionLoader, DefaultServerExtensionServiceRegistry } from './ServerExtensionLoader.js';
+export type { LoadExtensionsOptions } from './ServerExtensionLoader.js';
 export {
     ServerExtensionConfig,
+    ServerExtensionPhase,
+    ServerExtensionServiceRegistry,
+    ServerExtensionInitContext,
     ExtensionInitResult,
     ExtensionHealthResult,
+    SERVER_EXTENSION_CORE_SERVICE_KEYS,
+    type ServerExtensionCreateMagicLinkParams,
+    type ServerExtensionCreateMagicLinkResult,
+    type ServerExtensionManageMagicLinkResult,
+    type ServerExtensionMagicLinkScopeEntry,
+    type ServerExtensionMagicLinkClaims,
+    type IServerExtensionMagicLinkService,
+    type IServerExtensionHostRuntimeService,
 } from './types.js';
 export {
     MJ_SERVER_EXTENSIONS_EXPORT,
@@ -43,13 +55,25 @@ export {
     MAX_SERVER_EXTENSION_ROOT_PATH_LENGTH,
     RESERVED_SERVER_EXTENSION_ROOTS,
     RESERVED_SERVER_EXTENSION_ROOT_PREFIXES,
-    describeServerExtensionMount,
-    extractServerExtensionsFromModule,
-    extractServerExtensionsFromPackageJson,
-    mergeServerExtensionConfigs,
-    normalizeServerExtensionConfigs,
-    prepareServerExtensionConfigs,
-    serverExtensionRootsOverlap,
-    validateServerExtensionRootPath,
+    DescribeServerExtensionMount, describeServerExtensionMount,
+    ExtractServerExtensionsFromModule, extractServerExtensionsFromModule,
+    ExtractServerExtensionsFromPackageJson, extractServerExtensionsFromPackageJson,
+    MergeServerExtensionConfigs, mergeServerExtensionConfigs,
+    NormalizeServerExtensionConfigs, normalizeServerExtensionConfigs,
+    PrepareServerExtensionConfigs, prepareServerExtensionConfigs,
+    ServerExtensionRootsOverlap, serverExtensionRootsOverlap,
+    ValidateServerExtensionRootPath, validateServerExtensionRootPath,
+    ComposeServerExtensionMountPath,
 } from './collect.js';
 export type { NormalizeServerExtensionOptions, PrepareServerExtensionOptions } from './collect.js';
+export {
+    GetCorsOwningServerExtensionRoots,
+    IsPathUnderServerExtensionRoot,
+    SkipForServerExtensionRoots,
+} from './corsOwnership.js';
+export {
+    RegisterMediaUpgradeRoute,
+    InstallMediaUpgradeDispatcher,
+    IsGraphQLWsPath,
+    type IWebSocketUpgradeTarget,
+} from './mediaUpgradeRouter.js';

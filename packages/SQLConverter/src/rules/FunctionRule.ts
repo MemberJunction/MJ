@@ -1,10 +1,11 @@
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
 import {
-  convertIdentifiers, convertDateFunctions, convertCharIndex,
-  convertStringConcat, convertTopToLimit, convertIIF,
-  removeNPrefix, convertCommonFunctions, emitDropOverloadsBlock,
+  ConvertIdentifiers, ConvertDateFunctions, ConvertCharIndex,
+  ConvertStringConcat, ConvertTopToLimit, ConvertIIF,
+  RemoveNPrefix, ConvertCommonFunctions, EmitDropOverloadsBlock,
+  ConvertInRoutineSchema, NeedsHandAuthoring, RoutineSchema, ConvertApplyToLateral, AddRecursiveToSelfReferencingCtes,
 } from './ExpressionHelpers.js';
-import { resolveType } from './TypeResolver.js';
+import { ResolveType } from './TypeResolver.js';
 
 export class FunctionRule implements IConversionRule {
   Name = 'FunctionRule';
@@ -15,7 +16,24 @@ export class FunctionRule implements IConversionRule {
   BypassSqlglot = true;
   BypassJustification = 'T-SQL CREATE FUNCTION (scalar UDFs, table-valued functions, inline TVFs) has substantial syntactic and semantic differences from PG functions: RETURNS TABLE syntax, BEGIN ATOMIC vs LANGUAGE plpgsql, schema binding, deterministic markers, IF/ELSE/WHILE control flow, and type system. sqlglot translation is incomplete and error-prone for this surface.';
 
-  PostProcess(sql: string, _originalSQL: string, context: ConversionContext): string {
+  PostProcess(sql: string, originalSQL: string, context: ConversionContext): string {
+    const normalized = sql.replace(/\bCREATE\s+OR\s+ALTER\s+FUNCTION\b/i, 'CREATE FUNCTION');
+    const schema = RoutineSchema(normalized);
+    // In an Open App schema only CodeGen's hierarchy inline TVFs are converted: their shape and
+    // result columns are fixed. Before, every Open App function passed through as T-SQL because
+    // the patterns below only matched `__mj` (issue #5364 item 6).
+    if (schema && schema.toLowerCase() !== '__mj') {
+      if (!HIERARCHY_TVF_NAME.test(normalized)) {
+        return NeedsHandAuthoring('function', `hand-written function in schema ${schema}`, originalSQL);
+      }
+      const converted = ConvertInRoutineSchema(normalized, (aliased) => this.convertCoreSchemaFunction(aliased, context));
+      return converted ?? NeedsHandAuthoring('function', 'references the core schema by its literal name', originalSQL);
+    }
+    return this.convertCoreSchemaFunction(normalized, context);
+  }
+
+  /** Convert a function created in MJ core's `__mj` schema (the shape every pattern below assumes). */
+  private convertCoreSchemaFunction(sql: string, context: ConversionContext): string {
     const upper = sql.toUpperCase();
 
     // Check for hand-written function replacements
@@ -28,8 +46,8 @@ export class FunctionRule implements IConversionRule {
     const builtin = getHandwrittenFunction(funcName);
     if (builtin) return builtin;
 
-    let result = convertIdentifiers(sql);
-    result = removeNPrefix(result);
+    let result = ConvertIdentifiers(sql);
+    result = RemoveNPrefix(result);
 
     // Replace @@ROWCOUNT/@@ERROR first
     result = result.replace(/@@ROWCOUNT/gi, '_v_row_count');
@@ -48,12 +66,16 @@ export class FunctionRule implements IConversionRule {
     result = result.replace(/\btinyint\b/gi, 'SMALLINT');
 
     // Common functions
-    result = convertCommonFunctions(result);
-    result = convertTopToLimit(result);
-    result = convertStringConcat(result, context.TableColumns);
-    result = convertDateFunctions(result);
+    result = ConvertCommonFunctions(result);
+    // MJ 6.3 CodeGen's hierarchy TVFs (fn<Table><Field>_GetHierarchyMeta) count children with
+    // `OUTER APPLY (...) ch`; only ViewRule rewrote APPLY, so the function body reached PG as T-SQL
+    // (`syntax error at or near "OUTER"`, V202611170731).
+    result = ConvertApplyToLateral(result);
+    result = ConvertTopToLimit(result);
+    result = ConvertStringConcat(result, context.TableColumns);
+    result = ConvertDateFunctions(result);
     result = result.replace(/\bLEN\s*\(/gi, 'LENGTH(');
-    result = convertCharIndex(result);
+    result = ConvertCharIndex(result);
 
     // Inline table-valued functions
     if (/RETURNS\s+TABLE\s+AS\s+RETURN/i.test(result)) {
@@ -79,14 +101,15 @@ export class FunctionRule implements IConversionRule {
       const params = m[2];
       let query = m[3].trim().replace(/;$/, '');
 
-      // Add WITH RECURSIVE if recursive CTE
-      if (/\bWITH\s+\w+\s+AS\s*\(/i.test(query) && query.toUpperCase().includes('UNION ALL')) {
-        query = query.replace(/\bWITH\b/i, 'WITH RECURSIVE');
-      }
+      // Add WITH RECURSIVE when a CTE reads itself (a UNION ALL alone is not recursion)
+      query = AddRecursiveToSelfReferencingCtes(query);
 
       // Determine return type
       let returnsClause = 'RETURNS SETOF RECORD';
-      if (/GetRootID/i.test(funcName)) {
+      const hierarchyColumns = hierarchyTVFColumns(funcName, params);
+      if (hierarchyColumns) {
+        returnsClause = `RETURNS TABLE(${hierarchyColumns})`;
+      } else if (/GetRootID/i.test(funcName)) {
         returnsClause = 'RETURNS TABLE("RootID" UUID)';
       } else {
         const colDefs = this.extractColumnDefs(query);
@@ -96,7 +119,7 @@ export class FunctionRule implements IConversionRule {
       // Strip the schema/quoting from funcName for the pg_proc lookup.
       // funcName here is the form `__mj."FuncName"` (or unquoted variant).
       const bareName = funcName.replace(/^__mj\.\s*/, '').replace(/^"|"$/g, '');
-      const dropBlock = emitDropOverloadsBlock(bareName);
+      const dropBlock = EmitDropOverloadsBlock(bareName);
       return `${dropBlock}CREATE OR REPLACE FUNCTION ${funcName}(${params})\n${returnsClause} AS $$\n${query}\n$$ LANGUAGE sql;`;
     }
     return sql;
@@ -150,7 +173,7 @@ export class FunctionRule implements IConversionRule {
       body = body.replace(/\bEND\s*(?=\s*(?:ELSE|$))/gi, 'END IF');
 
       // String concat
-      body = convertStringConcat(body, context?.TableColumns);
+      body = ConvertStringConcat(body, context?.TableColumns);
       body = body.replace(/\bISNULL\s*\(/gi, 'COALESCE(');
 
       const declareBlock = declares.length > 0 ? 'DECLARE\n' + declares.join('\n') + '\n' : '';
@@ -159,7 +182,7 @@ export class FunctionRule implements IConversionRule {
       //   CREATE OR REPLACE FUNCTION __mj."FuncName"(...) RETURNS ...
       // We need just `FuncName` (no schema, no quotes).
       const nameMatch = header.match(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:__mj\.)?"?(\w+)"?/i);
-      const dropBlock = nameMatch ? emitDropOverloadsBlock(nameMatch[1]) : '';
+      const dropBlock = nameMatch ? EmitDropOverloadsBlock(nameMatch[1]) : '';
       return `${dropBlock}${header}\nAS $$\n${declareBlock}BEGIN\n${body.trim()}\nEND;\n$$ LANGUAGE plpgsql;`;
     }
 
@@ -182,8 +205,26 @@ export class FunctionRule implements IConversionRule {
    * Delegates to the centralized TypeResolver.
    */
   private mapType(typeStr: string): string {
-    return resolveType(typeStr);
+    return ResolveType(typeStr);
   }
+}
+
+/** CodeGen's hierarchy inline TVFs: `fn<Table><Field>_GetRootID|_GetAncestors|_GetDescendants|_GetHierarchyMeta`. */
+const HIERARCHY_TVF_NAME = /\bCREATE\s+FUNCTION\s+\S+?\.\s*\[?"?fn\w+_(?:GetRootID|GetAncestors|GetDescendants|GetHierarchyMeta)\]?"?\s*\(/i;
+
+/**
+ * Result columns of a CodeGen hierarchy TVF, typed. A T-SQL inline TVF declares no columns, and a
+ * PostgreSQL SQL function's declared columns must match its final SELECT's types, so they cannot
+ * be guessed as TEXT. The column set per kind is fixed by CodeGen (SQLServerCodeGenProvider);
+ * the key type is the first parameter's (the record / root key).
+ */
+function hierarchyTVFColumns(funcName: string, params: string): string | null {
+  const keyType = params.match(/^\s*\w+\s+([\w()]+)/)?.[1] ?? 'UUID';
+  if (/_GetRootID"?$/i.test(funcName)) return `"RootID" ${keyType}`;
+  if (/_GetAncestors"?$/i.test(funcName)) return `"ID" ${keyType}, "LevelUp" INTEGER, "Path" TEXT`;
+  if (/_GetDescendants"?$/i.test(funcName)) return `"ID" ${keyType}, "Depth" INTEGER, "Path" TEXT, "IsLeaf" BOOLEAN, "ChildCount" INTEGER`;
+  if (/_GetHierarchyMeta"?$/i.test(funcName)) return `"RootID" ${keyType}, "Depth" INTEGER, "Path" TEXT, "IsLeaf" BOOLEAN, "ChildCount" INTEGER`;
+  return null;
 }
 
 /** Hand-written PostgreSQL implementations for utility functions.

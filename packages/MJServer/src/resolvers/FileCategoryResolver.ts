@@ -14,9 +14,8 @@ export class FileCategoryResolver extends FileCategoryResolverBase {
     @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput,
     @Ctx() { providers, userPayload }: AppContext
   ) {
-    const key = new CompositeKey();
-    key.LoadFromSingleKeyValuePair('ID', ID);
-    const p = GetReadWriteProvider(providers);    
+    const key = CompositeKey.FromID(ID); // first-pk-ok: this mutation deletes from MJ: File Categories (core entity keyed by ID) — see the GetEntityObject below
+    const p = GetReadWriteProvider(providers);
 
     if (!(await this.BeforeDelete(p, key))) {
       return null;
@@ -35,6 +34,7 @@ export class FileCategoryResolver extends FileCategoryResolverBase {
     fileCategoryEntity.CheckPermissions(EntityPermissionType.Delete, true);
 
     await fileCategoryEntity.Load(ID);
+    // fls-guard: loaded as the caller; width follows its user
     const returnValue = fileCategoryEntity.GetAll();
 
     // Any files using the deleted category fall back to its parent

@@ -5,10 +5,10 @@ import {
   AGENTIC_TEST_RUNNER_IMAGE,
   BACPAC_OVERLAY,
   BACPAC_STANDALONE_COMPOSE,
-  dockerComposeArgs,
-  isInsideMonorepo,
-  resolveStandaloneCompose,
-  spawnInherit,
+  DockerComposeArgs,
+  IsInsideMonorepo,
+  ResolveStandaloneCompose,
+  SpawnInherit,
 } from '../../../lib/regression/docker-helpers.js';
 
 export default class TestRegressionUp extends Command {
@@ -20,6 +20,7 @@ export default class TestRegressionUp extends Command {
   static examples = [
     '<%= config.bin %> <%= command.id %>',
     '<%= config.bin %> <%= command.id %> --detach',
+    '<%= config.bin %> <%= command.id %> --test="T001 - Login Smoke" --test="T002 - Data Explorer Open Record"',
     '<%= config.bin %> <%= command.id %> --bacpac=./db.bacpac --suite="My Suite" --metadata=./my-suite-metadata',
     '<%= config.bin %> <%= command.id %> --bacpac=./db.bacpac --bacpac-no-upgrade',
   ];
@@ -32,6 +33,10 @@ export default class TestRegressionUp extends Command {
       default: false,
     }),
     suite: Flags.string({ description: 'Test suite to run (TEST_SUITE_NAME). Use with --bacpac + --metadata.' }),
+    test: Flags.string({
+      description: 'Run only this suite test, by exact name (TEST_NAMES). Repeat the flag to run more than one. Monorepo stack only.',
+      multiple: true,
+    }),
     metadata: Flags.string({ description: 'Directory of your test + test-suite metadata (pushed before the run). Requires --bacpac.' }),
     image: Flags.string({ description: '(external) Published agentic-test-runner image. Default: ' + AGENTIC_TEST_RUNNER_IMAGE + '.' }),
     'explorer-image': Flags.string({ description: '(external bacpac) Published Explorer image (prerequisite). Default: memberjunction/explorer:latest.' }),
@@ -43,7 +48,11 @@ export default class TestRegressionUp extends Command {
     if ((flags['bacpac-no-upgrade'] || flags.metadata) && !flags.bacpac) {
       this.error('--bacpac-no-upgrade and --metadata require --bacpac.');
     }
-    if (isInsideMonorepo()) {
+    const withComma = (flags.test ?? []).filter((name) => name.includes(','));
+    if (withComma.length > 0) {
+      this.error(`--test names cannot contain a comma, because TEST_NAMES is comma-separated: ${withComma.join('; ')}`);
+    }
+    if (IsInsideMonorepo()) {
       await this.runInMonorepo(flags);
     } else {
       await this.runExternal(flags);
@@ -72,15 +81,23 @@ export default class TestRegressionUp extends Command {
       }
     }
     if (flags.suite) { childEnv.TEST_SUITE_NAME = flags.suite as string; this.log(`  Suite: ${flags.suite}`); }
+    const testNames = (flags.test as string[] | undefined) ?? [];
+    if (testNames.length > 0) {
+      childEnv.TEST_NAMES = testNames.join(',');
+      this.log(`  Tests: ${testNames.join(', ')}`);
+    }
 
-    const composeArgs = dockerComposeArgs('full', ['up'], overlays);
+    const composeArgs = DockerComposeArgs('full', ['up'], overlays);
     if (flags.detach) composeArgs.push('-d');
-    const code = await spawnInherit('docker', composeArgs, { env: childEnv });
+    const code = await SpawnInherit('docker', composeArgs, { env: childEnv });
     if (code !== 0) this.exit(code);
   }
 
   /** Outside the monorepo: only --bacpac is supported (published-image full stack). */
   private async runExternal(flags: Record<string, unknown>): Promise<void> {
+    if (flags.test) {
+      this.error('--test works only with the monorepo stack.');
+    }
     if (!flags.bacpac) {
       this.error(
         'Plain `up` boots the full self-contained MJ stack built from source — monorepo-only.\n' +
@@ -94,7 +111,7 @@ export default class TestRegressionUp extends Command {
     const metaAbs = path.resolve(flags.metadata as string);
     if (!existsSync(metaAbs) || !statSync(metaAbs).isDirectory()) this.error(`✗ --metadata directory not found: ${metaAbs}`);
 
-    const compose = resolveStandaloneCompose(BACPAC_STANDALONE_COMPOSE);
+    const compose = ResolveStandaloneCompose(BACPAC_STANDALONE_COMPOSE);
     if (!existsSync(compose)) this.error(`✗ Standalone bacpac compose not found (${compose}). Reinstall @memberjunction/cli.`);
 
     const childEnv: NodeJS.ProcessEnv = {
@@ -115,7 +132,7 @@ export default class TestRegressionUp extends Command {
       'that is a separate workstream). If it cannot be pulled, the explorer service will fail to start.',
     );
     this.log(`▶ docker compose (bacpac-standalone) — bacpac=${abs} upgrade=${childEnv.BACPAC_UPGRADE}`);
-    const code = await spawnInherit(
+    const code = await SpawnInherit(
       'docker',
       ['compose', '-f', compose, 'up', '--abort-on-container-exit', '--exit-code-from', 'test-runner'],
       { env: childEnv },

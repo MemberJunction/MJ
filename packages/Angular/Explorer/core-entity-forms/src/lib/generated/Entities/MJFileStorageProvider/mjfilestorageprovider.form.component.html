@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="providerIdentification"
         SectionName="Provider Identification"
-        Icon="fa fa-tag"
+        Icon="fa-solid fa-tag"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -40,7 +40,7 @@
     <mj-collapsible-panel
         SectionKey="driverConfiguration"
         SectionName="Driver Configuration"
-        Icon="fa fa-plug"
+        Icon="fa-solid fa-plug"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -66,7 +66,7 @@
     <mj-collapsible-panel
         SectionKey="selectionAvailability"
         SectionName="Selection & Availability"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -100,7 +100,7 @@
     <mj-collapsible-panel
         SectionKey="authenticationAccess"
         SectionName="Authentication & Access"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -126,7 +126,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -158,7 +158,7 @@
     <mj-collapsible-panel
         SectionKey="mJFiles"
         SectionName="Files"
-        Icon="fa fa-file"
+        Icon="fa-solid fa-file"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -183,7 +183,7 @@
     <mj-collapsible-panel
         SectionKey="mJFileStorageAccounts"
         SectionName="File Storage Accounts"
-        Icon="fa fa-cloud"
+        Icon="fa-solid fa-cloud"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -208,7 +208,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentsRecordingStorageProviderID"
         SectionName="AI Agents (Recording Storage Provider)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -229,11 +229,36 @@
         }
     </mj-collapsible-panel>
 
+    <!-- ML Training Snapshots Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLTrainingSnapshots"
+        SectionName="ML Training Snapshots"
+        Icon="fa-solid fa-database"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLTrainingSnapshots')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Training Snapshots','StorageProviderID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Training Snapshots','StorageProviderID')"
+                [AllowLoad]="IsSectionExpanded('mJMLTrainingSnapshots')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLTrainingSnapshots', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <!-- AI Configurations Section -->
     <mj-collapsible-panel
         SectionKey="mJAIConfigurations"
         SectionName="AI Configurations"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -258,7 +283,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentsAttachmentStorageProviderID"
         SectionName="AI Agents"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

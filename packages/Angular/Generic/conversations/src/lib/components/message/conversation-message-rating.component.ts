@@ -1,7 +1,12 @@
 import { Component, Input, OnInit, ChangeDetectorRef } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, CompositeKey, RunView, UserInfo } from '@memberjunction/core';
-import { RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
+import {
+  MJConversationDetailEntity,
+  MJResourcePermissionEntity,
+  RatingJSON,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
 import { DialogService } from '../../services/dialog.service';
 
 const FEEDBACK_CONSENT_KEY = 'agent-feedback-share-consent';
@@ -11,13 +16,13 @@ const FEEDBACK_ROLE_IDS = [
   'dfafccec-6a37-ef11-86d4-000d3a4e707e'  // Integration
 ];
 
-/** Minimal shape we use against the loaded entity. All MJ entity subclasses
- *  implement `Load(ID)` via codegen but the base `BaseEntity<unknown>` type
- *  doesn't expose it, so we narrow here to keep the call generic across
- *  entity names without resorting to `any`. */
-type LoadableEntity = BaseEntity<unknown> & {
+/** Structural interface for conversation-detail entities supporting rating persistence without weak `.Get()`/`.Set()`. */
+interface LoadableRatingEntity extends BaseEntity {
   Load(KeyValuePairs: CompositeKey | string, EntityRelationshipsToLoad?: string[]): Promise<boolean>;
-};
+  ConversationID?: string | null;
+  UserRating?: number | null;
+  UserFeedback?: string | null;
+}
 
 /**
  * Single-rating-per-message rating UI for an AI conversation response.
@@ -41,13 +46,14 @@ type LoadableEntity = BaseEntity<unknown> & {
             [disabled]="isSaving"
             (click)="OpenRatingDialog()"
             [title]="currentUserRating != null ? 'Edit your rating' : 'Rate this response'"
+            [attr.aria-label]="currentUserRating != null ? null : 'Rate response'"
             type="button">
             @if (currentUserRating != null) {
               <i class="fa-solid fa-pen-to-square"></i>
               <span class="my-rating">My rating: {{ currentUserRating }}/10</span>
             } @else {
-              <i class="fa-regular fa-comment-dots"></i>
-              <span>Rate response</span>
+              <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>
+              <span class="rate-label">Rate response</span>
             }
           </button>
         } @else if (currentUserRating != null) {
@@ -77,7 +83,7 @@ type LoadableEntity = BaseEntity<unknown> & {
     .rating-button {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: var(--mj-space-2);
       background: var(--mj-bg-surface);
       border: 1px solid var(--mj-border-strong);
       border-radius: 6px;
@@ -109,6 +115,13 @@ type LoadableEntity = BaseEntity<unknown> & {
       font-weight: 500;
     }
 
+    /* Phones: "Rate response" collapses to its icon */
+    @media (max-width: 768px) {
+      .rate-label {
+        display: none;
+      }
+    }
+
     .rating-readonly {
       display: inline-flex;
       align-items: center;
@@ -124,8 +137,26 @@ type LoadableEntity = BaseEntity<unknown> & {
   `]
 })
 export class ConversationMessageRatingComponent extends BaseAngularComponent implements OnInit {
-  @Input() conversationDetailId!: string;
-  @Input() currentUser!: UserInfo;
+  @Input() ConversationDetailId!: string;
+
+  /** @deprecated Use {@link ConversationDetailId}. */
+  @Input() set conversationDetailId(value: string) {
+    this.ConversationDetailId = value;
+  }
+  /** @deprecated Use {@link ConversationDetailId}. */
+  get conversationDetailId(): string {
+    return this.ConversationDetailId;
+  }
+  @Input() CurrentUser!: UserInfo;
+
+  /** @deprecated Use {@link CurrentUser}. */
+  @Input() set currentUser(value: UserInfo) {
+    this.CurrentUser = value;
+  }
+  /** @deprecated Use {@link CurrentUser}. */
+  get currentUser(): UserInfo {
+    return this.CurrentUser;
+  }
 
   /**
    * When false, the rating UI renders as a read-only badge instead of an editable
@@ -140,24 +171,87 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
    * `MJ: Conversation Details` (which has `UserRating`/`UserFeedback`).
    * Skip-Brain hosts pass `'Conversation Details__Skip'`.
    */
-  @Input() ratingEntityName: string = 'MJ: Conversation Details';
+  @Input() RatingEntityName: string = 'MJ: Conversation Details';
+
+  /** @deprecated Use {@link RatingEntityName}. */
+  @Input() set ratingEntityName(value: string) {
+    this.RatingEntityName = value;
+  }
+  /** @deprecated Use {@link RatingEntityName}. */
+  get ratingEntityName(): string {
+    return this.RatingEntityName;
+  }
 
   /** Column on the entity that stores the 1-10 rating. */
-  @Input() ratingField: string = 'UserRating';
+  @Input() RatingField: string = 'UserRating';
+
+  /** @deprecated Use {@link RatingField}. */
+  @Input() set ratingField(value: string) {
+    this.RatingField = value;
+  }
+  /** @deprecated Use {@link RatingField}. */
+  get ratingField(): string {
+    return this.RatingField;
+  }
 
   /** Column on the entity that stores the free-form feedback. */
-  @Input() ratingCommentField: string = 'UserFeedback';
+  @Input() RatingCommentField: string = 'UserFeedback';
+
+  /** @deprecated Use {@link RatingCommentField}. */
+  @Input() set ratingCommentField(value: string) {
+    this.RatingCommentField = value;
+  }
+  /** @deprecated Use {@link RatingCommentField}. */
+  get ratingCommentField(): string {
+    return this.RatingCommentField;
+  }
 
   /**
    * Optional: legacy pre-loaded ratings array (no longer used by storage; kept
    * to preserve the input shape used by existing call sites like
    * MessageItemComponent).
    */
-  @Input() ratingsData?: RatingJSON[];
+  @Input() RatingsData?: RatingJSON[];
 
-  currentUserRating: number | null = null;
-  currentUserComments: string = '';
-  isSaving = false;
+  /** @deprecated Use {@link RatingsData}. */
+  @Input() set ratingsData(value: RatingJSON[] | undefined) {
+    this.RatingsData = value;
+  }
+  /** @deprecated Use {@link RatingsData}. */
+  get ratingsData(): RatingJSON[] | undefined {
+    return this.RatingsData;
+  }
+
+  CurrentUserRating: number | null = null;
+
+  /** @deprecated Use {@link CurrentUserRating}. */
+  get currentUserRating(): number | null {
+    return this.CurrentUserRating;
+  }
+  /** @deprecated Use {@link CurrentUserRating}. */
+  set currentUserRating(value: number | null) {
+    this.CurrentUserRating = value;
+  }
+  CurrentUserComments: string = '';
+
+  /** @deprecated Use {@link CurrentUserComments}. */
+  get currentUserComments(): string {
+    return this.CurrentUserComments;
+  }
+  /** @deprecated Use {@link CurrentUserComments}. */
+  set currentUserComments(value: string) {
+    this.CurrentUserComments = value;
+  }
+  IsSaving = false;
+
+  /** @deprecated Use {@link IsSaving}. */
+  get isSaving() {
+    return this.IsSaving;
+  }
+  /** @deprecated Use {@link IsSaving}. */
+  set isSaving(value) {
+    this.IsSaving = value;
+  }
 
   constructor(
     private cdr: ChangeDetectorRef,
@@ -171,7 +265,7 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
   }
 
   async OpenRatingDialog(): Promise<void> {
-    if (this.isSaving) return;
+    if (this.IsSaving) return;
     if (!this.canEdit) return;
 
     let consentAcknowledged = false;
@@ -183,10 +277,10 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
     }
 
     const result = await this.dialogService.rating({
-      title: this.currentUserRating != null ? 'Edit your rating' : 'Rate this response',
+      title: this.CurrentUserRating != null ? 'Edit your rating' : 'Rate this response',
       message: 'Rate the response on a 1-10 scale and (optionally) describe what was good or bad.',
-      initialRating: this.currentUserRating,
-      initialComments: this.currentUserComments,
+      initialRating: this.CurrentUserRating,
+      initialComments: this.CurrentUserComments,
       okText: 'Submit',
       requireConsent: !consentAcknowledged
     });
@@ -225,31 +319,32 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
     try {
       const md = this.ProviderToUse;
       const rv = RunView.FromMetadataProvider(md);
-      const existing = await rv.RunView({
+      const existing = await rv.RunView<MJResourcePermissionEntity>({
         EntityName: 'MJ: Resource Permissions',
         ExtraFilter:
           `ResourceTypeID='${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
           `ResourceRecordID='${conversationID}' AND Type='Role' AND ` +
-          `RoleID IN ('${FEEDBACK_ROLE_IDS.join("','")}')`
+          `RoleID IN ('${FEEDBACK_ROLE_IDS.join("','")}')`,
+        ResultType: 'entity_object'
       });
 
       const granted = new Set<string>(
-        (existing.Results || []).map((r: any) => (r.RoleID || '').toLowerCase())
+        (existing.Results || []).map((r) => (r.RoleID || '').toLowerCase())
       );
 
       for (const roleID of FEEDBACK_ROLE_IDS) {
         if (granted.has(roleID.toLowerCase())) continue;
-        const perm = await md.GetEntityObject('MJ: Resource Permissions');
+        const perm = await md.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions');
         perm.NewRecord();
-        perm.Set('ResourceTypeID', CONVERSATIONS_RESOURCE_TYPE_ID);
-        perm.Set('ResourceRecordID', conversationID);
-        perm.Set('Type', 'Role');
-        perm.Set('RoleID', roleID);
-        perm.Set('PermissionLevel', 'View');
-        perm.Set('Status', 'Approved');
+        perm.ResourceTypeID = CONVERSATIONS_RESOURCE_TYPE_ID;
+        perm.ResourceRecordID = conversationID;
+        perm.Type = 'Role';
+        perm.RoleID = roleID;
+        perm.PermissionLevel = 'View';
+        perm.Status = 'Approved';
         const ok = await perm.Save();
         if (!ok) {
-          console.warn('[Rating] Failed to create ResourcePermission for role', roleID, (perm as any).LatestResult);
+          console.warn('[Rating] Failed to create ResourcePermission for role', roleID, perm.LatestResult);
         }
       }
     } catch (e) {
@@ -258,15 +353,23 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
   }
 
   private async loadRating(): Promise<void> {
-    if (!this.conversationDetailId) return;
+    if (!this.ConversationDetailId) return;
     try {
       const md = this.ProviderToUse;
-      const entity = (await md.GetEntityObject(this.ratingEntityName)) as LoadableEntity;
-      const loaded = await entity.Load(this.conversationDetailId);
+      const user = this.CurrentUser ?? md.CurrentUser;
+      const entities = md.Entities;
+      if (Array.isArray(entities) && entities.length > 0 && user) {
+        const ratingEntity = entities.find((e) => e.Name === this.RatingEntityName);
+        if (!ratingEntity?.GetUserPermisions(user)?.CanRead) {
+          return;
+        }
+      }
+      const entity = await md.GetEntityObject<LoadableRatingEntity>(this.RatingEntityName);
+      const loaded = await entity.Load(this.ConversationDetailId);
       if (loaded) {
-        const rating = entity.Get(this.ratingField);
-        this.currentUserRating = rating != null ? Number(rating) : null;
-        this.currentUserComments = (entity.Get(this.ratingCommentField) ?? '') as string;
+        const rating = this.readEntityRating(entity);
+        this.CurrentUserRating = rating != null ? Number(rating) : null;
+        this.CurrentUserComments = this.readEntityComment(entity) ?? '';
         this.cdr.detectChanges();
       }
     } catch (error) {
@@ -276,42 +379,102 @@ export class ConversationMessageRatingComponent extends BaseAngularComponent imp
   }
 
   private async saveRating(rating: number, comments: string): Promise<string | null> {
-    if (this.isSaving) return null;
+    if (this.IsSaving) return null;
     if (rating < 1 || rating > 10) return null;
-    if (!this.conversationDetailId) return null;
+    if (!this.ConversationDetailId) return null;
 
-    const prevRating = this.currentUserRating;
-    const prevComments = this.currentUserComments;
+    const prevRating = this.CurrentUserRating;
+    const prevComments = this.CurrentUserComments;
 
-    this.isSaving = true;
-    this.currentUserRating = rating;
-    this.currentUserComments = comments;
+    this.IsSaving = true;
+    this.CurrentUserRating = rating;
+    this.CurrentUserComments = comments;
     this.cdr.detectChanges();
 
     try {
       const md = this.ProviderToUse;
-      const entity = (await md.GetEntityObject(this.ratingEntityName)) as LoadableEntity;
-      const loaded = await entity.Load(this.conversationDetailId);
+      const entity = await md.GetEntityObject<LoadableRatingEntity>(this.RatingEntityName);
+      const loaded = await entity.Load(this.ConversationDetailId);
       if (!loaded) {
-        throw new Error(`ConversationDetail ${this.conversationDetailId} not found in ${this.ratingEntityName}`);
+        throw new Error(`ConversationDetail ${this.ConversationDetailId} not found in ${this.RatingEntityName}`);
       }
-      entity.Set(this.ratingField, rating);
-      entity.Set(this.ratingCommentField, comments || null);
+      this.writeEntityRating(entity, rating);
+      this.writeEntityComment(entity, comments || null);
       const saveResult = await entity.Save();
       if (!saveResult) {
-        throw new Error(`Save failed: ${(entity as any).LatestResult?.Message ?? 'unknown'}`);
+        throw new Error(`Save failed: ${entity.LatestResult?.Message ?? 'unknown'}`);
       }
-      const conversationID = entity.Get('ConversationID');
+      const conversationID = this.readEntityConversationId(entity);
       return typeof conversationID === 'string' ? conversationID : null;
     } catch (error) {
       console.error('[Rating] save failed:', error);
-      this.currentUserRating = prevRating;
-      this.currentUserComments = prevComments;
+      this.CurrentUserRating = prevRating;
+      this.CurrentUserComments = prevComments;
       this.cdr.detectChanges();
       return null;
     } finally {
-      this.isSaving = false;
+      this.IsSaving = false;
       this.cdr.detectChanges();
     }
+  }
+
+  private readEntityRating(entity: LoadableRatingEntity): number | null {
+    if (this.RatingField === 'UserRating' && entity instanceof MJConversationDetailEntity) {
+      return entity.UserRating;
+    }
+    const field = entity.Fields.find((f) => f.Name === this.RatingField);
+    if (field && typeof field.Value === 'number') {
+      return field.Value;
+    }
+    if (field && typeof field.Value === 'string' && field.Value.trim() !== '') {
+      const parsed = Number(field.Value);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+    return entity.UserRating ?? null;
+  }
+
+  private readEntityComment(entity: LoadableRatingEntity): string | null {
+    if (this.RatingCommentField === 'UserFeedback' && entity instanceof MJConversationDetailEntity) {
+      return entity.UserFeedback;
+    }
+    const field = entity.Fields.find((f) => f.Name === this.RatingCommentField);
+    if (field && typeof field.Value === 'string') {
+      return field.Value;
+    }
+    return entity.UserFeedback ?? null;
+  }
+
+  private writeEntityRating(entity: LoadableRatingEntity, rating: number): void {
+    if (this.RatingField === 'UserRating' && entity instanceof MJConversationDetailEntity) {
+      entity.UserRating = rating;
+      return;
+    }
+    const field = entity.Fields.find((f) => f.Name === this.RatingField);
+    if (field) {
+      field.Value = rating;
+      return;
+    }
+    entity.UserRating = rating;
+  }
+
+  private writeEntityComment(entity: LoadableRatingEntity, comment: string | null): void {
+    if (this.RatingCommentField === 'UserFeedback' && entity instanceof MJConversationDetailEntity) {
+      entity.UserFeedback = comment;
+      return;
+    }
+    const field = entity.Fields.find((f) => f.Name === this.RatingCommentField);
+    if (field) {
+      field.Value = comment;
+      return;
+    }
+    entity.UserFeedback = comment;
+  }
+
+  private readEntityConversationId(entity: LoadableRatingEntity): string | null {
+    if (typeof entity.ConversationID === 'string') {
+      return entity.ConversationID;
+    }
+    const field = entity.Fields.find((f) => f.Name === 'ConversationID');
+    return field && typeof field.Value === 'string' ? field.Value : null;
   }
 }

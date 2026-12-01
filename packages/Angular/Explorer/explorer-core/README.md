@@ -61,6 +61,7 @@ graph TD
 - **Resource Wrappers**: Specialized components for Records, Dashboards, Views, Queries, Lists, Search Results, Conversations, and Artifacts
 - **Command Palette**: Global keyboard-driven command search (Ctrl+K / Cmd+K)
 - **User Menu Plugin System**: Extensible via `BaseUserMenu` with `@RegisterClass` overrides
+- **Generic User Impersonation**: Authorization-gated `"View As User..."` flow under the user avatar menu, responsive searchable dialog, active session banner, and per-app `MJImpersonationAppAdapter` extension hook
 - **Route Guards**: `AuthGuardService` for authentication, `EntitiesGuard` for entity route validation
 - **System Validation**: Startup validation services with visual banner for configuration issues
 - **OAuth Module**: OAuth callback handling for external service integrations
@@ -86,7 +87,7 @@ npm install @memberjunction/ng-explorer-core
 | `@memberjunction/ng-conversations` | Chat conversation components |
 | `@memberjunction/ng-artifacts` | Artifact viewer |
 | `golden-layout` | Tab container layout engine |
-| `@progress/kendo-angular-*` | Kendo UI components |
+| `@memberjunction/ng-ui-components` | MJ UI components |
 
 ## Usage
 
@@ -147,9 +148,115 @@ export class CustomUserMenu extends BaseUserMenu {
 }
 ```
 
+### Generic User Impersonation ("View As User...")
+
+Explorer includes a built-in, dual-key, Read-Only-by-default user impersonation experience backed by `MJUserImpersonationService` and `UserImpersonationResolver` on `MJServer`.
+
+- **Dual-key locked down by default**: After sign-in, `ShellComponent` calls `MJUserImpersonationService.CheckCanImpersonate()`. Impersonation requires **BOTH** `MJ_ENABLE_USER_IMPERSONATION=true` on `MJServer` **AND** an explicit `Allow` grant on `User Impersonation` (`0` roles granted by default), so `"View As User..."` is hidden for every user until both keys are enabled.
+- **Read-Only (`ViewAs`) by default + mode visibility**: Sessions default to server-enforced Read-Only (`15m` default TTL, `60m` max). `<mj-user-impersonation-dialog>` and `<mj-user-impersonation-banner>` clearly surface `[Read-Only]` vs high-visibility `[Write Mode Enabled]` (shown only when triple-gated `ActAs` write mode is permitted on the server and granted via `User Impersonation: Act As (Allow Writes)`).
+- **No IdP logout, storage leaks, or shell teardown**: `MJUserImpersonationService` serializes switches through an async transition mutex, preserves the original Bearer-JWT `GraphQLDataProvider` for control-plane calls, holds `rawApiKey` only transiently during `GraphQLDataProvider(true)` creation (zero browser storage/DOM retention), flushes actor `UserInfoEngine` settings before switching, suppresses background `UserInfoEngine.SetSetting*` writes while in Read-Only mode, auto-exits at `ExpiresAt`, sends a best-effort `keepalive` revocation on `window.pagehide`, closes stale tabs, and raises `MJEventType.TenantChanged`.
+
+#### App-Specific Extension Hook (`MJImpersonationAppAdapter`)
+
+Any MemberJunction application can register an `MJImpersonationAppAdapter` to customize the dialog title/subtitle, add one-click Quick Switch presets, add category filter pills, enrich candidates with organization/badges (or hide service accounts), and run custom post-switch navigation:
+
+```typescript
+import { Injectable, inject } from '@angular/core';
+import {
+  MJUserImpersonationService,
+  type MJImpersonationAppAdapter,
+  type MJImpersonationCandidate,
+} from '@memberjunction/ng-explorer-core';
+import { NavigationService } from '@memberjunction/ng-shared';
+
+@Injectable({ providedIn: 'root' })
+export class CrmImpersonationRegistration {
+  private readonly impersonation = inject(MJUserImpersonationService);
+  private readonly navigation = inject(NavigationService);
+
+  public Register(): () => void {
+    const adapter: MJImpersonationAppAdapter = {
+      id: 'crm-impersonation',
+      appPaths: ['crm'],
+      priority: 10,
+      title: 'View CRM As User',
+      subtitle: 'Inspect territory RLS, pipeline visibility, and account access as any CRM user.',
+      categories: [
+        { key: 'reps', label: 'Sales Reps', icon: 'fa-solid fa-briefcase' },
+        { key: 'managers', label: 'Regional Managers', icon: 'fa-solid fa-users' },
+      ],
+      quickPresets: [
+        {
+          key: 'west-rep',
+          label: 'West Territory Rep',
+          description: 'Restricted to West region accounts',
+          icon: 'fa-solid fa-compass',
+          resolveCandidate: (users) =>
+            users.find((u) => u.email.toLowerCase() === 'west.rep@example.com'),
+        },
+      ],
+      enrichCandidates: async (users: readonly MJImpersonationCandidate[]) => {
+        const territoryMap = await this.loadUserTerritories();
+        return users.map((u) => {
+          const info = territoryMap.get(u.userId);
+          return {
+            ...u,
+            organization: info?.region ?? null,
+            categoryKey: info?.isManager ? 'managers' : 'reps',
+            badges: info
+              ? [{ label: info.region, tone: 'info', icon: 'fa-solid fa-map-pin' }]
+              : [],
+          };
+        });
+      },
+      afterSwitch: async (_activeTarget) => {
+        // Optional: return to the app's landing dashboard after every user switch or exit
+        await this.navigation.SwitchToAppByPath('crm', 'Overview');
+      },
+    };
+
+    return this.impersonation.RegisterAppAdapter(adapter);
+  }
+}
+```
+
+For the full security model, authorization setup, and audit queries, see [guides/USER_IMPERSONATION_GUIDE.md](../../../../guides/USER_IMPERSONATION_GUIDE.md).
+
+### Shell Chrome Policy
+
+Instance Config decides the platform-wide chrome (`Shell.SearchBar.Enabled`, `Shell.Notifications.Enabled`, `Shell.AppSwitcher.*`, `Shell.AppNav.Enabled`, `Shell.ChatOverlay.Enabled`) and is the ceiling. A host that needs a narrower answer for some users — a white-label product hiding the search bar for organizations whose plan does not include browsing the knowledge base, say — registers a `BaseShellChromePolicy` subclass. The shell consults it every time it resolves its flags and re-resolves when the policy fires `Changed`. Booleans can only be narrowed: a `true` from the policy never re-enables something Instance Config turned off. The resolved set is readable on `ShellComponent.ChromeFlags`; explorer-app reads `chatOverlay` from there to gate the floating chat bubble.
+
+```typescript
+import { BaseShellChromePolicy, ShellChromeFlags } from '@memberjunction/ng-explorer-core';
+
+@RegisterClass(BaseShellChromePolicy)
+export class PlanChromePolicy extends BaseShellChromePolicy {
+  public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+    return {
+      ...flags,
+      searchBar: flags.searchBar && this.currentOrgHasKnowledgePlus(),
+      // the floating chat bubble, for an audience whose app owns its own AI surface
+      chatOverlay: flags.chatOverlay && !this.currentUserIsLearnerOnly(),
+    };
+  }
+  // call this.Changed.next() when the organization or plan switches
+}
+```
+
+Booleans can only be narrowed (a `true` from the policy never re-enables what Instance Config turned off); `recordOpenStyle` is resolved at startup and is not the policy's to change; `appSwitcherStyle` may be replaced.
+
 ### Command Palette
 
 The command palette is available globally via Ctrl+K (Cmd+K on Mac). Custom commands can be registered via `CommandPaletteService`.
+
+### Dashboard Tab
+
+`DashboardResource` shows one dashboard in a workspace tab. A Config dashboard shows in `mj-dashboard-editor` from `@memberjunction/ng-dashboards`, which owns the header, edit mode, the part dialog and saving; the Dashboard Studio AI pane sits beside it. A Code dashboard and the Data Explorer show in the tab's own container.
+
+- `ConfigDashboard`, `IsEditMode` and `DashboardPermissions` read the editor and are read-only.
+- `ToggleEditMode`, `CancelEdit`, `SaveDashboard`, `OpenAddPartDialog`, `EditingName`, `EditingDescription` and `DashboardPermissions`, and their camelCase aliases, are deprecated and call the editor. Before a dashboard loads, `DashboardPermissions` allows nothing.
+
+A link to the old Data Explorer Dashboards page (`/app/data-explorer/Dashboards`) opens the Library of the Dashboards app, with the link's query parameters, when the user's Data Explorer has no Dashboards page and the user has the Dashboards app. Otherwise the link goes to Data Explorer like any other app link.
 
 ## Exported API
 
@@ -161,6 +268,7 @@ Key exports include:
 | `ShellModule` | NgModule | Shell module with all shell-related components |
 | `ExplorerCoreModule` | NgModule | Core module with routes and common components |
 | `ResourceContainerComponent` | Component | Dynamic resource loading container |
+| `DashboardResource` | Component | The dashboard tab; see [Dashboard Tab](#dashboard-tab) |
 | `CommandPaletteComponent` | Component | Global command search |
 | `CommandPaletteService` | Service | Programmatic command palette control |
 | `AuthGuardService` | Guard | Authentication route guard |
@@ -169,6 +277,11 @@ Key exports include:
 | `StartupValidationService` | Service | Startup validation checks |
 | `SystemValidationBannerComponent` | Component | Validation issue banner |
 | `BaseUserMenu` | Class | Extensible user menu base class |
+| `MJUserImpersonationService` | Service | Authorization-gated user impersonation coordinator + `RegisterAppAdapter()` extension hook |
+| `UserImpersonationDialogComponent` | Component | Responsive searchable `"View As User..."` modal / bottom sheet (`<mj-user-impersonation-dialog>`) |
+| `UserImpersonationBannerComponent` | Component | Persistent active-impersonation banner with Switch / Exit controls (`<mj-user-impersonation-banner>`) |
+| `MJImpersonationAppAdapter`, `MJImpersonationCandidate`, `MJImpersonationQuickPreset` | Interfaces | App extension hook types for customizing the impersonation dialog and post-switch flow |
+| `BaseShellChromePolicy` | Class | Host hook narrowing the shell chrome per user/tenant (`ShellChromeFlags`, `ApplyShellChromePolicy`) |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |

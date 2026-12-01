@@ -1,7 +1,7 @@
 /**
  * @fileoverview Base class for SERVER-SIDE interactive-channel plugins — the server half of the
  * channel plugin registry (`MJ: AI Agent Channels.ServerPluginClass`), mirroring the client half
- * (`BaseRealtimeChannelClient` in `@memberjunction/ng-conversations`, resolved from the same
+ * (`BaseRealtimeChannelClient` in `@memberjunction/realtime-runtime`, resolved from the same
  * registry's `ClientPluginClass`).
  *
  * Lives beside {@link import('./baseRealtime').BaseRealtimeModel} because it is a server-side
@@ -14,15 +14,18 @@
  */
 
 import { RealtimeToolDefinition } from './baseRealtime';
+import type { RealtimeContextNoteOptions } from './realtimeConversationMemory';
+import type { RealtimeTrackDescriptor } from './realtimeTracks';
 
 /**
  * Why an agent session was closed — the server-side channel plugin's view of the session-close
  * provenance. Mirrors the `MJ: AI Agent Sessions.CloseReason` value list (`SessionCloseReason` in
  * `@memberjunction/server`): `'Explicit'` (user hang-up), `'Janitor'` (orphan reconciliation),
- * `'Shutdown'` (graceful host drain), `'Error'` (failure-path teardown). `null` reaches the plugin
+ * `'Shutdown'` (graceful host drain), `'Error'` (failure-path teardown), `'TimeLimit'` (the session's authored
+ * deadline passed), `'Idle'` (no activity past the idle threshold). `null` reaches the plugin
  * only for legacy rows closed before the column existed (or when the reason was never stamped).
  */
-export type RealtimeChannelCloseReason = 'Explicit' | 'Janitor' | 'Shutdown' | 'Error';
+export type RealtimeChannelCloseReason = 'Explicit' | 'Janitor' | 'Shutdown' | 'Error' | 'TimeLimit' | 'Idle';
 
 /**
  * Immutable session facts handed to a {@link BaseRealtimeChannelServer} at
@@ -69,8 +72,9 @@ export interface RealtimeChannelServerContext {
      * before a live session exists. Channels MUST call it null-safely (`this.Context?.SendContextNote?.(…)`).
      *
      * @param text The perception note to surface to the model (plain text; the channel owns any framing).
+     * @param options Optional retention policy (`StateKey`, `Ephemeral`, `MemoryText`) for reconnect memory.
      */
-    SendContextNote?(text: string): void;
+    SendContextNote?(text: string, options?: RealtimeContextNoteOptions): void;
 }
 
 /**
@@ -199,6 +203,44 @@ export abstract class BaseRealtimeChannelServer {
      * @returns The channel's server-executed tool definitions (possibly empty).
      */
     public GetServerToolDefinitions(): RealtimeToolDefinition[] {
+        return [];
+    }
+
+    /**
+     * Media tracks this channel can SOURCE — samples flowing from the channel's surface INTO the
+     * model. Default `[]`: a channel contributes no media unless it says so.
+     *
+     * **This is where the media plane and the semantic plane meet.** A channel remains a tool
+     * surface; declaring a sourced track additionally lets the model *watch* that surface live. The
+     * whiteboard sourcing inbound video is what lets an agent see what it draws and correct itself
+     * mid-stroke, and see what the user draws directly rather than through a described diff. The
+     * remote browser sourcing inbound video is what lets the model watch the page continuously while
+     * the agent still acts through tools — a different quality of control, not a faster version of
+     * polling screenshots.
+     *
+     * Declared in CODE rather than metadata for the same reason {@link GetServerToolDefinitions} is:
+     * whether a surface can produce frames is a property of the implementation, not a deployment
+     * choice. Whether it *should* on a given session is negotiation
+     * (`ModelConfiguration.Realtime.RequestedTracks` intersected with the model's support), and a
+     * model with no video track simply falls back to the channel's tool-only behaviour.
+     *
+     * @returns Track descriptors this channel can produce (possibly empty).
+     */
+    public GetSourcedTracks(): readonly RealtimeTrackDescriptor[] {
+        return [];
+    }
+
+    /**
+     * Media tracks this channel can SINK — samples flowing from the model OUT to the channel's
+     * surface. Default `[]`.
+     *
+     * Nothing in play emits non-audio outbound media yet; the contract admits it because direction is
+     * a property of a track rather than part of its type. An avatar is the obvious first case: a
+     * channel owning a render surface that sinks outbound video.
+     *
+     * @returns Track descriptors this channel can consume (possibly empty).
+     */
+    public GetSunkTracks(): readonly RealtimeTrackDescriptor[] {
         return [];
     }
 

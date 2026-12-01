@@ -1,16 +1,114 @@
 import { AdvancedGenerationFeature, configInfo } from "../Config/config";
 import { EntityFieldExtendedType, FieldCategoryInfo, LogError, LogStatus, Metadata, UserInfo } from "@memberjunction/core";
 import { SafeJSONParse } from "@memberjunction/global";
-import { AIPromptRunner } from "@memberjunction/ai-prompts";
+import { AIDecisionParams, AIPromptRunner, AIPromptTimeoutError, RunDecisionUse, type AIDecisionRunResult, type ShadowDecisionRunner } from "@memberjunction/ai-prompts";
 import { AIPromptParams, AIPromptRunResult } from "@memberjunction/ai-core-plus";
 import { MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
 import { CodeGenReporter } from "./codegen-reporter";
-import { normalizeSmartFieldResultShape } from "../Database/search-guardrails";
+import { NormalizeSmartFieldResultShape } from "../Database/search-guardrails";
+import {
+    BuildSmartFieldQuestions,
+    BuildSmartFieldState,
+    CompareSmartFieldDecision,
+    ReadSmartFieldVerdict,
+    SMART_FIELD_DECISION_USE,
+    SmartFieldResultFromVerdict,
+    type SmartFieldDecisionEntity,
+} from "./smart-field-decision";
 
-export type EntityNameResult = { entityName: string, tableName: string }
-export type EntityDescriptionResult = { entityDescription: string, tableName: string }
+export type EntityNameResult = { entityName: string, tableName: string }  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+export type EntityDescriptionResult = { entityDescription: string, tableName: string }  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+
+/**
+ * Result from LLM-assisted entity DISPLAY NAME generation.
+ *
+ * Distinct from {@link EntityNameResult}: `Entity.Name` is an identifier that
+ * code and metadata reference, so changing it is a breaking rename and only ever
+ * happens at entity creation. `Entity.DisplayName` is presentation-only, so it
+ * can be improved on any run without breaking a reference.
+ */
+export type EntityDisplayNameResult = {
+    /** The proposed human-readable display name. */
+    DisplayName: string;
+    /** The entity name this was generated for, echoed back for correlation. */
+    EntityName: string;
+    /**
+     * Which abbreviations the model expanded, and to what. Recorded so a
+     * reviewer can audit a questionable expansion rather than only seeing the
+     * result — `STAT` to `Status` and `STAT` to `Statistic` are both plausible,
+     * and only the schema's context distinguishes them.
+     */
+    Expansions?: Array<{ From: string; To: string }>;
+    /**
+     * The model's own confidence. `low` results are discarded by CodeGen rather
+     * than written, since a bad display name is worse than an ugly one.
+     */
+    Confidence: 'high' | 'medium' | 'low';
+    /** Why the model chose this rendering. */
+    Reasoning?: string;
+}
 export type CheckConstraintParserResult = { Description: string, Code: string, MethodName: string, ModelID: string }
+/**
+ * Result of translating a SQL `@CHECK` on a JSONType into TypeScript. `Code` is a function BODY taking
+ * `value` and `row` that returns true when the value is valid (not a full method, unlike
+ * {@link CheckConstraintParserResult}).
+ */
+export type JSONCheckParserResult = {
+    Description: string, Code: string, MethodName: string, ModelID: string,
+    /** Self-checks the model supplies; CodeGen executes them against `Code` before accepting it. */
+    TestCases?: Array<{ Value: unknown, Row?: unknown, Expected: boolean }>,
+}
+/** Where a JSONType `@CHECK` is scoped, spelled out for the prompt. */
+export type JSONCheckScopeInfo = {
+    /** Declared name of the interface the rule is on (or the interface owning the property). */
+    TypeName: string,
+    /** Property the rule is written on; undefined for an interface-level rule. */
+    Property?: string,
+    /** True when the property is array-typed and the rule runs against each element. */
+    PerElement: boolean,
+    /** TypeScript type of the `value` parameter (original, un-prefixed names). */
+    ValueType: string,
+}
+
+/** Width of `Entity.Name`; a candidate longer than this cannot be inserted. */
+const MAX_ENTITY_NAME_LENGTH = 255;
+
+/**
+ * Tokens a model returns in place of a name when it has no answer. Compared case-insensitively
+ * against the trimmed candidate.
+ */
+const NON_NAME_SENTINELS: ReadonlySet<string> = new Set([
+    'null', 'undefined', 'none', 'n/a', 'na', 'error', 'unknown', 'entityname', 'entity name'
+]);
+
+/**
+ * True when `candidate` could plausibly be an entity name: a non-empty string that fits the column,
+ * contains at least one run of two letters, and is not a bare non-answer token.
+ *
+ * Exists because a model can — and did — answer the entity-name prompt with `-1`. Nothing between the
+ * prompt and the INSERT questioned it: the name became `-1`, the INSERT failed on the metadata
+ * constraints, the failure was logged and swallowed, and CodeGen carried on reporting success with the
+ * table silently absent. Eleven of twenty-seven tables vanished from one connector that way.
+ */
+export function IsPlausibleEntityName(candidate: unknown): candidate is string {
+    if (typeof candidate !== 'string') {
+        return false;
+    }
+    const name = candidate.trim();
+    if (name.length === 0 || name.length > MAX_ENTITY_NAME_LENGTH) {
+        return false;
+    }
+    if (NON_NAME_SENTINELS.has(name.toLowerCase())) {
+        return false;
+    }
+    return /[A-Za-z]{2,}/.test(name);
+}
+
+/** @deprecated Use {@link IsPlausibleEntityName}. */
+export function isPlausibleEntityName(candidate: unknown): candidate is string {
+    return IsPlausibleEntityName(candidate);
+}
 
 export type SmartFieldIdentificationResult = {
     /**
@@ -25,45 +123,45 @@ export type SmartFieldIdentificationResult = {
      * Composite display names are NOT implemented downstream; treat extra entries as
      * fallback candidates, not as a concatenation recipe.
      */
-    nameFields: string[];
-    nameFieldsReason: string;
-    defaultInView: string[];
-    defaultInViewReason: string;
-    searchableFields: string[];
-    searchableFieldsReason: string;
+    nameFields: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    nameFieldsReason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    defaultInView: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    defaultInViewReason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    searchableFields: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    searchableFieldsReason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Whether this entity should be searchable by users via the search API */
-    allowUserSearch?: boolean;
-    allowUserSearchReason?: string;
+    allowUserSearch?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    allowUserSearchReason?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Per-field search predicate recommendations (BeginsWith, Contains, EndsWith, Exact) */
-    searchPredicates?: Array<{ field: string; predicate: 'BeginsWith' | 'Contains' | 'EndsWith' | 'Exact' }>;
-    searchPredicatesReason?: string;
+    searchPredicates?: Array<{ field: string; predicate: 'BeginsWith' | 'Contains' | 'EndsWith' | 'Exact' }>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    searchPredicatesReason?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Whether full-text search should be enabled for this entity */
-    enableFullTextSearch?: boolean;
+    enableFullTextSearch?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Which fields should be included in the full-text search index */
-    fullTextSearchFields?: string[];
-    fullTextSearchReason?: string;
-    confidence: 'high' | 'medium' | 'low';
+    fullTextSearchFields?: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    fullTextSearchReason?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    confidence: 'high' | 'medium' | 'low';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export type TransitiveJoinResult = {
-    isJunctionTable: boolean;
-    reason: string;
-    additionalFields: Array<{
-        fieldName: string;
-        fieldType: 'virtual' | 'existing';
-        includeInView: boolean;
-        displayFields?: string[];
-        reason: string;
+    isJunctionTable: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    reason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    additionalFields: Array<{  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        fieldName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        fieldType: 'virtual' | 'existing';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        includeInView: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        displayFields?: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        reason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     }>;
-    confidence: 'high' | 'medium' | 'low';
+    confidence: 'high' | 'medium' | 'low';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export type EntityImportanceInfo = {
-    defaultForNewUser: boolean;
-    entityCategory: 'primary' | 'supporting' | 'reference' | 'junction' | 'system';
-    confidence: 'high' | 'medium' | 'low';
-    reasoning: string;
-    recommendedSequence?: number;
+    defaultForNewUser: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    entityCategory: 'primary' | 'supporting' | 'reference' | 'junction' | 'system';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    confidence: 'high' | 'medium' | 'low';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    reasoning: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    recommendedSequence?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -71,43 +169,83 @@ export type EntityImportanceInfo = {
  * Identifies PKs, FKs, field descriptions, and category assignments for constraint-less views.
  */
 export type VirtualEntityDecorationResult = {
-    primaryKeys: string[];
-    foreignKeys: Array<{
-        fieldName: string;
-        relatedEntityName: string;
-        relatedFieldName: string;
-        confidence: 'high' | 'medium' | 'low';
+    primaryKeys: string[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    foreignKeys: Array<{  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        fieldName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        relatedEntityName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        relatedFieldName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        confidence: 'high' | 'medium' | 'low';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     }>;
-    fieldDescriptions: Array<{
-        fieldName: string;
-        description: string;
-        extendedType: EntityFieldExtendedType | null;
-        category: string | null;
-        displayName: string | null;
-        codeType: 'CSS' | 'HTML' | 'JavaScript' | 'SQL' | 'TypeScript' | 'Other' | null;
+    fieldDescriptions: Array<{  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        fieldName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        description: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        extendedType: EntityFieldExtendedType | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        category: string | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        displayName: string | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        codeType: 'CSS' | 'HTML' | 'JavaScript' | 'SQL' | 'TypeScript' | 'Other' | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     }>;
     /** Font Awesome icon class for the entity (e.g. "fa-solid fa-chart-line") */
-    entityIcon?: string;
+    entityIcon?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Per-category icon + description */
-    categoryInfo?: Record<string, FieldCategoryInfo>;
-    reasoning: string;
+    categoryInfo?: Record<string, FieldCategoryInfo>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    reasoning: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export type FormLayoutResult = {
-    entityIcon?: string;
-    fieldCategories: Array<{
-        fieldName: string;
-        category: string;
-        reason: string;
-        displayName: string;
-        extendedType: EntityFieldExtendedType | null;
-        codeType: 'CSS' | 'HTML' | 'JavaScript' | 'SQL' | 'TypeScript' | 'Other' | null;
+    entityIcon?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    fieldCategories: Array<{  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        fieldName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        category: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        reason: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        displayName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        extendedType: EntityFieldExtendedType | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+        codeType: 'CSS' | 'HTML' | 'JavaScript' | 'SQL' | 'TypeScript' | 'Other' | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     }>;
     /** @deprecated Use categoryInfo instead */
     categoryIcons?: Record<string, string>;
     /** New format: category name -> { icon, description } */
-    categoryInfo?: Record<string, FieldCategoryInfo>;
-    entityImportance?: EntityImportanceInfo;
+    categoryInfo?: Record<string, FieldCategoryInfo>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    entityImportance?: EntityImportanceInfo;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+}
+
+/** Fallback ceiling when no `advancedGeneration` config section exists. Matches the schema default. */
+const DEFAULT_CALL_TIMEOUT_MS = 90_000;
+
+/** Fallback stall threshold when no `advancedGeneration` config section exists. Matches the schema. */
+const DEFAULT_STALL_CIRCUIT_THRESHOLD = 3;
+
+/**
+ * Provider-health error types: the provider was reached (or should have been) and could not serve the
+ * request. Distinct from RateLimit (transient, per-vendor, correctly handled by failover backoff) and
+ * from content/validation errors, which say nothing about whether the provider is healthy.
+ */
+const PROVIDER_HEALTH_ERROR_TYPES: ReadonlySet<string> = new Set([
+    'NetworkError', 'ServiceUnavailable', 'InternalServerError'
+]);
+
+/**
+ * The prompt runner advanced generation uses, with one behaviour added: every model call carries a
+ * wall-clock ceiling.
+ *
+ * `AIPromptRunner` documents `DefaultPromptTimeoutMS` as the extension point for exactly this — "a
+ * host application's runner subclass can override this to impose a global safety ceiling on every
+ * prompt call" — and returns `undefined` from it so that opting in is a caller's decision. CodeGen
+ * had never opted in, at any of the seven prompt sites below, so every advanced-generation call took
+ * the runner's explicitly-unbounded branch.
+ *
+ * Overriding the hook rather than assigning `params.timeoutMS` at each site is deliberate: the
+ * ceiling then also covers any prompt a future feature adds, and a caller that DOES pass an explicit
+ * `timeoutMS` still wins, because the runner resolves `params.timeoutMS ?? prompt.TimeoutMS ??
+ * DefaultPromptTimeoutMS` (as does a prompt that sets its own `TimeoutMS`).
+ */
+export class AdvancedGenerationPromptRunner extends AIPromptRunner {
+    protected override get DefaultPromptTimeoutMS(): number | undefined {
+        const configured = configInfo.advancedGeneration?.callTimeoutMS;
+        // A missing section (a workspace with no advancedGeneration config at all) must still get a
+        // bound — that is the case least likely to have been thought about. 0 is an explicit opt-out.
+        const ms = typeof configured === 'number' ? configured : DEFAULT_CALL_TIMEOUT_MS;
+        return ms > 0 ? ms : undefined;
+    }
 }
 
 /**
@@ -120,6 +258,10 @@ export class AdvancedGeneration {
 
     /** Consecutive AI credential/authentication failures this run; trips the circuit breaker. */
     private _consecutiveAuthFailures = 0;
+    /** Consecutive provider-health failures (stall/timeout, 5xx, unreachable) this run. */
+    private _consecutiveStallFailures = 0;
+    /** Total USD reported by the prompt runner for this run's advanced-generation calls. */
+    private _runCostUSD = 0;
     /** Once tripped, remaining advanced-generation LLM calls are skipped for the rest of this run. */
     private _aiCircuitOpen = false;
     /** Open the circuit after this many consecutive credential/authentication failures. */
@@ -127,19 +269,30 @@ export class AdvancedGeneration {
 
     constructor() {
         this._metadata = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
-        this._promptRunner = new AIPromptRunner();
+        this._promptRunner = new AdvancedGenerationPromptRunner();
     }
 
-    public get enabled(): boolean {
+    public get Enabled(): boolean {
         return configInfo.advancedGeneration?.enableAdvancedGeneration ?? false;
     }
 
+    /** @deprecated Use {@link Enabled}. */
+    public get enabled(): boolean {
+        return this.Enabled;
+    }
+
     /**
-     * True once repeated AI credential/authentication failures have tripped the circuit breaker for
-     * this run. Callers should stop issuing advanced-generation calls when this is set, so a keyless
-     * or mis-credentialed environment fails fast — logging one clear message and skipping the rest —
-     * instead of attempting (and swallowing) a doomed LLM call for every entity. State is per-run: a
-     * fresh AdvancedGeneration instance is created each codegen run.
+     * True once this run has tripped the circuit breaker. Three things open it, and callers treat all
+     * three identically — stop issuing advanced-generation calls and generate deterministically:
+     *
+     *  - repeated AI credential/authentication failures (a keyless or mis-credentialed run);
+     *  - repeated provider-health failures (the provider stalled past `callTimeoutMS`, was
+     *    unreachable, or answered 5xx) — retrying it would only add load to something already failing;
+     *  - a configured `maxRunCostUSD` ceiling being reached.
+     *
+     * A keyless or mis-credentialed environment therefore fails fast — one clear message, then the
+     * rest skipped — instead of attempting (and swallowing) a doomed LLM call for every entity. State
+     * is per-run: a fresh AdvancedGeneration instance is created each codegen run.
      */
     public get AICircuitOpen(): boolean {
         return this._aiCircuitOpen;
@@ -190,16 +343,126 @@ export class AdvancedGeneration {
         }
     }
 
-    public features(): AdvancedGenerationFeature[] | undefined {
+    /**
+     * Configured consecutive-stall threshold. `0` (or a negative row) disables the check entirely;
+     * a MISSING config section falls back to the schema default rather than to "disabled", matching
+     * how `DefaultPromptTimeoutMS` treats the same absence — an unconfigured workspace should get the
+     * safety behaviour, not lose it.
+     */
+    private get stallCircuitThreshold(): number {
+        const configured = configInfo.advancedGeneration?.stallFailureCircuitThreshold;
+        const threshold = typeof configured === 'number' ? configured : DEFAULT_STALL_CIRCUIT_THRESHOLD;
+        return threshold > 0 ? threshold : 0;
+    }
+
+    /**
+     * True when a failure says the PROVIDER is unhealthy — it stalled past the call ceiling, was
+     * unreachable, or answered 5xx — as opposed to rejecting our content or our credentials.
+     *
+     * Classified structurally off `errorInfo.errorType` wherever the driver populated it, because
+     * matching provider prose is how you end up retrying a context-length error because its message
+     * happened to contain "500". The one string test is against our OWN timeout error, whose `name`
+     * is stable and which reaches us as a message when it has crossed the failover boundary.
+     */
+    private isProviderHealthFailure(err: unknown, errorType?: string | null): boolean {
+        if (errorType && PROVIDER_HEALTH_ERROR_TYPES.has(errorType)) {
+            return true;
+        }
+        if (err instanceof AIPromptTimeoutError) {
+            return true;
+        }
+        const name = (err as { name?: unknown })?.name;
+        if (name === 'AIPromptTimeoutError') {
+            return true;
+        }
+        const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+        return msg.includes('exceeded its configured TimeoutMS');
+    }
+
+    /**
+     * Increment the consecutive provider-health counter and open the circuit at the threshold.
+     *
+     * Opening the SAME circuit the credential path opens is the point: the caller already knows to
+     * stop asking when `AICircuitOpen` is set, and a run whose provider has gone away should degrade
+     * exactly the way a keyless run does rather than invent a second, differently-handled state.
+     */
+    private recordProviderHealthFailure(detail: unknown): void {
+        const threshold = this.stallCircuitThreshold;
+        if (threshold === 0) {
+            return;
+        }
+        this._consecutiveStallFailures++;
+        if (this._consecutiveStallFailures >= threshold && !this._aiCircuitOpen) {
+            this._aiCircuitOpen = true;
+            LogError(`AdvancedGeneration: opening AI circuit after ${this._consecutiveStallFailures} consecutive provider-side failures (${detail}) — remaining entities will skip AI enrichment this run. The AI provider is stalling or unavailable; retrying it would only add load. Raise advancedGeneration.callTimeoutMS if the provider is merely slow, or set advancedGeneration.enableAdvancedGeneration=false to generate deterministically.`);
+        }
+    }
+
+    /**
+     * Add one call's reported cost to the run total and open the circuit if a configured ceiling is
+     * now exceeded. Counted here because this is the one place every advanced-generation call is
+     * already accounted for; anywhere else would be an estimate.
+     */
+    private recordRunCost(costUSD: number): void {
+        if (!Number.isFinite(costUSD) || costUSD <= 0) {
+            return;
+        }
+        this._runCostUSD += costUSD;
+        const ceiling = configInfo.advancedGeneration?.maxRunCostUSD;
+        if (typeof ceiling !== 'number' || ceiling <= 0 || this._aiCircuitOpen) {
+            return;
+        }
+        if (this._runCostUSD >= ceiling) {
+            this._aiCircuitOpen = true;
+            LogError(`AdvancedGeneration: opening AI circuit — this run has spent $${this._runCostUSD.toFixed(4)}, at or above the configured advancedGeneration.maxRunCostUSD of $${ceiling}. Remaining entities will be generated deterministically. Raise or clear the ceiling to allow more spend.`);
+        }
+    }
+
+    public Features(): AdvancedGenerationFeature[] | undefined {
         return configInfo.advancedGeneration?.features;
     }
 
-    public getFeature(featureName: string): AdvancedGenerationFeature | undefined {
-        return this.features()?.find(f => f.name === featureName);
+    /** @deprecated Use {@link Features}. */
+    public features(): AdvancedGenerationFeature[] | undefined {
+        return this.Features();
     }
 
-    public featureEnabled(featureName: string): boolean {
-        return this.enabled && this.getFeature(featureName)?.enabled === true;
+    public GetFeature(featureName: string): AdvancedGenerationFeature | undefined {
+        return this.Features()?.find(f => f.name === featureName);
+    }
+
+    /** @deprecated Use {@link GetFeature}. */
+    public getFeature(featureName: string): AdvancedGenerationFeature | undefined {
+        return this.GetFeature(featureName);
+    }
+
+    /**
+     * Reads a boolean option off a feature, falling back to `defaultValue` when
+     * the feature or option is absent.
+     *
+     * Options are typed `unknown` in the config schema, so this normalizes the
+     * shapes a hand-edited `mj.config.cjs` realistically produces — a real
+     * boolean, or the strings "true"/"false" — rather than truthy-testing, under
+     * which the string "false" would enable the option.
+     */
+    public FeatureOptionBool(featureName: string, optionName: string, defaultValue: boolean): boolean {
+        const raw = this.GetFeature(featureName)?.options?.find(o => o.name === optionName)?.value;
+        if (raw === undefined || raw === null) {
+            return defaultValue;
+        }
+        if (typeof raw === 'boolean') {
+            return raw;
+        }
+        if (typeof raw === 'string') {
+            const normalized = raw.trim().toLowerCase();
+            if (normalized === 'true') return true;
+            if (normalized === 'false') return false;
+        }
+        return defaultValue;
+    }
+
+    public featureEnabled(featureName: string): boolean {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
+        return this.Enabled && this.GetFeature(featureName)?.enabled === true;
     }
 
     /**
@@ -226,7 +489,7 @@ export class AdvancedGeneration {
         // Defense-in-depth: once the credential circuit is open, skip the round-trip entirely.
         // Callers should also gate on AICircuitOpen so an open circuit produces no call and no log.
         if (this._aiCircuitOpen) {
-            throw new Error('AdvancedGeneration: AI credential circuit is open — skipping this LLM call after repeated authentication failures this run.');
+            throw new Error('AdvancedGeneration: AI circuit is open — skipping this LLM call after repeated credential or provider failures this run.');
         }
         const startMs = Date.now();
         const promptName = params.prompt?.Name ?? 'unknown';
@@ -237,8 +500,15 @@ export class AdvancedGeneration {
             // them on the result and trip the breaker; only a genuinely successful call clears the counter.
             if (result.success) {
                 this._consecutiveAuthFailures = 0;
+                this._consecutiveStallFailures = 0;
             } else if (this.isCredentialFailureResult(result)) {
                 this.recordAuthFailure(result.errorMessage ?? result.chatResult?.errorInfo?.errorType ?? 'credential failure');
+            } else if (this.isProviderHealthFailure(result.errorMessage, result.chatResult?.errorInfo?.errorType)) {
+                // The failover walk one layer down has already tried every candidate it was allowed
+                // and every one was a provider-health failure. Asking again for the next entity would
+                // aim more load at a provider that is already failing, so count it and stop at the
+                // threshold instead.
+                this.recordProviderHealthFailure(result.errorMessage ?? result.chatResult?.errorInfo?.errorType ?? 'provider failure');
             }
             // Resilience: some models return the JSON payload as a raw string rather
             // than a parsed object (and Warn-mode validation lets it through with
@@ -266,12 +536,20 @@ export class AdvancedGeneration {
                 costUSD: result.cost ?? 0,
                 latencyMs: result.executionTimeMS ?? (Date.now() - startMs),
             });
+            // Accounted AFTER telemetry so the call that crosses the ceiling is still reported. The
+            // ceiling closes the circuit for the NEXT call rather than retroactively voiding this one.
+            this.recordRunCost(result.cost ?? 0);
             return result;
         } catch (error) {
             // A THROWN (rather than returned) credential/auth failure — trip the breaker here too,
             // as a safety net for providers/paths that do throw.
             if (this.isCredentialError(error)) {
                 this.recordAuthFailure(error);
+            } else if (this.isProviderHealthFailure(error)) {
+                // Reached when the timeout fires and nothing below converted it to a result: the
+                // runner aborts the model call with AIPromptTimeoutError, so this is the shape a
+                // genuine stall now takes instead of a promise that never settles.
+                this.recordProviderHealthFailure(error);
             }
             LogError(`AdvancedGeneration:Prompt execution failed: ${error}`);
             throw error;
@@ -279,16 +557,67 @@ export class AdvancedGeneration {
     }
 
     /**
-     * Smart Field Identification - determine name field and default in view
+     * The decision runner Smart Field Identification uses in `Shadow` and `Decision` modes. Tests
+     * replace it; the default is a new `AIDecisionRunner` per call.
      */
-    public async identifyFields(
+    protected SmartFieldDecisionRunner: ShadowDecisionRunner | undefined = undefined;
+
+    /**
+     * Smart Field Identification - determine name field and default in view. Answered by the prompt,
+     * a decision model, or both, as `advancedGeneration.smartFieldDecisionMode` says (default
+     * `Prompt`; see `smart-field-decision.ts`).
+     */
+    public async identifyFields(  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         entity: any,
         contextUser: UserInfo
     ): Promise<SmartFieldIdentificationResult | null> {
         if (!this.featureEnabled('SmartFieldIdentification')) {
             return null;
         }
+        const mode = configInfo.advancedGeneration?.smartFieldDecisionMode ?? 'Prompt';
+        if (mode === 'Prompt') {
+            return this.identifyFieldsWithPrompt(entity, contextUser);
+        }
+        const decisionEntity: SmartFieldDecisionEntity = { Name: entity.Name, Description: entity.Description, Fields: entity.Fields ?? [] };
+        const answeredBy = (run: AIDecisionRunResult) => ({ ModelName: run.modelInfo?.modelName, ResolvedModel: run.DecisionResult?.ResolvedModel });
+        const outcome = await RunDecisionUse<SmartFieldIdentificationResult | null>({
+            Use: SMART_FIELD_DECISION_USE,
+            Mode: mode,
+            BuildDecision: () => this.buildSmartFieldDecision(decisionEntity, contextUser),
+            FromDecision: (run) => {
+                const result = SmartFieldResultFromVerdict(decisionEntity, ReadSmartFieldVerdict(decisionEntity, run.Answers, answeredBy(run)));
+                return result ? NormalizeSmartFieldResultShape(result) : null;
+            },
+            RunExisting: () => this.identifyFieldsWithPrompt(entity, contextUser),
+            Compare: (answers, existing, run) =>
+                CompareSmartFieldDecision(ReadSmartFieldVerdict(decisionEntity, answers, answeredBy(run)), existing),
+            Runner: this.SmartFieldDecisionRunner,
+        });
+        return outcome.Value;
+    }
 
+    /** The Smart Field Identification decision, or null when the AI circuit is open or there is no active `Default Decision` prompt. */
+    private buildSmartFieldDecision(entity: SmartFieldDecisionEntity, contextUser: UserInfo): AIDecisionParams | null {
+        if (this._aiCircuitOpen) {
+            return null;
+        }
+        const prompt = AIEngine.Instance.Prompts.find(p => p.Name === 'Default Decision' && p.Status === 'Active');
+        if (!prompt) {
+            return null;
+        }
+        const params = new AIDecisionParams();
+        params.prompt = prompt;
+        params.contextUser = contextUser;
+        params.State = BuildSmartFieldState(entity);
+        params.Questions = BuildSmartFieldQuestions(entity);
+        return params;
+    }
+
+    /** Smart Field Identification by the `CodeGen: Smart Field Identification` prompt: the path that ran before decisions. */
+    private async identifyFieldsWithPrompt(
+        entity: any,
+        contextUser: UserInfo
+    ): Promise<SmartFieldIdentificationResult | null> {
         try {
             const prompt = await this.getPromptEntity('CodeGen: Smart Field Identification', contextUser);
 
@@ -342,7 +671,7 @@ export class AdvancedGeneration {
                 // with allowUserSearch=true). The full code-level guardrail pipeline runs
                 // in ManageMetadataBase.normalizeSearchFlagsInPlace; this is just the
                 // first-pass cleanup so any caller of identifyFields() gets a coherent result.
-                return normalizeSmartFieldResultShape(r);
+                return NormalizeSmartFieldResultShape(r);
             } else {
                 LogError(`AdvancedGeneration:Smart field identification failed or returned a non-object result: ${result.errorMessage ?? `got ${typeof result.result}`}`);
                 return null;
@@ -356,7 +685,7 @@ export class AdvancedGeneration {
     /**
      * Transitive Join Intelligence - detect junction tables and recommend additional fields
      */
-    public async analyzeTransitiveJoin(
+    public async AnalyzeTransitiveJoin(
         sourceEntity: any,
         targetEntity: any,
         contextUser: UserInfo
@@ -402,6 +731,15 @@ export class AdvancedGeneration {
             LogError(`AdvancedGeneration:Error in analyzeTransitiveJoin: ${error}`);
             return null;
         }
+    }
+
+    /** @deprecated Use {@link AnalyzeTransitiveJoin}. */
+    public async analyzeTransitiveJoin(
+        sourceEntity: any,
+        targetEntity: any,
+        contextUser: UserInfo
+    ): Promise<TransitiveJoinResult | null> {
+        return this.AnalyzeTransitiveJoin(sourceEntity, targetEntity, contextUser);
     }
 
     /**
@@ -479,7 +817,7 @@ export class AdvancedGeneration {
      * @param contextUser The user context
      * @param isNewEntity If true, this is a newly created entity; if false, entityImportance will be ignored
      */
-    public async generateFormLayout(
+    public async generateFormLayout(  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         entity: any,
         contextUser: UserInfo,
         isNewEntity: boolean = false
@@ -617,7 +955,7 @@ export class AdvancedGeneration {
     /**
      * Generate entity name from table name
      */
-    public async generateEntityName(
+    public async GenerateEntityName(
         tableName: string,
         contextUser: UserInfo
     ): Promise<EntityNameResult | null> {
@@ -636,6 +974,10 @@ export class AdvancedGeneration {
             const result = await this.executePrompt<EntityNameResult>(params);
 
             if (result.success && result.result) {
+                if (!IsPlausibleEntityName(result.result.entityName)) {
+                    LogError(`AdvancedGeneration:Entity name generation for ${tableName} returned ${JSON.stringify(result.result.entityName)}, which is not a name; the table-derived name will be used instead`);
+                    return null;
+                }
                 LogStatus(`Entity name generated for ${tableName}: ${result.result.entityName}`);
                 return result.result;
             } else {
@@ -648,10 +990,75 @@ export class AdvancedGeneration {
         }
     }
 
+    /** @deprecated Use {@link GenerateEntityName}. */
+    public async generateEntityName(
+        tableName: string,
+        contextUser: UserInfo
+    ): Promise<EntityNameResult | null> {
+        return this.GenerateEntityName(tableName, contextUser);
+    }
+
+    /**
+     * Generate an improved human-readable DISPLAY NAME for an entity.
+     *
+     * Only meaningful for entities whose names remain opaque after the
+     * deterministic `createDisplayName()` conversion — see
+     * `AssessDisplayNameOpacity()`. The caller is expected to have applied that
+     * filter; this method does not re-derive it, so an explicit request for a
+     * clean name is honoured rather than silently skipped.
+     *
+     * @param entity - The entity's name, table name, description and field names.
+     *                 Field names matter: they are usually the strongest evidence
+     *                 for what an abbreviated table name means.
+     * @param contextUser - User context for the prompt run.
+     */
+    public async GenerateEntityDisplayName(
+        entity: {
+            Name: string;
+            SchemaName?: string;
+            BaseTable?: string;
+            Description?: string | null;
+            Fields?: Array<{ Name: string; Type?: string }>;
+        },
+        contextUser: UserInfo
+    ): Promise<EntityDisplayNameResult | null> {
+        if (!this.featureEnabled('EntityDisplayNames')) {
+            return null;
+        }
+
+        try {
+            const prompt = await this.getPromptEntity('CodeGen: Entity Display Name Generation', contextUser);
+
+            const params = new AIPromptParams();
+            params.prompt = prompt;
+            params.data = {
+                entityName: entity.Name,
+                schemaName: entity.SchemaName ?? '',
+                tableName: entity.BaseTable ?? '',
+                description: entity.Description ?? '',
+                fields: (entity.Fields ?? []).map(f => ({ name: f.Name, type: f.Type ?? '' }))
+            };
+            params.contextUser = contextUser;
+
+            const result = await this.executePrompt<EntityDisplayNameResult>(params);
+
+            if (result.success && result.result?.DisplayName) {
+                LogStatus(`Entity display name generated for ${entity.Name}: ${result.result.DisplayName}`);
+                return result.result;
+            } else {
+                LogError(`AdvancedGeneration:Entity display name generation failed: ${result.errorMessage}`);
+                return null;
+            }
+        } catch (error) {
+            LogError(`AdvancedGeneration:Error in GenerateEntityDisplayName: ${error}`);
+            return null;
+        }
+    }
+
     /**
      * Generate entity description
      */
-    public async generateEntityDescription(
+    public async GenerateEntityDescription(
         entityName: string,
         tableName: string,
         fields: Array<{Name: string, Type: string}>,
@@ -684,10 +1091,20 @@ export class AdvancedGeneration {
         }
     }
 
+    /** @deprecated Use {@link GenerateEntityDescription}. */
+    public async generateEntityDescription(
+        entityName: string,
+        tableName: string,
+        fields: Array<{Name: string, Type: string}>,
+        contextUser: UserInfo
+    ): Promise<EntityDescriptionResult | null> {
+        return this.GenerateEntityDescription(entityName, tableName, fields, contextUser);
+    }
+
     /**
      * Parse CHECK constraint and generate TypeScript validation method
      */
-    public async parseCheckConstraint(
+    public async ParseCheckConstraint(
         constraintText: string,
         entityFieldList: string,
         existingMethodName: string | null,
@@ -735,6 +1152,78 @@ export class AdvancedGeneration {
     }
 
     /**
+     * Translates a SQL `@CHECK` written on a JSONType interface or member into a TypeScript rule
+     * body, using the `CodeGen: JSON Check Parser` prompt. Gated by the same `ParseCheckConstraints`
+     * feature flag as table CHECK constraints.
+     *
+     * @param checkText - the SQL boolean expression as written in the tag
+     * @param scope - where the rule applies (drives what `value` is)
+     * @param propertyList - the properties of the object `value` refers to, with types and nullability
+     * @param definition - the JSONTypeDefinition source, so the model sees every referenced type
+     * @param rowFieldList - columns of the owning entity available as `row.<Column>`, one per line
+     * @param existingMethodName - a name already used for this rule, when regenerating
+     * @returns the translation, or null when the feature is off or the call failed
+     */
+    public async ParseJSONCheck(
+        checkText: string,
+        scope: JSONCheckScopeInfo,
+        propertyList: string,
+        definition: string,
+        rowFieldList: string,
+        existingMethodName: string | null,
+        contextUser: UserInfo
+    ): Promise<JSONCheckParserResult | null> {
+        if (!this.featureEnabled('ParseCheckConstraints')) {
+            return null;
+        }
+
+        try {
+            const prompt = await this.getPromptEntity('CodeGen: JSON Check Parser', contextUser);
+
+            const params = new AIPromptParams();
+            params.prompt = prompt;
+            params.data = {
+                checkText,
+                typeName: scope.TypeName,
+                property: scope.Property ?? '',
+                perElement: scope.PerElement,
+                valueType: scope.ValueType,
+                propertyList,
+                definition,
+                rowFieldList,
+                existingMethodName: existingMethodName || 'None - this is a new rule'
+            };
+            params.contextUser = contextUser;
+
+            const result = await this.executePrompt<JSONCheckParserResult>(params);
+
+            if (result.success && result.result) {
+                const modelId = result.modelInfo?.modelId || result.modelSelectionInfo?.modelSelected?.ID;
+                if (!modelId) {
+                    LogError('AdvancedGeneration: Model ID not found');
+                    return null;
+                }
+                return { ...result.result, ModelID: modelId };
+            }
+            LogError(`AdvancedGeneration:JSON @CHECK parsing failed: ${result.errorMessage}`);
+            return null;
+        } catch (error) {
+            LogError(`AdvancedGeneration:Error in ParseJSONCheck: ${error}`);
+            return null;
+        }
+    }
+
+    /** @deprecated Use {@link ParseCheckConstraint}. */
+    public async parseCheckConstraint(
+        constraintText: string,
+        entityFieldList: string,
+        existingMethodName: string | null,
+        contextUser: UserInfo
+    ): Promise<CheckConstraintParserResult | null> {
+        return this.ParseCheckConstraint(constraintText, entityFieldList, existingMethodName, contextUser);
+    }
+
+    /**
      * Decorates virtual entity fields using LLM analysis of the view definition.
      * Identifies primary keys, foreign keys, generates field descriptions,
      * assigns categories, and suggests entity icons for constraint-less views.
@@ -750,7 +1239,7 @@ export class AdvancedGeneration {
      * @param contextUser The context user for AI operations
      * @returns Decoration result or null if feature disabled or LLM call fails
      */
-    public async decorateVirtualEntityFields(
+    public async DecorateVirtualEntityFields(
         entityName: string,
         schemaName: string,
         viewName: string,
@@ -819,5 +1308,43 @@ export class AdvancedGeneration {
             LogError(`AdvancedGeneration:Error in decorateVirtualEntityFields for ${entityName}: ${error}`);
             return null;
         }
+    }
+
+    /** @deprecated Use {@link DecorateVirtualEntityFields}. */
+    public async decorateVirtualEntityFields(
+        entityName: string,
+        schemaName: string,
+        viewName: string,
+        viewDefinition: string,
+        entityDescription: string,
+        fields: Array<{
+            Name: string;
+            Type: string;
+            Length: number;
+            AllowsNull: boolean;
+            IsPrimaryKey: boolean;
+            RelatedEntityName: string | null;
+        }>,
+        availableEntities: Array<{
+            Name: string;
+            SchemaName: string;
+            BaseTable: string;
+            PrimaryKeyField: string;
+        }>,
+        sourceEntities: Array<{
+            Name: string;
+            Description: string;
+            Fields: Array<{
+                Name: string;
+                Type: string;
+                Description: string;
+                Category: string | null;
+                IsPrimaryKey: boolean;
+                IsForeignKey: boolean;
+            }>;
+        }>,
+        contextUser: UserInfo
+    ): Promise<VirtualEntityDecorationResult | null> {
+        return this.DecorateVirtualEntityFields(entityName, schemaName, viewName, viewDefinition, entityDescription, fields, availableEntities, sourceEntities, contextUser);
     }
 }

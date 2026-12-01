@@ -35,7 +35,7 @@ export abstract class BaseSignatureProvider {
     protected abstract readonly providerKey: string;
 
     /** One-time per-instance initialization with the merged + decrypted config from the engine. */
-    public abstract initialize(config: SignatureProviderConfig): Promise<void>;
+    public abstract initialize(config: SignatureProviderConfig): Promise<void>;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /** True once {@link initialize} has supplied all credentials this provider requires. */
     public abstract get IsConfigured(): boolean;
@@ -74,11 +74,16 @@ export abstract class BaseSignatureProvider {
     // ---- Capability discovery --------------------------------------------------------------------
 
     /** The operations this driver actually supports. */
-    public abstract getSupportedOperations(): SignatureOperation[];
+    public abstract getSupportedOperations(): SignatureOperation[];  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /** Convenience predicate over {@link getSupportedOperations}. */
-    public supportsOperation(op: SignatureOperation): boolean {
+    public SupportsOperation(op: SignatureOperation): boolean {
         return this.getSupportedOperations().includes(op);
+    }
+
+    /** @deprecated Use {@link SupportsOperation}. */
+    public supportsOperation(op: SignatureOperation): boolean {
+        return this.SupportsOperation(op);
     }
 
     // ---- Inbound webhook (Connect / event callbacks) --------------------------------------------
@@ -101,11 +106,12 @@ export abstract class BaseSignatureProvider {
     /**
      * Verify the authenticity of an inbound webhook (HMAC / signature). The eSignature webhook
      * endpoint is unauthenticated and mutates signature-request status, so the engine consults this
-     * before applying any event under a **verify-if-configured** policy:
+     * before applying any event:
      *   - `Verified`      → a secret is configured and the signature matched → engine accepts.
      *   - `Failed`        → a secret is configured but the signature was missing/invalid → **reject.**
-     *   - `NotConfigured` → no secret configured → engine accepts (logged), so the endpoint works
-     *                       during setup and tightens to strict automatically once a key is set.
+     *   - `NotConfigured` → no secret configured → engine **rejects** by default (operators may opt
+     *                       into accepting unverified webhooks via
+     *                       `MJ_ESIGNATURE_ALLOW_UNVERIFIED_WEBHOOKS=true`).
      *
      * Default is `NotConfigured`: a driver that doesn't implement verification has no secret to
      * check. Implementations read their shared secret from `this.config` (e.g.

@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="runExecutionCore"
         SectionName="Run Execution Core"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -245,7 +245,47 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
+            FieldName="ToolCallingMode"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
             FieldName="RootParentID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDDepth"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDPath"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDIsLeaf"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentIDChildCount"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -257,7 +297,7 @@
     <mj-collapsible-panel
         SectionKey="promptResultContent"
         SectionName="Prompt & Result Content"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -332,7 +372,7 @@
     <mj-collapsible-panel
         SectionKey="performanceCostMetrics"
         SectionName="Performance & Cost Metrics"
-        Icon="fa fa-chart-line"
+        Icon="fa-solid fa-chart-line"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -520,6 +560,31 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="InputUnitsUsed"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OutputUnitsUsed"
+            Type="number"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="UsageTypeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -527,7 +592,7 @@
     <mj-collapsible-panel
         SectionKey="modelParametersSettings"
         SectionName="Model Parameters & Settings"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -641,7 +706,7 @@
     <mj-collapsible-panel
         SectionKey="validationRetryDetails"
         SectionName="Validation & Retry Details"
-        Icon="fa fa-check-circle"
+        Icon="fa-solid fa-check-circle"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -763,65 +828,17 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="true"
-            FieldName="InputUnitsUsed"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="OutputUnitsUsed"
-            Type="number"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="UsageTypeID"
+            [ShowLabel]="false"
+            FieldName="UserID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentIDDepth"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentIDPath"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentIDIsLeaf"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentIDChildCount"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -830,7 +847,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -862,7 +879,7 @@
     <mj-collapsible-panel
         SectionKey="mJContentProcessRunPromptRuns"
         SectionName="Content Process Run Prompt Runs"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -887,7 +904,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIPromptRunMedias"
         SectionName="AI Prompt Run Medias"
-        Icon="fa fa-image"
+        Icon="fa-solid fa-image"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -912,7 +929,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIPromptRunsRerunFromPromptRunID"
         SectionName="AI Prompt Runs (Rerun From)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -937,7 +954,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIResultCache"
         SectionName="AI Result Cache"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -962,7 +979,7 @@
     <mj-collapsible-panel
         SectionKey="mJContentItemTags"
         SectionName="Content Item Tags"
-        Icon="fa fa-tag"
+        Icon="fa-solid fa-tag"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -987,7 +1004,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIPromptRunsParentID"
         SectionName="AI Prompt Runs (Parent Run)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1012,7 +1029,7 @@
     <mj-collapsible-panel
         SectionKey="mJDuplicateRunDetailMatches"
         SectionName="Duplicate Run Detail Matches"
-        Icon="fa fa-clone"
+        Icon="fa-solid fa-clone"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1037,7 +1054,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserRoutineRuns"
         SectionName="User Routine Runs"
-        Icon="fa fa-play-circle"
+        Icon="fa-solid fa-play-circle"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1062,7 +1079,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationCompactionRuns"
         SectionName="Conversation Compaction Runs"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -1077,6 +1094,56 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJConversationCompactionRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Rubric Evaluations Section -->
+    <mj-collapsible-panel
+        SectionKey="mJRubricEvaluations"
+        SectionName="Rubric Evaluations"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJRubricEvaluations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Rubric Evaluations','AIPromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Rubric Evaluations','AIPromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJRubricEvaluations')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJRubricEvaluations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Field Suggestions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFieldSuggestions"
+        SectionName="Field Suggestions"
+        Icon="fa-solid fa-comment-dots"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFieldSuggestions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Field Suggestions','AIPromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Field Suggestions','AIPromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJFieldSuggestions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFieldSuggestions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

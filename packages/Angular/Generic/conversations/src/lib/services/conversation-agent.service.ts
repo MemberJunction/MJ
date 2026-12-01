@@ -1,11 +1,13 @@
 import { Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
-import { Metadata, IMetadataProvider, RunView } from '@memberjunction/core';
-import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
-import { ExecuteAgentResult, AgentExecutionProgressCallback, coerceFailedExecuteAgentResult } from '@memberjunction/ai-core-plus';
-import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { LogStatusEx, Metadata, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { GraphQLDataProvider, GraphQLAIClient, type RunDecisionParams, type RunDecisionResult, type AgentReplyAcknowledgement } from '@memberjunction/graphql-dataprovider';
+import { ExecuteAgentResult, AgentExecutionProgressCallback, coerceFailedExecuteAgentResult, type EdgePreDiscoveryHint } from '@memberjunction/ai-core-plus';
+import { AIEngineBase, FindMentionPinnedPresetID } from '@memberjunction/ai-engine-base';
 import {
+  ConversationEngine,
   MJConversationDetailEntity,
+  MJConversationDetailArtifactEntity,
   MJArtifactVersionEntity,
   MJArtifactEntity
 } from '@memberjunction/core-entities';
@@ -16,19 +18,13 @@ import { RunAgentFromConversationDetailParams } from '@memberjunction/ai-agent-c
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
 import { LazyArtifactInfo } from '../models/lazy-artifact-info';
 import { MentionParserService } from './mention-parser.service';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 import { ConversationsRuntimeBootstrap } from './conversations-runtime-bootstrap.service';
 import {
   GroupVersionsByArtifact,
   type AgentArtifactSummary
 } from '../utils/agent-artifact-summary';
-
-/**
- * Rows the configuration-preset lookup parses before giving up. The SQL prefilter is a LIKE,
- * so a few candidates may not be real mention blobs; this bounds how many we inspect.
- */
-const CONFIG_PRESET_CANDIDATE_ROWS = 5;
 
 /**
  * Cap on artifact versions listed for the intent classifier.
@@ -79,6 +75,25 @@ export interface IntentCheckResult {
 }
 
 /**
+ * Where a sub-agent's reply sits in the conversation. The server sets it (only the server writes agent replies), from
+ * these checked inputs.
+ */
+export interface SubAgentThreading {
+  /** The message the reply threads under, when not the user's message (a delegate's reply sits under the manager's). */
+  ReplyParentId?: string | null;
+  /**
+   * An agent (the conversation manager) whose line "Continuing with **{agent}** for refinement..." the server posts
+   * before the reply; the reply threads under it.
+   */
+  AnnouncedByAgentId?: string | null;
+  /**
+   * The branch the turn runs on when it forks off an earlier message on another branch (such as Regenerate, which
+   * creates a new fork before running the agent while the user's message stays on its original branch).
+   */
+  ReplyBranchId?: string | null;
+}
+
+/**
  * Angular DI service for conversation-level agent orchestration.
  *
  * After PR 2 of the conversations-runtime extraction, the core
@@ -110,18 +125,23 @@ export class ConversationAgentService {
   private _sessionIds: Map<string, string> = new Map();
 
   /** Observable indicating if the ambient agent is currently processing — delegated to the runtime's AgentRunner. */
-  public readonly isProcessing$: Observable<boolean>;
+  public readonly IsProcessing$: Observable<boolean>;
+
+  /** @deprecated Use {@link IsProcessing$}. */
+  public get isProcessing$(): Observable<boolean> {
+    return this.IsProcessing$;
+  }
 
   private _provider: IMetadataProvider | null = null;
 
   constructor(
     _bootstrap: ConversationsRuntimeBootstrap,
-    private mentionParser: MentionParserService,
+    _mentionParser: MentionParserService,
     private agentClientService: AgentClientService
   ) {
     // Injecting `_bootstrap` forces the runtime's INotificationAdapter +
     // IActiveTaskTracker adapters to register before any shim method runs.
-    this.isProcessing$ = ConversationsRuntime.Instance.AgentRunner.isProcessing$;
+    this.IsProcessing$ = ConversationsRuntime.Instance.AgentRunner.isProcessing$;
     this.initializeAIClient();
   }
 
@@ -157,35 +177,72 @@ export class ConversationAgentService {
   }
 
   /**
-   * Resolve the conversation manager agent via the runtime's 4-step
-   * DefaultAgentResolver chain (explicit input → app-scoped Application
-   * Setting → global Application Setting → code-const Sage fallback). The
-   * result is cached on this service for use by the synchronous
-   * {@link ConversationManagerAgentName} getter.
-   *
-   * Existing callers expect a Promise<MJAIAgentEntityExtended | null> — we
-   * preserve that shape (returning null on failure rather than throwing)
-   * so the call sites don't need to change.
+  /** Tracks unavailable user-default IDs already surfaced once per session. */
+  private readonly _notifiedUnavailableDefaultIds = new Set<string>();
+
+  /**
+   * Clears the cached conversation manager agent so the next lookup re-runs
+   * `DefaultAgentResolver` (for example after the user updates `Conversations.DefaultAgentID`).
    */
-  public async getConversationManagerAgent(): Promise<MJAIAgentEntityExtended | null> {
-    if (this._conversationManagerAgent) {
+  public ClearConversationManagerCache(): void {
+    this._conversationManagerAgent = null;
+  }
+
+  /**
+   * Resolve the conversation manager agent via the runtime's DefaultAgentResolver
+   * chain (explicit input → per-user `Conversations.DefaultAgentID` → user primary
+   * instance of org default template → app/global settings → code-const fallback).
+   * The result is cached on this service for use by {@link ConversationManagerAgentName}.
+   */
+  public async GetConversationManagerAgent(forceRefresh = false): Promise<MJAIAgentEntityExtended | null> {
+    if (!forceRefresh && this._conversationManagerAgent) {
       return this._conversationManagerAgent;
     }
-
+    // A user who may not read the agents has no manager agent to resolve: say nothing, rather than an error for a state
+    // that is theirs by design (MJ#5240)
+    if (AIEngineBase.Instance.IsPermissionConstrained && AIEngineBase.Instance.ReadableAgents.length === 0) {
+      return null;
+    }
     try {
       const provider = this.Provider;
-      const agent = await ConversationsRuntime.Instance.DefaultAgent.resolve({
+      const resolveOpts = {
         contextUser: provider.CurrentUser ?? undefined,
         provider,
-      });
-      this._conversationManagerAgent = agent;
-      return agent;
+      };
+      const defaultAgent = ConversationsRuntime.Instance.DefaultAgent;
+      const resolved =
+        typeof defaultAgent.ResolveWithDetails === 'function'
+          ? await defaultAgent.ResolveWithDetails(resolveOpts)
+          : { agent: await defaultAgent.resolve(resolveOpts), source: 'code-fallback' as const };
+
+      if (resolved.userDefaultUnavailable && resolved.unavailableUserDefaultAgentId) {
+        const key = resolved.unavailableUserDefaultAgentId.toLowerCase();
+        if (!this._notifiedUnavailableDefaultIds.has(key)) {
+          this._notifiedUnavailableDefaultIds.add(key);
+          const detail = resolved.userDefaultUnavailableReason
+            ? ` (${resolved.userDefaultUnavailableReason})`
+            : '';
+          MJNotificationService.Instance?.CreateSimpleNotification(
+            `Your default agent is currently unavailable${detail}. Using ${resolved.agent.Name} instead.`,
+            'warning',
+            6000
+          );
+        }
+      }
+
+      this._conversationManagerAgent = resolved.agent;
+      return resolved.agent;
     } catch (error) {
       const errorMsg = 'Error resolving conversation manager agent: ' + (error instanceof Error ? error.message : String(error));
       console.error(errorMsg);
       MJNotificationService.Instance?.CreateSimpleNotification(errorMsg, 'error', 5000);
       return null;
     }
+  }
+
+  /** @deprecated Use {@link GetConversationManagerAgent}. */
+  public async getConversationManagerAgent(): Promise<MJAIAgentEntityExtended | null> {
+    return this.GetConversationManagerAgent();
   }
 
   /**
@@ -214,36 +271,66 @@ export class ConversationAgentService {
    * Process a message through the conversation manager agent. Delegates to
    * `ConversationsRuntime.Instance.AgentRunner.processMessage(...)`.
    *
-   * Signature is preserved verbatim from the original service so existing
-   * call sites continue to compile. The unused `conversationHistory`
-   * parameter is kept for backwards compatibility (it was already
-   * documented as "kept for backwards compatibility but not used" in the
-   * original).
+   * The unused `conversationHistory` parameter is kept for backwards compatibility (it was already
+   * documented as "kept for backwards compatibility but not used" in the original).
+   *
+   * @param onReplyAccepted Called with the reply row the server creates for the turn (only the server
+   *   writes agent replies), before any progress: key the turn's task and completion by its ID.
    */
-  async processMessage(
+  async ProcessMessage(
     conversationId: string,
     message: MJConversationDetailEntity,
     conversationHistory: MJConversationDetailEntity[],
-    conversationDetailId: string,
+    onReplyAccepted: (reply: AgentReplyAcknowledgement) => void,
     onProgress?: AgentExecutionProgressCallback,
     appContext?: Record<string, unknown> | null,
     planMode?: boolean,
-    requestedSkillIDs?: string[]
+    requestedSkillIDs?: string[],
+    /** The agents the conversation manager may delegate to. Null or omitted allows every agent. */
+    allowedAgentIDs?: readonly string[] | null,
+    /** The first moment of the conversation the run may read. Null or omitted reads all of it. */
+    agentHistoryFrom?: Date | null,
+    /** The branch the turn runs on when it forks off an earlier message on another branch. */
+    replyBranchId?: string | null,
+    /** Optional untrusted client edge pre-discovery hint. Server remains guard of truth. */
+    edgePreDiscoveryHint?: EdgePreDiscoveryHint | null
   ): Promise<ExecuteAgentResult | null> {
     // Warm the cached default-agent name for any synchronous consumers
     // before the runtime resolves on its own.
     if (!this._conversationManagerAgent) {
-      await this.getConversationManagerAgent();
+      await this.GetConversationManagerAgent();
     }
     return ConversationsRuntime.Instance.AgentRunner.processMessage({
       conversationId,
       message,
-      conversationDetailId,
+      onReplyAccepted,
       appContext,
       onProgress,
       ...(planMode ? { planMode: true } : {}),
       ...(requestedSkillIDs?.length ? { requestedSkillIDs } : {}),
+      ...(allowedAgentIDs != null ? { AllowedAgentIDs: allowedAgentIDs } : {}),
+      ...(agentHistoryFrom ? { AgentHistoryFrom: agentHistoryFrom } : {}),
+      ...(replyBranchId ? { ReplyBranchID: replyBranchId } : {}),
+      ...(edgePreDiscoveryHint ? { EdgePreDiscoveryHint: edgePreDiscoveryHint } : {}),
     });
+  }
+
+  /** @deprecated Use {@link ProcessMessage}. */
+  async processMessage(
+    conversationId: string,
+    message: MJConversationDetailEntity,
+    conversationHistory: MJConversationDetailEntity[],
+    onReplyAccepted: (reply: AgentReplyAcknowledgement) => void,
+    onProgress?: AgentExecutionProgressCallback,
+    appContext?: Record<string, unknown> | null,
+    planMode?: boolean,
+    requestedSkillIDs?: string[],
+    allowedAgentIDs?: readonly string[] | null,
+    agentHistoryFrom?: Date | null,
+    replyBranchId?: string | null,
+    edgePreDiscoveryHint?: EdgePreDiscoveryHint | null
+  ): Promise<ExecuteAgentResult | null> {
+    return this.ProcessMessage(conversationId, message, conversationHistory, onReplyAccepted, onProgress, appContext, planMode, requestedSkillIDs, allowedAgentIDs, agentHistoryFrom, replyBranchId, edgePreDiscoveryHint);
   }
 
   /**
@@ -260,57 +347,40 @@ export class ConversationAgentService {
    * mention blob (`@{"type":"agent","id":"…","configId":"…"}`). So SQL narrows and the parser
    * decides — both `configId` and the agent id appear verbatim in that blob, which makes the
    * two LIKEs a tight prefilter, and `parseMentions` is what actually confirms a match.
+   *
+   * @param branchId The active branch. Only messages on its path count; null or omitted reads
+   *   the trunk.
    */
   public async FindConfigurationPresetForAgent(
     conversationId: string,
-    agentId: string
+    agentId: string,
+    branchId?: string | null
   ): Promise<string | undefined> {
-    type MentionRow = Pick<MJConversationDetailEntity, 'ID' | 'Message'>;
-
-    const rv = RunView.FromMetadataProvider(this.Provider);
-    const result = await rv.RunView<MentionRow>({
-      EntityName: 'MJ: Conversation Details',
-      ExtraFilter: `ConversationID='${conversationId}' AND Role='User'`
-        + ` AND Message LIKE '%"configId"%' AND Message LIKE '%${agentId}%'`,
-      OrderBy: 'Sequence DESC',
-      // >1 because LIKE cannot tell a mention blob from the same id appearing elsewhere in
-      // the prose; the parse below is authoritative and picks the newest genuine match.
-      MaxRows: CONFIG_PRESET_CANDIDATE_ROWS,
-      Fields: ['ID', 'Message'],
-      ResultType: 'simple'
-    }, this.Provider.CurrentUser ?? undefined);
-
-    if (!result.Success) {
-      console.error('Failed to resolve configuration preset:', result.ErrorMessage);
-      return undefined;
+    const configurationId = await FindMentionPinnedPresetID(
+      conversationId,
+      agentId,
+      branchId,
+      this.Provider.CurrentUser ?? undefined,
+      this.Provider
+    );
+    if (configurationId) {
+      console.log(`\u{1F3AF} Found configuration preset from @mention: ${configurationId}`);
     }
-
-    for (const row of result.Results || []) {
-      const configurationId = this.readAgentConfigFromMention(row.Message, agentId);
-      if (configurationId) {
-        console.log(`\u{1F3AF} Found configuration preset from @mention: ${configurationId}`);
-        return configurationId;
-      }
-    }
-    return undefined;
+    return configurationId;
   }
 
-  /** Returns the configId this message pins for `agentId`, or null when it pins none. */
-  private readAgentConfigFromMention(message: string | null, agentId: string): string | null {
-    if (!message) {
-      return null;
-    }
-    const parsed = this.mentionParser.parseMentions(message, AIEngineBase.Instance.Agents, []);
-    const mention = parsed.agentMention;
-    return mention?.id === agentId && mention.configurationId ? mention.configurationId : null;
-  }
 
 
   /**
    * Clear the session for a conversation (useful when starting a new topic)
    */
-  clearSession(conversationId: string): void {
+  ClearSession(conversationId: string): void {
     this._sessionIds.delete(conversationId);
+  }
+
+  /** @deprecated Use {@link ClearSession}. */
+  clearSession(conversationId: string): void {
+    return this.ClearSession(conversationId);
   }
 
   /**
@@ -342,14 +412,17 @@ export class ConversationAgentService {
    *
    * Stays on the Angular shim because it directly uses AgentClientService.
    * Could move to the runtime in a follow-up if needed.
+   *
+   * @param onReplyAccepted Called with the reply row the server creates for the run (only the server
+   *   writes agent replies), before any progress: key the run's task and completion by its ID.
    */
-  async invokeSubAgent(
+  async InvokeSubAgent(
     agentName: string,
     conversationId: string,
     message: MJConversationDetailEntity,
     conversationHistory: MJConversationDetailEntity[],
     reasoning: string,
-    conversationDetailId: string,
+    onReplyAccepted: (reply: AgentReplyAcknowledgement) => void,
     payload?: Record<string, unknown> | null,
     onProgress?: AgentExecutionProgressCallback,
     sourceArtifactId?: string,
@@ -357,14 +430,18 @@ export class ConversationAgentService {
     agentConfigurationPresetId?: string,
     appContext?: Record<string, unknown> | null,
     planMode?: boolean,
-    requestedSkillIDs?: string[]
+    requestedSkillIDs?: string[],
+    /** The first moment of the conversation the run may read. Null or omitted reads all of it. */
+    agentHistoryFrom?: Date | null,
+    /** Where the reply sits in the conversation. Omitted, it answers `message` directly. */
+    threading?: SubAgentThreading | null
   ): Promise<ExecuteAgentResult | null> {
     try {
       // Ensure AIEngineBase is configured
       await AIEngineBase.Instance.Config(false);
 
       // Find the agent by name
-      const agent = AIEngineBase.Instance.Agents.find(a => a.Name === agentName);
+      const agent = AIEngineBase.Instance.ReadableAgents.find(a => a.Name === agentName);
 
       if (!agent || !agent.ID) {
         const errorMsg = `Sub-agent "${agentName}" not found`;
@@ -377,7 +454,11 @@ export class ConversationAgentService {
         this.warnOnUnacceptedSkills(agent, requestedSkillIDs);
       }
 
-      console.log(`Invoking sub-agent: ${agentName}`, { reasoning, hasPayload: !!payload, hasConfigPreset: !!agentConfigurationPresetId });
+      LogStatusEx({
+        message: `Invoking sub-agent: ${agentName}`,
+        verboseOnly: true,
+        additionalArgs: [{ reasoning, hasPayload: !!payload, hasConfigPreset: !!agentConfigurationPresetId }]
+      });
 
       // Map AIAgentConfiguration preset ID to actual AIConfiguration ID
       let aiConfigurationId: string | undefined = undefined;
@@ -387,14 +468,18 @@ export class ConversationAgentService {
 
         if (preset) {
           aiConfigurationId = preset.AIConfigurationID || undefined;
-          console.log(`Mapped agent configuration preset "${preset.Name}" to AIConfigurationID: ${aiConfigurationId || 'default'}`);
+          LogStatusEx({ message: `Mapped agent configuration preset "${preset.Name}" to AIConfigurationID: ${aiConfigurationId || 'default'}`, verboseOnly: true });
         } else {
           console.warn(`Agent configuration preset ${agentConfigurationPresetId} not found for agent ${agent.ID}`);
         }
       }
 
       const agentParams: RunAgentFromConversationDetailParams = {
-        ConversationDetailId: conversationDetailId,
+        UserMessageId: message.ID,
+        OnAccepted: onReplyAccepted,
+        ...(threading?.ReplyParentId ? { ReplyParentId: threading.ReplyParentId } : {}),
+        ...(threading?.AnnouncedByAgentId ? { AnnouncedByAgentId: threading.AnnouncedByAgentId } : {}),
+        ...(threading?.ReplyBranchId ? { ReplyBranchId: threading.ReplyBranchId } : {}),
         AgentId: agent.ID,
         MaxHistoryMessages: 20,
         Data: {
@@ -407,6 +492,7 @@ export class ConversationAgentService {
         ...(aiConfigurationId ? { ConfigurationId: aiConfigurationId } : {}),
         ...(planMode ? { PlanMode: true } : {}),
         ...(requestedSkillIDs?.length ? { RequestedSkillIDs: requestedSkillIDs } : {}),
+        ...(agentHistoryFrom ? { AgentHistoryFrom: agentHistoryFrom } : {}),
         CreateArtifacts: true,
         CreateNotification: true,
         SourceArtifactId: sourceArtifactId,
@@ -443,18 +529,47 @@ export class ConversationAgentService {
     }
   }
 
+  /** @deprecated Use {@link InvokeSubAgent}. */
+  async invokeSubAgent(
+    agentName: string,
+    conversationId: string,
+    message: MJConversationDetailEntity,
+    conversationHistory: MJConversationDetailEntity[],
+    reasoning: string,
+    onReplyAccepted: (reply: AgentReplyAcknowledgement) => void,
+    payload?: Record<string, unknown> | null,
+    onProgress?: AgentExecutionProgressCallback,
+    sourceArtifactId?: string,
+    sourceArtifactVersionId?: string,
+    agentConfigurationPresetId?: string,
+    appContext?: Record<string, unknown> | null,
+    planMode?: boolean,
+    requestedSkillIDs?: string[],
+    agentHistoryFrom?: Date | null,
+    threading?: SubAgentThreading | null
+  ): Promise<ExecuteAgentResult | null> {
+    return this.InvokeSubAgent(agentName, conversationId, message, conversationHistory, reasoning, onReplyAccepted, payload, onProgress, sourceArtifactId, sourceArtifactVersionId, agentConfigurationPresetId, appContext, planMode, requestedSkillIDs, agentHistoryFrom, threading);
+  }
+
   /**
    * Check if user's latest message should continue with the previous agent or route through Sage.
    * Uses fast inference (<500ms) to determine intent and avoid unnecessary Sage overhead.
    *
    * Stays on the Angular shim because it directly uses GraphQLAIClient.
    * Could move to the runtime in a follow-up.
+   *
+   * @param branchId The active branch. Only the agent's artifacts on its path are listed for the
+   *   classifier; null or omitted reads the trunk.
+   * @deprecated Nothing in MJ calls this: the chat routes an unmentioned message with a typed
+   *   decision instead (`RunRoutingDecision`, through `EnableDecisionRouting`), which answers in a few
+   *   hundred milliseconds and is calibrated per model. Kept for hosts that call it directly.
    */
-  async checkAgentContinuityIntent(
+  async CheckAgentContinuityIntent(
     conversationId: string,
     agentId: string,
     latestMessage: string,
-    conversationHistory: MJConversationDetailEntity[]
+    conversationHistory: MJConversationDetailEntity[],
+    branchId?: string | null
   ): Promise<IntentCheckResult> {
     if (!this._aiClient) {
       console.warn('AI Client not initialized, defaulting to UNSURE for intent check');
@@ -469,16 +584,16 @@ export class ConversationAgentService {
         return { decision: 'UNSURE', reasoning: 'Check Sage Intent prompt not found' };
       }
 
-      const agent = AIEngineBase.Instance.Agents.find(a => UUIDsEqual(a.ID, agentId));
+      const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentId));
       if (!agent) {
         console.warn('⚠️ Previous agent not found, defaulting to UNSURE');
         return { decision: 'UNSURE', reasoning: 'Previous agent not found' };
       }
 
-      // Queried, not read off the caller's window-scoped maps — see findAllAgentArtifacts.
+      // Queried, not read off the caller's window-scoped maps — see FindAgentArtifacts.
       // `conversationHistory` below is still the window on purpose: the `.slice(-10)` wants
       // the most recent exchange, which the loaded tail always contains.
-      const agentArtifacts = await this.findAllAgentArtifacts(conversationId, agentId);
+      const agentArtifacts = await this.FindAgentArtifacts(conversationId, agentId, undefined, branchId);
 
       const recentHistory = conversationHistory.slice(-10);
       const compactHistory = recentHistory.map((msg, idx) => {
@@ -491,12 +606,12 @@ export class ConversationAgentService {
       if (agentArtifacts.length > 0) {
         artifactContext = '\n\n**Prior Artifacts Created by This Agent**:\n';
         agentArtifacts.forEach((artifact, idx) => {
-          artifactContext += `${idx + 1}. ${artifact.artifactName} (${artifact.artifactType})\n`;
-          artifactContext += `   - Versions: ${artifact.versions.length}\n`;
-          if (artifact.versions.length > 0) {
-            artifactContext += `   - Latest: v${artifact.versions[0].versionNumber}`;
-            if (artifact.versions[0].versionName) {
-              artifactContext += ` - ${artifact.versions[0].versionName}`;
+          artifactContext += `${idx + 1}. ${artifact.artifactName} (${artifact.ArtifactType})\n`;
+          artifactContext += `   - Versions: ${artifact.Versions.length}\n`;
+          if (artifact.Versions.length > 0) {
+            artifactContext += `   - Latest: v${artifact.Versions[0].versionNumber}`;
+            if (artifact.Versions[0].versionName) {
+              artifactContext += ` - ${artifact.Versions[0].versionName}`;
             }
             artifactContext += '\n';
           }
@@ -510,10 +625,14 @@ ${compactHistory}${artifactContext}
 
 **Latest User Message**: "${latestMessage}"`;
 
-      console.log('🔍 Checking agent continuity intent...', {
-        agentName: agent.Name,
-        messagePreview: latestMessage.substring(0, 50),
-        artifactCount: agentArtifacts.length
+      LogStatusEx({
+        message: '🔍 Checking agent continuity intent...',
+        verboseOnly: true,
+        additionalArgs: [{
+          agentName: agent.Name,
+          messagePreview: latestMessage.substring(0, 50),
+          artifactCount: agentArtifacts.length
+        }]
       });
 
       const result = await this._aiClient.RunAIPrompt({
@@ -521,6 +640,7 @@ ${compactHistory}${artifactContext}
         messages: [{ role: 'user', content: userMessage }],
         data: {
           hasPriorArtifact: agentArtifacts.length > 0,
+          conversationManagerName: this._conversationManagerAgent?.Name || 'Assistant',
           priorArtifacts: agentArtifacts
         }
       });
@@ -534,10 +654,14 @@ ${compactHistory}${artifactContext}
           const reasoning = parsed.reasoning || 'No reasoning provided';
           const targetArtifactVersionId = parsed.targetArtifactVersionId || undefined;
 
-          console.log(`✅ Intent check result: ${decision}`, {
-            reasoning,
-            targetArtifactVersionId,
-            latency: result.executionTimeMs || 'unknown'
+          LogStatusEx({
+            message: `✅ Intent check result: ${decision}`,
+            verboseOnly: true,
+            additionalArgs: [{
+              reasoning,
+              targetArtifactVersionId,
+              latency: result.executionTimeMs || 'unknown'
+            }]
           });
 
           if (decision === 'YES' || decision === 'NO' || decision === 'UNSURE') {
@@ -561,9 +685,53 @@ ${compactHistory}${artifactContext}
     }
   }
 
+  /** @deprecated Use {@link CheckAgentContinuityIntent}. */
+  async checkAgentContinuityIntent(
+    conversationId: string,
+    agentId: string,
+    latestMessage: string,
+    conversationHistory: MJConversationDetailEntity[],
+    branchId?: string | null
+  ): Promise<IntentCheckResult> {
+    return this.CheckAgentContinuityIntent(conversationId, agentId, latestMessage, conversationHistory, branchId);
+  }
+
   /**
-   * Every artifact this agent produced in this conversation, newest version first — resolved
-   * by QUERY, not by scanning the display array.
+   * Runs a typed decision on the server in one round trip, through
+   * {@link GraphQLAIClient.RunDecision}. Decision routing (`EnableDecisionRouting`) asks its
+   * routing questions here.
+   *
+   * Never throws: without an AI client, or on any failure, it resolves with `Success: false` and
+   * no answers.
+   */
+  public async RunDecision(params: RunDecisionParams): Promise<RunDecisionResult> {
+    if (!this._aiClient) {
+      return { Success: false, ErrorMessage: 'AI Client not initialized', Answers: {} };
+    }
+    return this._aiClient.RunDecision(params);
+  }
+
+  /**
+   * Every artifact this agent produced on the active branch path, newest version first, for
+   * decision routing's artifact question. Resolved by query, as {@link findAllAgentArtifacts} explains.
+   *
+   * @param historyFrom The chat's history floor. When set, only artifacts on replies written at or
+   *   after it count, as with {@link FindLatestAgentOutputVersion}.
+   * @param branchId The active branch. Only artifacts on its path count, as with
+   *   {@link FindLatestAgentOutputVersion}; null or omitted reads the trunk.
+   */
+  public async FindAgentArtifacts(
+    conversationId: string,
+    agentId: string,
+    historyFrom?: Date | null,
+    branchId?: string | null
+  ): Promise<AgentArtifactSummary[]> {
+    return this.findAllAgentArtifacts(conversationId, agentId, historyFrom, branchId);
+  }
+
+  /**
+   * Every artifact this agent produced on the active branch path, newest version first —
+   * resolved by QUERY, not by scanning the display array.
    *
    * The scan this replaces walked `conversationDetails` and looked each row up in the
    * caller's `artifactsByDetailId` / `agentRunsByDetailId` maps. Both are scoped to the
@@ -577,19 +745,28 @@ ${compactHistory}${artifactContext}
    * plausible, and wrong: the same failure class as {@link FindLatestAgentOutputVersion},
    * closed the same way.
    *
-   * Two reads, not the four the old shape would have needed — see
+   * Three reads: the agent's replies, their Output versions, and the artifacts' names. See
    * {@link AgentArtifactSummary} for why dropping `runId` removes the join back to agent runs.
+   *
+   * @param historyFrom The chat's history floor, when set (see {@link FindAgentArtifacts}).
+   * @param branchId The branch whose path to read; null or omitted reads the trunk.
    */
   private async findAllAgentArtifacts(
     conversationId: string,
-    agentId: string
+    agentId: string,
+    historyFrom?: Date | null,
+    branchId?: string | null
   ): Promise<AgentArtifactSummary[]> {
     type VersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Name'>;
+    const versionFilter = await this.agentOutputVersionFilter(conversationId, agentId, historyFrom, branchId);
+    if (!versionFilter) {
+      return [];                    // the classifier degrades to no artifact context
+    }
 
     const rv = RunView.FromMetadataProvider(this.Provider);
     const versionResult = await rv.RunView<VersionRow>({
       EntityName: 'MJ: Artifact Versions',
-      ExtraFilter: this.agentOutputVersionFilter(conversationId, agentId),
+      ExtraFilter: versionFilter,
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: MAX_AGENT_ARTIFACT_VERSIONS,
       Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name'],
@@ -620,7 +797,7 @@ ${compactHistory}${artifactContext}
     const rv = RunView.FromMetadataProvider(this.Provider);
     const result = await rv.RunView<ArtifactRow>({
       EntityName: 'MJ: Artifacts',
-      ExtraFilter: `ID IN (${artifactIds.map(id => `'${id}'`).join(',')})`,
+      ExtraFilter: `ID IN (${artifactIds.map(id => `'${EscapeSQLString(id)}'`).join(',')})`,
       Fields: ['ID', 'Name', 'Type'],
       ResultType: 'simple'
     }, this.Provider.CurrentUser ?? undefined);
@@ -642,38 +819,133 @@ ${compactHistory}${artifactContext}
    * again" exchanges where payload continuity matters most. A null payload is a LEGAL agent
    * input, so the failure is silent: the agent regenerates from scratch instead of modifying.
    *
-   * One round trip. The subquery walks details -> Output junctions, and versions carry
-   * `__mj_CreatedAt`, so "newest" is expressible without joining back for `Sequence`.
+   * Three RLS-safe reads: the agent's replies, their Output link rows, then their newest
+   * version. Versions carry `__mj_CreatedAt`, so "newest" is expressible without joining back
+   * for `Sequence`.
+   *
+   * @param historyFrom The chat's history floor. When set, only artifacts on replies written at
+   *   or after it count: a run that may not read earlier messages must not pick up their work
+   *   as its payload either.
+   * @param branchId The active branch. Only replies on its path count, so an artifact made on
+   *   another branch is never the latest here; null or omitted reads the trunk.
    */
   public async FindLatestAgentOutputVersion(
     conversationId: string,
-    agentId: string
+    agentId: string,
+    historyFrom?: Date | null,
+    branchId?: string | null
   ): Promise<AgentPayloadSource | null> {
-    return this.runPayloadSourceQuery(
-      this.agentOutputVersionFilter(conversationId, agentId), '__mj_CreatedAt DESC'
-    );
+    const versionFilter = await this.agentOutputVersionFilter(conversationId, agentId, historyFrom, branchId);
+    return versionFilter ? this.runPayloadSourceQuery(versionFilter, '__mj_CreatedAt DESC') : null;
   }
 
   /**
-   * `ArtifactVersion.ID IN (...)` for every OUTPUT artifact an agent produced in one
-   * conversation. Shared by {@link FindLatestAgentOutputVersion} and
-   * {@link findAllAgentArtifacts} so the two can never disagree about what "this agent's
-   * artifacts" means.
+   * `ArtifactVersion.ID IN (...)` for every OUTPUT artifact an agent produced on one
+   * conversation path, in messages no rerun replaced, or null when the agent has no such
+   * output there. Shared by {@link FindLatestAgentOutputVersion} and {@link findAllAgentArtifacts}
+   * so the two can never disagree about what "this agent's artifacts" means.
+   *
+   * Both the replies (`MJ: Conversation Details`) and their output links
+   * (`MJ: Conversation Detail Artifacts`) are read with their own `RunView` calls so
+   * row-level security applies to each entity and `ClientClauseScreen` never refuses a
+   * base-view subquery on row-filtered conversation tables.
+   */
+  private async agentOutputVersionFilter(
+    conversationId: string,
+    agentId: string,
+    historyFrom?: Date | null,
+    branchId?: string | null
+  ): Promise<string | null> {
+    const replyIds = await this.agentReplyIds(conversationId, agentId, historyFrom, branchId);
+    if (replyIds.length === 0) {
+      return null;
+    }
+    const inReplies = replyIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+    const rv = RunView.FromMetadataProvider(this.Provider);
+    const linkResult = await rv.RunView<Pick<MJConversationDetailArtifactEntity, 'ArtifactVersionID'>>({
+      EntityName: 'MJ: Conversation Detail Artifacts',
+      ExtraFilter: `Direction='Output' AND ConversationDetailID IN (${inReplies})`,
+      Fields: ['ArtifactVersionID'],
+      ResultType: 'simple',
+      IgnoreMaxRows: true
+    }, this.Provider.CurrentUser ?? undefined);
+
+    if (!linkResult.Success) {
+      console.error('Failed to load agent output artifact links:', linkResult.ErrorMessage);
+      return null;
+    }
+
+    const seenVersionIds = new UUIDSet();
+    const versionIds: string[] = [];
+    for (const row of linkResult.Results || []) {
+      const versionId = row.ArtifactVersionID?.trim();
+      if (versionId && !seenVersionIds.Has(versionId)) {
+        seenVersionIds.Add(versionId);
+        versionIds.push(versionId);
+      }
+    }
+    if (versionIds.length === 0) {
+      return null;
+    }
+    return `ID IN (${versionIds.map(id => `'${EscapeSQLString(id)}'`).join(',')})`;
+  }
+
+  /**
+   * IDs of the agent's replies on one conversation path, in messages no rerun replaced, written
+   * at or after the history floor when one is set. Empty when the path cannot be built
+   * ({@link branchPathFilter}) or the read fails.
    *
    * Filters on the DETAIL's `Status <> 'Error'` rather than the agent run's
    * `Status = 'Completed'` (which is what the array scan this replaced used). Doing it on the
    * run would mean joining back to `MJ: AI Agent Runs` purely to restate a condition the
    * detail already carries.
    */
-  private agentOutputVersionFilter(conversationId: string, agentId: string): string {
-    return `ID IN (
-        SELECT ArtifactVersionID FROM [__mj].[vwConversationDetailArtifacts]
-        WHERE Direction='Output' AND ConversationDetailID IN (
-          SELECT ID FROM [__mj].[vwConversationDetails]
-          WHERE ConversationID='${conversationId}' AND AgentID='${agentId}'
-            AND Role='AI' AND Status <> 'Error'
-        )
-      )`;
+  private async agentReplyIds(
+    conversationId: string,
+    agentId: string,
+    historyFrom?: Date | null,
+    branchId?: string | null
+  ): Promise<string[]> {
+    const pathFilter = await this.branchPathFilter(conversationId, branchId);
+    if (pathFilter == null) {
+      return [];
+    }
+    const floor = historyFrom ? ` AND ${ConversationEngine.HistoryFromFilter(historyFrom)}` : '';
+    const rv = RunView.FromMetadataProvider(this.Provider);
+    const result = await rv.RunView<Pick<MJConversationDetailEntity, 'ID'>>({
+      EntityName: 'MJ: Conversation Details',
+      ExtraFilter: `${ConversationEngine.LiveRowsFilter(pathFilter)} AND AgentID='${EscapeSQLString(agentId)}'` +
+        ` AND Role='AI' AND Status <> 'Error'${floor}`,
+      Fields: ['ID'],
+      ResultType: 'simple',
+      IgnoreMaxRows: true
+    }, this.Provider.CurrentUser ?? undefined);
+
+    if (!result.Success) {
+      console.error('Failed to load agent replies:', result.ErrorMessage);
+      return [];
+    }
+    return (result.Results || []).map(reply => reply.ID);
+  }
+
+  /**
+   * The SQL predicate for one branch's path in a conversation, from
+   * `ConversationEngine.BranchPathFilterFresh`. A null or omitted branch is the trunk and costs
+   * no query.
+   *
+   * Never throws. When the path cannot be built (the branch rows fail to load, or the branch is
+   * not among them), it logs the error and returns null. Each lookup then returns its own
+   * failure value, as it does when its main query fails. A caller must not fall back to the
+   * trunk predicate: on a branch, that reads trunk rows past the fork point.
+   */
+  private async branchPathFilter(conversationId: string, branchId: string | null | undefined): Promise<string | null> {
+    try {
+      const user = this.Provider.CurrentUser ?? undefined;
+      return await ConversationEngine.BranchPathFilterFresh(conversationId, branchId, user as UserInfo, this.Provider);
+    } catch (error) {
+      console.error(`Failed to build the path of branch ${branchId} in conversation ${conversationId}:`, error);
+      return null;
+    }
   }
 
   /**
@@ -684,7 +956,7 @@ ${compactHistory}${artifactContext}
    * artifact maps.
    */
   public async FindArtifactVersionById(versionId: string): Promise<AgentPayloadSource | null> {
-    return this.runPayloadSourceQuery(`ID='${versionId}'`, undefined);
+    return this.runPayloadSourceQuery(`ID='${EscapeSQLString(versionId)}'`, undefined);
   }
 
   /**
@@ -705,6 +977,7 @@ ${compactHistory}${artifactContext}
       ExtraFilter: extraFilter,
       OrderBy: orderBy,
       MaxRows: 1,
+      SkipTotalRowCount: true,
       Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Content'],
       ResultType: 'simple'
     }, this.Provider.CurrentUser ?? undefined);

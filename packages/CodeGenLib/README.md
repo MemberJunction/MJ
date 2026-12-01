@@ -319,10 +319,12 @@ All configuration is validated at startup using Zod schemas, with clear error me
 | `excludeSchemas` / `excludeTables` | Filter schemas and tables from metadata discovery |
 | `includeSchemas` | Opt-in positive scope: generate only these schemas (resolved into `excludeSchemas` **for this run**). Heal SQL logged into migrations uses `@IncludedSchemaNames` from this list plus authored `excludeSchemas` — never a snapshot of sibling apps on the publisher DB. |
 | `allowCrossSchemaCascadeDeletes` | Default **false**. Cascade-delete SQL is intra-schema only. `true` restores the old walk of every FK pointing at the entity, including other Open Apps. Dangerous; leave off. |
+| `cleanupStaleRelationships` | Default **false**: One To Many relationships whose join field no longer exists (or now points at another entity) are logged as warnings and kept. `true` deletes them. Only rows with `AutoUpdateFromSchema` set, between two in-scope entities, are considered. |
 | `entityPackageName` | String: npm package this emit writes. Record: install-time host map (those schemas are also skipped for local generation) |
 | `entityImportPackages` | Schema → npm map for peer classes this emit does **not** generate (embeds + related-record collections). See below. |
 | `entityNaming` | Controls ALL CAPS normalization and compound word splitting for entity/field names |
 | `additionalSchemaInfo` | Path to JSON file with soft PK/FK definitions and schema prefix rules |
+| `retractRemovedSoftKeys` | Default **false**. When true, CodeGen removes soft FKs, value lists and organic keys it created from `additionalSchemaInfo` once the file stops declaring them, on tables the file still lists. Rows from CHECK constraints or entered by hand (`Source` = `Check` / `Manual`) are never removed. When false, each run reports what it would remove. |
 | `dbPlatform` | Database backend selector. See **Database Platform Selection** below. |
 
 ### Peer entity imports (`entityImportPackages`)
@@ -466,6 +468,19 @@ export const AIPromptSchema = z.object({
 });
 ```
 
+### JSONType Accessors and Opt-In JSON Validation
+
+For a field with `EntityField.JSONType`, CodeGen emits a typed `<Field>Object` accessor that delegates to
+`BaseEntity.GetJSONFieldObject` / `SetJSONFieldObject` (a live view: in-place edits persist on `Save()`).
+A `@mjValidate` (or `@mjValidate warn`) JSDoc tag on the root interface in `JSONTypeDefinition` opts the type
+in to: exported structural Zod schema consts (`src/Misc/json-type-zod.ts`, TypeScript AST to Zod, used by the generated `Validate()`; the entity's column entry in `<Entity>Schema` stays `z.any()` because the column value is JSON text; unsupported constructs degrade to a permissive sub-schema plus a warning), JSON-Schema-style tags (`@minimum`, `@maxLength`,
+`@pattern`, `@format`, `@minItems`, ...), `@CHECK ts:(...)` rules compiled as written, and `@CHECK (SQL)` rules
+translated by the `CodeGen: JSON Check Parser` prompt (`AdvancedGeneration.ParseJSONCheck`), compile-checked, executed against the model's own `TestCases` (`RunJSONRuleTestCases`),
+and cached in `__mj.GeneratedCode` under the `CodeGen: JSON Validators` category keyed by JSONType name, path
+and normalized text (`src/Database/json-check-validators.ts`). The generated `Validate()` calls
+`ValidateJSONField` per opted-in field. Untagged JSONTypes generate exactly what they did before, apart from the
+accessor delegation. Full reference: [JSONType Guide](../../guides/JSONTYPE_GUIDE.md).
+
 ### SQL Views & Hierarchy Traversal Engine
 
 For tables with self-referential foreign keys configured as hierarchies (`EntityField.Configuration` setting `{ "Hierarchy": { "IsHierarchy": true } }`) and single-column primary keys, CodeGen automatically generates a 4-routine Table-Valued Function (TVF) suite and projects enriched hierarchy columns into base views via `OUTER APPLY` (T-SQL) or `LEFT JOIN LATERAL` (PostgreSQL):
@@ -553,6 +568,32 @@ BEGIN
 END
 ```
 
+### Foreign Key Indexes
+
+With FK auto-indexing on (the default), CodeGen emits one create-if-absent index per foreign key column, named `IDX_AUTO_MJ_FKEY_{Table}_{Column}` (PostgreSQL: `idx_auto_mj_fkey_<table>_<column>`), and one `IDX_AUTO_MJ_SOFTPK_*` index on a soft primary key. The guard is written into the SQL, so a capture replayed on another database decides against that database's indexes: the statement is skipped when the generated name already exists **or** when another enabled, unfiltered (non-partial) index on the table already has the column(s) as its leading key columns, in order. Included columns do not count.
+
+Existing duplicates created before this guard are left in place; dropping one is the operator's choice. This query lists every SQL Server table where an `IDX_AUTO_MJ_FKEY_*` index has the same key columns as another index:
+
+```sql
+WITH keys AS (
+  SELECT i.object_id, i.index_id, i.name AS idx, SCHEMA_NAME(o.schema_id) AS sch, o.name AS tbl,
+         (SELECT STRING_AGG(c.name, ',') WITHIN GROUP (ORDER BY ic.key_ordinal)
+            FROM sys.index_columns ic
+            JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+           WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id
+             AND ic.is_included_column = 0) AS keylist
+  FROM sys.indexes i
+  JOIN sys.objects o ON o.object_id = i.object_id AND o.type = 'U'
+  WHERE i.type_desc = 'NONCLUSTERED' AND i.has_filter = 0
+)
+SELECT sch, tbl, keylist, COUNT(*) AS n, STRING_AGG(idx, ' | ') AS indexes
+FROM keys
+GROUP BY sch, tbl, keylist
+HAVING COUNT(*) > 1
+   AND SUM(CASE WHEN idx LIKE 'IDX[_]AUTO[_]MJ[_]FKEY[_]%' THEN 1 ELSE 0 END) >= 1
+ORDER BY sch, tbl;
+```
+
 ## AI-Powered Advanced Generation
 
 When `advancedGeneration.enableAdvancedGeneration` is enabled, CodeGen uses AI prompts (stored in the database as AI Prompt entities) to enhance the generation process:
@@ -599,7 +640,9 @@ flowchart TD
 - **Stability** — an entity that already has exactly one valid `IsNameField` keeps it; AI proposals never move an established winner.
 - **Repair** — when multiple fields are flagged (historical accumulation), the field literally named `Name` wins, else the first eligible flagged field in sequence order. All other auto-updatable flags are cleared.
 - **Fresh pick** — when nothing valid is flagged, the first *eligible* AI candidate wins.
-- **Pinning** — fields with `AutoUpdateIsNameField = 0` are never set or cleared by CodeGen; `EntityInfo.NameField`'s literal-`Name` preference arbitrates at runtime if a pinned conflict exists.
+- **Pinning** — fields with `AutoUpdateIsNameField = 0` are never set or cleared by CodeGen, and a pinned flagged field always wins, even one that is not eligible (a virtual name field). Any auto-flagged second field beside a pin is cleared on the next analysis pass. With several pinned, the literal `Name` wins, else the first in sequence order; the integrity check warns about any entity with more than one `IsNameField = 1`.
+
+**Pin a name field that is not called `Name`.** When an entity has no `Name` column, the fresh pick above comes from the AI's ranked candidates, so two databases with the same schema can end with different name fields (or none), and with them different related-entity name columns in every view that joins to the entity. Set the flag and pin it in the entity's metadata (or with SQL against `EntityField`): `IsNameField = 1, AutoUpdateIsNameField = 0` on the intended field. A pinned field always wins, so later runs keep it.
 
 Why this matters: with multiple flags, the FK-name pick silently drifted between CodeGen runs as flags accumulated (observed: a related entity's name column flipping from one field to another, reshaping every view that joins to it).
 
@@ -964,6 +1007,13 @@ The `CodeGenDatabaseProvider` is the abstract base class that encapsulates **all
 
 Providers are registered via `@RegisterClass(CodeGenDatabaseProvider, 'ProviderName')` and selected at runtime based on the configured database platform.
 
+#### CRUD Routine Return Modes (`SaveReturnMode: 'full' | 'datestamps_only'`)
+
+Both `SQLServerCodeGenProvider` and `PostgreSQLCodeGenProvider` inspect `entity.SaveReturnMode` (configured via `{"SaveReturnMode": "datestamps_only"}` in `Entity.Configuration`, defaulting to `'full'`) when generating `spCreate*` and `spUpdate*`:
+
+- **`'full'` (default)**: The generated routine finishes with `SELECT * FROM [schema].[BaseView] WHERE [PK] = @ID` (PostgreSQL: `RETURNS SETOF schema."BaseView"`), returning all base-table and joined virtual columns.
+- **`'datestamps_only'`**: For high-write tables whose UUIDs are pre-populated and whose `BaseView` has expensive joins or large `NVARCHAR(MAX)` columns, the generated routine queries only the primary key(s) and `[__mj_CreatedAt]` / `[__mj_UpdatedAt]` directly from `BaseTable` (PostgreSQL: `RETURNS TABLE(...)` with `#variable_conflict use_column`), bypassing `BaseView` while still returning the database-generated timestamps required by `DatabaseProviderBase` concurrency checking.
+
 #### Adding a New Database Backend
 
 To add support for a new database (e.g., MySQL, Oracle):
@@ -1242,7 +1292,7 @@ Virtual entities are defined in `database-metadata-config.json` under the `Virtu
 
 - **`ViewName`**: The SQL view name (must already exist in the database)
 - **`EntityName`**: The MemberJunction entity name (appears in metadata, UI, APIs)
-- **`SchemaName`**: Database schema (typically `__mj` for core entities)
+- **`SchemaName`**: Database schema that holds the view (defaults to `dbo`)
 - **`Description`**: Entity description for metadata and documentation
 - **`PrimaryKey`**: Array of column names forming the primary key (supports composite keys)
 - **`ForeignKeys`**: Optional array of foreign key relationships to other entities (if omitted, LLM decoration discovers them)
@@ -1252,19 +1302,21 @@ Virtual entities are defined in `database-metadata-config.json` under the `Virtu
 CodeGen processes virtual entities through several specialized steps:
 
 #### 1. `processVirtualEntityConfig()` - Entity Creation
-Reads the `VirtualEntities` configuration and calls `spCreateVirtualEntity` for each entry:
+Reads the `VirtualEntities` configuration and, for each entry whose view exists and has no entity yet, writes two logged statements:
 
-```typescript
-// CodeGen calls this stored procedure for each virtual entity
-EXEC spCreateVirtualEntity
-    @Name = 'Sales Summary',
-    @SchemaName = '__mj',
-    @BaseView = 'vwSalesSummary',
-    @Description = 'Aggregated sales data...',
-    @PrimaryKeyColumnName = 'SummaryID'
+```sql
+-- Entity row with a CodeGen-generated ID (read-only flags, Description kept)
+INSERT INTO [__mj].[Entity] ([ID], [Name], [Description], [BaseTable], [BaseView], [SchemaName], [VirtualEntity], ...)
+VALUES (CAST('<new id>' AS uniqueidentifier), 'Sales Summary', 'Aggregated sales data...', 'vwSalesSummary', 'vwSalesSummary', 'dbo', 1, ...)
+
+-- First PrimaryKey column, typed later by the field sync
+INSERT INTO [__mj].[EntityField] ([ID], [EntityID], [Sequence], [Name], [IsPrimaryKey], [IsUnique], [Type], ...)
+VALUES (..., (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM ...), 'SummaryID', 1, 1, 'int', ...)
 ```
 
-This creates the `Entity` metadata record with `VirtualEntity = 1`.
+Both statements go to the CodeGen_Run capture, so a migration replays them with the same entity ID. The entity is then added to its schema's application, gets the default permissions, and joins the new-entity list so its class, GraphQL type and form are generated in the same run.
+
+If another entity already uses the `EntityName` (compared without case, like `UQ_Entity_Name`), the entry is skipped with an error before anything is written, so the capture never holds an INSERT that fails. A name derived from `ViewName` gets a `__<schema>` suffix instead, like a table-backed entity.
 
 #### 2. `manageVirtualEntities()` - Field Synchronization
 Scans `sys.columns` on the virtual entity's view and creates `EntityField` metadata for each column:
@@ -1289,20 +1341,20 @@ WHERE
     object_id = OBJECT_ID('__mj.vwSalesSummary')
 ```
 
-#### 3. `applySoftPKFKConfig()` - Explicit Relationship Overrides
-Applies the `primaryKeyColumnName` and `foreignKeyDefinitions` from the config:
+#### 3. `applyVirtualEntitySoftKeys()` - Explicit Keys
+Applies every `PrimaryKey` column and every `ForeignKeys` entry from the config. It runs on every CodeGen run, right after the field sync, so a column added to the view and named as a key in the same change gets its key in one run. A configured column that is not in the view is skipped with a warning. On a composite key, `IsUnique` is cleared on the key columns:
 
-```typescript
-// Sets the primary key field
-UPDATE EntityField
-SET IsPrimaryKey = 1
-WHERE EntityID = @VirtualEntityID
-  AND Name = 'SummaryID'
+```sql
+-- Each PrimaryKey column (composite keys supported)
+UPDATE EntityField SET IsPrimaryKey = 1, IsSoftPrimaryKey = 1
+WHERE EntityID = @VirtualEntityID AND Name = 'SummaryID'
 
-// Creates foreign key relationships
-INSERT INTO EntityRelationship (...)
-SELECT ... FROM foreignKeyDefinitions
+-- Each ForeignKeys entry
+UPDATE EntityField SET RelatedEntityID = @RegionEntityID, RelatedEntityFieldName = 'ID', IsSoftForeignKey = 1
+WHERE EntityID = @VirtualEntityID AND Name = 'RegionID'
 ```
+
+When a key changed, `EntityRelationship` rows are then built from these soft foreign keys in the same run.
 
 **Why explicit FK definitions?** Views don't have database-level foreign keys, so CodeGen can't detect relationships automatically. The config provides this metadata.
 
@@ -1476,11 +1528,19 @@ mj codegen
 
 # Skip database operations, only regenerate code files from existing metadata
 mj codegen --skipdb
+
+# Re-emit every schema's generated files after rebuilding a database from migrations
+mj codegen --all-schemas
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--skipdb` | Skip all database operations (metadata sync, SQL object generation). Only regenerates TypeScript entities, Angular components, and GraphQL resolvers from existing metadata. |
+| `--all-schemas` | Re-emit the generated files of every schema, not only schemas with a new or modified entity. Files are still written only when their content changes. Same as `fileEmit.dirtySchemaOnly: false`, for one run. |
+
+#### Rebuilding generated files from a fresh database
+
+A database run re-emits only the schemas that contain a new or modified entity, plus any schema whose generated file is missing. A database rebuilt from migrations has no new or modified entities, so files that exist but are stale (for example after switching branches) are left as they are. Run `mj codegen --all-schemas` once after the rebuild to refresh every schema; unchanged files keep their content and timestamps.
 
 #### Verbose Mode
 
@@ -1624,3 +1684,11 @@ CodeGen validates all configuration using Zod schemas. Common issues:
 2. Verify the specific feature is `enabled: true` in the `features` array
 3. Ensure the AI Prompts referenced by CodeGen exist in the database
 4. Confirm that at least one AI model is configured and accessible
+
+## Angular Form Icon Generation (Font Awesome 6 Free Solid)
+
+`AngularClientGeneratorBase` (`src/Angular/angular-codegen.ts`) emits **Font Awesome 6 Free Solid** (`fa-solid fa-*`) classes exclusively for all generated form sections, related-entity tabs, and organic-key tabs:
+
+- `getIconForCategory(category)` returns FA6 Free Solid classes (`fa-solid fa-location-dot`, `fa-solid fa-address-card`, `fa-solid fa-dollar-sign`, `fa-solid fa-calendar-days`, `fa-solid fa-flag`, `fa-solid fa-gear`, `fa-solid fa-align-left`, `fa-solid fa-sliders`, `fa-solid fa-truck`, `fa-solid fa-user`, `fa-solid fa-circle-info`).
+- Related-entity and organic-key fallbacks emit `fa-solid fa-table` and `fa-solid fa-link`.
+- `normalizeIconClass(icon)` upgrades any legacy `fa fa-*` or FA Pro (`fa-light`, `fa-duotone`, `fa-thin`) metadata strings and FA5 glyph names to valid `fa-solid fa-*` classes so generated Explorer forms never render broken icons.

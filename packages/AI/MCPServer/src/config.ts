@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import { OAuthProxyRateLimitSchema, TrustProxySettingSchema } from './ProxySettings.js';
 
 /**
  * IMPORTANT: Why we use dynamic import() for DEFAULT_SERVER_CONFIG
@@ -184,6 +185,13 @@ const oauthProxySettingsSchema = z.object({
    * @default false
    */
   enableConsentScreen: z.boolean().default(false),
+  /**
+   * Per-client-IP rate limit for every request that passes through the OAuth proxy router. The
+   * router is mounted at the app root, so `/mcp` traffic counts too, not only the `/oauth/*` routes.
+   * A field left out keeps the default (60 requests per 60-second window). Behind a reverse proxy,
+   * also set `mcpServerSettings.trustProxy`, or every client shares one limit.
+   */
+  rateLimit: OAuthProxyRateLimitSchema.optional(),
 });
 
 /**
@@ -239,6 +247,23 @@ const mcpServerInfoSchema = z.object({
   systemApiKey: z.string().optional(),
   /** OAuth authentication settings for the MCP Server */
   auth: mcpServerAuthSettingsSchema.optional(),
+  /**
+   * Express `trust proxy` setting, for a server behind CloudFront, a load balancer or another
+   * reverse proxy: a hop count, `true`, or a list of trusted addresses (see `ProxySettings.ts`).
+   * Without it Express sees the proxy as every request's client, so all clients share the OAuth
+   * proxy's per-IP rate limit. Leave unset when clients connect directly.
+   */
+  trustProxy: TrustProxySettingSchema.optional(),
+  /**
+   * Idle timeout (ms) after which an unused Streamable HTTP session is closed and released.
+   * Defaults to 24 hours (`86_400_000`). Set to `0` to disable idle session expiration.
+   */
+  sessionIdleTtlMs: z.number().nonnegative().optional(),
+  /**
+   * Interval (ms) between background sweeps for idle Streamable HTTP sessions.
+   * Defaults to 5 minutes (`300_000`).
+   */
+  sessionSweepIntervalMs: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({
@@ -281,20 +306,47 @@ export type MCPServerAuthSettingsInfo = z.infer<typeof mcpServerAuthSettingsSche
 export type OAuthProxySettingsInfo = z.infer<typeof oauthProxySettingsSchema>;
 
 // Config will be loaded asynchronously - exports are populated by initConfig()
-export let configInfo: ConfigInfo;
-export let dbUsername: string;
-export let dbPassword: string;
-export let dbHost: string;
-export let dbDatabase: string;
-export let dbPort: number;
-export let dbTrustServerCertificate: string;
-export let dbInstanceName: string | undefined;
-export let mcpServerSettings: ConfigInfo['mcpServerSettings'];
-export let mj_core_schema: string;
-export let dbReadOnlyUsername: string | undefined;
-export let dbReadOnlyPassword: string | undefined;
+export let configInfo: ConfigInfo;  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
+export let DbUsername: string;
+export let DbPassword: string;
+export let DbHost: string;
+export let DbDatabase: string;
+export let DbPort: number;
+export let DbTrustServerCertificate: string;
+export let DbInstanceName: string | undefined;
+export let McpServerSettings: ConfigInfo['mcpServerSettings'];
+export let MJCoreSchema: string;
+export let DbReadOnlyUsername: string | undefined;
+export let DbReadOnlyPassword: string | undefined;
 /** OAuth authentication settings, resolved with defaults */
-export let mcpServerAuth: MCPServerAuthSettingsInfo;
+export let McpServerAuth: MCPServerAuthSettingsInfo;
+
+export {
+  /** @deprecated Use {@link DbUsername} instead. */
+  DbUsername as dbUsername,
+  /** @deprecated Use {@link DbPassword} instead. */
+  DbPassword as dbPassword,
+  /** @deprecated Use {@link DbHost} instead. */
+  DbHost as dbHost,
+  /** @deprecated Use {@link DbDatabase} instead. */
+  DbDatabase as dbDatabase,
+  /** @deprecated Use {@link DbPort} instead. */
+  DbPort as dbPort,
+  /** @deprecated Use {@link DbTrustServerCertificate} instead. */
+  DbTrustServerCertificate as dbTrustServerCertificate,
+  /** @deprecated Use {@link DbInstanceName} instead. */
+  DbInstanceName as dbInstanceName,
+  /** @deprecated Use {@link McpServerSettings} instead. */
+  McpServerSettings as mcpServerSettings,
+  /** @deprecated Use {@link MJCoreSchema} instead. */
+  MJCoreSchema as mj_core_schema,
+  /** @deprecated Use {@link DbReadOnlyUsername} instead. */
+  DbReadOnlyUsername as dbReadOnlyUsername,
+  /** @deprecated Use {@link DbReadOnlyPassword} instead. */
+  DbReadOnlyPassword as dbReadOnlyPassword,
+  /** @deprecated Use {@link McpServerAuth} instead. */
+  McpServerAuth as mcpServerAuth,
+};
 
 let _initialized = false;
 
@@ -305,7 +357,7 @@ let _initialized = false;
  * The dynamic import ensures dotenv has already populated process.env
  * before @memberjunction/server reads environment variables.
  */
-export async function initConfig(): Promise<ConfigInfo> {
+export async function InitConfig(): Promise<ConfigInfo> {
   if (_initialized) {
     return configInfo;
   }
@@ -327,23 +379,28 @@ export async function initConfig(): Promise<ConfigInfo> {
   }
 
   // Populate the exported variables
-  dbUsername = configInfo.dbUsername;
-  dbPassword = configInfo.dbPassword;
-  dbHost = configInfo.dbHost;
-  dbDatabase = configInfo.dbDatabase;
-  dbPort = configInfo.dbPort;
-  dbTrustServerCertificate = configInfo.dbTrustServerCertificate;
-  dbInstanceName = configInfo.dbInstanceName;
-  mcpServerSettings = configInfo.mcpServerSettings;
-  mj_core_schema = configInfo.mjCoreSchema;
-  dbReadOnlyUsername = configInfo.dbReadOnlyUsername;
-  dbReadOnlyPassword = configInfo.dbReadOnlyPassword;
+  DbUsername = configInfo.dbUsername;
+  DbPassword = configInfo.dbPassword;
+  DbHost = configInfo.dbHost;
+  DbDatabase = configInfo.dbDatabase;
+  DbPort = configInfo.dbPort;
+  DbTrustServerCertificate = configInfo.dbTrustServerCertificate;
+  DbInstanceName = configInfo.dbInstanceName;
+  McpServerSettings = configInfo.mcpServerSettings;
+  MJCoreSchema = configInfo.mjCoreSchema;
+  DbReadOnlyUsername = configInfo.dbReadOnlyUsername;
+  DbReadOnlyPassword = configInfo.dbReadOnlyPassword;
 
   // Resolve auth settings with defaults
-  mcpServerAuth = resolveAuthSettings(configInfo.mcpServerSettings?.auth, configInfo.mcpServerSettings?.port);
+  McpServerAuth = resolveAuthSettings(configInfo.mcpServerSettings?.auth, configInfo.mcpServerSettings?.port);
 
   _initialized = true;
   return configInfo;
+}
+
+/** @deprecated Use {@link InitConfig}. */
+export async function initConfig(): Promise<ConfigInfo> {
+  return InitConfig();
 }
 
 /** Minimum required length for JWT signing secret (32 bytes = 256 bits) */

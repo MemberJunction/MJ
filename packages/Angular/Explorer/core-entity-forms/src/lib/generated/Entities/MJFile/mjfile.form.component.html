@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="fileBasics"
         SectionName="File Basics"
-        Icon="fa fa-file"
+        Icon="fa-solid fa-file"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -40,7 +40,7 @@
     <mj-collapsible-panel
         SectionKey="classificationStatus"
         SectionName="Classification & Status"
-        Icon="fa fa-tags"
+        Icon="fa-solid fa-tags"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -67,7 +67,7 @@
     <mj-collapsible-panel
         SectionKey="storageDetails"
         SectionName="Storage Details"
-        Icon="fa fa-cloud"
+        Icon="fa-solid fa-cloud"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -102,7 +102,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -134,7 +134,7 @@
     <mj-collapsible-panel
         SectionKey="mJFileEntityRecordLinks"
         SectionName="File Entity Record Links"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -159,7 +159,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIPromptRunMedias"
         SectionName="AI Prompt Run Medias"
-        Icon="fa fa-image"
+        Icon="fa-solid fa-image"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -184,7 +184,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversationDetailAttachments"
         SectionName="Conversation Detail Attachments"
-        Icon="fa fa-paperclip"
+        Icon="fa-solid fa-paperclip"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -209,7 +209,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRunMedias"
         SectionName="AI Agent Run Medias"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -234,7 +234,7 @@
     <mj-collapsible-panel
         SectionKey="mJArtifactVersions"
         SectionName="Artifact Versions"
-        Icon="fa fa-history"
+        Icon="fa-solid fa-history"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -259,7 +259,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSessions"
         SectionName="AI Agent Sessions"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -284,7 +284,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversations"
         SectionName="Conversations"
-        Icon="fa-regular fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -309,7 +309,7 @@
     <mj-collapsible-panel
         SectionKey="mJMLModels"
         SectionName="ML Models"
-        Icon="fa fa-brain"
+        Icon="fa-solid fa-brain"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -324,6 +324,156 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJMLModels', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Brand Kit Assets Section -->
+    <mj-collapsible-panel
+        SectionKey="mJBrandKitAssets"
+        SectionName="Brand Kit Assets"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJBrandKitAssets')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Brand Kit Assets','FileID')"
+                [NewRecordValues]="NewRecordValues('MJ: Brand Kit Assets','FileID')"
+                [AllowLoad]="IsSectionExpanded('mJBrandKitAssets')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJBrandKitAssets', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Content Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJContentItems"
+        SectionName="Content Items"
+        Icon="fa-solid fa-file-alt"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJContentItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Content Items','FileID')"
+                [NewRecordValues]="NewRecordValues('MJ: Content Items','FileID')"
+                [AllowLoad]="IsSectionExpanded('mJContentItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJContentItems', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Diagnostic Bundles Section -->
+    <mj-collapsible-panel
+        SectionKey="mJDiagnosticBundles"
+        SectionName="Diagnostic Bundles"
+        Icon="fa-solid fa-box-open"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJDiagnosticBundles')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Diagnostic Bundles','FileID')"
+                [NewRecordValues]="NewRecordValues('MJ: Diagnostic Bundles','FileID')"
+                [AllowLoad]="IsSectionExpanded('mJDiagnosticBundles')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJDiagnosticBundles', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Training Snapshots (Matrix File) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLTrainingSnapshotsMatrixFileID"
+        SectionName="ML Training Snapshots (Matrix File)"
+        Icon="fa-solid fa-database"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLTrainingSnapshotsMatrixFileID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Training Snapshots','MatrixFileID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Training Snapshots','MatrixFileID')"
+                [AllowLoad]="IsSectionExpanded('mJMLTrainingSnapshotsMatrixFileID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLTrainingSnapshotsMatrixFileID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Training Snapshots (Row Manifest File) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLTrainingSnapshotsRowManifestFileID"
+        SectionName="ML Training Snapshots (Row Manifest File)"
+        Icon="fa-solid fa-database"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLTrainingSnapshotsRowManifestFileID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Training Snapshots','RowManifestFileID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Training Snapshots','RowManifestFileID')"
+                [AllowLoad]="IsSectionExpanded('mJMLTrainingSnapshotsRowManifestFileID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLTrainingSnapshotsRowManifestFileID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- ML Training Snapshots (Provenance File) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMLTrainingSnapshotsProvenanceFileID"
+        SectionName="ML Training Snapshots (Provenance File)"
+        Icon="fa-solid fa-database"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMLTrainingSnapshotsProvenanceFileID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: ML Training Snapshots','ProvenanceFileID')"
+                [NewRecordValues]="NewRecordValues('MJ: ML Training Snapshots','ProvenanceFileID')"
+                [AllowLoad]="IsSectionExpanded('mJMLTrainingSnapshotsProvenanceFileID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMLTrainingSnapshotsProvenanceFileID', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

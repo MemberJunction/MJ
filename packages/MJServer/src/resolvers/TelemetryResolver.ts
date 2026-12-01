@@ -3,8 +3,12 @@ import { AppContext } from '../types.js';
 import {
     TelemetryManager,
     TelemetryCategory,
-    TelemetryInsightSeverity
+    TelemetryInsightSeverity,
+    AuthorizationEvaluator,
 } from '@memberjunction/core';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { GetReadOnlyProvider } from '../util.js';
 
 // ============================================================================
 // GraphQL Types for TelemetryEvent
@@ -13,58 +17,58 @@ import {
 @ObjectType()
 export class MemorySnapshotGQL {
     @Field(() => Float)
-    heapUsed: number;
+    heapUsed: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    heapTotal: number;
+    heapTotal: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    timestamp: number;
+    timestamp: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class TelemetryEventGQL {
     @Field(() => String)
-    id: string;
+    id: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    operation: string;
+    operation: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    fingerprint: string;
+    fingerprint: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    startTime: number;
+    startTime: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float, { nullable: true })
-    endTime?: number;
+    endTime?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float, { nullable: true })
-    elapsedMs?: number;
+    elapsedMs?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    userId?: string;
+    userId?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    params: string; // JSON stringified
+    params: string; // JSON stringified — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => [String], { nullable: true })
-    tags?: string[];
+    tags?: string[];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    stackTrace?: string;
+    stackTrace?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => MemorySnapshotGQL, { nullable: true })
-    memoryBefore?: MemorySnapshotGQL;
+    memoryBefore?: MemorySnapshotGQL;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => MemorySnapshotGQL, { nullable: true })
-    memoryAfter?: MemorySnapshotGQL;
+    memoryAfter?: MemorySnapshotGQL;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    parentEventId?: string;
+    parentEventId?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
@@ -74,52 +78,52 @@ export class TelemetryEventGQL {
 @ObjectType()
 export class CallerLocationGQL {
     @Field(() => String)
-    location: string;
+    location: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    count: number;
+    count: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class TelemetryPatternGQL {
     @Field(() => String)
-    fingerprint: string;
+    fingerprint: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    operation: string;
+    operation: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    sampleParams: string; // JSON stringified
+    sampleParams: string; // JSON stringified — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    count: number;
+    count: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    totalElapsedMs: number;
+    totalElapsedMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    avgElapsedMs: number;
+    avgElapsedMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    minElapsedMs: number;
+    minElapsedMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    maxElapsedMs: number;
+    maxElapsedMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => [CallerLocationGQL])
-    callerLocations: CallerLocationGQL[];
+    callerLocations: CallerLocationGQL[];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    firstSeen: number;
+    firstSeen: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    lastSeen: number;
+    lastSeen: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    windowStartTime: number;
+    windowStartTime: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
@@ -129,37 +133,37 @@ export class TelemetryPatternGQL {
 @ObjectType()
 export class TelemetryInsightGQL {
     @Field(() => String)
-    id: string;
+    id: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    severity: string;
+    severity: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    analyzerName: string;
+    analyzerName: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    title: string;
+    title: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    message: string;
+    message: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    suggestion: string;
+    suggestion: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => [String])
-    relatedEventIds: string[];
+    relatedEventIds: string[];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    entityName?: string;
+    entityName?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    metadata?: string; // JSON stringified
+    metadata?: string; // JSON stringified — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    timestamp: number;
+    timestamp: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
@@ -169,31 +173,31 @@ export class TelemetryInsightGQL {
 @ObjectType()
 export class CategoryStatsGQL {
     @Field(() => String)
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    events: number;
+    events: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float)
-    avgMs: number;
+    avgMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class TelemetryStatsGQL {
     @Field(() => Int)
-    totalEvents: number;
+    totalEvents: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    totalPatterns: number;
+    totalPatterns: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    totalInsights: number;
+    totalInsights: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    activeEvents: number;
+    activeEvents: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => [CategoryStatsGQL])
-    byCategory: CategoryStatsGQL[];
+    byCategory: CategoryStatsGQL[];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
@@ -203,64 +207,64 @@ export class TelemetryStatsGQL {
 @ObjectType()
 export class CategoryOverrideGQL {
     @Field(() => String)
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Boolean)
-    enabled: boolean;
+    enabled: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    level?: string;
+    level?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class AutoTrimSettingsGQL {
     @Field(() => Boolean)
-    enabled: boolean;
+    enabled: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int, { nullable: true })
-    maxEvents?: number;
+    maxEvents?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int, { nullable: true })
-    maxAgeMs?: number;
+    maxAgeMs?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class DuplicateDetectionSettingsGQL {
     @Field(() => Boolean)
-    enabled: boolean;
+    enabled: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    windowMs: number;
+    windowMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class AnalyzerSettingsGQL {
     @Field(() => Boolean)
-    enabled: boolean;
+    enabled: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    dedupeWindowMs: number;
+    dedupeWindowMs: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class TelemetrySettingsGQL {
     @Field(() => Boolean)
-    enabled: boolean;
+    enabled: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String)
-    level: string;
+    level: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => [CategoryOverrideGQL])
-    categoryOverrides: CategoryOverrideGQL[];
+    categoryOverrides: CategoryOverrideGQL[];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => AutoTrimSettingsGQL)
-    autoTrim: AutoTrimSettingsGQL;
+    autoTrim: AutoTrimSettingsGQL;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => DuplicateDetectionSettingsGQL)
-    duplicateDetection: DuplicateDetectionSettingsGQL;
+    duplicateDetection: DuplicateDetectionSettingsGQL;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => AnalyzerSettingsGQL)
-    analyzers: AnalyzerSettingsGQL;
+    analyzers: AnalyzerSettingsGQL;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
@@ -270,60 +274,87 @@ export class TelemetrySettingsGQL {
 @InputType()
 export class TelemetryEventFilterInput {
     @Field(() => String, { nullable: true })
-    category?: string;
+    category?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    operation?: string;
+    operation?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float, { nullable: true })
-    minElapsedMs?: number;
+    minElapsedMs?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Float, { nullable: true })
-    since?: number;
+    since?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int, { nullable: true })
-    limit?: number;
+    limit?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @InputType()
 export class TelemetryPatternFilterInput {
     @Field(() => String, { nullable: true })
-    category?: string;
+    category?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int, { nullable: true })
-    minCount?: number;
+    minCount?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    sortBy?: string;
+    sortBy?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @InputType()
 export class TelemetryInsightFilterInput {
     @Field(() => String, { nullable: true })
-    severity?: string;
+    severity?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    category?: string;
+    category?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => String, { nullable: true })
-    entityName?: string;
+    entityName?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int, { nullable: true })
-    limit?: number;
+    limit?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 // ============================================================================
 // Resolver
 // ============================================================================
 
+@RefuseScopeLimitedPrincipals()
 @Resolver()
 export class TelemetryResolver {
     /**
+     * Enforces that the caller is an authenticated, non-scope-limited user who holds either
+     * Owner privileges or the `'Diagnostics: Run Sessions'` authorization.
+     */
+    private requireDiagnosticsAccess(context: AppContext): void {
+        const user = context?.userPayload?.userRecord;
+        if (!user || IsScopeLimitedPrincipal(user)) {
+            throw new Error('Access denied: server telemetry requires an authenticated non-scope-limited user.');
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return;
+        }
+        const authorizations = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true })?.Authorizations ?? [];
+        const diagAuth = authorizations.find(
+            (a) => a.Name?.trim().toLowerCase() === 'diagnostics: run sessions'
+        );
+        if (diagAuth) {
+            const evaluator = new AuthorizationEvaluator();
+            if (evaluator.UserCanExecuteWithAncestors(diagAuth, user, authorizations)) {
+                return;
+            }
+        }
+        throw new Error('Access denied: server telemetry requires Owner privileges or the "Diagnostics: Run Sessions" authorization.');
+    }
+
+    /**
      * Get telemetry settings
-     * Accessible to any authenticated user - telemetry data is not sensitive
+     * Requires Owner privileges or 'Diagnostics: Run Sessions' authorization
      */
     @Query(() => TelemetrySettingsGQL)
-    GetServerTelemetrySettings(@Ctx() _context: AppContext): TelemetrySettingsGQL {
+    GetServerTelemetrySettings(@Ctx() context: AppContext): TelemetrySettingsGQL {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
         const settings = tm.Settings;
 
@@ -365,7 +396,8 @@ export class TelemetryResolver {
      * Get telemetry statistics
      */
     @Query(() => TelemetryStatsGQL)
-    GetServerTelemetryStats(@Ctx() _context: AppContext): TelemetryStatsGQL {
+    GetServerTelemetryStats(@Ctx() context: AppContext): TelemetryStatsGQL {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
         const stats = tm.GetStats();
 
@@ -391,9 +423,10 @@ export class TelemetryResolver {
      */
     @Query(() => [TelemetryEventGQL])
     GetServerTelemetryEvents(
-        @Ctx() _context: AppContext,
+        @Ctx() context: AppContext,
         @Arg('filter', () => TelemetryEventFilterInput, { nullable: true }) filter?: TelemetryEventFilterInput
     ): TelemetryEventGQL[] {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
 
         const events = tm.GetEvents({
@@ -427,9 +460,10 @@ export class TelemetryResolver {
      */
     @Query(() => [TelemetryPatternGQL])
     GetServerTelemetryPatterns(
-        @Ctx() _context: AppContext,
+        @Ctx() context: AppContext,
         @Arg('filter', () => TelemetryPatternFilterInput, { nullable: true }) filter?: TelemetryPatternFilterInput
     ): TelemetryPatternGQL[] {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
 
         const patterns = tm.GetPatterns({
@@ -468,9 +502,10 @@ export class TelemetryResolver {
      */
     @Query(() => [TelemetryInsightGQL])
     GetServerTelemetryInsights(
-        @Ctx() _context: AppContext,
+        @Ctx() context: AppContext,
         @Arg('filter', () => TelemetryInsightFilterInput, { nullable: true }) filter?: TelemetryInsightFilterInput
     ): TelemetryInsightGQL[] {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
 
         const insights = tm.GetInsights({
@@ -500,9 +535,10 @@ export class TelemetryResolver {
      */
     @Query(() => [TelemetryPatternGQL])
     GetServerTelemetryDuplicates(
-        @Ctx() _context: AppContext,
+        @Ctx() context: AppContext,
         @Arg('minCount', () => Int, { defaultValue: 2 }) minCount: number
     ): TelemetryPatternGQL[] {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
         const patterns = tm.GetDuplicates(minCount);
 
@@ -534,7 +570,8 @@ export class TelemetryResolver {
      * Get currently active (in-progress) events
      */
     @Query(() => [TelemetryEventGQL])
-    GetServerTelemetryActiveEvents(@Ctx() _context: AppContext): TelemetryEventGQL[] {
+    GetServerTelemetryActiveEvents(@Ctx() context: AppContext): TelemetryEventGQL[] {
+        this.requireDiagnosticsAccess(context);
         const tm = TelemetryManager.Instance;
         const events = tm.GetActiveEvents();
 

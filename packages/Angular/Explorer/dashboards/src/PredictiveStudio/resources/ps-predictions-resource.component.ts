@@ -1,16 +1,19 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
-import { NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { LogError, RunView, UserInfo } from '@memberjunction/core';
-import { MJConversationEntity, MJEnvironmentEntityExtended, MJMLModelEntity, MJProcessRunDetailEntity, MJListEntity, MJListDetailEntity } from '@memberjunction/core-entities';
+import { IndexByUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { MJConversationEntity, MJMLModelEntity, MJListEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { trustDots, trustEvidenceLine } from '@memberjunction/predictive-studio-core';
+import { PredictiveStudioEngine } from '../engine/predictive-studio.engine';
+import { TrustVerdicts, AtRiskRules, ImportanceDisplay, JsonParse, type AtRiskRow, type OutcomeTitleText, type SemanticsCheckBinding, type TracedNumber, type TrustEvidence } from '@memberjunction/predictive-studio-core';
+import type { PredictionGridRowsLoadedEvent } from '../components/ps-predictions-grid.component';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { PSResourceBase } from './ps-resource-base';
-import { buildBusinessCatalog, type BusinessPredictionCard } from '../business-predictions.view-models';
-import { parseAtRiskRows, topGlobalDrivers, labelFromRecord, type AtRiskRow } from '../at-risk.view-models';
-import { buildPredictionsAgentContext, resolvePSRecord, buildPSNotFoundError } from '../predictive-studio-agent-context';
+import { BusinessPredictions, type BusinessPredictionCard } from '../business-predictions.view-models';
+import { BuildPredictionsAgentContext, ResolvePSRecord, BuildPSNotFoundError } from '../predictive-studio-agent-context';
 import { validateStringParam } from '../../shared/agent-tool-validation';
-import { buildImprovePrompt, PS_CAPABILITY_CARDS, type PSCapabilityCard } from '../predictive-studio-copilot.view-models';
+import { BuildRecordIdFilter } from '../../shared/record-id-filter';
+import { CreateListsClient } from '../../shared/lists-client';
+import { BuildImprovePrompt, PS_CAPABILITY_CARDS, type PSCapabilityCard } from '../predictive-studio-copilot.view-models';
 
 const PREDICTIVE_STUDIO_APP_ID = '299C9272-8D38-40CA-85D4-0980F2C9FAD1';
 const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
@@ -18,8 +21,8 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
 /**
  * **Predictions** — the business-user home for Predictive Studio (`option-b-refined` mockup). Reframes
  * published ML models as plain-language "predictions" in a catalog, each with a trust badge; opening one
- * goes to a workspace whose trust verdict GATES the actions (a Poor/unmeasured prediction can't be acted
- * on). "+ New prediction" opens the Model Development Agent (the deterministic builder) as a docked
+ * goes to a workspace whose trust verdict GATES the actions (a prediction the gate did not ship, or one never
+ * evaluated under an Evaluation Protocol, can't be acted on). "+ New prediction" opens the Model Development Agent (the deterministic builder) as a docked
  * co-pilot. Zero ML jargon — the analyst surfaces stay under the other nav items as "Advanced".
  */
 @RegisterClass(BaseResourceComponent, 'PredictiveStudioPredictionsResource')
@@ -28,11 +31,11 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
   selector: 'mj-ps-predictions-resource',
   template: `
     <mj-page-header-interior
-      [Title]="view === 'workspace' ? (selected?.title ?? 'Prediction') : 'Predictions'"
-      [Subtitle]="view === 'workspace' ? 'Who to focus on, how much to trust it, and what to do next' : 'Ready-to-use predictions for your members'">
+      [Title]="View === 'workspace' ? (Selected?.title || 'Prediction') : 'Predictions'"
+      [Subtitle]="View === 'workspace' ? 'Who to focus on, how much to trust it, and what to do next' : 'Ready-to-use predictions for your records'">
       <div actions>
-        @if (view === 'catalog') {
-          <button mjButton variant="primary" size="sm" data-testid="ps-new-prediction" (click)="newPrediction()">
+        @if (View === 'catalog') {
+          <button mjButton variant="primary" size="sm" data-testid="ps-new-prediction" (click)="NewPrediction()">
             <i class="fa-solid fa-plus"></i> New prediction
           </button>
         }
@@ -51,152 +54,139 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
           <button mjButton variant="secondary" size="sm" (click)="retryLoad()"><i class="fa-solid fa-rotate-right"></i> Try again</button>
         </div>
       } @else {
-        <div class="ps-biz-host" [class.chat-open]="chatOpen">
-          <div class="ps-biz-main">
-            <!-- ───────── CATALOG ───────── -->
-            @if (view === 'catalog') {
-              @if (cards.length === 0) {
-                <div class="ps-biz-intro" data-testid="ps-predictions-empty">
-                  <div class="ps-biz-intro-head">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    <h2>Predict what's next for your data</h2>
-                    <p>Predictive Studio turns your records into plain-language predictions — describe what you want to know, and the agent builds and trains a model with you. Here's what you can do:</p>
-                  </div>
-                  <div class="ps-cap-grid">
-                    @for (cap of capabilityCards; track cap.title) {
-                      <div class="ps-cap-card">
-                        <i [class]="cap.icon"></i>
-                        <div class="ps-cap-title">{{ cap.title }}</div>
-                        <div class="ps-cap-blurb">{{ cap.blurb }}</div>
+        <div class="ps-biz-host" [class.chat-open]="ChatOpen">
+          <as-split direction="horizontal" class="biz-copilot-splitter" unit="percent" [gutterSize]="ChatOpen ? 6 : 0" (dragEnd)="OnCopilotSplitDragEnd($event.sizes)">
+            <as-split-area [size]="ChatOpen ? MainSizePct : 100" [minSize]="30">
+              <div class="ps-biz-main">
+                <!-- ───────── CATALOG ───────── -->
+                @if (View === 'catalog') {
+                  @if (Cards.length === 0) {
+                    <div class="ps-biz-intro" data-testid="ps-predictions-empty">
+                      <div class="ps-biz-intro-head">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <h2>Predict what's next for your data</h2>
+                        <p>Predictive Studio turns your records into plain-language predictions — describe what you want to know, and the agent builds and trains a model with you. Here's what you can do:</p>
                       </div>
-                    }
-                  </div>
-                  <button mjButton variant="primary" size="md" data-testid="ps-intro-build" (click)="newPrediction()"><i class="fa-solid fa-plus"></i> Build your first prediction</button>
-                </div>
-              } @else {
-                <div class="ps-biz-grid" data-testid="ps-predictions-grid">
-                  @for (c of cards; track c.modelId) {
-                    <div class="ps-biz-card" [class.blocked]="!c.canOpen" data-testid="ps-prediction-card">
-                      <div class="ps-biz-card-top">
-                        <span class="ps-trust-badge" [class]="'trust-' + c.trust.grade.toLowerCase()" data-testid="ps-trust-badge">
-                          <i class="fa-solid fa-shield-halved"></i> {{ c.canOpen ? c.trust.grade : 'Not ready' }}
-                        </span>
-                      </div>
-                      <h3 class="ps-biz-card-title">{{ c.title }}</h3>
-                      <p class="ps-biz-card-line">{{ c.canOpen ? c.trust.oneLiner : c.blockedReason }}</p>
-                      <div class="ps-biz-card-foot">
-                        @if (c.canOpen) {
-                          <button mjButton variant="secondary" size="sm" data-testid="ps-open-prediction" (click)="open(c)">Open <i class="fa-solid fa-arrow-right"></i></button>
-                        } @else {
-                          <button mjButton variant="secondary" size="sm" data-testid="ps-improve-prediction" (click)="improvePrediction(c)"><i class="fa-solid fa-wand-magic-sparkles"></i> Improve this</button>
+                      <div class="ps-cap-grid">
+                        @for (cap of CapabilityCards; track cap.title) {
+                          <div class="ps-cap-card">
+                            <i [class]="cap.icon"></i>
+                            <div class="ps-cap-title">{{ cap.title }}</div>
+                            <div class="ps-cap-blurb">{{ cap.blurb }}</div>
+                          </div>
                         }
                       </div>
+                      <button mjButton variant="primary" size="md" data-testid="ps-intro-build" (click)="NewPrediction()"><i class="fa-solid fa-plus"></i> Build your first prediction</button>
                     </div>
-                  }
-                </div>
-              }
-            }
-
-            <!-- ───────── WORKSPACE (trust gate) ───────── -->
-            @if (view === 'workspace' && selected) {
-              <nav class="ps-biz-crumb">
-                <a (click)="backToCatalog()" data-testid="ps-crumb-home">Predictions</a>
-                <i class="fa-solid fa-chevron-right"></i> <span>{{ selected.title }}</span>
-              </nav>
-
-              <div class="ps-trust-banner" [class]="'trust-' + selected.trust.grade.toLowerCase()" data-testid="ps-trust-banner">
-                <div class="ps-trust-dots">
-                  @for (d of [1,2,3,4,5]; track d) { <i class="fa-solid fa-star" [class.on]="d <= dots(selected)"></i> }
-                </div>
-                <div class="ps-trust-text">
-                  <div class="ps-trust-grade">{{ selected.canOpen ? 'You can rely on this — ' + selected.trust.grade : 'Not reliable yet' }}</div>
-                  <div class="ps-trust-line">{{ selected.trust.oneLiner }}</div>
-                  <div class="ps-trust-explain muted">{{ selected.trust.explanation }}</div>
-                  <div class="ps-trust-evidence muted">{{ evidence() }}</div>
-                </div>
-              </div>
-
-              <div class="ps-biz-workspace-body" data-testid="ps-workspace-body">
-                @if (selected.canOpen) {
-                  @if (drivers.length > 0) {
-                    <div class="ps-drivers" data-testid="ps-drivers">
-                      <i class="fa-solid fa-lightbulb"></i> <strong>What's driving this:</strong>
-                      @for (d of drivers; track d) { <span class="ps-driver-chip">{{ d }}</span> }
-                    </div>
-                  }
-                  @if (atRiskLoading) {
-                    <mj-loading text="Loading who's at risk…" size="small"></mj-loading>
-                  } @else if (atRiskError) {
-                    <div class="ps-atrisk-error" data-testid="ps-atrisk-error" role="alert">
-                      <i class="fa-solid fa-triangle-exclamation"></i>
-                      <span class="ps-atrisk-error-msg">Couldn't load who's at risk: {{ atRiskError }}</span>
-                      <button mjButton variant="secondary" size="sm" (click)="retryAtRisk()"><i class="fa-solid fa-rotate-right"></i> Try again</button>
-                    </div>
-                  } @else if (atRiskRows.length > 0) {
-                    <div class="ps-atrisk" data-testid="ps-atrisk-list" #atriskList>
-                      <div class="ps-atrisk-head"><span>Member</span><span class="ps-atrisk-rcol">Likelihood</span></div>
-                      @for (r of atRiskRows.slice(0, 50); track r.recordId) {
-                        <div class="ps-atrisk-row" data-testid="ps-atrisk-row">
-                          <div class="ps-atrisk-idcell">
-                            <span class="ps-atrisk-id" [class.mono]="!r.label" [title]="r.recordId">{{ r.label || r.recordId }}</span>
-                            @if (r.drivers && r.drivers.length > 0) {
-                              <span class="ps-atrisk-why" data-testid="ps-atrisk-why">
-                                @for (d of r.drivers.slice(0, 2); track d.label) {
-                                  <span class="ps-why-chip" [class.up]="d.up" [class.down]="!d.up" [title]="(d.up ? 'Increases risk: ' : 'Lowers risk: ') + d.label">
-                                    <i class="fa-solid" [class.fa-arrow-up]="d.up" [class.fa-arrow-down]="!d.up"></i> {{ d.label }}
-                                  </span>
-                                }
-                              </span>
+                  } @else {
+                    <div class="ps-biz-grid" data-testid="ps-predictions-grid">
+                      @for (c of Cards; track c.modelId) {
+                        <div class="ps-biz-card" [class.blocked]="!c.canOpen" data-testid="ps-prediction-card">
+                          <div class="ps-biz-card-top">
+                            <span class="ps-trust-badge" [class]="'ps-trust-badge ' + BadgeClass(c)" data-testid="ps-trust-badge">
+                              <i class="fa-solid fa-shield-halved"></i> {{ Title(c) }}
+                            </span>
+                          </div>
+                          <h3 class="ps-biz-card-title">{{ c.title }}</h3>
+                          <p class="ps-biz-card-line">{{ c.canOpen ? c.trust.Headline : c.blockedReason }}</p>
+                          <div class="ps-biz-card-foot">
+                            @if (c.canOpen) {
+                              <button mjButton variant="secondary" size="sm" data-testid="ps-open-prediction" (click)="Open(c)">Open <i class="fa-solid fa-arrow-right"></i></button>
+                            } @else {
+                              <button mjButton variant="secondary" size="sm" data-testid="ps-improve-prediction" (click)="ImprovePrediction(c)"><i class="fa-solid fa-wand-magic-sparkles"></i> Improve this</button>
                             }
                           </div>
-                          <span class="ps-atrisk-bar"><span class="ps-atrisk-fill" [class]="'risk-' + r.band" [style.width.%]="r.riskPct"></span></span>
-                          <span class="ps-atrisk-pct" [class]="'risk-' + r.band">{{ r.riskPct }}%</span>
                         </div>
                       }
-                      <div class="ps-atrisk-foot muted">{{ atRiskRows.length > 50 ? 'Showing top 50 of ' + atRiskRows.length : atRiskRows.length + ' members' }} · highest first</div>
                     </div>
-                  } @else {
-                    <div class="ps-atrisk-empty muted" data-testid="ps-atrisk-empty">No results yet — run this prediction from <strong>Models in Production</strong> to see who's at risk.</div>
                   }
                 }
-                <div class="ps-action-bar" [class.locked]="!selected.canOpen" data-testid="ps-action-bar">
-                  @if (selected.canOpen) {
-                    <button mjButton variant="primary" size="sm" data-testid="ps-act-review" (click)="scrollToList()"><i class="fa-solid fa-list-check"></i> Review the call list</button>
-                    <button mjButton variant="secondary" size="sm" data-testid="ps-act-save" (click)="askAgentTo('Save these renewal-risk scores onto the member records so my team can use them.')"><i class="fa-solid fa-floppy-disk"></i> Save scores to records</button>
-                    <button mjButton variant="secondary" size="sm" data-testid="ps-act-list" [disabled]="creatingList || atRiskRows.length === 0" (click)="sendToList()"><i class="fa-solid" [class.fa-paper-plane]="!creatingList" [class.fa-spinner]="creatingList" [class.fa-spin]="creatingList"></i> Send to a list</button>
-                    <button mjButton variant="secondary" size="sm" data-testid="ps-act-export" [disabled]="atRiskRows.length === 0" (click)="exportList()"><i class="fa-solid fa-file-export"></i> Share / export</button>
-                  } @else {
-                    <div class="ps-action-locked"><i class="fa-solid fa-lock"></i> {{ selected.trust.gateReason }}</div>
-                  }
-                </div>
-                @if (listResult) { <div class="ps-list-result muted" data-testid="ps-list-result">{{ listResult }}</div> }
-              </div>
-            }
-          </div>
 
-          @if (chatOpen) {
-            <aside class="ps-biz-copilot" data-testid="ps-predictions-copilot">
-              <div class="ps-biz-copilot-head">
-                <div class="ps-biz-copilot-title"><i class="fa-solid fa-robot"></i> New prediction</div>
-                <button class="ps-biz-copilot-close" (click)="closeChat()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                <!-- ───────── WORKSPACE (trust gate) ───────── -->
+                @if (View === 'workspace' && Selected) {
+                  <nav class="ps-biz-crumb">
+                    <a (click)="BackToCatalog()" data-testid="ps-crumb-home">Predictions</a>
+                    <i class="fa-solid fa-chevron-right"></i> <span>{{ Selected.title }}</span>
+                  </nav>
+
+                  <div class="ps-trust-banner" [class]="'ps-trust-banner ' + BadgeClass(Selected)" data-testid="ps-trust-banner">
+                    <i class="fa-solid ps-trust-icon" [class.fa-circle-check]="Selected.canOpen" [class.fa-circle-xmark]="!Selected.canOpen"></i>
+                    <div class="ps-trust-text">
+                      <div class="ps-trust-grade">{{ Title(Selected) }}</div>
+                      <div class="ps-trust-line">{{ Selected.trust.Headline }}</div>
+                      <div class="ps-trust-explain muted">{{ Selected.trust.Reason }}</div>
+                      <div class="ps-trust-evidence muted">{{ Evidence(Selected) }}</div>
+                    </div>
+                  </div>
+
+                  <div class="ps-biz-workspace-body" data-testid="ps-workspace-body">
+                    @if (Selected.canOpen) {
+                      @if (Drivers.length > 0) {
+                        <div class="ps-drivers" data-testid="ps-drivers">
+                          <i class="fa-solid fa-lightbulb"></i> <strong>Weighted most by this model:</strong>
+                          @for (d of Drivers; track d) { <span class="ps-driver-chip">{{ d }}</span> }
+                        </div>
+                      }
+                      <!-- The grid reads the latest values of the model's scoring binding (MJ: Latest Feature Values); its rows feed the counts, export and list. -->
+                      <ps-predictions-grid
+                        data-testid="ps-atrisk-list"
+                        #atriskList
+                        Surface="at-risk-list"
+                        [Provider]="Provider"
+                        [ModelId]="Selected.modelId"
+                        [RunId]="null"
+                        [Title]="Selected.title"
+                        [EntityName]="SelectedTargetEntityName"
+                        [ProblemType]="SelectedProblemType"
+                        Height="580px"
+                        (RowsLoaded)="OnAtRiskRowsLoaded($event)"
+                        (RowsLoadFailed)="OnAtRiskRowsLoadFailed($event)">
+                      </ps-predictions-grid>
+                    }
+                    <div class="ps-action-bar" [class.locked]="!Selected.canOpen" data-testid="ps-action-bar">
+                      @if (Selected.canOpen) {
+                        <button mjButton variant="primary" size="sm" data-testid="ps-act-review" (click)="ScrollToList()"><i class="fa-solid fa-list-check"></i> Review the call list</button>
+                        <button mjButton variant="secondary" size="sm" data-testid="ps-act-save" (click)="AskAgentTo('Save these prediction scores onto the records so my team can use them.')"><i class="fa-solid fa-floppy-disk"></i> Save scores to records</button>
+                        <button mjButton variant="secondary" size="sm" data-testid="ps-act-list" [disabled]="CreatingList || AtRiskRows.length === 0 || !AtRiskListRanked" [title]="AtRiskListRanked ? '' : NoRankingReason" (click)="SendToList()"><i class="fa-solid" [class.fa-paper-plane]="!CreatingList" [class.fa-spinner]="CreatingList" [class.fa-spin]="CreatingList"></i> Send to a list</button>
+                        <button mjButton variant="secondary" size="sm" data-testid="ps-act-export" [disabled]="AtRiskRows.length === 0" (click)="ExportList()"><i class="fa-solid fa-file-export"></i> Share / export</button>
+                      } @else {
+                        <div class="ps-action-locked"><i class="fa-solid fa-lock"></i> {{ Selected.trust.Reason }}</div>
+                      }
+                    </div>
+                    @if (Selected.canOpen && !AtRiskListRanked) { <div class="ps-list-result muted" data-testid="ps-act-list-reason">{{ NoRankingReason }}</div> }
+                    @if (Selected.canOpen && AtRiskCapped) { <div class="ps-list-result muted" data-testid="ps-atrisk-capped">The latest run has more than {{ MaxRunDetailRowsLabel }} predictions; this list shows the first {{ MaxRunDetailRowsLabel }}.</div> }
+                    @if (ListResult) { <div class="ps-list-result muted" data-testid="ps-list-result">{{ ListResult }}</div> }
+                  </div>
+                }
               </div>
-              <div class="ps-biz-copilot-body">
-                @if (currentUser) {
-                  <mj-conversation-chat-area
-                    [Provider]="Provider" [environmentId]="chatEnvironmentId" [currentUser]="currentUser"
-                    [conversation]="chatConversation" [conversationId]="chatConversationId" [isNewConversation]="chatIsNewConversation"
-                    [suppressNewConversationEmptyState]="true" [allowMentions]="false" [overlayMode]="true"
-                    [showExportButton]="false" [showShareButton]="false" [showArtifactIndicator]="false"
-                    [showAgentPicker]="false" [showAgentModePicker]="false"
-                    [defaultAgentId]="modelDevAgentId" [pendingMessage]="pendingPrompt"
-                    [applicationScope]="'Application'" [applicationId]="applicationId" [appContext]="chatAppContext"
-                    (conversationCreated)="onChatConversationCreated($event)"
-                    (pendingMessageConsumed)="onChatPendingMessageConsumed()">
-                  </mj-conversation-chat-area>
-                } @else { <div class="ps-biz-copilot-empty"><mj-loading text="Connecting…" size="small"></mj-loading></div> }
-              </div>
-            </aside>
-          }
+            </as-split-area>
+
+            @if (ChatOpen) {
+              <as-split-area [size]="CopilotSizePct" [minSize]="20" [maxSize]="65">
+                <aside class="ps-biz-copilot" data-testid="ps-predictions-copilot">
+                  <div class="ps-biz-copilot-head">
+                    <div class="ps-biz-copilot-title"><i class="fa-solid fa-robot"></i> New prediction</div>
+                    <button class="ps-biz-copilot-close" (click)="CloseChat()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+                  </div>
+                  <div class="ps-biz-copilot-body">
+                    @if (CurrentUser) {
+                      <mj-conversation-chat-area
+                        [Provider]="Provider" [environmentId]="ChatEnvironmentId" [currentUser]="CurrentUser"
+                        [conversation]="ChatConversation" [conversationId]="ChatConversationId" [isNewConversation]="ChatIsNewConversation"
+                        [suppressNewConversationEmptyState]="true" [allowMentions]="false" [overlayMode]="true"
+                        [showExportButton]="false" [showShareButton]="false" [showArtifactIndicator]="false"
+                        [showAgentPicker]="false" [showAgentModePicker]="false"
+                        [defaultAgentId]="ModelDevAgentId" [pendingMessage]="PendingPrompt"
+                        [applicationScope]="'Application'" [applicationId]="ApplicationID" [appContext]="ChatAppContext"
+                        (conversationCreated)="OnChatConversationCreated($event)"
+                        (pendingMessageConsumed)="OnChatPendingMessageConsumed()">
+                      </mj-conversation-chat-area>
+                    } @else { <div class="ps-biz-copilot-empty"><mj-loading text="Connecting…" size="small"></mj-loading></div> }
+                  </div>
+                </aside>
+              </as-split-area>
+            }
+          </as-split>
         </div>
       }
     </mj-page-body-interior>
@@ -205,7 +195,11 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
     `
       :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
       .ps-biz-host { display: flex; flex: 1; min-height: 0; overflow: hidden; }
-      .ps-biz-main { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 18px 28px; }
+      .biz-copilot-splitter { flex: 1; width: 100%; height: 100%; min-height: 0; min-width: 0; }
+      .biz-copilot-splitter .as-split-gutter { background: transparent; transition: background-color 0.15s ease; position: relative; }
+      .biz-copilot-splitter .as-split-gutter:hover { background-color: var(--mj-brand-primary, #6366f1); }
+      .biz-copilot-splitter .as-split-gutter::after { content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 2px; height: 24px; border-radius: 1px; background: var(--mj-border-strong, #cbd5e1); }
+      .ps-biz-main { width: 100%; height: 100%; flex: 1; min-width: 0; overflow-y: auto; padding: 16px 18px 28px; }
       .ps-biz-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
       .ps-biz-card { background: var(--mj-bg-surface); border: 1px solid var(--mj-border-default); border-radius: var(--mj-radius-md); padding: 18px; display: flex; flex-direction: column; gap: 10px; transition: border-color .12s, background .12s; }
       .ps-biz-card:hover { border-color: var(--mj-brand-primary); background: color-mix(in srgb, var(--mj-brand-primary) 4%, var(--mj-bg-surface)); }
@@ -214,9 +208,9 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
       .ps-biz-card-line { color: var(--mj-text-secondary); font-size: var(--mj-text-sm); margin: 0; flex: 1; }
       .ps-biz-card-foot { display: flex; justify-content: flex-end; }
       .ps-trust-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--mj-radius-full); font-size: var(--mj-text-xs); font-weight: 600; }
-      .trust-good, .trust-excellent { background: var(--mj-status-success-bg); color: var(--mj-status-success-text); }
-      .trust-fair { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); }
-      .trust-poor { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); }
+      .trust-ships { background: var(--mj-status-success-bg); color: var(--mj-status-success-text); border-color: var(--mj-status-success-border); }
+      .trust-none { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border-color: var(--mj-status-error-border); }
+      .trust-unmeasured { background: var(--mj-status-warning-bg); color: var(--mj-status-warning-text); border-color: var(--mj-status-warning-border); }
       .ps-biz-intro { max-width: 820px; margin: 32px auto; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 20px; }
       .ps-biz-intro-head i { font-size: 40px; color: var(--mj-brand-primary); }
       .ps-biz-intro-head h2 { margin: 12px 0 6px; color: var(--mj-text-primary); font-size: var(--mj-text-xl); }
@@ -231,12 +225,7 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
       .ps-biz-crumb a:hover { text-decoration: underline; }
       .ps-biz-crumb i { font-size: 10px; }
       .ps-trust-banner { display: flex; gap: 16px; align-items: center; padding: 18px 20px; border-radius: var(--mj-radius-md); border: 1px solid; margin-bottom: 18px; }
-      .ps-trust-banner.trust-good, .ps-trust-banner.trust-excellent { background: var(--mj-status-success-bg); border-color: var(--mj-status-success-border); }
-      .ps-trust-banner.trust-fair { background: var(--mj-status-warning-bg); border-color: var(--mj-status-warning-border); }
-      .ps-trust-banner.trust-poor { background: var(--mj-status-error-bg); border-color: var(--mj-status-error-border); }
-      .ps-trust-dots { display: flex; gap: 3px; font-size: 18px; }
-      .ps-trust-dots i { color: var(--mj-border-strong); } .ps-trust-dots i.on { color: var(--mj-status-warning); }
-      .ps-trust-banner.trust-good .ps-trust-dots i.on, .ps-trust-banner.trust-excellent .ps-trust-dots i.on { color: var(--mj-status-success); }
+      .ps-trust-icon { font-size: 22px; color: var(--mj-text-secondary); }
       .ps-trust-grade { font-weight: 700; font-size: var(--mj-text-lg); color: var(--mj-text-primary); }
       .ps-trust-line { font-weight: 600; color: var(--mj-text-primary); margin-top: 2px; }
       .ps-trust-explain, .ps-trust-evidence { font-size: var(--mj-text-sm); margin-top: 4px; }
@@ -281,7 +270,7 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
       .ps-load-error-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
       .ps-load-error-text strong { color: var(--mj-text-primary); }
       .ps-load-error-detail { color: var(--mj-text-secondary); font-size: var(--mj-text-sm); word-break: break-word; }
-      .ps-biz-copilot { width: 560px; min-width: 380px; max-width: 60vw; flex: none; border-left: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); display: flex; flex-direction: column; min-height: 0; }
+      .ps-biz-copilot { width: 100%; height: 100%; max-width: none; flex: 1; border-left: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); display: flex; flex-direction: column; min-height: 0; }
       .ps-biz-copilot-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--mj-border-default); }
       .ps-biz-copilot-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--mj-text-primary); }
       .ps-biz-copilot-title i { color: var(--mj-brand-primary); }
@@ -303,10 +292,14 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
   private readonly cdrLocal = inject(ChangeDetectorRef);
 
   /** catalog (the home grid) ↔ workspace (a selected prediction). */
-  public view: 'catalog' | 'workspace' = 'catalog';
-  public selected: BusinessPredictionCard | null = null;
-  public chatOpen = false;
-  public pendingPrompt: string | null = null;
+  public View: 'catalog' | 'workspace' = 'catalog';
+
+  public Selected: BusinessPredictionCard | null = null;
+
+  public ChatOpen = false;
+
+  public PendingPrompt: string | null = null;
+
   private _modelDevAgentId: string | null = null;
 
   /**
@@ -316,58 +309,173 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
    * wiring the suppressed empty-state input has no valid conversation to write into and the first send
    * silently no-ops (matches the proven Form Builder co-pilot pattern).
    */
-  public chatConversation: MJConversationEntity | null = null;
-  public chatConversationId: string | null = null;
-  public chatIsNewConversation = true;
+  public ChatConversation: MJConversationEntity | null = null;
+
+  public ChatConversationId: string | null = null;
+
+  public ChatIsNewConversation = true;
+
+  public MainSizePct = 68;
+
+  public CopilotSizePct = 32;
+
+  override ngOnInit(): void {
+    super.ngOnInit();
+    this.loadLayoutPrefs();
+  }
+
+  public OnCopilotSplitDragEnd(sizes: readonly (number | '*')[]): void {
+    if (Array.isArray(sizes) && sizes.length === 2 && typeof sizes[0] === 'number' && typeof sizes[1] === 'number') {
+      this.MainSizePct = Math.round(sizes[0]);
+      this.CopilotSizePct = Math.round(sizes[1]);
+      this.saveLayoutPrefs();
+    }
+  }
+
+  /** Restores the saved split layout; an absent, malformed or non-object setting leaves the defaults. */
+  private loadLayoutPrefs(): void {
+    const parsed = JsonParse.ParseJsonText(UserInfoEngine.Instance.GetSetting('mj.predictiveStudio.predictions.layout'), 'mj.predictiveStudio.predictions.layout');
+    if (parsed.Ok === false || !JsonParse.IsJsonObject(parsed.Value)) return;
+    const copilotSizePct = JsonParse.JsonNumber(parsed.Value, 'copilotSizePct');
+    if (copilotSizePct !== null && copilotSizePct >= 20 && copilotSizePct <= 60) {
+      this.CopilotSizePct = copilotSizePct;
+      this.MainSizePct = 100 - this.CopilotSizePct;
+    }
+  }
+
+  private saveLayoutPrefs(): void {
+    const prefs = {
+      copilotSizePct: this.CopilotSizePct,
+      mainSizePct: this.MainSizePct,
+    };
+    UserInfoEngine.Instance.SetSettingDebounced('mj.predictiveStudio.predictions.layout', JSON.stringify(prefs));
+  }
 
   /** The ranked at-risk rows for the open prediction's latest run (empty until loaded / when no run yet). */
-  public atRiskRows: AtRiskRow[] = [];
-  /** Plain-language "what's driving this" drivers for the open prediction (global feature importance). */
-  public drivers: string[] = [];
+  public AtRiskRows: AtRiskRow[] = [];
+
+  /** The open prediction's `at-risk-list` binding row, from the embedded grid; null when the model has none. */
+  public AtRiskBinding: SemanticsCheckBinding | null = null;
+
+  /** Why "Send to a list" is off for a list that is not a risk ranking (Core's one sentence). */
+  public readonly NoRankingReason = AtRiskRules.NoRankingReason;
+
+  /** True when the at-risk list is a risk ranking, so "Send to a list" can pick members by the risk floor. */
+  public get AtRiskListRanked(): boolean {
+    return AtRiskRules.ListIsRanked(this.AtRiskBinding);
+  }
+
+  /** The features the model weighted most for the open prediction (coefficient models only). */
+  public Drivers: string[] = [];
+
+  /**
+   * True when the latest run has more predictions than {@link PredictiveStudioEngine.MaxRunDetailRows}: the at-risk
+   * list holds only the first ones, and the workspace says so.
+   */
+  public AtRiskCapped = false;
+
+  /** The run-detail cap, formatted for the capped notice. */
+  public readonly MaxRunDetailRowsLabel = PredictiveStudioEngine.MaxRunDetailRowsLabel;
+
+  /** The most at-risk records "Send to a list" adds, highest risk first. */
+  public static readonly AtRiskListLimit = 200;
+
   /** Whether the at-risk list is loading for the open prediction. */
-  public atRiskLoading = false;
+  public AtRiskLoading = false;
+
   /** Set when the at-risk load fails — the workspace shows a "couldn't load" banner with retry instead of the misleading no-results empty state. */
-  public atRiskError: string | null = null;
+  public AtRiskError: string | null = null;
+
   /** "Send to a list" in-flight guard + last-result message (P1 #4). */
-  public creatingList = false;
-  public listResult: string | null = null;
+  public CreatingList = false;
+
+  public ListResult: string | null = null;
 
   /** Capability cards for the first-run intro (what PS can do), shown when the catalog is empty. */
-  public readonly capabilityCards: readonly PSCapabilityCard[] = PS_CAPABILITY_CARDS;
+  public readonly CapabilityCards: readonly PSCapabilityCard[] = PS_CAPABILITY_CARDS;
 
-  /** The business catalog cards, most-trustworthy first, derived from the engine's published models. */
-  public get cards(): BusinessPredictionCard[] {
-    return buildBusinessCatalog(
-      this.engine.PublishedModels.map((m: MJMLModelEntity) => ({
-        modelId: m.ID,
-        name: this.engine.ModelDisplayName(m),
-        HoldoutMetrics: m.HoldoutMetrics,
-        Metrics: m.Metrics,
-        ProblemType: m.ProblemType,
-        updatedAt: m.__mj_UpdatedAt ?? null,
-      })),
+  /**
+   * The business catalog cards, derived from the engine's published models: each card's trust verdict renders the
+   * stored gate decision of the training run that produced the model (the engine's already-loaded runs; the latest run
+   * naming the model wins). Shipped models first, then kept simple baselines, no-signal, not evaluated.
+   */
+  public get Cards(): BusinessPredictionCard[] {
+    // the engine loads runs newest first, so the first run naming a model is its latest
+    const runByModel = IndexByUUID(this.engine.TrainingRuns, (r) => r.ResultingModelID);
+    return BusinessPredictions.BuildBusinessCatalog(
+      this.engine.PublishedModels.map((m: MJMLModelEntity) => {
+        const run = runByModel.Get(m.ID);
+        return {
+          ModelID: m.ID,
+          Name: this.engine.ModelDisplayName(m),
+          // an empty column is not a stored record
+          ValidationResults: run?.ValidationResults || null,
+          Lineage: m.Lineage || null,
+          UpdatedAt: m.__mj_UpdatedAt || null,
+          RunID: run?.ID || null,
+        };
+      }),
     );
   }
 
-  public dots(c: BusinessPredictionCard): number { return trustDots(c.trust.grade); }
-  public evidence(): string { return trustEvidenceLine({ noun: 'members' }); }
+  /** "Checked against N past records it had never seen." — N is the locked holdout the stored decision was measured on. */
+  public Evidence(c: BusinessPredictionCard): string {
+    return this.evidenceLine(c).Text;
+  }
+
+  /**
+   * Every number the trust banner renders (the evidence line's holdout count, the headline's comparison with the flat
+   * guess, and the numbers the stored reason quotes), each traced to the card's training run, so a test or a gate can
+   * recompute it from the stored row.
+   */
+  public TrustNumbers(c: BusinessPredictionCard): readonly TracedNumber[] {
+    const runId = c.runId;
+    if (runId === null) return this.evidenceLine(c).Numbers;
+    const run = this.engine.TrainingRuns.find((r) => UUIDsEqual(r.ID, runId));
+    const reason = TrustVerdicts.StoredReasonNumbers(run?.ValidationResults || null, runId);
+    return [...this.evidenceLine(c).Numbers, ...TrustVerdicts.ComparisonNumbers(c.trust, runId), ...reason];
+  }
+
+  /** The card's evidence line, its count traced to the card's training run. */
+  private evidenceLine(c: BusinessPredictionCard): TrustEvidence {
+    return TrustVerdicts.TrustEvidenceLine({ count: c.trust.HoldoutRows, noun: 'records', runId: c.runId });
+  }
+
+  /** The card's or banner's title: the stored outcome in words. */
+  public Title(c: BusinessPredictionCard): OutcomeTitleText {
+    return TrustVerdicts.OutcomeTitle(c.trust);
+  }
+
+  /** The badge/banner colour class: ships (model or kept simple baseline), no signal, or not evaluated. */
+  public BadgeClass(c: BusinessPredictionCard): 'trust-ships' | 'trust-none' | 'trust-unmeasured' {
+    switch (c.trust.Outcome) {
+      case 'model':
+      case 'keep-simple-baseline':
+        return 'trust-ships';
+      case 'no-signal':
+        return 'trust-none';
+      case null:
+        return 'trust-unmeasured';
+    }
+  }
 
   /** Deep agent context for the Predictions door: catalog counts + names, and (in workspace) the selection + at-risk breakdown. */
   protected override extraAgentContext(): Record<string, unknown> {
-    const cards = this.cards;
-    return buildPredictionsAgentContext({
-      View: this.view,
+    const cards = this.Cards;
+    return BuildPredictionsAgentContext({
+      View: this.View,
       PredictionCount: cards.length,
       ReadyPredictionCount: cards.filter((c) => c.canOpen).length,
       VisiblePredictionNames: cards.map((c) => c.title),
-      ChatOpen: this.chatOpen,
-      Selected: this.selected ? { Name: this.selected.title, TrustGrade: this.selected.trust.grade, CanOpen: this.selected.canOpen } : null,
-      AtRiskLoaded: this.view === 'workspace' && !this.atRiskLoading && !this.atRiskError,
-      AtRiskCount: this.atRiskRows.length,
-      HighRiskCount: this.atRiskRows.filter((r) => r.band === 'high').length,
-      MediumRiskCount: this.atRiskRows.filter((r) => r.band === 'medium').length,
-      LowRiskCount: this.atRiskRows.filter((r) => r.band === 'low').length,
-      Drivers: this.drivers,
+      ChatOpen: this.ChatOpen,
+      Selected: this.Selected ? { Name: this.Selected.title, TrustOutcome: this.Selected.trust.Outcome || 'not-evaluated', CanOpen: this.Selected.canOpen } : null,
+      AtRiskLoaded: this.View === 'workspace' && !this.AtRiskLoading && !this.AtRiskError,
+      AtRiskCount: this.AtRiskRows.length,
+      AtRiskCapped: this.AtRiskCapped,
+      HighRiskCount: this.AtRiskRows.filter((r) => r.Band === 'high').length,
+      MediumRiskCount: this.AtRiskRows.filter((r) => r.Band === 'medium').length,
+      LowRiskCount: this.AtRiskRows.filter((r) => r.Band === 'low').length,
+      Drivers: this.Drivers,
     });
   }
 
@@ -388,16 +496,16 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         Handler: async (params: Record<string, unknown>) => {
           const check = validateStringParam(params['prediction'], 'prediction');
           if (!check.ok) return check.result;
-          const candidates = this.cards.map((c) => ({ ID: c.modelId, Name: c.title }));
-          const match = resolvePSRecord(check.value, candidates);
-          if (!match) return { Success: false, ErrorMessage: buildPSNotFoundError(check.value, candidates, 'prediction') };
-          const card = this.cards.find((c) => UUIDsEqual(c.modelId, match.ID));
-          if (!card) return { Success: false, ErrorMessage: buildPSNotFoundError(check.value, candidates, 'prediction') };
+          const candidates = this.Cards.map((c) => ({ ID: c.modelId, Name: c.title }));
+          const match = ResolvePSRecord(check.value, candidates);
+          if (!match) return { Success: false, ErrorMessage: BuildPSNotFoundError(check.value, candidates, 'prediction') };
+          const card = this.Cards.find((c) => UUIDsEqual(c.modelId, match.ID));
+          if (!card) return { Success: false, ErrorMessage: BuildPSNotFoundError(check.value, candidates, 'prediction') };
           if (!card.canOpen) {
-            return { Success: false, ErrorMessage: `"${card.title}" isn't ready to open: ${card.blockedReason ?? card.trust.gateReason ?? 'it needs an analyst first.'}` };
+            return { Success: false, ErrorMessage: `"${card.title}" isn't ready to open: ${card.blockedReason || card.trust.Reason}` };
           }
-          this.open(card);
-          return { Success: true, Data: { opened: card.title, trust: card.trust.grade } };
+          this.Open(card);
+          return { Success: true, Data: { opened: card.title, trust: TrustVerdicts.OutcomeTitle(card.trust), headline: card.trust.Headline } };
         },
       },
       {
@@ -405,7 +513,7 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         Description: 'Return from a prediction workspace to the catalog (the grid of all predictions).',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
-          this.backToCatalog();
+          this.BackToCatalog();
           this.publishAgentContext();
           return { Success: true, Data: { view: 'catalog' } };
         },
@@ -415,8 +523,8 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         Description: 'Scroll the open prediction workspace to its ranked at-risk "call list". Only meaningful when a prediction is open.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
-          if (this.view !== 'workspace' || !this.selected) return { Success: false, ErrorMessage: 'No prediction is open. Use OpenPrediction first.' };
-          this.scrollToList();
+          if (this.View !== 'workspace' || !this.Selected) return { Success: false, ErrorMessage: 'No prediction is open. Use OpenPrediction first.' };
+          this.ScrollToList();
           return { Success: true };
         },
       },
@@ -425,9 +533,9 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         Description: 'Download the open prediction\'s at-risk list as a CSV (read-only export). Only works when a prediction is open and its list has loaded.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
-          if (this.view !== 'workspace' || this.atRiskRows.length === 0) return { Success: false, ErrorMessage: 'No at-risk list is loaded to export. Open a prediction with results first.' };
-          this.exportList();
-          return { Success: true, Data: { rows: this.atRiskRows.length } };
+          if (this.View !== 'workspace' || this.AtRiskRows.length === 0) return { Success: false, ErrorMessage: 'No at-risk list is loaded to export. Open a prediction with results first.' };
+          this.ExportList();
+          return { Success: true, Data: { rows: this.AtRiskRows.length } };
         },
       },
       {
@@ -435,64 +543,70 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         Description: 'Open the "+ New prediction" Model Development Agent co-pilot (does not send a message — the user drives the conversation). Use when the user wants to build a new prediction.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
-          this.openNewPredictionCopilot();
+          this.OpenNewPredictionCopilot();
           return { Success: true, Data: { chatOpen: true } };
         },
       },
     ]);
   }
 
-  public open(c: BusinessPredictionCard): void {
+  public Open(c: BusinessPredictionCard): void {
     if (!c.canOpen) return;
-    this.selected = c;
-    this.view = 'workspace';
-    this.atRiskRows = [];
-    this.drivers = [];
-    this.atRiskError = null;
-    this.listResult = null;
+    this.Selected = c;
+    this.View = 'workspace';
+    this.resetAtRiskState();
+    this.ListResult = null;
     // Mark loading BEFORE the publish below: otherwise AtRiskLoaded computes true for one publish with
     // atRiskRows still [], fabricating "0 at risk" to the agent for a list that hasn't been fetched yet.
-    this.atRiskLoading = true;
+    this.AtRiskLoading = true;
+    this.loadDrivers(c);
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
-    void this.loadAtRisk(c);
   }
 
-  /** Load the open prediction's plain-language drivers + its latest run's ranked at-risk rows. */
-  private async loadAtRisk(c: BusinessPredictionCard): Promise<void> {
+  /** Clears everything derived from the previously open prediction, so a model switch never shows its rows or notices. */
+  private resetAtRiskState(): void {
+    this.AtRiskRows = [];
+    this.AtRiskCapped = false;
+    this.AtRiskBinding = null;
+    this.Drivers = [];
+    this.AtRiskError = null;
+  }
+
+  /**
+   * The open prediction's plain-language drivers. Its rows are read by the embedded grid — the latest values of the
+   * model's scoring binding from `MJ: Latest Feature Values` — and arrive through {@link OnAtRiskRowsLoaded}.
+   */
+  private loadDrivers(c: BusinessPredictionCard): void {
     const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, c.modelId));
-    this.drivers = topGlobalDrivers(model?.FeatureImportance ?? null, 3);
-    this.atRiskLoading = true;
-    this.atRiskError = null;
-    this.cdrLocal.detectChanges();
-    try {
-      const provider = this.ProviderToUse;
-      const user = provider.CurrentUser ?? undefined;
-      const runs = await this.engine.LoadRecentRunsForModel(c.modelId, provider, user, { maxRows: 1 });
-      const latest = runs[0];
-      if (latest?.ID) {
-        const res = await RunView.FromMetadataProvider(provider).RunView<MJProcessRunDetailEntity>(
-          { EntityName: 'MJ: Process Run Details', ExtraFilter: `ProcessRunID='${latest.ID}'`, MaxRows: 2137, ResultType: 'entity_object' },
-          user,
-        );
-        if (res.Success && this.selected?.modelId === c.modelId) {
-          this.atRiskRows = parseAtRiskRows((res.Results ?? []).map((d) => ({ recordId: d.RecordID, ResultPayload: d.ResultPayload })));
-          await this.resolveAtRiskLabels(model);
-        }
-      }
-    } catch (err) {
-      this.atRiskError = err instanceof Error ? err.message : String(err);
-      LogError(`PSPredictionsResource.loadAtRisk: ${this.atRiskError}`);
-    } finally {
-      this.atRiskLoading = false;
-      this.publishAgentContext();
-      this.cdrLocal.detectChanges();
-    }
+    this.Drivers = ImportanceDisplay.GlobalDriversShowable(model?.Lineage) ? AtRiskRules.TopGlobalDrivers(model?.FeatureImportance || null, 3) : [];
   }
 
-  /** Retry loading the open prediction's at-risk list after a failure — bound to the at-risk error banner. */
-  public retryAtRisk(): void {
-    if (this.selected) void this.loadAtRisk(this.selected);
+  /** The grid parsed the latest values: its rows drive the counts, the export, "Send to a list" and the agent context. */
+  public async OnAtRiskRowsLoaded(event: PredictionGridRowsLoadedEvent): Promise<void> {
+    const selected = this.Selected;
+    if (!selected) return;
+    // Copies: the label lookup below writes Label onto these rows, and the grid owns the originals.
+    this.AtRiskRows = event.Rows.map((r) => ({ ...r }));
+    this.AtRiskCapped = event.Capped;
+    this.AtRiskBinding = event.Binding;
+    this.AtRiskError = null;
+    const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, selected.modelId));
+    await this.resolveAtRiskLabels(model);
+    this.AtRiskLoading = false;
+    this.publishAgentContext();
+    this.cdrLocal.detectChanges();
+  }
+
+  /** The grid could not read the latest values (it shows the error and a retry itself). */
+  public OnAtRiskRowsLoadFailed(message: string): void {
+    this.AtRiskRows = [];
+    this.AtRiskCapped = false;
+    this.AtRiskBinding = null;
+    this.AtRiskError = message;
+    this.AtRiskLoading = false;
+    this.publishAgentContext();
+    this.cdrLocal.detectChanges();
   }
 
   /**
@@ -500,7 +614,18 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
    * model's target entity, so the list reads like a call sheet instead of a column of UUIDs. Resolves the
    * top-risk rows (capped) to keep the lookup light; unresolved rows fall back to their id in the template.
    */
-  /** Resolve a model's scored target entity (id + name) via its pipeline — the model row itself only carries PipelineID. */
+  public get SelectedTargetEntityName(): string | null {
+    if (!this.Selected) return null;
+    const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, this.Selected?.modelId));
+    return this.targetEntityForModel(model)?.name || null;
+  }
+
+  public get SelectedProblemType(): string | null {
+    if (!this.Selected) return null;
+    const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, this.Selected?.modelId));
+    return model?.ProblemType || null;
+  }
+
   private targetEntityForModel(model: MJMLModelEntity | undefined): { id: string; name: string } | null {
     const pipeline = model ? this.engine.Pipelines.find((pp) => UUIDsEqual(pp.ID, model.PipelineID)) : undefined;
     const id = pipeline?.TargetEntityID;
@@ -514,117 +639,127 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
     // "couldn't load who's at risk" error that hides a perfectly good list.
     try {
       const target = this.targetEntityForModel(model);
-      if (!target || this.atRiskRows.length === 0) return;
+      if (!target || this.AtRiskRows.length === 0) return;
       const entity = this.ProviderToUse.EntityByName(target.name);
-      const targets = this.atRiskRows.slice(0, 200); // the rows a user actually acts on
-      const ids = targets.map((r) => `'${r.recordId.replace(/'/g, "''")}'`);
-      // Only fetch the columns labelFromRecord can actually use — a broad no-Fields fetch pulls every
-      // column (incl. large text/JSON) of an arbitrary entity just to render a display name. Fall back
-      // to the broad fetch only when the entity has none of the candidate label fields.
-      const candidates = ['Name', 'FirstName', 'LastName', 'Email'];
-      const labelFields = entity ? candidates.filter((c) => entity.Fields.some((f) => f.Name.toLowerCase() === c.toLowerCase())) : [];
+      if (!entity) return;
+      // The target entity is arbitrary — its key can have any column name(s), including a composite key.
+      const pkNames = entity.PrimaryKeys.map((pk) => pk.Name);
+      const targets = this.AtRiskRows.slice(0, PSPredictionsResourceComponent.AtRiskListLimit); // the rows a user actually acts on
+      const ids = targets.map((r) => r.RecordID);
+      // Only fetch the columns LabelFromRecord can actually use (the entity's name field first) — a broad
+      // no-Fields fetch pulls every column (incl. large text/JSON) of an arbitrary entity just to render a
+      // display name. Fall back to the broad fetch only when the entity has none of the candidate label fields.
+      const nameField = entity.NameField?.Name || null;
+      const candidates = [...(nameField ? [nameField] : []), 'Name', 'FirstName', 'LastName', 'Email'];
+      const labelFields = entity.Fields.filter((f) => candidates.some((c) => c.toLowerCase() === f.Name.toLowerCase())).map((f) => f.Name);
       const res = await RunView.FromMetadataProvider(this.ProviderToUse).RunView<Record<string, unknown>>(
         {
           EntityName: target.name,
-          ExtraFilter: `ID IN (${ids.join(',')})`,
-          ...(labelFields.length > 0 ? { Fields: ['ID', ...labelFields] } : {}),
+          ExtraFilter: BuildRecordIdFilter(entity, ids),
+          ...(labelFields.length > 0 ? { Fields: [...pkNames, ...labelFields] } : {}),
           ResultType: 'simple',
           MaxRows: ids.length,
+          SkipTotalRowCount: true,
         },
-        this.ProviderToUse.CurrentUser ?? undefined,
+        this.ProviderToUse.CurrentUser || undefined,
       );
       if (!res.Success) return;
       const byId = new Map<string, Record<string, unknown>>();
-      for (const row of res.Results ?? []) byId.set(NormalizeUUID(String((row as { ID?: unknown }).ID ?? '')), row);
-      for (const r of this.atRiskRows) {
-        const rec = byId.get(NormalizeUUID(r.recordId));
-        if (rec) r.label = labelFromRecord(rec);
+      for (const row of res.Results || []) byId.set(NormalizeUUID(CompositeKey.FromEntityRecord(entity, row).ToCompactURLSegment()), row);
+      for (const r of this.AtRiskRows) {
+        const rec = byId.get(NormalizeUUID(r.RecordID));
+        if (rec) r.Label = AtRiskRules.LabelFromRecord(rec, nameField);
       }
     } catch (err) {
       LogError(`PSPredictionsResource.resolveAtRiskLabels (cosmetic — list keeps ids): ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  public backToCatalog(): void {
-    this.view = 'catalog';
-    this.selected = null;
-    this.atRiskRows = [];
-    this.drivers = [];
-    this.atRiskError = null;
+  public BackToCatalog(): void {
+    this.View = 'catalog';
+    this.Selected = null;
+    this.resetAtRiskState();
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }
 
   /** "Review the call list" — scroll the ranked at-risk list into view. */
-  public scrollToList(): void {
+  public ScrollToList(): void {
     document.querySelector('[data-testid="ps-atrisk-list"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   /** "Save scores" — still routed conversationally through the co-pilot (needs a designated write-back column). */
-  public askAgentTo(prompt: string): void {
-    this.pendingPrompt = prompt;
-    this.chatOpen = true;
+  public AskAgentTo(prompt: string): void {
+    this.PendingPrompt = prompt;
+    this.ChatOpen = true;
     void this.ensureModelDevAgentResolved();
     this.cdrLocal.detectChanges();
   }
 
   /**
    * P1 #4 — "Send to a list" as a one-click server action (no agent sentence to parse): create an MJ List
-   * over the model's target entity and add the at-risk members (high/medium band, capped) so a team can
-   * act on it immediately (outreach campaign, tasks, etc.).
+   * over the model's target entity and add the at-risk members (risk at least `AT_RISK_LIST_MIN_RISK_PCT`, highest
+   * first, at most {@link AtRiskListLimit}, in one server call) so a team can act on it immediately; the result
+   * line says how many of the qualifying records were added. Does nothing for a list that is not a risk ranking
+   * ({@link AtRiskListRanked}: its at-risk-list binding sorts by `none`).
    */
-  public async sendToList(): Promise<void> {
-    if (this.creatingList || this.atRiskRows.length === 0 || !this.selected) return;
-    const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, this.selected!.modelId));
+  public async SendToList(): Promise<void> {
+    const selected = this.Selected;
+    // A list that is not a risk ranking has no members to pick by the risk floor (D4-121): nothing is written.
+    if (this.CreatingList || this.AtRiskRows.length === 0 || !selected || !this.AtRiskListRanked) return;
+    const model = this.engine.PublishedModels.find((m) => UUIDsEqual(m.ID, selected.modelId));
     const target = this.targetEntityForModel(model);
     const entityId = target?.id;
     if (!entityId) return;
-    this.creatingList = true;
-    this.listResult = null;
+    this.CreatingList = true;
+    this.ListResult = null;
     this.cdrLocal.detectChanges();
     try {
       const p = this.ProviderToUse;
-      const user = p.CurrentUser ?? undefined;
+      const user = p.CurrentUser || undefined;
       const list = await p.GetEntityObject<MJListEntity>('MJ: Lists', user);
       // Minute-resolution timestamp so two sends on the same day don't produce identical-named lists.
-      list.Name = `At-Risk: ${this.selected.title} (${new Date().toISOString().slice(0, 16).replace('T', ' ')})`;
+      const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+      list.Name = AtRiskRules.FormatAtRiskListName(selected.title, stamp);
       list.EntityID = entityId;
       if (user?.ID) list.UserID = user.ID;
       list.RefreshMode = 'Additive';
       list.UseSnapshot = false;
       if (!(await list.Save())) {
-        this.listResult = `Couldn't create the list: ${list.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+        this.ListResult = `Couldn't create the list: ${list.LatestResult?.CompleteMessage || 'unknown error'}`;
         return;
       }
-      const members = this.atRiskRows.filter((r) => r.band !== 'low').slice(0, 200);
-      let seq = 0;
-      let added = 0;
-      let firstFailure: string | null = null;
-      for (const r of members) {
-        const ld = await p.GetEntityObject<MJListDetailEntity>('MJ: List Details', user);
-        ld.ListID = list.ID;
-        ld.RecordID = r.recordId;
-        ld.Sequence = seq++;
-        ld.Status = 'Active';
-        if (await ld.Save()) {
-          added++;
-        } else if (!firstFailure) {
-          firstFailure = ld.LatestResult?.CompleteMessage ?? 'unknown error';
-        }
-      }
-      const failed = members.length - added;
-      this.listResult =
+      const qualifying = AtRiskRules.SelectAtRiskListMembers(this.AtRiskRows, this.AtRiskRows.length).length;
+      const members = AtRiskRules.SelectAtRiskListMembers(this.AtRiskRows, PSPredictionsResourceComponent.AtRiskListLimit);
+      const { Added: added, Failed: failed, FirstFailure: firstFailure } = await this.addListMembers(list.ID, members);
+      this.ListResult =
         failed === 0
-          ? `Added ${added} at-risk member${added === 1 ? '' : 's'} to “${list.Name}”.`
-          : `Added ${added} of ${members.length} members to “${list.Name}” — ${failed} failed to add (first error: ${firstFailure}).`;
+          ? `Added ${added} of ${qualifying} at-risk record${qualifying === 1 ? '' : 's'} (highest risk first) to “${list.Name}”.`
+          : `Added ${added} of ${members.length} records to “${list.Name}” — ${failed} failed to add (first error: ${firstFailure}).`;
       if (failed > 0) LogError(`PSPredictionsResource.sendToList: ${failed}/${members.length} adds failed. First: ${firstFailure}`);
     } catch (err) {
-      this.listResult = `Couldn't create the list: ${err instanceof Error ? err.message : String(err)}`;
+      this.ListResult = `Couldn't create the list: ${err instanceof Error ? err.message : String(err)}`;
       LogError(`PSPredictionsResource.sendToList: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      this.creatingList = false;
+      this.CreatingList = false;
       this.cdrLocal.detectChanges();
     }
+  }
+
+  /**
+   * Adds the members to the list with one server call, as `Active` and in the given order. The first failure is the first per-record error, or the server
+   * message when nothing was added.
+   */
+  private async addListMembers(listId: string, members: readonly AtRiskRow[]): Promise<{ Added: number; Failed: number; FirstFailure: string | null }> {
+    const result = await CreateListsClient(this.ProviderToUse).AddRecordsToList(
+      listId,
+      members.map((m) => m.RecordID),
+      { Status: 'Active', SequenceFromOrder: true },
+    );
+    const added = result.Counts?.Added ?? 0;
+    if (result.Success) return { Added: added, Failed: 0, FirstFailure: null };
+    const failed = result.Counts?.Failed ?? members.length - added;
+    return { Added: added, Failed: failed, FirstFailure: result.Errors?.[0] ?? (result.Message || 'unknown error') };
   }
 
   /**
@@ -638,24 +773,24 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
   }
 
   /** "Share / export" — download the at-risk list as a CSV (dependency-free). */
-  public exportList(): void {
-    if (this.atRiskRows.length === 0) return;
+  public ExportList(): void {
+    if (this.AtRiskRows.length === 0) return;
     const csv = [
-      'Member,Likelihood %,Predicted',
-      ...this.atRiskRows.map((r) => `${this.csvCell(r.label ?? r.recordId)},${r.riskPct},${this.csvCell(r.class ?? '')}`),
+      'Record,Risk %,Predicted',
+      ...this.AtRiskRows.map((r) => `${this.csvCell(r.Label || r.RecordID)},${r.RiskPct},${this.csvCell(r.Class || '')}`),
     ].join('\n');
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${(this.selected?.title ?? 'prediction').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-at-risk.csv`;
+    a.download = `${(this.Selected?.title || 'prediction').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}-at-risk.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
   /** "+ New prediction" — open the co-pilot to a clean chat (Sonar-style); the user describes their goal and the agent drives the build. */
-  public newPrediction(): void {
-    this.pendingPrompt = null;
-    this.chatOpen = true;
+  public NewPrediction(): void {
+    this.PendingPrompt = null;
+    this.ChatOpen = true;
     void this.ensureModelDevAgentResolved();
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
@@ -666,30 +801,30 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
    * step by opening the co-pilot seeded with the model's name + why it's held, so the agent proposes concrete
    * ways to make it reliable and can rebuild it.
    */
-  public improvePrediction(c: BusinessPredictionCard): void {
-    this.pendingPrompt = buildImprovePrompt({
-      name: c.title,
-      trustGrade: c.trust.grade,
-      reason: c.blockedReason ?? c.trust.gateReason ?? null,
+  public ImprovePrediction(c: BusinessPredictionCard): void {
+    this.PendingPrompt = BuildImprovePrompt({
+      Name: c.title,
+      TrustTitle: TrustVerdicts.OutcomeTitle(c.trust),
+      Reason: c.blockedReason || c.trust.Reason,
     });
-    this.chatOpen = true;
+    this.ChatOpen = true;
     void this.ensureModelDevAgentResolved();
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }
 
   /** Open the "+ New prediction" co-pilot (clean chat) — used by the read-only `OpenNewPredictionCopilot` agent tool. */
-  public openNewPredictionCopilot(): void {
-    this.pendingPrompt = null;
-    this.chatOpen = true;
+  public OpenNewPredictionCopilot(): void {
+    this.PendingPrompt = null;
+    this.ChatOpen = true;
     void this.ensureModelDevAgentResolved();
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }
 
-  public closeChat(): void {
-    this.chatOpen = false;
-    this.pendingPrompt = null;
+  public CloseChat(): void {
+    this.ChatOpen = false;
+    this.PendingPrompt = null;
     this.publishAgentContext();
     this.cdrLocal.detectChanges();
   }
@@ -699,36 +834,32 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
    * conversation, re-feed the pending message in the same change-detection cycle, and leave new-mode so
    * the thread renders (mirrors the Form Builder co-pilot's atomic state-flip).
    */
-  public onChatConversationCreated(event: { conversation: MJConversationEntity; pendingMessage?: string }): void {
-    this.pendingPrompt = event.pendingMessage ?? null;
-    this.chatConversation = event.conversation;
-    this.chatConversationId = event.conversation.ID;
-    this.chatIsNewConversation = false;
+  public OnChatConversationCreated(event: { conversation: MJConversationEntity; pendingMessage?: string }): void {
+    this.PendingPrompt = event.pendingMessage || null;
+    this.ChatConversation = event.conversation;
+    this.ChatConversationId = event.conversation.ID;
+    this.ChatIsNewConversation = false;
     this.cdrLocal.detectChanges();
   }
 
   /** The chat-area delivered the seeded prompt — clear the buffer so a re-render doesn't resend it. */
-  public onChatPendingMessageConsumed(): void {
-    this.pendingPrompt = null;
+  public OnChatPendingMessageConsumed(): void {
+    this.PendingPrompt = null;
     this.cdrLocal.detectChanges();
   }
 
-  public get currentUser(): UserInfo | null { return this.ProviderToUse.CurrentUser ?? null; }
-  public get chatEnvironmentId(): string {
-    return (this.Data?.Configuration?.['environmentId'] as string | undefined) || MJEnvironmentEntityExtended.DefaultEnvironmentID;
-  }
-  public get applicationId(): string | null { return (this.Data?.Configuration?.['applicationId'] as string | undefined) ?? null; }
-  public get modelDevAgentId(): string | null { return this._modelDevAgentId; }
-  public get chatAppContext(): Record<string, unknown> {
+  public get ModelDevAgentId(): string | null { return this._modelDevAgentId; }
+
+  public get ChatAppContext(): Record<string, unknown> {
     return { app: 'Predictive Studio', section: 'predictions', publishedModels: this.engine.PublishedModels.length };
   }
 
   private async ensureModelDevAgentResolved(): Promise<void> {
     if (this._modelDevAgentId) return;
     try {
-      await AIEngineBase.Instance.Config(false, this.ProviderToUse.CurrentUser ?? undefined);
+      await AIEngineBase.Instance.Config(false, this.ProviderToUse.CurrentUser || undefined, this.ProviderToUse);
       this._modelDevAgentId =
-        AIEngineBase.Instance.Agents?.find((a) => a.Name?.trim().toLowerCase() === MODEL_DEV_AGENT_NAME.toLowerCase())?.ID ?? null;
+        AIEngineBase.Instance.Agents?.find((a) => a.Name?.trim().toLowerCase() === MODEL_DEV_AGENT_NAME.toLowerCase())?.ID || null;
       if (!this._modelDevAgentId) LogError(`PSPredictionsResource: '${MODEL_DEV_AGENT_NAME}' not found — chat uses default-agent routing.`);
       this.cdrLocal.detectChanges();
     } catch (err) {

@@ -3,7 +3,7 @@
 // bring it in automatically — this line MUST precede any import that pulls in the resolver file.
 import 'reflect-metadata';
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // --- Mock CanRun authorization (AIAgentPermissionHelper.HasPermission) plus the
 //     provider-scoped AIEngineBase whose cached metadata serves the resolver's pairing-row
@@ -29,7 +29,10 @@ interface FakeChannelRow {
 const engineCoAgentsMock = vi.fn((): FakeCoAgentRow[] => []);
 const engineChannelsMock = vi.fn((): FakeChannelRow[] => []);
 const engineConfigMock = vi.fn(async (): Promise<void> => undefined);
-vi.mock('@memberjunction/ai-engine-base', () => ({
+// PARTIAL mock: the engine and the permission helper are stubbed; the pure usage-record functions (read, merge)
+// stay real, so the usage relay's details tests assert what is actually stored.
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
     AIAgentPermissionHelper: {
         HasPermission: (...args: unknown[]) => hasPermissionMock(...(args as [])),
     },
@@ -42,9 +45,20 @@ vi.mock('@memberjunction/ai-engine-base', () => ({
             get AgentChannels() {
                 return engineChannelsMock();
             },
+            get Agents() {
+                return agentsMock();
+            },
+            get AgentTypes() {
+                return agentTypesMock();
+            },
+            get Models() {
+                return [];
+            },
         })),
     },
 }));
+
+import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 
 // --- Mock AIEngine so the Realtime Co-Agent resolves without DB-backed config ---
 /** Minimal cached-agent shape the resolver's co-agent chain reads. */
@@ -80,6 +94,7 @@ vi.mock('@memberjunction/aiengine', () => ({
 //     the channel-plugin host (SaveSessionChannelState's pre-persistence normalization hook) ---
 const prepareClientSessionMock = vi.fn();
 const executeRelayedToolMock = vi.fn();
+const refreshClientSessionCredentialMock = vi.fn();
 const cancelInFlightMock = vi.fn((_agentSessionID: string, _callID?: string): number => 0);
 // Recording-store helpers (module-level exports of ai-agents) — mocked so the recording mutations'
 // identity threading is observable without touching MJStorage. vi.hoisted because the factory below
@@ -87,13 +102,14 @@ const cancelInFlightMock = vi.fn((_agentSessionID: string, _callID?: string): nu
 // class-property/getter references above).
 const { resolveStorageMock, storeRecordingMock, writeSegmentMock, deleteSegmentsMock } = vi.hoisted(() => ({
     resolveStorageMock: vi.fn(async (): Promise<string | null> => 'storage-acct-1'),
-    storeRecordingMock: vi.fn(async (): Promise<StoreRealtimeRecordingResult> => ({ FileID: 'file-1', ErrorMessage: null })),
+    storeRecordingMock: vi.fn(async (): Promise<StoreRealtimeRecordingResult> => ({ FileID: 'file-1', ErrorMessage: null, Superseded: false })),
     writeSegmentMock: vi.fn(async (): Promise<boolean> => true),
     deleteSegmentsMock: vi.fn(async (): Promise<number> => 0),
 }));
 const onChannelStateSaveMock = vi.fn(
     async (_agentSessionID: string, _channelName: string, stateJson: string): Promise<string> => stateJson,
 );
+const pruneSessionChannelsMock = vi.fn((_agentSessionID: string, _channelNames: ReadonlyArray<string>): string[] => []);
 // PARTIAL mock: the service + channel host are stubbed, but the PURE co-agent config module
 // (DeepMergeConfigs / ResolveEffectiveRealtimeConfig / EvaluateRuntimeOverrideAuthorization /
 // ParseRealtimeTypeConfiguration) stays REAL — the resolver's pairing/override gate is under test.
@@ -111,13 +127,14 @@ vi.mock('@memberjunction/ai-agents', async (importOriginal) => {
         RealtimeClientSessionService: class {
             PrepareClientSession = prepareClientSessionMock;
             ExecuteRelayedTool = executeRelayedToolMock;
+            RefreshClientSessionCredential = refreshClientSessionCredentialMock;
             CancelInFlightDelegations = cancelInFlightMock;
             AppendPromptRunMessage = (...a: unknown[]) => realService.AppendPromptRunMessage(...a);
             AccumulatePromptRunUsage = (...a: unknown[]) => realService.AccumulatePromptRunUsage(...a);
         },
         RealtimeChannelServerHost: {
             get Instance() {
-                return { OnChannelStateSave: onChannelStateSaveMock };
+                return { OnChannelStateSave: onChannelStateSaveMock, PruneSessionChannels: pruneSessionChannelsMock };
             },
         },
         resolveRecordingStorageAccountID: resolveStorageMock,
@@ -164,6 +181,7 @@ import { RealtimeClientSessionResolver } from '../resolvers/RealtimeClientSessio
 import type { AppContext } from '../types.js';
 import type { UserInfo } from '@memberjunction/core';
 import type { StoreRealtimeRecordingResult } from '@memberjunction/ai-agents';
+import { RealtimeMintSnapshotRegistry } from '@memberjunction/ai-agents';
 
 const USER = { ID: 'user-1', Email: 'tester@example.com' };
 
@@ -210,17 +228,43 @@ interface FakeSession {
     NewRecord: () => void;
     Save: () => Promise<boolean>;
     Load: (id: string) => Promise<boolean>;
-    LatestResult?: { CompleteMessage?: string };
+    LatestResult?: { CompleteMessage?: string; Success?: boolean };
+    /** Only set on the fakes exercising `describeSaveFailure`'s "no failure detail recorded" branches. */
+    ResultHistory?: unknown[];
+    /** The fork a conversation-detail fake is written on (null is Main). */
+    BranchID?: string | null;
 }
+
+/**
+ * A `console.error` spy shared by the save-failure-log tests (#4791) below. Assigned with
+ * `vi.spyOn(console, 'error').mockImplementation(() => undefined)` inside each test that needs it
+ * — restored here so no test leaks a mocked `console.error` into the ones after it.
+ */
+let errSpy: ReturnType<typeof vi.spyOn> | undefined;
+
+afterEach(() => {
+    errSpy?.mockRestore();
+    errSpy = undefined;
+});
+
+const makeTestUuid = (a: string, b: string) =>
+    [a.repeat(8), b.repeat(4), '4' + b.repeat(3), '8' + b.repeat(3), b.repeat(12)].join('-');
+const PRIOR_1 = makeTestUuid('1', '1');
+const PRIOR_2 = makeTestUuid('2', '2');
+const PRIOR_A = makeTestUuid('a', 'a');
+const PRIOR_B = makeTestUuid('b', 'b');
+const PRIOR_GONE = makeTestUuid('9', '9');
 
 function makeSessionEntity(overrides: Partial<FakeSession> = {}): FakeSession {
     return {
         ID: 'session-1',
         Status: 'Active',
         ConversationID: 'conv-1',
+        ExternalID: 'scope-res-1',
         UserID: 'user-1',
         Config_: JSON.stringify({ targetAgentID: 'target-1' }),
         NewRecord: vi.fn(),
+        MarkServerAuthoredReply: vi.fn(),
         Save: vi.fn(async () => true),
         Load: vi.fn(async () => true),
         LatestResult: { CompleteMessage: '' },
@@ -228,13 +272,44 @@ function makeSessionEntity(overrides: Partial<FakeSession> = {}): FakeSession {
     };
 }
 
-/** Provider whose GetEntityObject returns a fixed entity per entity name. */
-function makeProvider(factory: (entityName: string) => FakeSession): unknown {
-    return { GetEntityObject: vi.fn(async (name: string) => factory(name)) };
+/** Co-agent observability and paused-run ids, as a voice session's Config holds them. */
+const CO_RUN_ID = 'c0c0c0c0-0000-4000-8000-000000000001';
+const PROMPT_RUN_ID = 'c0c0c0c0-0000-4000-8000-000000000002';
+const PAUSED_RUN_ID = 'c0c0c0c0-0000-4000-8000-000000000003';
+
+/** `RunView`/`RunViews` stubs for a provider. */
+interface RunLookups {
+    RunView: ReturnType<typeof vi.fn>;
+    RunViews: ReturnType<typeof vi.fn>;
+}
+
+/**
+ * Answers the session run-id lookups: each id in `runIDs` is a run of the session, and
+ * `promptRunID` (when given) is the TargetLogID of the co-agent run's Prompt step.
+ */
+function sessionRunLookups(runIDs: string[], promptRunID?: string): RunLookups {
+    const runView = vi.fn(async (params: { EntityName?: string }) => {
+        if (params.EntityName === 'MJ: AI Agent Runs') {
+            return { Success: true, Results: runIDs.map((ID) => ({ ID })) };
+        }
+        if (params.EntityName === 'MJ: AI Agent Run Steps' && promptRunID) {
+            return { Success: true, Results: [{ ID: 'c0c0c0c0-0000-4000-8000-0000000000a1', StepType: 'Prompt', TargetLogID: promptRunID }] };
+        }
+        return { Success: true, Results: [] };
+    });
+    const runViews = vi.fn(async (paramsList: Array<{ EntityName?: string }>) => Promise.all(paramsList.map((params) => runView(params))));
+    return { RunView: runView, RunViews: runViews };
+}
+
+/** Provider whose GetEntityObject returns a fixed entity per entity name, plus optional run-id lookups. */
+function makeProvider(factory: (entityName: string) => FakeSession, lookups?: RunLookups): unknown {
+    return { GetEntityObject: vi.fn(async (name: string) => factory(name)), ...lookups };
 }
 
 beforeEach(() => {
     hasPermissionMock.mockReset();
+    // Callers may run the agents in play unless a test says otherwise; relays re-check CanRun on the target.
+    hasPermissionMock.mockResolvedValue(true);
     engineCoAgentsMock.mockReset();
     engineCoAgentsMock.mockReturnValue([]);
     engineChannelsMock.mockReset();
@@ -243,6 +318,8 @@ beforeEach(() => {
     engineConfigMock.mockResolvedValue(undefined);
     prepareClientSessionMock.mockReset();
     executeRelayedToolMock.mockReset();
+    // Reset too, or one test's refresh calls count toward the next test's call-count assertions.
+    refreshClientSessionCredentialMock.mockReset();
     cancelInFlightMock.mockReset();
     cancelInFlightMock.mockReturnValue(0);
     onChannelStateSaveMock.mockReset();
@@ -323,6 +400,137 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession', () => {
         expect(JSON.parse(result.SessionConfigJson)).toEqual({ instructions: 'hi' });
     });
 
+    it('rejects StartRealtimeClientSession when conversationId belongs to another user (P1-5 IDOR)', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const foreignConversation = makeSessionEntity({ ID: 'conv-foreign', UserID: 'other-user-999' });
+        currentProvider = makeProvider((name) => {
+            if (name === 'MJ: Conversations') return foreignConversation;
+            return makeSessionEntity();
+        });
+        const resolver = makeResolver();
+
+        await expect(
+            resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-foreign'),
+        ).rejects.toThrow('Access denied: you do not have access to the requested conversation');
+        expect(foreignConversation.Load).toHaveBeenCalledWith('conv-foreign');
+        expect(createSessionMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects StartRealtimeClientSession when anonymous magic-link visitor ml_B attempts to start on magic-link:ml_A conversation (P0-P3-3 IDOR)', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const anonUserB = {
+            ID: 'anon-shared-user',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'ml_B',
+        } as UserInfo;
+        const foreignAnonConversation = makeSessionEntity({
+            ID: 'conv-ml-a',
+            UserID: 'anon-shared-user',
+            ExternalID: 'magic-link:ml_A',
+        });
+        currentProvider = makeProvider((name) => {
+            if (name === 'MJ: Conversations') return foreignAnonConversation;
+            return makeSessionEntity();
+        });
+        const resolver = makeResolver();
+        Reflect.set(resolver, 'GetUserFromPayload', () => anonUserB);
+
+        await expect(
+            resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-ml-a'),
+        ).rejects.toThrow('Access denied: you do not have access to the requested conversation');
+        expect(foreignAnonConversation.Load).toHaveBeenCalledWith('conv-ml-a');
+        expect(createSessionMock).not.toHaveBeenCalled();
+    });
+
+    describe('recording consent at start (#6010)', () => {
+        const RECORDING_SESSION_ID = 'a1a1a1a1-0000-4000-8000-000000000001';
+        const STARTED_AT = '2026-10-01T00:00:00.000Z';
+
+        /** A provider that can run the ledger's proc, recording every SQL call; `failSql` makes it throw. */
+        function makeSqlProvider(failSql = false) {
+            const sqlCalls: { Sql: string; Params: unknown[] }[] = [];
+            const provider = {
+                ...(makeProvider(() => makeSessionEntity()) as object),
+                MJCoreSchemaName: '__mj',
+                Dialect: {
+                    ProcedureCallSyntax: (schema: string, name: string, params: string[]) => `EXEC [${schema}].[${name}] ${params.join(', ')}`,
+                    ParameterPlaceholder: (index: number) => `@p${index}`,
+                },
+                ExecuteSQL: vi.fn(async (sql: string, params: unknown[]) => {
+                    sqlCalls.push({ Sql: sql, Params: params });
+                    if (failSql) throw new Error('proc exploded');
+                    return [{ RecordingStatus: null }];
+                }),
+            };
+            return { provider, sqlCalls };
+        }
+
+        async function startWithConsent(provider: unknown) {
+            currentProvider = provider;
+            const createdSession = makeSessionEntity({ ID: RECORDING_SESSION_ID });
+            createSessionMock.mockResolvedValue(createdSession);
+            prepareClientSessionMock.mockResolvedValue({
+                Success: true,
+                ClientConfig: { Provider: 'openai', Model: 'gpt-realtime', EphemeralToken: 'ek', ExpiresAt: '2026-01-01T00:00:00Z', SessionConfig: {} },
+            });
+            const result = await makeResolver().StartRealtimeClientSession(
+                'target-1', makeCtx(), undefined, undefined, undefined, undefined, undefined, undefined, STARTED_AT, true,
+            );
+            return { createdSession, result };
+        }
+
+        /** The one stamp-proc call the start made, with its positional params. */
+        function onlyStamp(sqlCalls: { Sql: string; Params: unknown[] }[]): unknown[] {
+            const stamps = sqlCalls.filter((c) => c.Sql.includes('spStampAIAgentSessionRecordingFile'));
+            expect(stamps).toHaveLength(1);
+            return stamps[0].Params;
+        }
+
+        it('saves RecordingStartedAt through the entity and stamps RecordingMedia and t0 through the ledger proc', async () => {
+            const { provider, sqlCalls } = makeSqlProvider();
+            const { createdSession } = await startWithConsent(provider);
+
+            expect((createdSession.RecordingStartedAt as Date).toISOString()).toBe(STARTED_AT);
+            expect(createdSession.Save).toHaveBeenCalled();
+            const [sessionID, fileID, media, startedAt] = onlyStamp(sqlCalls);
+            expect([sessionID, fileID, media]).toEqual([RECORDING_SESSION_ID, null, 'Audio']);
+            expect((startedAt as Date).toISOString()).toBe(STARTED_AT);
+            expect(createdSession.RecordingMedia).toBeUndefined();
+        });
+
+        it('still stamps t0 through the ledger proc when the entity save fails (the janitor recovers only sessions with a t0)', async () => {
+            errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const { provider, sqlCalls } = makeSqlProvider();
+            createSessionMock.mockReset();
+            const failing = makeSessionEntity({
+                ID: RECORDING_SESSION_ID,
+                Save: vi.fn(async () => false),
+                LatestResult: { CompleteMessage: 'save refused' },
+            });
+            createSessionMock.mockResolvedValue(failing);
+            currentProvider = provider;
+            prepareClientSessionMock.mockResolvedValue({
+                Success: true,
+                ClientConfig: { Provider: 'openai', Model: 'gpt-realtime', EphemeralToken: 'ek', ExpiresAt: '2026-01-01T00:00:00Z', SessionConfig: {} },
+            });
+            await makeResolver().StartRealtimeClientSession(
+                'target-1', makeCtx(), undefined, undefined, undefined, undefined, undefined, undefined, STARTED_AT, true,
+            );
+
+            const [, , , startedAt] = onlyStamp(sqlCalls);
+            expect((startedAt as Date).toISOString()).toBe(STARTED_AT);
+        });
+
+        it('does not fail the session start when the media stamp throws, and logs it with the session id', async () => {
+            errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const { provider } = makeSqlProvider(true);
+            const { result } = await startWithConsent(provider);
+
+            expect(result.AgentSessionId).toBe(RECORDING_SESSION_ID);
+            expect(errSpy?.mock.calls.some((c) => String(c[0]).includes(RECORDING_SESSION_ID) && String(c[0]).includes('proc exploded'))).toBe(true);
+        });
+    });
+
     it('threads preferredModelId to the prepare service and surfaces ModelName + narration template', async () => {
         hasPermissionMock.mockResolvedValue(true);
         // Explicit model selection is gated by 'Realtime: Advanced Session Controls' — grant it.
@@ -376,6 +584,38 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession', () => {
         expect(prepArg.PreferredModelID).toBeUndefined();
         expect(result.ModelName).toBeUndefined();
         expect(result.NarrationInstructionsTemplate).toBeUndefined();
+        // A direct session says nothing about the transport.
+        expect(result.Transport).toBeUndefined();
+        expect(result.RelayUrl).toBeUndefined();
+    });
+
+    it("returns a relay session's transport and relay URL as minted, with no token, and logs neither", async () => {
+        const ticket = '7d1e0c2a-5555-4666-8777-988899990000';
+        const relayUrl = `wss://mjapi.example.test/realtime/relay/${ticket}`;
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-relay' }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: {
+                Provider: 'gemini-enterprise',
+                Model: 'gemini-3.8-live',
+                EphemeralToken: '',
+                ExpiresAt: '2026-01-01T00:00:00Z',
+                Transport: 'relay',
+                RelayUrl: relayUrl,
+                SessionConfig: { model: 'gemini-3.8-live' },
+            },
+        });
+        const consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) => vi.spyOn(console, method));
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx());
+
+        expect(result).toMatchObject({ Provider: 'gemini-enterprise', EphemeralToken: '', Transport: 'relay', RelayUrl: relayUrl });
+        expect(result.SessionConfigJson).not.toContain(ticket);
+        const logged = consoleSpies.flatMap((spy) => spy.mock.calls.map((call: unknown[]) => call.map(String).join(' ')));
+        expect(logged.filter((line) => line.includes(ticket))).toEqual([]);
+        consoleSpies.forEach((spy) => spy.mockRestore());
     });
 
     it('propagates the preferred-model failure (and closes the session) — no silent fallback', async () => {
@@ -671,10 +911,12 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
     });
 
     it('reads the target + co-agent run id from the session config and returns ResultJson', async () => {
-        currentProvider = makeProvider(() =>
-            makeSessionEntity({
-                Config_: JSON.stringify({ targetAgentID: 'target-from-session', coAgentRunID: 'co-run-77' }),
-            }),
+        currentProvider = makeProvider(
+            () =>
+                makeSessionEntity({
+                    Config_: JSON.stringify({ targetAgentID: 'target-from-session', coAgentRunID: CO_RUN_ID }),
+                }),
+            sessionRunLookups([CO_RUN_ID]),
         );
         executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
         const resolver = makeResolver();
@@ -697,7 +939,7 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
         // Target comes from the session, NOT the client.
         expect(relayArg.TargetAgentID).toBe('target-from-session');
         // Delegated run nests under the co-agent observability run from the session config.
-        expect(relayArg.ParentRunID).toBe('co-run-77');
+        expect(relayArg.ParentRunID).toBe(CO_RUN_ID);
         expect(relayArg.Call).toEqual({ CallID: 'call-1', ToolName: 'invoke-target-agent', Arguments: '{"request":"do it"}' });
         expect(heartbeatMock).toHaveBeenCalledWith('session-1', USER, currentProvider);
     });
@@ -761,9 +1003,9 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
 
     it('consumes pendingFeedbackRunID as ResumeRunID and clears it on the next call', async () => {
         const session = makeSessionEntity({
-            Config_: JSON.stringify({ targetAgentID: 'target-1', pendingFeedbackRunID: 'paused-1' }),
+            Config_: JSON.stringify({ targetAgentID: 'target-1', pendingFeedbackRunID: PAUSED_RUN_ID }),
         });
-        currentProvider = makeProvider(() => session);
+        currentProvider = makeProvider(() => session, sessionRunLookups([PAUSED_RUN_ID]));
         // Resumed run completes (no new pause).
         executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"done":1}', Success: true });
         const resolver = makeResolver();
@@ -772,7 +1014,7 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
 
         // The paused id was passed in to resume the run...
         const relayArg = executeRelayedToolMock.mock.calls[0][0] as { ResumeRunID?: string };
-        expect(relayArg.ResumeRunID).toBe('paused-1');
+        expect(relayArg.ResumeRunID).toBe(PAUSED_RUN_ID);
         // ...and cleared from the session config afterward.
         expect(JSON.parse(session.Config_ as string).pendingFeedbackRunID).toBeUndefined();
         expect(session.Save).toHaveBeenCalled();
@@ -780,16 +1022,16 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
 
     it('re-stores a new pendingFeedbackRunID when a resumed run pauses again', async () => {
         const session = makeSessionEntity({
-            Config_: JSON.stringify({ targetAgentID: 'target-1', pendingFeedbackRunID: 'paused-1' }),
+            Config_: JSON.stringify({ targetAgentID: 'target-1', pendingFeedbackRunID: PAUSED_RUN_ID }),
         });
-        currentProvider = makeProvider(() => session);
+        currentProvider = makeProvider(() => session, sessionRunLookups([PAUSED_RUN_ID]));
         executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"q":2}', Success: true, PausedRunID: 'paused-2' });
         const resolver = makeResolver();
 
         await resolver.ExecuteRealtimeSessionTool('session-1', 'call-3', 'invoke-target-agent', '{"request":"yes"}', makeCtx(), makePubSub());
 
         const relayArg = executeRelayedToolMock.mock.calls[0][0] as { ResumeRunID?: string };
-        expect(relayArg.ResumeRunID).toBe('paused-1');
+        expect(relayArg.ResumeRunID).toBe(PAUSED_RUN_ID);
         expect(JSON.parse(session.Config_ as string).pendingFeedbackRunID).toBe('paused-2');
     });
 
@@ -848,6 +1090,28 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool', () => {
             resolver.ExecuteRealtimeSessionTool('session-1', 'call-1', 'x', '{}', makeCtx(), makePubSub()),
         ).rejects.toThrow(/no target agent configured/i);
     });
+
+    it('logs the session id and "no failure detail recorded" when updatePendingFeedbackRunID\'s save is refused silently (#4791)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const session = makeSessionEntity({
+            Config_: JSON.stringify({ targetAgentID: 'target-1' }),
+            Save: vi.fn(async () => false),
+            LatestResult: undefined,
+            ResultHistory: [],
+        });
+        currentProvider = makeProvider(() => session);
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"q":1}', Success: true, PausedRunID: 'paused-1' });
+        const resolver = makeResolver();
+
+        await resolver.ExecuteRealtimeSessionTool('session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub());
+
+        const loggedLines = errSpy.mock.calls.map((call) => String(call[0]));
+        const failureLine = loggedLines.find((line) => line.includes('updatePendingFeedbackRunID'));
+        expect(failureLine).toBeDefined();
+        expect(failureLine).toContain('session-1');
+        expect(failureLine).toContain('no failure detail recorded');
+        expect(failureLine).not.toContain('unknown error');
+    });
 });
 
 describe('RealtimeClientSessionResolver.RelayRealtimeTranscript', () => {
@@ -872,6 +1136,26 @@ describe('RealtimeClientSessionResolver.RelayRealtimeTranscript', () => {
         expect(heartbeatMock).toHaveBeenCalledWith('session-1', USER, currentProvider);
     });
 
+    it("writes the turn on the session's fork", async () => {
+        const detail = makeSessionEntity({ ID: 'detail-t' });
+        const session = makeSessionEntity({ ConversationID: 'conv-7', Config_: JSON.stringify({ targetAgentID: 'target-1', conversationBranchID: 'b1' }) });
+        currentProvider = makeProvider((name) => (name === 'MJ: Conversation Details' ? detail : session));
+
+        await makeResolver().RelayRealtimeTranscript('session-1', 'user', 'hello', makeCtx());
+
+        expect(detail.BranchID).toBe('b1');
+    });
+
+    it('writes the turn on Main when the session has no fork', async () => {
+        const detail = makeSessionEntity({ ID: 'detail-m' });
+        const session = makeSessionEntity({ ConversationID: 'conv-7' });
+        currentProvider = makeProvider((name) => (name === 'MJ: Conversation Details' ? detail : session));
+
+        await makeResolver().RelayRealtimeTranscript('session-1', 'user', 'hello', makeCtx());
+
+        expect(detail.BranchID).toBeNull();
+    });
+
     it("maps a non-user role to 'AI'", async () => {
         const detail = makeSessionEntity({ ID: 'detail-2' });
         const session = makeSessionEntity();
@@ -882,6 +1166,39 @@ describe('RealtimeClientSessionResolver.RelayRealtimeTranscript', () => {
 
         await resolver.RelayRealtimeTranscript('session-1', 'assistant', 'response', makeCtx());
         expect(detail.Role).toBe('AI');
+        // The agent's side of the transcript is the server's write: unmarked, the reply gate refuses it.
+        expect(detail.MarkServerAuthoredReply).toHaveBeenCalled();
+    });
+
+    /** A19: the agent's words come from the browser here, so they are stored only in the caller's own conversation. */
+    it("does not store the agent's side in a conversation the caller doesn't own, while still mirroring to the prompt run, heartbeating, and storing their own side", async () => {
+        const detail = makeSessionEntity({ ID: 'detail-shared' });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
+        const session = makeSessionEntity({
+            ConversationID: 'conv-shared',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
+        });
+        const conversation = makeSessionEntity({ ID: 'conv-shared', UserID: 'the-owner' });
+        currentProvider = makeProvider(
+            (name) => {
+                if (name === 'MJ: Conversation Details') return detail;
+                if (name === 'MJ: Conversations') return conversation;
+                if (name === 'MJ: AI Prompt Runs') return promptRun;
+                return session;
+            },
+            sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
+        );
+        const resolver = makeResolver();
+
+        expect(await resolver.RelayRealtimeTranscript('session-1', 'assistant', 'words the agent never said', makeCtx())).toBe(false);
+        expect(await resolver.RelayRealtimeTranscript('session-1', 'assistant', 'a correction', makeCtx(), true)).toBe(false);
+        expect(detail.Save).not.toHaveBeenCalled();
+        expect(conversation.Load).toHaveBeenCalledWith('conv-shared');
+        expect(promptRun.Save).toHaveBeenCalled();
+        expect(heartbeatMock).toHaveBeenCalledTimes(2);
+
+        expect(await resolver.RelayRealtimeTranscript('session-1', 'user', 'my own words', makeCtx())).toBe(true);
+        expect(detail.Role).toBe('User');
     });
 
     it("maps role case/whitespace-insensitively (' USER ' → 'User')", async () => {
@@ -1322,12 +1639,21 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
      */
     function makeRestoreProvider(opts: {
         prior?: FakeSession;
+        externalId?: string | null;
         rows?: Array<{ Channel: string; Config: string | null }>;
         runViewResult?: { Success: boolean; ErrorMessage?: string; Results?: unknown[] };
     }): { provider: unknown; runView: ReturnType<typeof vi.fn>; prior: FakeSession } {
-        const prior = opts.prior ?? makeSessionEntity({ ID: 'prior-1', UserID: 'user-1' });
+        const prior = opts.prior ?? makeSessionEntity({ ID: PRIOR_1, UserID: 'user-1' });
+        const conversation = makeSessionEntity({ ExternalID: opts.externalId ?? prior.ExternalID ?? 'scope-res-1' });
         const runView = vi.fn(async () => opts.runViewResult ?? { Success: true, Results: opts.rows ?? [] });
-        return { provider: { GetEntityObject: vi.fn(async () => prior), RunView: runView }, runView, prior };
+        return {
+            provider: {
+                GetEntityObject: vi.fn(async (name?: string) => (name === 'MJ: Conversations' ? conversation : prior)),
+                RunView: runView,
+            },
+            runView,
+            prior,
+        };
     }
 
     function setupHappyStart(): void {
@@ -1348,7 +1674,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.PriorChannelStatesJson).toBeDefined();
         expect(JSON.parse(result.PriorChannelStatesJson as string)).toEqual({
@@ -1357,7 +1683,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         });
         // lastSessionId still flows into the new durable session record.
         const createArg = createSessionMock.mock.calls[0][0] as { lastSessionID?: string };
-        expect(createArg.lastSessionID).toBe('prior-1');
+        expect(createArg.lastSessionID).toBe(PRIOR_1);
     });
 
     /** RunView calls that hit the session-channel restore query (the only RunView in the start flow). */
@@ -1380,16 +1706,53 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
     it('omits the field (no state leak, no query) when the prior session belongs to ANOTHER user', async () => {
         setupHappyStart();
         const { provider, runView } = makeRestoreProvider({
-            prior: makeSessionEntity({ ID: 'prior-1', UserID: 'someone-else' }),
+            prior: makeSessionEntity({ ID: PRIOR_1, UserID: 'someone-else' }),
             rows: [{ Channel: 'Whiteboard', Config: '{"secret":true}' }],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.PriorChannelStatesJson).toBeUndefined();
         expect(restoreQueryCalls(runView)).toHaveLength(0);
+    });
+
+    it('skips restore for a second anonymous visitor (same UserID, different AnonymousVisitorID) and allows the matching anonymous visitor', async () => {
+        setupHappyStart();
+        const anonGuest = (visitorId: string): UserInfo =>
+            ({
+                ID: 'anon-1',
+                Email: 'anonymous@magic-link.local',
+                IsMagicLinkAnonymous: true,
+                // An unscoped multi-use invite: redemptions are told apart by mj_sid (a resource scope would be shared).
+                AnonymousVisitorID: visitorId,
+            }) as unknown as UserInfo;
+        const makeAnonResolver = (visitorId: string): RealtimeClientSessionResolver => {
+            const r = new RealtimeClientSessionResolver();
+            (r as unknown as { GetUserFromPayload: () => unknown }).GetUserFromPayload = () => anonGuest(visitorId);
+            return r;
+        };
+
+        const { provider: provider2, runView: runView2 } = makeRestoreProvider({
+            prior: makeSessionEntity({ ID: PRIOR_1, UserID: 'anon-1', ExternalID: 'visitor-1' }),
+            externalId: 'visitor-1',
+            rows: [{ Channel: 'Whiteboard', Config: '{"secret":true}' }],
+        });
+        currentProvider = provider2;
+        const refusedResult = await makeAnonResolver('visitor-2').StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
+        expect(refusedResult.PriorChannelStatesJson).toBeUndefined();
+        expect(restoreQueryCalls(runView2)).toHaveLength(0);
+
+        setupHappyStart();
+        const { provider: provider1 } = makeRestoreProvider({
+            prior: makeSessionEntity({ ID: PRIOR_1, UserID: 'anon-1', ExternalID: 'visitor-1' }),
+            externalId: 'visitor-1',
+            rows: [{ Channel: 'Whiteboard', Config: '{"items":[1]}' }],
+        });
+        currentProvider = provider1;
+        const allowedResult = await makeAnonResolver('visitor-1').StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
+        expect(allowedResult.PriorChannelStatesJson).toBe(JSON.stringify({ Whiteboard: '{"items":[1]}' }));
     });
 
     it('omits the field when the prior session does not exist', async () => {
@@ -1400,7 +1763,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-gone');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_GONE);
 
         expect(result.PriorChannelStatesJson).toBeUndefined();
         expect(restoreQueryCalls(runView)).toHaveLength(0);
@@ -1412,7 +1775,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
         expect(result.PriorChannelStatesJson).toBeUndefined();
     });
 
@@ -1427,7 +1790,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(JSON.parse(result.PriorChannelStatesJson as string)).toEqual({ Whiteboard: '{"items":[]}' });
     });
@@ -1443,10 +1806,111 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         const states = JSON.parse(result.PriorChannelStatesJson as string) as Record<string, string>;
         expect(Object.keys(states)).toEqual(['First']);
+    });
+
+    it('merges channel states across a multi-leg LastSessionID chain (newest non-empty state wins, earlier-leg channels preserved)', async () => {
+        setupHappyStart();
+        const sessionA = makeSessionEntity({ ID: PRIOR_1, UserID: 'user-1', LastSessionID: null });
+        const sessionB = makeSessionEntity({ ID: PRIOR_2, UserID: 'user-1', LastSessionID: PRIOR_1 });
+        const conversation = makeSessionEntity({ ExternalID: 'scope-res-1' });
+        const runView = vi.fn(async () => ({
+            Success: true,
+            Results: [
+                // Returned out of order by DB — resolver must sort newest leg (PRIOR_2) ahead of PRIOR_1.
+                { AgentSessionID: PRIOR_1, Channel: 'Remote Browser', Config: '{"url":"https://leg1.example"}' },
+                { AgentSessionID: PRIOR_1, Channel: 'ArtifactWorkspace', Config: '{"active":"leg1"}' },
+                { AgentSessionID: PRIOR_2, Channel: 'ArtifactWorkspace', Config: '{"active":"leg2"}' },
+                { AgentSessionID: PRIOR_2, Channel: 'Media', Config: '{"items":[1]}' },
+            ],
+        }));
+        const resolver = makeResolver();
+
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name?: string) => {
+                if (name === 'MJ: Conversations') {
+                    return conversation;
+                }
+                const wrapper = makeSessionEntity({ ID: PRIOR_2, UserID: 'user-1', LastSessionID: PRIOR_1 });
+                wrapper.Load = vi.fn(async (id: string) => {
+                    if (id === PRIOR_2) {
+                        Object.assign(wrapper, sessionB);
+                        return true;
+                    }
+                    if (id === PRIOR_1) {
+                        Object.assign(wrapper, sessionA);
+                        return true;
+                    }
+                    return false;
+                });
+                return wrapper;
+            }),
+            RunView: runView,
+        };
+
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_2);
+        expect(JSON.parse(result.PriorChannelStatesJson as string)).toEqual({
+            ArtifactWorkspace: '{"active":"leg2"}',
+            Media: '{"items":[1]}',
+            'Remote Browser': '{"url":"https://leg1.example"}',
+        });
+    });
+
+    it('synthesizes ArtifactWorkspace restore state from ConversationDetailArtifact when no ArtifactWorkspace channel row was saved', async () => {
+        setupHappyStart();
+        const permSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: 'art-doc',
+            CanRead: true,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+        });
+        const runView = vi.fn(async (params: { EntityName?: string }) => {
+            switch (params.EntityName) {
+                case 'MJ: AI Agent Session Channels':
+                    return { Success: true, Results: [{ AgentSessionID: PRIOR_1, Channel: 'Media', Config: '{"items":[]}' }] };
+                case 'MJ: Conversation Details':
+                    return { Success: true, Results: [{ ID: 'det-1' }] };
+                case 'MJ: Conversation Detail Artifacts':
+                    return { Success: true, Results: [{ ConversationDetailID: 'det-1', ArtifactVersionID: 'ver-doc' }] };
+                case 'MJ: Artifact Versions':
+                    return { Success: true, Results: [{ ID: 'ver-doc', ArtifactID: 'art-doc', VersionNumber: 2, Name: 'Demo Document' }] };
+                case 'MJ: Artifacts':
+                    return { Success: true, Results: [{ ID: 'art-doc', Name: 'Demo Document', Type: 'Markdown Document' }] };
+                default:
+                    return { Success: true, Results: [] };
+            }
+        });
+        const { provider: baseProvider } = makeRestoreProvider({});
+        currentProvider = {
+            ...(baseProvider as object),
+            RunView: runView,
+        };
+        const resolver = makeResolver();
+
+        try {
+            const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
+            const parsed = JSON.parse(result.PriorChannelStatesJson as string) as Record<string, string>;
+            expect(parsed.Media).toBe('{"items":[]}');
+            expect(JSON.parse(parsed.ArtifactWorkspace)).toEqual({
+                activeArtifactId: 'art-doc',
+                instances: [
+                    {
+                        ArtifactID: 'art-doc',
+                        ArtifactVersionID: 'ver-doc',
+                        VersionNumber: 2,
+                        Name: 'Demo Document',
+                        ArtifactTypeName: 'Markdown Document',
+                    },
+                ],
+            });
+        } finally {
+            permSpy.mockRestore();
+        }
     });
 
     it('tolerates a failed restore query (start succeeds, field omitted)', async () => {
@@ -1455,7 +1919,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.AgentSessionId).toBe('session-restore');
         expect(result.PriorChannelStatesJson).toBeUndefined();
@@ -1471,7 +1935,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior cha
         };
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.AgentSessionId).toBe('session-restore');
         expect(result.PriorChannelStatesJson).toBeUndefined();
@@ -1504,7 +1968,7 @@ describe('RealtimeClientSessionResolver.SaveSessionChannelArtifact', () => {
         version: FakeSession;
         junction: FakeSession;
     } {
-        const artifact = opts.artifact ?? makeSessionEntity({ ID: 'artifact-1' });
+        const artifact = opts.artifact ?? makeSessionEntity({ ID: 'artifact-1', Delete: vi.fn(async () => true) });
         const version = opts.version ?? makeSessionEntity({ ID: 'version-1' });
         const junction = opts.junction ?? makeSessionEntity({ ID: 'junction-1' });
         const session = opts.session ?? makeSessionEntity();
@@ -1690,6 +2154,7 @@ describe('RealtimeClientSessionResolver.SaveSessionChannelArtifact', () => {
     });
 
     it('returns a structured failure when the artifact header save fails (no version attempted)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const failingArtifact = makeSessionEntity({
             ID: 'artifact-fail',
             Save: vi.fn(async () => false),
@@ -1706,16 +2171,20 @@ describe('RealtimeClientSessionResolver.SaveSessionChannelArtifact', () => {
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toMatch(/artifact save failed/i);
+        expect(result.ErrorMessage).toContain('session session-1');
+        expect(result.ErrorMessage).toContain('db down');
+        expect(errSpy.mock.calls.map((call) => String(call[0]))).toContain(result.ErrorMessage);
         expect(version.Save).not.toHaveBeenCalled();
     });
 
-    it('returns a structured failure (carrying the orphaned ArtifactID) when the version save fails', async () => {
+    it('returns a structured failure and rolls back the orphaned Artifact when the version save fails', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const failingVersion = makeSessionEntity({
             ID: 'version-fail',
             Save: vi.fn(async () => false),
             LatestResult: { CompleteMessage: 'too big' },
         });
-        const { provider, junction } = makeArtifactProvider({
+        const { provider, artifact, junction } = makeArtifactProvider({
             typeRows: [WHITEBOARD_TYPE_ROW],
             detailRows: [{ ID: 'detail-9' }],
             version: failingVersion,
@@ -1726,8 +2195,13 @@ describe('RealtimeClientSessionResolver.SaveSessionChannelArtifact', () => {
         const result = await resolver.SaveSessionChannelArtifact('session-1', 'Whiteboard', 'Board', '{}', makeCtx());
 
         expect(result.Success).toBe(false);
-        expect(result.ArtifactID).toBe('artifact-1');
+        expect(artifact.Delete).toHaveBeenCalledTimes(1);
+        expect(result.ArtifactID).toBeUndefined();
         expect(result.ArtifactVersionID).toBeUndefined();
+        expect(result.ErrorMessage).toMatch(/artifact version save failed/i);
+        expect(result.ErrorMessage).toContain('session session-1');
+        expect(result.ErrorMessage).toContain('too big');
+        expect(errSpy.mock.calls.map((call) => String(call[0]))).toContain(result.ErrorMessage);
         expect(junction.Save).not.toHaveBeenCalled();
     });
 
@@ -1908,6 +2382,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
     interface ChainRow {
         UserID: string;
         LastSessionID?: string | null;
+        ExternalID?: string | null;
     }
 
     interface DetailQueryRow {
@@ -1936,7 +2411,16 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
             return { Success: true, Results: [] }; // session-channel restore — none
         });
         const provider = {
-            GetEntityObject: vi.fn(async () => {
+            GetEntityObject: vi.fn(async (entityName?: string) => {
+                if (entityName === 'MJ: Conversations') {
+                    const conv = makeSessionEntity();
+                    conv.Load = vi.fn(async (convId: string) => {
+                        const row = opts.chain[convId];
+                        conv.ExternalID = row?.ExternalID ?? 'scope-res-1';
+                        return true;
+                    });
+                    return conv;
+                }
                 const entity = makeSessionEntity();
                 entity.Load = vi.fn(async (id: string) => {
                     const row = opts.chain[id];
@@ -1944,6 +2428,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
                         return false;
                     }
                     entity.ID = id;
+                    entity.ConversationID = id;
                     entity.UserID = row.UserID;
                     entity.LastSessionID = row.LastSessionID ?? null;
                     return true;
@@ -1972,13 +2457,13 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
     it('threads the prior leg\'s role-tagged transcript into PrepareClientSession.PriorTranscript', async () => {
         setupHappyStart();
         const { provider } = makeHydrationProvider({
-            chain: { 'prior-1': { UserID: 'user-1' } },
+            chain: { [PRIOR_1]: { UserID: 'user-1' } },
             detailRows: [turn('User', 'hello there'), turn('AI', 'hi! how can I help?')],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(prepTranscriptArg()).toBe('User: hello there\nAssistant: hi! how can I help?');
     });
@@ -1987,23 +2472,23 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
         setupHappyStart();
         const { provider, runView } = makeHydrationProvider({
             chain: {
-                'prior-2': { UserID: 'user-1', LastSessionID: 'prior-1' },
-                'prior-1': { UserID: 'user-1' },
+                [PRIOR_2]: { UserID: 'user-1', LastSessionID: PRIOR_1 },
+                [PRIOR_1]: { UserID: 'user-1' },
             },
             detailRows: [turn('User', 'first leg'), turn('AI', 'second leg')],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-2');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_2);
 
         const detailCall = runView.mock.calls.find(
             (c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Conversation Details',
         );
         expect(detailCall).toBeDefined();
         const filter = (detailCall![0] as { ExtraFilter: string }).ExtraFilter;
-        expect(filter).toContain("'prior-2'");
-        expect(filter).toContain("'prior-1'");
+        expect(filter).toContain(`'${PRIOR_2}'`);
+        expect(filter).toContain(`'${PRIOR_1}'`);
         expect(prepTranscriptArg()).toBe('User: first leg\nAssistant: second leg');
     });
 
@@ -2011,15 +2496,15 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
         setupHappyStart();
         const { provider } = makeHydrationProvider({
             chain: {
-                'prior-a': { UserID: 'user-1', LastSessionID: 'prior-b' },
-                'prior-b': { UserID: 'user-1', LastSessionID: 'prior-a' },
+                [PRIOR_A]: { UserID: 'user-1', LastSessionID: PRIOR_B },
+                [PRIOR_B]: { UserID: 'user-1', LastSessionID: PRIOR_A },
             },
             detailRows: [turn('User', 'looped once')],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-a');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_A);
 
         expect(result.AgentSessionId).toBe('session-new');
         expect(prepTranscriptArg()).toBe('User: looped once');
@@ -2028,11 +2513,11 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
     it('keeps only the NEWEST 30 turns (oldest dropped)', async () => {
         setupHappyStart();
         const rows = Array.from({ length: 35 }, (_, i) => turn('User', `turn ${i}`, `d-${i}`));
-        const { provider } = makeHydrationProvider({ chain: { 'prior-1': { UserID: 'user-1' } }, detailRows: rows });
+        const { provider } = makeHydrationProvider({ chain: { [PRIOR_1]: { UserID: 'user-1' } }, detailRows: rows });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         const lines = (prepTranscriptArg() ?? '').split('\n');
         expect(lines).toHaveLength(30);
@@ -2044,11 +2529,11 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
         setupHappyStart();
         // 10 turns of 1000 chars each — only the newest ~7 fit the 8000-char budget.
         const rows = Array.from({ length: 10 }, (_, i) => turn('User', `${i}`.padEnd(1000, 'x'), `d-${i}`));
-        const { provider } = makeHydrationProvider({ chain: { 'prior-1': { UserID: 'user-1' } }, detailRows: rows });
+        const { provider } = makeHydrationProvider({ chain: { [PRIOR_1]: { UserID: 'user-1' } }, detailRows: rows });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         const transcript = prepTranscriptArg() ?? '';
         expect(transcript.length).toBeLessThanOrEqual(8000);
@@ -2061,7 +2546,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
     it('skips hidden, error-role, and empty rows', async () => {
         setupHappyStart();
         const { provider } = makeHydrationProvider({
-            chain: { 'prior-1': { UserID: 'user-1' } },
+            chain: { [PRIOR_1]: { UserID: 'user-1' } },
             detailRows: [
                 { ID: 'd-1', Role: 'Error', Message: 'boom', HiddenToUser: false },
                 { ID: 'd-2', Role: 'AI', Message: 'secret', HiddenToUser: true },
@@ -2073,7 +2558,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(prepTranscriptArg()).toBe('User: visible');
     });
@@ -2092,50 +2577,85 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
     it('omits PriorTranscript (no leak) when the prior session belongs to ANOTHER user', async () => {
         setupHappyStart();
         const { provider } = makeHydrationProvider({
-            chain: { 'prior-1': { UserID: 'someone-else' } },
+            chain: { [PRIOR_1]: { UserID: 'someone-else' } },
             detailRows: [turn('User', 'their words')],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(prepTranscriptArg()).toBeUndefined();
+    });
+
+    it('skips prior legs owned by a different anonymous visitor (same UserID, different AnonymousVisitorID) and allows the matching visitor', async () => {
+        setupHappyStart();
+        const anonGuest = (visitorId: string): UserInfo =>
+            ({
+                ID: 'anon-1',
+                Email: 'anonymous@magic-link.local',
+                IsMagicLinkAnonymous: true,
+                // An unscoped multi-use invite: redemptions are told apart by mj_sid (a resource scope would be shared).
+                AnonymousVisitorID: visitorId,
+            }) as unknown as UserInfo;
+        const makeAnonResolver = (visitorId: string): RealtimeClientSessionResolver => {
+            const r = new RealtimeClientSessionResolver();
+            (r as unknown as { GetUserFromPayload: () => unknown }).GetUserFromPayload = () => anonGuest(visitorId);
+            return r;
+        };
+
+        const { provider: provider2 } = makeHydrationProvider({
+            chain: { [PRIOR_1]: { UserID: 'anon-1', ExternalID: 'visitor-1' } },
+            detailRows: [turn('User', 'visitor 1 secret')],
+        });
+        currentProvider = provider2;
+        await makeAnonResolver('visitor-2').StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
+        expect(prepTranscriptArg()).toBeUndefined();
+
+        prepareClientSessionMock.mockClear();
+        setupHappyStart();
+        const { provider: provider1 } = makeHydrationProvider({
+            chain: { [PRIOR_1]: { UserID: 'anon-1', ExternalID: 'visitor-1' } },
+            detailRows: [turn('User', 'visitor 1 secret')],
+        });
+        currentProvider = provider1;
+        await makeAnonResolver('visitor-1').StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
+        expect(prepTranscriptArg()).toBe('User: visitor 1 secret');
     });
 
     it('stops the chain walk at the first UNOWNED deeper leg but keeps the owned legs', async () => {
         setupHappyStart();
         const { provider, runView } = makeHydrationProvider({
             chain: {
-                'prior-2': { UserID: 'user-1', LastSessionID: 'prior-1' },
-                'prior-1': { UserID: 'someone-else' },
+                [PRIOR_2]: { UserID: 'user-1', LastSessionID: PRIOR_1 },
+                [PRIOR_1]: { UserID: 'someone-else' },
             },
             detailRows: [turn('User', 'owned leg only')],
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-2');
+        await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_2);
 
         const detailCall = runView.mock.calls.find(
             (c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Conversation Details',
         );
         const filter = (detailCall![0] as { ExtraFilter: string }).ExtraFilter;
-        expect(filter).toContain("'prior-2'");
-        expect(filter).not.toContain("'prior-1'");
+        expect(filter).toContain(`'${PRIOR_2}'`);
+        expect(filter).not.toContain(`'${PRIOR_1}'`);
         expect(prepTranscriptArg()).toBe('User: owned leg only');
     });
 
     it('tolerates a failed details query (start succeeds, no hydration)', async () => {
         setupHappyStart();
         const { provider } = makeHydrationProvider({
-            chain: { 'prior-1': { UserID: 'user-1' } },
+            chain: { [PRIOR_1]: { UserID: 'user-1' } },
             detailQueryFails: true,
         });
         currentProvider = provider;
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.AgentSessionId).toBe('session-new');
         expect(prepTranscriptArg()).toBeUndefined();
@@ -2151,7 +2671,7 @@ describe('RealtimeClientSessionResolver.StartRealtimeClientSession — prior-tra
         };
         const resolver = makeResolver();
 
-        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, 'prior-1');
+        const result = await resolver.StartRealtimeClientSession('target-1', makeCtx(), undefined, PRIOR_1);
 
         expect(result.AgentSessionId).toBe('session-new');
         expect(prepTranscriptArg()).toBeUndefined();
@@ -2247,10 +2767,11 @@ describe('RealtimeClientSessionResolver.RelayRealtimeUsage', () => {
     }): { provider: unknown; promptRun: FakeSession } {
         const session =
             opts.session ??
-            makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 'target-1', promptRunID: 'prompt-run-1' }) });
-        const promptRun = opts.promptRun ?? makeSessionEntity({ ID: 'prompt-run-1', TokensPrompt: null, TokensCompletion: null, TokensUsed: null });
+            makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }) });
+        const promptRun = opts.promptRun ?? makeSessionEntity({ ID: PROMPT_RUN_ID, TokensPrompt: null, TokensCompletion: null, TokensUsed: null });
         const provider = {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Prompt Runs' ? promptRun : session)),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
         };
         return { provider, promptRun };
     }
@@ -2276,7 +2797,7 @@ describe('RealtimeClientSessionResolver.RelayRealtimeUsage', () => {
         const ok = await resolver.RelayRealtimeUsage('session-1', 30, 5, makeCtx());
 
         expect(ok).toBe(true);
-        expect(promptRun.Load).toHaveBeenCalledWith('prompt-run-1');
+        expect(promptRun.Load).toHaveBeenCalledWith(PROMPT_RUN_ID);
         expect(promptRun.TokensPrompt).toBe(130);
         expect(promptRun.TokensCompletion).toBe(45);
         expect(promptRun.TokensUsed).toBe(175);
@@ -2334,6 +2855,28 @@ describe('RealtimeClientSessionResolver.RelayRealtimeUsage', () => {
         expect(promptRun.Save).not.toHaveBeenCalled();
     });
 
+    it('logs a missing co-agent promptRunID once per session, not once per relay', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const missingRunLines = (): string[] =>
+            (errSpy?.mock.calls ?? []).map((c) => c.map(String).join(' ')).filter((m) => m.includes('has no co-agent promptRunID'));
+        const resolver = makeResolver();
+
+        for (const sessionID of ['session-no-run-a', 'session-no-run-b']) {
+            const { provider } = makeUsageProvider({
+                session: makeSessionEntity({ ID: sessionID, Config_: JSON.stringify({ targetAgentID: 'target-1' }) }),
+            });
+            currentProvider = provider;
+            for (let i = 0; i < 3; i++) {
+                await expect(resolver.RelayRealtimeUsage(sessionID, 10, 5, makeCtx())).resolves.toBe(false);
+            }
+        }
+
+        const lines = missingRunLines();
+        expect(lines).toHaveLength(2);
+        expect(lines[0]).toContain('session-no-run-a');
+        expect(lines[1]).toContain('session-no-run-b');
+    });
+
     it('returns false (tolerant, no throw) when the session config is missing/malformed', async () => {
         const { provider } = makeUsageProvider({ session: makeSessionEntity({ Config_: '{broken json' }) });
         currentProvider = provider;
@@ -2373,7 +2916,7 @@ describe('RealtimeClientSessionResolver.RelayRealtimeUsage', () => {
         const { provider, promptRun } = makeUsageProvider({
             session: makeSessionEntity({
                 Status: 'Closed',
-                Config_: JSON.stringify({ targetAgentID: 'target-1', promptRunID: 'prompt-run-1' }),
+                Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
             }),
         });
         currentProvider = provider;
@@ -2385,6 +2928,69 @@ describe('RealtimeClientSessionResolver.RelayRealtimeUsage', () => {
         expect(promptRun.TokensPrompt).toBe(9);
         expect(promptRun.TokensCompletion).toBe(3);
         expect(promptRun.TokensUsed).toBe(12);
+    });
+
+    describe('per-modality details (usageDetailsJson)', () => {
+        /** The usage record the run's details hold after the relay. */
+        function storedRecord(promptRun: FakeSession): unknown {
+            const details = promptRun['ModelSpecificResponseDetails'];
+            return typeof details === 'string' ? (JSON.parse(details) as Record<string, unknown>)['RealtimeUsage'] : undefined;
+        }
+
+        it('adds the relayed blocks into the usage record on the prompt run', async () => {
+            const { provider, promptRun } = makeUsageProvider({});
+            currentProvider = provider;
+            const details = JSON.stringify({ Input: { TextTokens: 60, AudioTokens: 40 }, Output: { AudioTokens: 100, VideoTokens: 6192, VideoSeconds: 1.5 } });
+
+            const ok = await makeResolver().RelayRealtimeUsage('session-1', 100, 6292, makeCtx(), details);
+
+            expect(ok).toBe(true);
+            expect(promptRun.TokensCompletion).toBe(6292);
+            expect(storedRecord(promptRun)).toEqual({ Input: { TextTokens: 60, AudioTokens: 40 }, Output: { AudioTokens: 100, VideoTokens: 6192, VideoSeconds: 1.5 } });
+        });
+
+        it('stores a relay that carries only avatar video seconds, rather than treating it as a no-op', async () => {
+            const { provider, promptRun } = makeUsageProvider({});
+            currentProvider = provider;
+
+            const ok = await makeResolver().RelayRealtimeUsage('session-1', 0, 0, makeCtx(), JSON.stringify({ Output: { VideoSeconds: 2.25 } }));
+
+            expect(ok).toBe(true);
+            expect(promptRun.Save).toHaveBeenCalled();
+            expect(storedRecord(promptRun)).toEqual({ Output: { VideoSeconds: 2.25 } });
+        });
+
+        it('is a no-op for details with nothing in them and no tokens', async () => {
+            const { provider, promptRun } = makeUsageProvider({});
+            currentProvider = provider;
+
+            for (const details of ['{"Output":{"VideoSeconds":0}}', '{broken', '{"Output":{"Bogus":5}}']) {
+                await expect(makeResolver().RelayRealtimeUsage('session-1', 0, 0, makeCtx(), details)).resolves.toBe(true);
+            }
+            expect(promptRun.Load).not.toHaveBeenCalled();
+        });
+
+        it('drops details longer than a relay ever needs, and still stores the tokens', async () => {
+            const { provider, promptRun } = makeUsageProvider({});
+            currentProvider = provider;
+            const oversized = JSON.stringify({ Output: { VideoSeconds: 2 }, Padding: 'x'.repeat(5000) });
+
+            const ok = await makeResolver().RelayRealtimeUsage('session-1', 10, 5, makeCtx(), oversized);
+
+            expect(ok).toBe(true);
+            expect(promptRun.TokensPrompt).toBe(10);
+            expect(storedRecord(promptRun)).toBeUndefined();
+        });
+
+        it('keeps only the fields a block defines, with usable values', async () => {
+            const { provider, promptRun } = makeUsageProvider({});
+            currentProvider = provider;
+            const details = JSON.stringify({ Output: { VideoSeconds: -3, AudioTokens: 'lots', VideoTokens: 12, Injected: 1 }, Other: { TextTokens: 1 } });
+
+            await makeResolver().RelayRealtimeUsage('session-1', 1, 1, makeCtx(), details);
+
+            expect(storedRecord(promptRun)).toEqual({ Output: { VideoTokens: 12 } });
+        });
     });
 });
 
@@ -2769,6 +3375,187 @@ describe('RealtimeClientSessionResolver — app awareness (applicationId / appCo
         const relayArg = executeRelayedToolMock.mock.calls[0][0] as { AllowedAgents?: Array<{ agentId: string }> };
         expect(relayArg.AllowedAgents?.map(a => a.agentId)).toEqual(['skip-1']);
     });
+
+    it('does not pass the directActions stored in the session config into ExecuteRelayedTool', async () => {
+        currentProvider = makeProvider(() =>
+            makeSessionEntity({
+                Config_: JSON.stringify({
+                    targetAgentID: 'lead-1',
+                    directActions: { enabled: true, actionNames: ['SendEmail'] },
+                }),
+            }),
+        );
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+        const resolver = makeResolver();
+
+        await resolver.ExecuteRealtimeSessionTool(
+            'session-1', 'call-1', 'SendEmail', '{"To":"user@test.com"}', makeCtx(), makePubSub(),
+        );
+
+        const relayArg = executeRelayedToolMock.mock.calls[0][0] as { DirectActions?: { enabled: boolean; actionNames: string[] } };
+        // The owner can edit Config, so the service takes direct actions from server-side state instead.
+        expect(relayArg.DirectActions).toBeUndefined();
+    });
+});
+
+describe('RealtimeClientSessionResolver — delegated runs get the browser session and app context', () => {
+    const appContext = {
+        App: { Name: 'Dashboards', Description: '' },
+        ActiveNavItem: { Name: 'Sales Overview' },
+        OtherNavItems: [],
+        User: { Name: 'A', Roles: [] },
+        Capabilities: { Tools: [{ Name: 'AddPanel', Description: 'Adds a panel', InputSchema: {} }] },
+    };
+    /** Mirrors the resolver's MAX_CLIENT_TOOLS_JSON_CHARS, the cap on a stored app-context snapshot. */
+    const APP_CONTEXT_CAP_CHARS = 256_000;
+
+    beforeEach(() => {
+        // The resolver logs each relayed tool dispatch to the console; keep test output clean.
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    });
+
+    /** Starts a session whose browser sent `appContextJson` and returns the created session entity. */
+    async function startWithAppContext(appContextJson: string): Promise<FakeSession> {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        const createdSession = makeSessionEntity({ ID: 'session-app' });
+        createSessionMock.mockResolvedValue(createdSession);
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: { Provider: 'openai', Model: 'm', EphemeralToken: 'ek', ExpiresAt: '2099-01-01T00:00:00Z', SessionConfig: {} },
+        });
+        await makeResolver().StartRealtimeClientSession(
+            'target-1', makeCtx(),
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+            'app-9', appContextJson,
+        );
+        return createdSession;
+    }
+
+    /** An app-context snapshot whose JSON is exactly `chars` long, padded through AdditionalContext. */
+    function snapshotOfLength(chars: number): typeof appContext & { AdditionalContext: { Padding: string } } {
+        const unpadded = { ...appContext, AdditionalContext: { Padding: '' } };
+        return { ...appContext, AdditionalContext: { Padding: 'x'.repeat(chars - JSON.stringify(unpadded).length) } };
+    }
+
+    it('stores the parsed appContext on the session config in the post-prepare write', async () => {
+        const session = await startWithAppContext(JSON.stringify(appContext));
+
+        expect(JSON.parse(session.Config_ as string).appContext).toEqual(appContext);
+    });
+
+    it('stores an appContext whose JSON is exactly at the size cap', async () => {
+        const atCap = snapshotOfLength(APP_CONTEXT_CAP_CHARS);
+        expect(JSON.stringify(atCap)).toHaveLength(APP_CONTEXT_CAP_CHARS);
+
+        const session = await startWithAppContext(JSON.stringify(atCap));
+
+        expect(JSON.parse(session.Config_ as string).appContext).toEqual(atCap);
+    });
+
+    it('stores no appContext over the size cap and logs a warning', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        const session = await startWithAppContext(JSON.stringify(snapshotOfLength(APP_CONTEXT_CAP_CHARS + 1)));
+
+        const persisted = JSON.parse(session.Config_ as string) as { targetAgentID?: string; appContext?: unknown };
+        expect(persisted.targetAgentID).toBe('target-1');
+        expect(persisted.appContext).toBeUndefined();
+        const warning = errSpy.mock.calls.map((call) => String(call[0])).find((line) => line.includes('app context'));
+        expect(warning).toContain('[WARNING]');
+        expect(warning).toContain('session-app');
+        expect(warning).toContain(String(APP_CONTEXT_CAP_CHARS));
+    });
+
+    it('passes the browser session id and the stored appContext into ExecuteRelayedTool', async () => {
+        currentProvider = makeProvider(() =>
+            makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 'target-1', appContext }) }),
+        );
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+
+        await makeResolver().ExecuteRealtimeSessionTool(
+            'session-1', 'call-1', 'invoke-target-agent', '{"request":"x"}', makeCtx(), makePubSub(),
+        );
+
+        const relayArg = executeRelayedToolMock.mock.calls[0][0] as { BrowserSessionID?: string; AppContext?: unknown };
+        // The client-tool channel is keyed on the caller's GraphQL session id (x-session-id).
+        expect(relayArg.BrowserSessionID).toBe('pubsub-session-1');
+        expect(relayArg.AppContext).toEqual(appContext);
+    });
+
+    it('passes no AppContext when the session config has none', async () => {
+        currentProvider = makeProvider(() => makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 'target-1' }) }));
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+
+        await makeResolver().ExecuteRealtimeSessionTool('session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub());
+
+        const relayArg = executeRelayedToolMock.mock.calls[0][0] as { BrowserSessionID?: string; AppContext?: unknown };
+        expect(relayArg.AppContext).toBeUndefined();
+        expect(relayArg.BrowserSessionID).toBe('pubsub-session-1');
+    });
+
+    it('ignores a stored appContext that is not an object', async () => {
+        currentProvider = makeProvider(() =>
+            makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 'target-1', appContext: 'not-an-object' }) }),
+        );
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+
+        await makeResolver().ExecuteRealtimeSessionTool('session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub());
+
+        const relayArg = executeRelayedToolMock.mock.calls[0][0] as { AppContext?: unknown };
+        expect(relayArg.AppContext).toBeUndefined();
+    });
+
+    it('passes no AppContext when the run is elevated to the system user for a scoped-anonymous caller', async () => {
+        const systemUser = { ID: 'system-1', Email: 'system@system.org' } as UserInfo;
+        const anonymousCaller = {
+            ID: 'anon-1',
+            Email: 'anonymous@magic-link.local',
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'scope-res-1',
+            MagicLinkScope: { ResourceID: 'scope-res-1' },
+        } as UserInfo;
+        /** A resolver whose caller is a scoped anonymous magic-link visitor. */
+        class AnonymousCallerResolver extends RealtimeClientSessionResolver {
+            protected override GetUserFromPayload(): UserInfo | undefined {
+                return anonymousCaller;
+            }
+        }
+        getSystemUserMock.mockReturnValue(systemUser);
+        currentProvider = makeProvider(() =>
+            makeSessionEntity({ UserID: 'anon-1', Config_: JSON.stringify({ targetAgentID: 'target-1', appContext }) }),
+        );
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"ok":true}', Success: true });
+
+        await new AnonymousCallerResolver().ExecuteRealtimeSessionTool(
+            'session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub(),
+        );
+
+        expect(executeRelayedToolMock.mock.calls[0][1]).toBe(systemUser);
+        const relayArg = executeRelayedToolMock.mock.calls[0][0] as { BrowserSessionID?: string; AppContext?: unknown };
+        expect(relayArg.AppContext).toBeUndefined();
+        expect(relayArg.BrowserSessionID).toBe('pubsub-session-1');
+    });
+
+    it('keeps appContext and directActions when a paused run rewrites the session config', async () => {
+        const directActions = { enabled: true, actionNames: ['SendEmail'] };
+        const session = makeSessionEntity({
+            Config_: JSON.stringify({ targetAgentID: 'target-1', appContext, directActions }),
+        });
+        currentProvider = makeProvider(() => session);
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"q":1}', Success: true, PausedRunID: 'paused-1' });
+
+        await makeResolver().ExecuteRealtimeSessionTool('session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub());
+
+        const persisted = JSON.parse(session.Config_ as string) as {
+            pendingFeedbackRunID?: string;
+            appContext?: unknown;
+            directActions?: unknown;
+        };
+        expect(persisted.pendingFeedbackRunID).toBe('paused-1');
+        expect(persisted.appContext).toEqual(appContext);
+        expect(persisted.directActions).toEqual(directActions);
+    });
 });
 
 describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3371)', () => {
@@ -2777,6 +3564,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         ID: 'anon-1',
         Email: 'anonymous@magic-link.local',
         IsMagicLinkAnonymous: true,
+        AnonymousVisitorID: 'scope-res-1',
         MagicLinkScope: { ResourceID: 'scope-res-1' },
     };
     const SYSTEM_USER = { ID: 'system-1', Email: 'system@system.org' } as UserInfo;
@@ -2860,14 +3648,52 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect(executeRelayedToolMock.mock.calls[0][1]).toBe(ANON_USER);
     });
 
+    it('refuses a direct action from a scoped anonymous caller without dispatching it or writing a turn as the system user (#4791)', async () => {
+        const detail = makeSessionEntity({ ID: 'detail-1' });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) =>
+                name === 'MJ: Conversation Details' ? detail : makeSessionEntity({ UserID: 'anon-1' }),
+            ),
+        };
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"success":true}', Success: true });
+        const resolver = makeAnonResolver();
+
+        const out = await resolver.ExecuteRealtimeSessionTool(
+            'session-1', 'call-1', 'Some Direct Action', '{}', makeCtx(), makePubSub(),
+        );
+
+        // Scope-limited callers get no direct actions, so nothing is dispatched, elevated or not…
+        expect(JSON.parse(out)).toMatchObject({ success: false });
+        expect(executeRelayedToolMock).not.toHaveBeenCalled();
+        // …and no hidden Conversation Detail turn is written, least of all as the system user.
+        expect(getEntityObjectSpy()).not.toHaveBeenCalledWith('MJ: Conversation Details', SYSTEM_USER);
+        expect(detail.Save).not.toHaveBeenCalled();
+    });
+
+    it('writes the direct-action tool turn as the caller unchanged for a normal authenticated user', async () => {
+        const detail = makeSessionEntity({ ID: 'detail-2' });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: Conversation Details' ? detail : makeSessionEntity())),
+        };
+        executeRelayedToolMock.mockResolvedValue({ ResultJson: '{"success":true}', Success: true });
+        const resolver = makeResolver();
+
+        await resolver.ExecuteRealtimeSessionTool(
+            'session-1', 'call-1', 'Some Direct Action', '{}', makeCtx(), makePubSub(),
+        );
+
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Details', USER);
+    });
+
     it('accumulates relayed usage onto the prompt run under the SYSTEM user', async () => {
         const session = makeSessionEntity({
             UserID: 'anon-1',
-            Config_: JSON.stringify({ targetAgentID: 'target-1', promptRunID: 'prompt-run-1' }),
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
         });
-        const promptRun = makeSessionEntity({ ID: 'prompt-run-1', TokensPrompt: null, TokensCompletion: null, TokensUsed: null });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, TokensPrompt: null, TokensCompletion: null, TokensUsed: null });
         currentProvider = {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Prompt Runs' ? promptRun : session)),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
         };
         const resolver = makeAnonResolver();
 
@@ -2882,9 +3708,9 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
     it('mirrors the transcript turn onto the prompt run as SYSTEM while the Conversation Detail stays the caller', async () => {
         const session = makeSessionEntity({
             UserID: 'anon-1',
-            Config_: JSON.stringify({ targetAgentID: 'target-1', promptRunID: 'prompt-run-1' }),
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
         });
-        const promptRun = makeSessionEntity({ ID: 'prompt-run-1', Messages: null });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
         const detail = makeSessionEntity({ ID: 'detail-1' });
         currentProvider = {
             GetEntityObject: vi.fn(async (name: string) => {
@@ -2892,6 +3718,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
                 if (name === 'MJ: Conversation Details') return detail;
                 return session;
             }),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
         };
         const resolver = makeAnonResolver();
 
@@ -2908,11 +3735,12 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
     it('records the co-agent tool turn (RelayRealtimeToolTurn) under the SYSTEM user', async () => {
         const session = makeSessionEntity({
             UserID: 'anon-1',
-            Config_: JSON.stringify({ targetAgentID: 'target-1', promptRunID: 'prompt-run-1' }),
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
         });
-        const promptRun = makeSessionEntity({ ID: 'prompt-run-1', Messages: null });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
         currentProvider = {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Prompt Runs' ? promptRun : session)),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
         };
         const resolver = makeAnonResolver();
 
@@ -2920,6 +3748,60 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
 
         expect(ok).toBe(true);
         expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: AI Prompt Runs', SYSTEM_USER);
+    });
+
+    it('writes the hidden co-agent tool turn (RelayRealtimeToolTurn) as the CALLER (#4791)', async () => {
+        const session = makeSessionEntity({
+            UserID: 'anon-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
+        });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
+        const detail = makeSessionEntity({ ID: 'detail-3' });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: AI Prompt Runs') return promptRun;
+                if (name === 'MJ: Conversation Details') return detail;
+                return session;
+            }),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
+        };
+        const resolver = makeAnonResolver();
+
+        const ok = await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{"url":"x"}');
+
+        expect(ok).toBe(true);
+        // The co-agent run mirror stays SYSTEM…
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: AI Prompt Runs', SYSTEM_USER);
+        // …but the hidden Conversation Detail tool-turn is written as the CALLER, never SYSTEM.
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Details', ANON_USER);
+        expect(getEntityObjectSpy()).not.toHaveBeenCalledWith('MJ: Conversation Details', SYSTEM_USER);
+    });
+
+    it("does not write a hidden tool-turn Conversation Detail in a conversation the caller doesn't own, while still mirroring to the prompt run", async () => {
+        const session = makeSessionEntity({
+            UserID: 'anon-1',
+            ConversationID: 'conv-shared',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
+        });
+        const conversation = makeSessionEntity({ ID: 'conv-shared', UserID: 'someone-else' });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
+        const detail = makeSessionEntity({ ID: 'detail-shared-tool' });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: AI Prompt Runs') return promptRun;
+                if (name === 'MJ: Conversations') return conversation;
+                if (name === 'MJ: Conversation Details') return detail;
+                return session;
+            }),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
+        };
+        const resolver = makeAnonResolver();
+
+        const ok = await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{"url":"x"}');
+
+        expect(ok).toBe(true);
+        expect(promptRun.Save).toHaveBeenCalled();
+        expect(detail.Save).not.toHaveBeenCalled();
     });
 
     it('prepares the session with observability under the SYSTEM user while UserID stays the visitor', async () => {
@@ -2949,6 +3831,30 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect(prepUser).toBe(SYSTEM_USER);
         // …but run attribution + memory scope stay the visitor's.
         expect(prepInput.UserID).toBe('anon-1');
+    });
+
+    /** Starts a session as `resolver`'s caller and returns the input the prepare service received. */
+    async function startAndCapturePrepInput(resolver: RealtimeClientSessionResolver, userID: string): Promise<{ ExcludeDirectActions?: boolean }> {
+        currentProvider = makeProvider(() => makeSessionEntity({ UserID: userID }));
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-start', UserID: userID }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: { Provider: 'openai', Model: 'gpt-realtime', EphemeralToken: 'ek_abc', ExpiresAt: '2026-01-01T00:00:00Z', SessionConfig: {} },
+        });
+        await resolver.StartRealtimeClientSession('target-1', makeCtx());
+        return prepareClientSessionMock.mock.calls[0][0] as { ExcludeDirectActions?: boolean };
+    }
+
+    it('prepares a scope-limited caller\'s session with no direct actions', async () => {
+        const prepInput = await startAndCapturePrepInput(makeAnonResolver(), 'anon-1');
+
+        expect(prepInput.ExcludeDirectActions).toBe(true);
+    });
+
+    it('prepares a caller that is not scope-limited with direct actions', async () => {
+        const prepInput = await startAndCapturePrepInput(makeResolver(), 'user-1');
+
+        expect(prepInput.ExcludeDirectActions).toBe(false);
     });
 
     it('junction-links delegated artifacts under the SYSTEM user and stamps the hidden anchor with the SESSION owner', async () => {
@@ -2983,6 +3889,10 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         // The junction write (an entity the anon role does NOT hold) runs as the SYSTEM user.
         expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Detail Artifacts', SYSTEM_USER);
         expect(junctions).toHaveLength(1);
+        // The hidden anchor `Conversation Detail` is written as the CALLER (#4791) — like every
+        // other `MJ: Conversation Details` write, the System user is refused as not the owner.
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Details', ANON_USER);
+        expect(getEntityObjectSpy()).not.toHaveBeenCalledWith('MJ: Conversation Details', SYSTEM_USER);
         // The hidden anchor is attributed to the SESSION owner, not the elevated principal.
         expect(anchors).toHaveLength(1);
         expect(anchors[0].UserID).toBe('anon-1');
@@ -2990,7 +3900,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
 
     /** Provider routing the session (ownership) and the co-agent (recording storage resolution). */
     function makeRecordingProvider(): unknown {
-        const session = makeSessionEntity({ UserID: 'anon-1' });
+        const session = makeSessionEntity({ UserID: 'anon-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z') });
         const agent = makeSessionEntity({ ID: 'co-agent-1' });
         return {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)),
@@ -3032,6 +3942,24 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect(deleteSegmentsMock).not.toHaveBeenCalled();
     });
 
+    it('reports a file that uploaded but was not stamped on the session as a failure and keeps the shards', async () => {
+        // The store returns the uploaded file id together with the stamp failure (#6010): the session does not
+        // point at the file, so the crash-recovery shards are the only copy the janitor can still recover.
+        currentProvider = makeRecordingProvider();
+        storeRecordingMock.mockResolvedValue({
+            FileID: 'file-unstamped',
+            ErrorMessage: 'file file-unstamped uploaded and linked, but not stamped on session session-1: proc missing',
+        });
+        const resolver = makeAnonResolver();
+
+        const result = await resolver.UploadRealtimeRecording('session-1', AUDIO_B64, 'audio/wav', makeCtx(), 1000, true);
+
+        expect(result.Success).toBe(false);
+        expect(result.FileID).toBe('file-unstamped');
+        expect(result.ErrorMessage).toContain('not stamped on session session-1');
+        expect(deleteSegmentsMock).not.toHaveBeenCalled();
+    });
+
     it('falls back to the generic message only when no layer supplied a reason', async () => {
         currentProvider = makeRecordingProvider();
         storeRecordingMock.mockResolvedValue({ FileID: null, ErrorMessage: null });
@@ -3065,10 +3993,24 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect((writeSegmentMock.mock.calls[0][0] as { ContextUser: unknown }).ContextUser).toBe(SYSTEM_USER);
     });
 
-    it('recording writes stay entirely on the caller for a normal authenticated user', async () => {
+    it('refuses a crash-recovery segment once the session has its consolidated recording (no orphan shard) (#5197)', async () => {
+        // A shard upload still on the wire at hang-up can land after UploadRealtimeRecording stored the
+        // file and deleted the shards; nothing deletes a shard written after that.
+        const session = makeSessionEntity({ UserID: 'anon-1', RecordingFileID: 'file-1' });
+        const agent = makeSessionEntity({ ID: 'co-agent-1' });
+        currentProvider = { GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)) };
+        const resolver = makeAnonResolver();
+
+        const ok = await resolver.UploadRealtimeRecordingSegment('session-1', 3, AUDIO_B64, 'audio/L16;rate=24000', makeCtx());
+
+        expect(ok).toBe(false);
+        expect(writeSegmentMock).not.toHaveBeenCalled();
+    });
+
+    it('a normal authenticated owner’s recording store runs as the SYSTEM user; ownership stays on the caller (#5195)', async () => {
         currentProvider = makeRecordingProvider();
         // A named caller owning the session (the recording provider stamps UserID 'anon-1', so re-stamp).
-        const session = makeSessionEntity({ UserID: 'user-1' });
+        const session = makeSessionEntity({ UserID: 'user-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z') });
         const agent = makeSessionEntity({ ID: 'co-agent-1' });
         currentProvider = {
             GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : session)),
@@ -3078,9 +4020,115 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         const result = await resolver.UploadRealtimeRecording('session-1', AUDIO_B64, 'audio/wav', makeCtx(), 1000, true);
 
         expect(result.Success).toBe(true);
-        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: AI Agents', USER);
-        expect((storeRecordingMock.mock.calls[0][0] as { ContextUser: unknown }).ContextUser).toBe(USER);
-        expect(getSystemUserMock).not.toHaveBeenCalled();
+        // Ownership is proven as the CALLER; the store (MJ: Files, the file link and the session stamp —
+        // entities the stock UI role cannot create/update) runs as SYSTEM.
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: AI Agent Sessions', USER);
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: AI Agents', SYSTEM_USER);
+        expect(resolveStorageMock.mock.calls[0][1]).toBe(SYSTEM_USER);
+        expect((storeRecordingMock.mock.calls[0][0] as { ContextUser: unknown }).ContextUser).toBe(SYSTEM_USER);
+        expect(deleteSegmentsMock).toHaveBeenCalledWith('session-1', 'storage-acct-1', SYSTEM_USER);
+    });
+
+    /** Provider routing a hidden-tool-turn RelayRealtimeToolTurn call: session, prompt run, detail. */
+    function makeToolTurnProvider(detail: FakeSession): unknown {
+        const session = makeSessionEntity({
+            UserID: 'anon-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', coAgentRunID: CO_RUN_ID, promptRunID: PROMPT_RUN_ID }),
+        });
+        const promptRun = makeSessionEntity({ ID: PROMPT_RUN_ID, Messages: null });
+        return {
+            GetEntityObject: vi.fn(async (name: string) => {
+                if (name === 'MJ: AI Prompt Runs') return promptRun;
+                if (name === 'MJ: Conversation Details') return detail;
+                return session;
+            }),
+            ...sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID),
+        };
+    }
+
+    it('logs the session id, write user id and "no failure detail recorded" when a hidden tool turn save is refused without a LatestResult (#4791)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const detail = makeSessionEntity({
+            ID: 'detail-1',
+            Save: vi.fn(async () => false),
+            LatestResult: undefined,
+            ResultHistory: [],
+        });
+        currentProvider = makeToolTurnProvider(detail);
+        const resolver = makeAnonResolver();
+
+        await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{}');
+
+        const loggedLines = errSpy.mock.calls.map((call) => String(call[0]));
+        const failureLine = loggedLines.find((line) => line.includes('persistDirectActionTurn'));
+        expect(failureLine).toBeDefined();
+        // Exact substrings: 'anon-1' alone is the caller, session.UserID AND detail.UserID at once,
+        // so only the labelled form proves the WRITE user is what got logged.
+        expect(failureLine).toContain('session session-1');
+        expect(failureLine).toContain('write user anon-1');
+        expect(failureLine).toContain('no failure detail recorded (LatestResult null; ResultHistory length 0)');
+        expect(failureLine).toContain('the write was refused before reaching the provider');
+        expect(failureLine).not.toContain('unknown error');
+    });
+
+    it('does not claim WHERE the write was refused when a result was registered with an empty message (#4791)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const detail = makeSessionEntity({
+            ID: 'detail-1',
+            Save: vi.fn(async () => false),
+            LatestResult: { Success: false, CompleteMessage: '   ' },
+            ResultHistory: [{}],
+        });
+        currentProvider = makeToolTurnProvider(detail);
+        const resolver = makeAnonResolver();
+
+        await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{}');
+
+        const loggedLines = errSpy.mock.calls.map((call) => String(call[0]));
+        const failureLine = loggedLines.find((line) => line.includes('persistDirectActionTurn'));
+        expect(failureLine).toBeDefined();
+        expect(failureLine).toContain('no failure detail recorded (LatestResult empty; ResultHistory length 1)');
+        expect(failureLine).not.toContain('refused before reaching the provider');
+    });
+
+    it('never logs a PRIOR SUCCESS entry\'s text as the failure reason when the refusal registered nothing (#4791)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const detail = makeSessionEntity({
+            ID: 'detail-1',
+            Save: vi.fn(async () => false),
+            LatestResult: { Success: true, CompleteMessage: 'previous save ok' },
+            ResultHistory: [{}, {}],
+        });
+        currentProvider = makeToolTurnProvider(detail);
+        const resolver = makeAnonResolver();
+
+        await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{}');
+
+        const loggedLines = errSpy.mock.calls.map((call) => String(call[0]));
+        const failureLine = loggedLines.find((line) => line.includes('persistDirectActionTurn'));
+        expect(failureLine).toBeDefined();
+        expect(failureLine).toContain(
+            'no failure detail recorded (latest result entry is a prior success; ResultHistory length 2)',
+        );
+        expect(failureLine).not.toContain('previous save ok');
+    });
+
+    it('logs the real CompleteMessage when present (#4791)', async () => {
+        errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const detail = makeSessionEntity({
+            ID: 'detail-1',
+            Save: vi.fn(async () => false),
+            LatestResult: { CompleteMessage: 'You do not have access to this conversation.' },
+        });
+        currentProvider = makeToolTurnProvider(detail);
+        const resolver = makeAnonResolver();
+
+        await resolver.RelayRealtimeToolTurn('session-1', 'browser_navigate', makeCtx(), '{}');
+
+        const loggedLines = errSpy.mock.calls.map((call) => String(call[0]));
+        const failureLine = loggedLines.find((line) => line.includes('persistDirectActionTurn'));
+        expect(failureLine).toBeDefined();
+        expect(failureLine).toContain('You do not have access to this conversation.');
     });
 });
 
@@ -3133,6 +4181,7 @@ describe('RealtimeClientSessionResolver — colleague authorization (allowedAgen
             ID: 'anon-1',
             Email: 'anonymous@magic-link.local',
             IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'scope-res-1',
             MagicLinkScope: { ResourceID: 'scope-res-1' },
         };
         currentProvider = makeProvider(() => makeMultiTargetSession('anon-1'));
@@ -3154,7 +4203,8 @@ describe('RealtimeClientSessionResolver — colleague authorization (allowedAgen
 
     it('excludes every colleague when the caller can run none of them', async () => {
         currentProvider = makeProvider(() => makeMultiTargetSession('user-1'));
-        hasPermissionMock.mockResolvedValue(false);
+        // The caller can run the lead target, and none of the colleagues.
+        hasPermissionMock.mockImplementation((...args: unknown[]) => Promise.resolve(args[0] === 'target-1'));
 
         await makeResolver().ExecuteRealtimeSessionTool(
             'session-1', 'call-1', 'invoke-target-agent', '{}', makeCtx(), makePubSub(),
@@ -3163,7 +4213,7 @@ describe('RealtimeClientSessionResolver — colleague authorization (allowedAgen
         expect(dispatchedAgentIDs()).toEqual([]);
     });
 
-    it('passes a single-target session through with no permission checks', async () => {
+    it('passes a single-target session through with only the target permission check', async () => {
         currentProvider = makeProvider(() => makeSessionEntity());
         hasPermissionMock.mockResolvedValue(true);
 
@@ -3173,6 +4223,1141 @@ describe('RealtimeClientSessionResolver — colleague authorization (allowedAgen
 
         const input = executeRelayedToolMock.mock.calls[0][0] as { AllowedAgents?: unknown };
         expect(input.AllowedAgents).toBeUndefined();
-        expect(hasPermissionMock).not.toHaveBeenCalled();
+        expect(hasPermissionMock).toHaveBeenCalledTimes(1);
+        expect((hasPermissionMock.mock.calls[0] as unknown[])[0]).toBe('target-1');
+    });
+});
+
+/**
+ * The other half of the voice/text context flow.
+ *
+ * Voice turns were always persisted as `MJ: Conversation Details`, so anything SAID reached a later
+ * typed turn. Nothing TYPED reached a voice session: `ConversationMessages` was a hardcoded `[]`
+ * with an MVP note. A call started mid-thread therefore opened with no idea what the thread was
+ * about — and the symptom is not an error, it is the agent asking the user to repeat something they
+ * just wrote.
+ */
+describe('RealtimeClientSessionResolver — conversation-history hydration', () => {
+    /** A `MJ: Conversation Details` row as the history query reads it. */
+    interface HistoryRow {
+        ID: string;
+        Role: string;
+        Message: string | null;
+        HiddenToUser: boolean;
+        AgentSessionID: string | null;
+    }
+
+    function row(
+        role: 'User' | 'AI' | 'Error',
+        message: string | null,
+        over: Partial<HistoryRow> = {},
+    ): HistoryRow {
+        return { ID: `h-${message ?? 'x'}`, Role: role, Message: message, HiddenToUser: false, AgentSessionID: null, ...over };
+    }
+
+    /** A `MJ: Conversation Branches` row as the branch-path read selects it. */
+    interface BranchRow {
+        ID: string;
+        ConversationID: string;
+        ParentBranchID: string | null;
+        ForkFromSequence: number | null;
+        Name: string | null;
+    }
+
+    /**
+     * Provider that answers BOTH Conversation Details queries separately: the prior-leg transcript
+     * (filtered by `AgentSessionID IN (…)`) and the conversation history (the session's path filter).
+     * Routing on the filter is what keeps the two from being confused for one another. It also
+     * serves the conversation's branch rows, which the start reads to check the named fork and
+     * to build its path.
+     */
+    function makeProvider(opts: {
+        chain?: Record<string, { UserID: string; LastSessionID?: string | null }>;
+        legRows?: Array<{ ID: string; Role: string; Message: string | null; HiddenToUser: boolean }>;
+        historyRows?: HistoryRow[];
+        historyFails?: boolean;
+        branchRows?: BranchRow[];
+        branchesFail?: boolean;
+    }): { provider: unknown; runView: ReturnType<typeof vi.fn> } {
+        const runView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Conversation Branches') {
+                return opts.branchesFail
+                    ? { Success: false, ErrorMessage: 'db down', Results: [] }
+                    : { Success: true, Results: opts.branchRows ?? [] };
+            }
+            if (params.EntityName === 'MJ: Conversation Details') {
+                if (params.ExtraFilter?.startsWith('AgentSessionID IN')) {
+                    return { Success: true, Results: opts.legRows ?? [] };
+                }
+                return opts.historyFails
+                    ? { Success: false, ErrorMessage: 'db down', Results: [] }
+                    : { Success: true, Results: opts.historyRows ?? [] };
+            }
+            return { Success: true, Results: [] };
+        });
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Conversations') {
+                    return makeSessionEntity();
+                }
+                const entity = makeSessionEntity();
+                entity.Load = vi.fn(async (id: string) => {
+                    const r = opts.chain?.[id];
+                    if (!r) return false;
+                    entity.ID = id;
+                    entity.UserID = r.UserID;
+                    entity.LastSessionID = r.LastSessionID ?? null;
+                    return true;
+                });
+                return entity;
+            }),
+            RunView: runView,
+        };
+        return { provider, runView };
+    }
+
+    /** The history read: the Conversation Details query that is not the prior-leg lookup. */
+    function historyCall(runView: ReturnType<typeof vi.fn>): { ExtraFilter: string; OrderBy: string } | undefined {
+        const call = runView.mock.calls.find((c) => {
+            const params = c[0] as { EntityName: string; ExtraFilter?: string };
+            return params.EntityName === 'MJ: Conversation Details' && !params.ExtraFilter?.startsWith('AgentSessionID IN');
+        });
+        return call?.[0] as { ExtraFilter: string; OrderBy: string } | undefined;
+    }
+
+    function historyArg(): Array<{ role: string; content: unknown }> {
+        return (prepareClientSessionMock.mock.calls[0][0] as { ConversationMessages: Array<{ role: string; content: unknown }> })
+            .ConversationMessages;
+    }
+
+    /** A successful prepare, so the start reaches the point where the history is threaded. */
+    const prepOk = {
+        Success: true,
+        ClientConfig: {
+            Provider: 'openai',
+            Model: 'gpt-realtime',
+            EphemeralToken: 'ek_abc',
+            ExpiresAt: '2026-01-01T00:00:00Z',
+            SessionConfig: {},
+        },
+    };
+
+    beforeEach(() => {
+        hasPermissionMock.mockResolvedValue(true);
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-new' }));
+        prepareClientSessionMock.mockResolvedValue(prepOk);
+    });
+
+    it('hydrates the typed conversation as role-mapped chat messages', async () => {
+        const { provider } = makeProvider({
+            historyRows: [row('User', 'what does my pipeline look like'), row('AI', 'eleven open deals')],
+        });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        expect(historyArg()).toEqual([
+            { role: 'user', content: 'what does my pipeline look like' },
+            { role: 'assistant', content: 'eleven open deals' },
+        ]);
+    });
+
+    /** Starts a session on `conversationId`, optionally on a fork (the mutation's last argument). */
+    function start(conversationId: string, forkId?: string): Promise<{ AgentSessionId: string }> {
+        return makeResolver().StartRealtimeClientSession(
+            'target-1', makeCtx(), conversationId,
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+            undefined, undefined, forkId,
+        );
+    }
+
+    it('reads Main when the start names no fork, with the apostrophe doubled once', async () => {
+        const { provider, runView } = makeProvider({ historyRows: [row('User', 'hi')] });
+        currentProvider = provider;
+
+        await start("conv-o'brien");
+
+        expect(historyCall(runView)).toMatchObject({ ExtraFilter: "[ConversationID]='conv-o''brien' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL", OrderBy: 'Sequence ASC' });
+        expect(runView.mock.calls.some((c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Conversation Branches')).toBe(false);
+        expect(historyArg()).toEqual([{ role: 'user', content: 'hi' }]);
+    });
+
+    it('reads the path of the fork the start names, and stores the fork on the session', async () => {
+        const { provider, runView } = makeProvider({
+            historyRows: [row('User', 'in the fork')],
+            branchRows: [{ ID: 'b1', ConversationID: 'conv-1', ParentBranchID: null, ForkFromSequence: 4, Name: null }],
+        });
+        currentProvider = provider;
+
+        await start('conv-1', 'B1');
+
+        expect(historyCall(runView)).toMatchObject({
+            ExtraFilter: "[ConversationID]='conv-1' AND ([BranchID]='b1' OR ([BranchID] IS NULL AND [Sequence] <= 4)) AND [ReplacedAt] IS NULL",
+            OrderBy: 'Sequence ASC',
+        });
+        const config = JSON.parse((createSessionMock.mock.calls.at(-1)![0] as { config: string }).config) as { conversationBranchID?: string };
+        expect(config.conversationBranchID).toBe('b1');
+    });
+
+    it.each([
+        ['the fork is not a fork of the conversation', { branchRows: [] }],
+        ['the fork rows cannot be read', { branchesFail: true }],
+    ])('refuses the start when %s', async (_label, opts) => {
+        const { provider } = makeProvider({ historyRows: [row('User', 'never read')], ...opts });
+        currentProvider = provider;
+        const sessionsBefore = createSessionMock.mock.calls.length;
+
+        await expect(start('conv-1', 'b1')).rejects.toThrow(/fork b1/);
+        expect(createSessionMock.mock.calls.length).toBe(sessionsBefore);
+    });
+
+    it('refuses a fork without a conversation', async () => {
+        const { provider } = makeProvider({});
+        currentProvider = provider;
+
+        await expect(makeResolver().StartRealtimeClientSession(
+            'target-1', makeCtx(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'b1',
+        )).rejects.toThrow(/needs a conversation/);
+    });
+
+    it('skips hidden rows, error rows, and empty messages', async () => {
+        const { provider } = makeProvider({
+            historyRows: [
+                row('User', 'kept'),
+                row('User', 'system anchor', { HiddenToUser: true }),
+                row('Error', 'the agent blew up'),
+                row('AI', '   '),
+                row('AI', null),
+            ],
+        });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        expect(historyArg()).toEqual([{ role: 'user', content: 'kept' }]);
+    });
+
+    it('KEEPS turns from an earlier voice call that is not being resumed', async () => {
+        // A call the user had last week is part of this conversation. The model should know it —
+        // only the legs framed as the resumed transcript are removed, and there are none here.
+        const { provider } = makeProvider({
+            historyRows: [row('User', 'said last week', { AgentSessionID: 'sess-old' }), row('User', 'typed today')],
+        });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        expect(historyArg().map((m) => m.content)).toEqual(['said last week', 'typed today']);
+    });
+
+    it('DROPS turns the resumed transcript already framed, so the prompt carries one account of them', async () => {
+        // The whole reason the leg ids travel with the prior transcript. A voice turn is an ordinary
+        // Conversation Detail, so without this the resumed leg arrives twice in one prompt.
+        const prior1 = '00000000-0000-0000-0000-000000000501';
+        const { provider } = makeProvider({
+            chain: { [prior1]: { UserID: 'user-1' } },
+            legRows: [{ ID: 'l-1', Role: 'User', Message: 'said on the last call', HiddenToUser: false }],
+            historyRows: [
+                row('User', 'said on the last call', { AgentSessionID: prior1 }),
+                row('User', 'typed afterwards'),
+            ],
+        });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1', prior1);
+
+        expect(historyArg().map((m) => m.content)).toEqual(['typed afterwards']);
+        const prior = (prepareClientSessionMock.mock.calls[0][0] as { PriorTranscript?: string }).PriorTranscript;
+        expect(prior).toBe('User: said on the last call');
+    });
+
+    it('matches covered session ids case-insensitively', async () => {
+        // SQL Server returns uppercase ids and PostgreSQL lowercase; a case-sensitive compare would
+        // double-inject the resumed leg on one of the two.
+        const prior1Lower = '00000000-0000-0000-0000-000000000501';
+        const prior1Upper = prior1Lower.toUpperCase();
+        const { provider } = makeProvider({
+            chain: { [prior1Upper]: { UserID: 'user-1' } },
+            legRows: [{ ID: 'l-1', Role: 'User', Message: 'said on the last call', HiddenToUser: false }],
+            historyRows: [row('User', 'said on the last call', { AgentSessionID: prior1Lower })],
+        });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1', prior1Upper);
+
+        expect(historyArg()).toEqual([]);
+    });
+
+    it('keeps only the NEWEST turns when the conversation is long', async () => {
+        const many = Array.from({ length: 45 }, (_, i) => row('User', `turn ${i}`, { ID: `h-${i}` }));
+        const { provider } = makeProvider({ historyRows: many });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        const history = historyArg();
+        expect(history).toHaveLength(30);
+        expect(history[0].content).toBe('turn 15');
+        expect(history[29].content).toBe('turn 44');
+    });
+
+    it('drops the OLDEST turns first when the character budget is exceeded', async () => {
+        // 5 turns x 3000 chars = 15000, over the 8000 budget: the freshest context is what survives.
+        const big = Array.from({ length: 5 }, (_, i) => row('User', `${i}`.repeat(3000), { ID: `h-${i}` }));
+        const { provider } = makeProvider({ historyRows: big });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        const history = historyArg();
+        expect(history).toHaveLength(2);
+        expect(String(history[1].content).startsWith('4')).toBe(true);
+    });
+
+    it('starts the session COLD rather than failing when the history read fails', async () => {
+        const { provider } = makeProvider({ historyFails: true });
+        currentProvider = provider;
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-1');
+
+        expect(result.AgentSessionId).toBe('session-new');
+        expect(historyArg()).toEqual([]);
+    });
+
+    it('passes an empty history, and runs no query, when the session has no conversation', async () => {
+        const { provider, runView } = makeProvider({ historyRows: [row('User', 'should never be read')] });
+        currentProvider = provider;
+
+        await makeResolver().StartRealtimeClientSession('target-1', makeCtx());
+
+        expect(historyArg()).toEqual([]);
+        expect(historyCall(runView)).toBeUndefined();
+        expect(runView.mock.calls.some((c) => (c[0] as { EntityName: string }).EntityName === 'MJ: Conversations')).toBe(false);
+    });
+});
+
+
+describe('RealtimeClientSessionResolver — channel scoping at mint (Realtime Channels v2)', () => {
+    const okConfig = { Provider: 'openai', Model: 'm', EphemeralToken: 'ek', ExpiresAt: '2099-01-01T00:00:00Z', SessionConfig: {} };
+    const CANDIDATE = {
+        Key: 'Whiteboard',
+        DefaultAvailability: 'all-sessions',
+        DisplayPolicy: 'open-on-start',
+        MaxExposure: 'pixels',
+        ToolNamePrefix: 'Whiteboard_',
+        Tools: [{ Name: 'Whiteboard_AddNote', Description: 'Add a note', ParametersSchema: { type: 'object' } }],
+    };
+    const POLICY = {
+        Version: 1,
+        Channels: [{ Key: 'Whiteboard', DisplayPolicy: 'open-on-start', MaxExposure: 'pixels', Source: 'default' }],
+        ExcludedChannels: [{ Key: 'RemoteBrowser', Reason: 'excluded-by-config' }],
+    };
+
+    function setupStart(prepOverrides: Record<string, unknown> = {}): { created: FakeSession } {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        const created = makeSessionEntity({ ID: 'session-ch' });
+        createSessionMock.mockResolvedValue(created);
+        prepareClientSessionMock.mockResolvedValue({ Success: true, ClientConfig: okConfig, ...prepOverrides });
+        pruneSessionChannelsMock.mockClear();
+        return { created };
+    }
+
+    async function start(channelCandidatesJson?: string) {
+        const resolver = makeResolver();
+        return resolver.StartRealtimeClientSession(
+            'target-1', makeCtx(),
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+            undefined, undefined, channelCandidatesJson,
+        );
+    }
+
+    it('threads valid candidates to PrepareClientSession and returns the resolved policy as ClientPolicyJson', async () => {
+        setupStart({ ClientPolicy: POLICY });
+        const result = await start(JSON.stringify([CANDIDATE]));
+        const prepArg = prepareClientSessionMock.mock.calls[0][0] as { ChannelCandidates?: Array<{ Key: string }> };
+        expect(prepArg.ChannelCandidates?.map((c) => c.Key)).toEqual(['Whiteboard']);
+        expect(JSON.parse(result.ClientPolicyJson ?? 'null')).toEqual(POLICY);
+    });
+
+    it('returns the avatar status as AvatarStatusJson, and none when the prepare reported none', async () => {
+        setupStart({ AvatarStatus: { Requested: true, Granted: false, Reason: 'endpoint' } });
+        const result = await start(undefined);
+        expect(JSON.parse(result.AvatarStatusJson ?? 'null')).toEqual({ Requested: true, Granted: false, Reason: 'endpoint' });
+
+        setupStart();
+        const none = await start(undefined);
+        expect(none.AvatarStatusJson).toBeUndefined();
+    });
+
+    it("threads an app's showsAgentVideo: false to PrepareClientSession, and nothing when the app did not say", async () => {
+        const startWith = (showsAgentVideo?: boolean | null) =>
+            makeResolver().StartRealtimeClientSession(
+                'target-1', makeCtx(),
+                undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+                undefined, undefined, undefined, showsAgentVideo as boolean | undefined,
+            );
+        setupStart({ AvatarStatus: { Requested: true, Granted: false, Reason: 'host' } });
+        const result = await startWith(false);
+        expect((prepareClientSessionMock.mock.calls[0][0] as { ShowsAgentVideo?: boolean }).ShowsAgentVideo).toBe(false);
+        expect(JSON.parse(result.AvatarStatusJson ?? 'null')).toEqual({ Requested: true, Granted: false, Reason: 'host' });
+
+        for (const unstated of [undefined, null]) {
+            prepareClientSessionMock.mockClear();
+            setupStart();
+            await startWith(unstated);
+            expect((prepareClientSessionMock.mock.calls[0][0] as { ShowsAgentVideo?: boolean }).ShowsAgentVideo).toBeUndefined();
+        }
+    });
+
+    it('sends no candidates and returns no policy when the caller reported none (a client that predates scoping)', async () => {
+        setupStart();
+        const result = await start(undefined);
+        const prepArg = prepareClientSessionMock.mock.calls[0][0] as { ChannelCandidates?: unknown };
+        expect(prepArg.ChannelCandidates).toBeUndefined();
+        expect(result.ClientPolicyJson).toBeUndefined();
+    });
+
+    it('persists the in-scope channel keys on the session config, preserving what was stamped at start', async () => {
+        const { created } = setupStart({ ClientPolicy: POLICY });
+        await start(JSON.stringify([CANDIDATE]));
+        const persisted = JSON.parse(created.Config_ as string) as { channels?: string[]; targetAgentID: string };
+        expect(persisted.channels).toEqual(['Whiteboard']);
+        expect(persisted.targetAgentID).toBe('target-1');
+    });
+
+    it('carries the config stamped at session start (the media-kit override) through the run-id rewrite', async () => {
+        const { created } = setupStart({ CoAgentRunID: 'run-1' });
+        const resolver = makeResolver();
+        // The create call receives the initial config; emulate the stored value the rewrite reads back.
+        createSessionMock.mockImplementation(async (arg: { config: string }) => {
+            created.Config_ = arg.config;
+            return created;
+        });
+        await resolver.StartRealtimeClientSession(
+            'target-1', makeCtx(),
+            undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+            '11111111-1111-4111-8111-111111111111',
+        );
+        const persisted = JSON.parse(created.Config_ as string) as { mediaCollectionID?: string; coAgentRunID?: string };
+        expect(persisted.mediaCollectionID).toBe('11111111-1111-4111-8111-111111111111');
+        expect(persisted.coAgentRunID).toBe('run-1');
+    });
+
+    it('prunes the server plugins of channels the scope excluded', async () => {
+        setupStart({ ClientPolicy: POLICY });
+        await start(JSON.stringify([CANDIDATE]));
+        expect(pruneSessionChannelsMock).toHaveBeenCalledWith('session-ch', ['RemoteBrowser']);
+    });
+
+    it('does not touch server plugins when nothing was excluded', async () => {
+        setupStart({ ClientPolicy: { Version: 1, Channels: POLICY.Channels } });
+        await start(JSON.stringify([CANDIDATE]));
+        expect(pruneSessionChannelsMock).not.toHaveBeenCalled();
+    });
+
+    it('tolerantly drops malformed, oversized and flooded candidate payloads (the session still starts)', async () => {
+        for (const payload of ['{not json', JSON.stringify({ not: 'an array' }), JSON.stringify(Array.from({ length: 33 }, (_, i) => ({ ...CANDIDATE, Key: `C${i}` }))), 'x'.repeat(300_000)]) {
+            setupStart();
+            await start(payload);
+            const prepArg = prepareClientSessionMock.mock.calls.at(-1)?.[0] as { ChannelCandidates?: unknown };
+            expect(prepArg.ChannelCandidates).toBeUndefined();
+            prepareClientSessionMock.mockClear();
+        }
+    });
+
+    it('skips an invalid candidate but keeps the valid ones', async () => {
+        setupStart();
+        await start(JSON.stringify([CANDIDATE, { Key: 'Broken', DefaultAvailability: 'sometimes' }]));
+        const prepArg = prepareClientSessionMock.mock.calls[0][0] as { ChannelCandidates?: Array<{ Key: string }> };
+        expect(prepArg.ChannelCandidates?.map((c) => c.Key)).toEqual(['Whiteboard']);
+    });
+});
+
+describe('RealtimeClientSessionResolver — save endpoints honor the session\'s resolved channel scope', () => {
+    const CHANNEL_ROW = { ID: 'channel-wb', IsActive: true };
+
+    function provider(session: FakeSession) {
+        engineChannelsMock.mockReturnValue([{ Name: 'Whiteboard', ...CHANNEL_ROW }]);
+        const newRow = makeSessionEntity({ ID: 'sc-new' });
+        return {
+            newRow,
+            provider: {
+                GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agent Session Channels' ? newRow : session)),
+                RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+            },
+        };
+    }
+
+    it('refuses to save state for a channel the session\'s scope excluded', async () => {
+        const session = makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 't', channels: ['Media'] }) });
+        const p = provider(session);
+        currentProvider = p.provider;
+        const ok = await makeResolver().SaveSessionChannelState('session-1', 'Whiteboard', '{}', makeCtx());
+        expect(ok).toBe(false);
+        expect(p.newRow.Save).not.toHaveBeenCalled();
+    });
+
+    it('saves state for an in-scope channel (case-insensitively)', async () => {
+        const session = makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 't', channels: ['whiteboard'] }) });
+        const p = provider(session);
+        currentProvider = p.provider;
+        const ok = await makeResolver().SaveSessionChannelState('session-1', 'Whiteboard', '{}', makeCtx());
+        expect(ok).toBe(true);
+    });
+
+    it('an unscoped session (no persisted channels) allows any channel, as before', async () => {
+        const session = makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 't' }) });
+        const p = provider(session);
+        currentProvider = p.provider;
+        const ok = await makeResolver().SaveSessionChannelState('session-1', 'Whiteboard', '{}', makeCtx());
+        expect(ok).toBe(true);
+    });
+
+    it('refuses to save an artifact for an out-of-scope channel with a structured failure', async () => {
+        const session = makeSessionEntity({ Config_: JSON.stringify({ targetAgentID: 't', channels: ['Media'] }) });
+        const p = provider(session);
+        currentProvider = p.provider;
+        const result = await makeResolver().SaveSessionChannelArtifact('session-1', 'Whiteboard', 'Board', '{}', makeCtx());
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('not in session');
+    });
+});
+
+/** A persisted mint snapshot with no known connection length, naming the target the session was minted for. */
+const MINT_SNAPSHOT_FOR_TARGET_1 = {
+    coAgentID: 'co-agent-1',
+    targetAgentID: 'target-1',
+    modelID: 'm-1',
+    driverClass: 'OpenAIRealtime',
+    credentialScope: 'Any',
+    sessionParams: { Model: 'gpt-realtime', SystemPrompt: 'prompt' },
+};
+
+describe('RealtimeClientSessionResolver.RefreshRealtimeClientSessionToken', () => {
+    it('enforces session ownership and active status before refreshing', async () => {
+        const closedSession = makeSessionEntity({ ID: 'session-closed-1', Status: 'Closed' });
+        currentProvider = makeProvider(() => closedSession);
+
+        await expect(
+            makeResolver().RefreshRealtimeClientSessionToken('session-closed-1', makeCtx()),
+        ).rejects.toThrow(/closed/i);
+
+        expect(refreshClientSessionCredentialMock).not.toHaveBeenCalled();
+    });
+
+    it('closes the session with TimeLimit and refuses refresh when maxSessionDeadlineIso has elapsed', async () => {
+        const pastIso = new Date(Date.now() - 5_000).toISOString();
+        const session = makeSessionEntity({
+            ID: '11111111-0000-4000-8000-000000000001',
+            AgentID: 'co-agent-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', maxSessionDeadlineIso: pastIso }),
+        });
+        currentProvider = makeProvider(() => session);
+
+        const result = await makeResolver().RefreshRealtimeClientSessionToken(session.ID as string, makeCtx());
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('time limit');
+        expect(closeSessionMock).toHaveBeenCalledWith(session.ID, USER, currentProvider, 'TimeLimit');
+        expect(refreshClientSessionCredentialMock).not.toHaveBeenCalled();
+    });
+
+    it('re-checks CanRun on the minted target, forwards persisted mint snapshot, passes remaining seconds, and heartbeats on success', async () => {
+        const futureIso = new Date(Date.now() + 900_000).toISOString();
+        const sessionId = '22222222-0000-4000-8000-000000000002';
+        const mintSnapshot = {
+            coAgentID: 'co-agent-1',
+            targetAgentID: 'target-1',
+            modelID: 'm-1',
+            driverClass: 'OpenAIRealtime',
+            credentialScope: 'Any' as const,
+            sessionParams: { Model: 'gpt-realtime', SystemPrompt: 'prompt' },
+        };
+        const session = makeSessionEntity({
+            ID: sessionId,
+            AgentID: 'co-agent-1',
+            Config_: JSON.stringify({
+                targetAgentID: 'target-1',
+                coAgentRunID: CO_RUN_ID,
+                maxSessionDeadlineIso: futureIso,
+                realtimeMintSnapshot: mintSnapshot,
+            }),
+        });
+        currentProvider = makeProvider(() => session, sessionRunLookups([CO_RUN_ID], PROMPT_RUN_ID));
+        refreshClientSessionCredentialMock.mockResolvedValue({
+            Success: true,
+            Kind: 'token',
+            EphemeralToken: 'ek_fresh_123',
+            ExpiresAt: '2026-12-01T00:00:00Z',
+            SessionConfigJson: '{"voice":"alloy"}',
+        });
+
+        const result = await makeResolver().RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+
+        expect(hasPermissionMock).toHaveBeenCalledWith('target-1', USER, 'run');
+        expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(1);
+        const [refreshInput] = refreshClientSessionCredentialMock.mock.calls[0] as [
+            {
+                AgentSessionID: string;
+                CoAgentID: string;
+                PersistedMintSnapshot?: unknown;
+                RemainingSessionSeconds?: number;
+            },
+        ];
+        expect(refreshInput.AgentSessionID).toBe(sessionId);
+        expect(refreshInput.CoAgentID).toBe('co-agent-1');
+        expect(refreshInput.PersistedMintSnapshot).toEqual(mintSnapshot);
+        expect(refreshInput.RemainingSessionSeconds).toBeGreaterThan(800);
+        expect(heartbeatMock).toHaveBeenCalledWith(sessionId, USER, currentProvider);
+        expect(result).toEqual({
+            Success: true,
+            Kind: 'token',
+            EphemeralToken: 'ek_fresh_123',
+            ExpiresAt: '2026-12-01T00:00:00Z',
+            SessionConfigJson: '{"voice":"alloy"}',
+        });
+    });
+
+    describe('authorizes against the target the session was minted for, not the owner-editable Config.targetAgentID', () => {
+        const MINTED_TARGET = 'aaaaaaaa-0000-4000-8000-00000000000a';
+        const OWNER_PICKED_TARGET = 'bbbbbbbb-0000-4000-8000-00000000000b';
+
+        // The owner lost CanRun on the minted target...
+        beforeEach(() => {
+            hasPermissionMock.mockImplementation(async (...args: unknown[]) => args[0] !== MINTED_TARGET);
+        });
+
+        /** ...and rewrote Config.targetAgentID to an agent they can still run. */
+        function tamperedSession(sessionId: string, persistedSnapshot?: object) {
+            return makeSessionEntity({
+                ID: sessionId,
+                AgentID: 'co-agent-1',
+                Config_: JSON.stringify({
+                    targetAgentID: OWNER_PICKED_TARGET,
+                    ...(persistedSnapshot ? { realtimeMintSnapshot: persistedSnapshot } : {}),
+                }),
+            });
+        }
+
+        it('refuses the refresh when the caller can no longer run the target in the persisted mint snapshot', async () => {
+            const sessionId = '22222222-0000-4000-8000-0000000000a1';
+            currentProvider = makeProvider(() => tamperedSession(sessionId, { ...MINT_SNAPSHOT_FOR_TARGET_1, targetAgentID: MINTED_TARGET }));
+
+            await expect(makeResolver().RefreshRealtimeClientSessionToken(sessionId, makeCtx())).rejects.toThrow(/Not authorized/);
+
+            expect(hasPermissionMock).toHaveBeenCalledWith(MINTED_TARGET, USER, 'run');
+            expect(hasPermissionMock).not.toHaveBeenCalledWith(OWNER_PICKED_TARGET, expect.anything(), expect.anything());
+            expect(refreshClientSessionCredentialMock).not.toHaveBeenCalled();
+        });
+
+        it('reads the target from this instance\'s mint snapshot first', async () => {
+            const sessionId = '22222222-0000-4000-8000-0000000000a2';
+            currentProvider = makeProvider(() => tamperedSession(sessionId));
+            RealtimeMintSnapshotRegistry.Instance.Set(sessionId, {
+                ...MINT_SNAPSHOT_FOR_TARGET_1,
+                credentialScope: 'Any',
+                targetAgentID: MINTED_TARGET,
+            });
+            try {
+                await expect(makeResolver().RefreshRealtimeClientSessionToken(sessionId, makeCtx())).rejects.toThrow(/Not authorized/);
+            } finally {
+                RealtimeMintSnapshotRegistry.Instance.Delete(sessionId);
+            }
+
+            expect(hasPermissionMock).toHaveBeenCalledWith(MINTED_TARGET, USER, 'run');
+            expect(refreshClientSessionCredentialMock).not.toHaveBeenCalled();
+        });
+
+        it('refuses the refresh when no server-written snapshot names a target', async () => {
+            const sessionId = '22222222-0000-4000-8000-0000000000a3';
+            currentProvider = makeProvider(() => tamperedSession(sessionId));
+
+            await expect(makeResolver().RefreshRealtimeClientSessionToken(sessionId, makeCtx())).rejects.toThrow(
+                /no server-recorded target agent/,
+            );
+            expect(refreshClientSessionCredentialMock).not.toHaveBeenCalled();
+        });
+    });
+
+    it('enforces the per-session rate limit (8 mints per 10m window with no known connection length, scaled upward for short ConnectionMaxSeconds)', async () => {
+        const sessionId = '33333333-0000-4000-8000-000000000003';
+        const session = makeSessionEntity({
+            ID: sessionId,
+            AgentID: 'co-agent-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', realtimeMintSnapshot: MINT_SNAPSHOT_FOR_TARGET_1 }),
+        });
+        currentProvider = makeProvider(() => session);
+        refreshClientSessionCredentialMock.mockResolvedValue({
+            Success: true,
+            EphemeralToken: 'ek_rate',
+            ExpiresAt: '2026-12-01T00:00:00Z',
+        });
+        const resolver = makeResolver();
+
+        for (let i = 0; i < 8; i++) {
+            const ok = await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+            expect(ok.Success).toBe(true);
+        }
+
+        const ninth = await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+        expect(ninth.Success).toBe(false);
+        expect(ninth.ErrorMessage).toMatch(/rate limit/i);
+        expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(8);
+
+        // With a 45 s ConnectionMaxSeconds test override, 10 refreshes within 10 minutes are allowed (#10):
+        const shortSessionId = '33333333-0000-4000-8000-000000000045';
+        const shortSession = makeSessionEntity({
+            ID: shortSessionId,
+            AgentID: 'co-agent-1',
+            Config_: JSON.stringify({
+                targetAgentID: 'target-1',
+                realtimeMintSnapshot: { ...MINT_SNAPSHOT_FOR_TARGET_1, connectionMaxSeconds: 45 },
+            }),
+        });
+        currentProvider = makeProvider(() => shortSession);
+        for (let i = 0; i < 10; i++) {
+            const ok = await resolver.RefreshRealtimeClientSessionToken(shortSessionId, makeCtx());
+            expect(ok.Success).toBe(true);
+        }
+    });
+
+    describe('refresh rate limit sizing (F13)', () => {
+        /** A session whose mint snapshot carries `connectionMaxSeconds` (omitted when undefined). */
+        function sessionWithConnection(id: string, connectionMaxSeconds: number | undefined) {
+            return makeSessionEntity({
+                ID: id,
+                AgentID: 'co-agent-1',
+                Config_: JSON.stringify({
+                    targetAgentID: 'target-1',
+                    realtimeMintSnapshot: {
+                        ...MINT_SNAPSHOT_FOR_TARGET_1,
+                        ...(connectionMaxSeconds !== undefined ? { connectionMaxSeconds } : {}),
+                    },
+                }),
+            });
+        }
+
+        async function refreshTimes(sessionId: string, times: number): Promise<boolean[]> {
+            const resolver = makeResolver();
+            const results: boolean[] = [];
+            for (let i = 0; i < times; i++) {
+                results.push((await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx())).Success);
+            }
+            return results;
+        }
+
+        it('allows every planned move of a short connection: a 45 s connection moves at its soft window (~every 29 s), 21 times in 10 minutes', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1301';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 45));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek', ExpiresAt: '2026-12-01T00:00:00Z' });
+
+            // 20 soft-window moves (OpenAI/xAI mint a fresh token on each) plus one connection drop.
+            const results = await refreshTimes(sessionId, 21);
+
+            expect(results.filter((ok) => !ok)).toHaveLength(0);
+        });
+
+        it('allows several connection drops in 10 minutes on a long OpenAI/xAI connection (each drop mints a token)', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1302';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 7200));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek', ExpiresAt: '2026-12-01T00:00:00Z' });
+
+            // One proactive refresh, one planned move, and six drops (more than one burst the client's rapid-reconnect breaker allows).
+            const results = await refreshTimes(sessionId, 8);
+
+            expect(results.filter((ok) => !ok)).toHaveLength(0);
+        });
+
+        it('does not spend the budget on failed refreshes: a refresh retried through a provider mint outage succeeds once the provider recovers', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1303';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 3600));
+            // An 85 s planned-move recovery window retries every 5 s: about 17 failed mints before the provider is back.
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: false, ErrorMessage: 'provider mint failed (503)' });
+            const resolver = makeResolver();
+            for (let i = 0; i < 17; i++) {
+                const failed = await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+                expect(failed.ErrorMessage).toBe('provider mint failed (503)');
+            }
+
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek_back', ExpiresAt: '2026-12-01T00:00:00Z' });
+            const recovered = await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+
+            expect(recovered.ErrorMessage).toBeUndefined();
+            expect(recovered.Success).toBe(true);
+        });
+
+        it('a refresh that throws does not spend the mint budget either', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1304';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 3600));
+            refreshClientSessionCredentialMock.mockRejectedValue(new Error('mint transport error'));
+            const resolver = makeResolver();
+            for (let i = 0; i < 12; i++) {
+                await expect(resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx())).rejects.toThrow('mint transport error');
+            }
+
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek_back', ExpiresAt: '2026-12-01T00:00:00Z' });
+            expect((await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx())).Success).toBe(true);
+        });
+
+        it('still refuses a runaway client minting tokens in a loop', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1305';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 7200));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek', ExpiresAt: '2026-12-01T00:00:00Z' });
+
+            const results = await refreshTimes(sessionId, 60);
+
+            const firstRefusal = results.indexOf(false);
+            expect(firstRefusal).toBeGreaterThan(0);
+            expect(firstRefusal).toBeLessThan(15);
+            expect(results.slice(firstRefusal).every((ok) => !ok)).toBe(true);
+            expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(firstRefusal);
+        });
+
+        it('caps the mint limit for a very short catalog connection: a 1 s connection does not allow ~1200 mints in 10 minutes', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1307';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 1));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: true, EphemeralToken: 'ek', ExpiresAt: '2026-12-01T00:00:00Z' });
+
+            const results = await refreshTimes(sessionId, 100);
+
+            // The cap is the limit of a 30 s connection: 40 planned moves plus the 8 drop allowance.
+            expect(results.indexOf(false)).toBe(48);
+            expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(48);
+        });
+
+        it('still refuses a runaway client whose refreshes keep failing, before it reaches the provider without bound', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1306';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 7200));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: false, ErrorMessage: 'provider mint failed (400)' });
+
+            const resolver = makeResolver();
+            let refusedAt = -1;
+            for (let i = 0; i < 200 && refusedAt < 0; i++) {
+                const result = await resolver.RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+                if (result.ErrorMessage?.match(/rate limit/i)) {
+                    refusedAt = i;
+                }
+            }
+
+            expect(refusedAt).toBeGreaterThan(17);
+            expect(refusedAt).toBeLessThan(100);
+            expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(refusedAt);
+        });
+
+        it('bounds failed refreshes by the server-owned allowance: the mint limit (9 for a 2 h connection) plus 40 calls', async () => {
+            const sessionId = '33333333-0000-4000-8000-0000000f1308';
+            currentProvider = makeProvider(() => sessionWithConnection(sessionId, 7200));
+            refreshClientSessionCredentialMock.mockResolvedValue({ Success: false, ErrorMessage: 'provider mint failed (400)' });
+
+            const results = await refreshTimes(sessionId, 60);
+
+            expect(results.every((ok) => !ok)).toBe(true);
+            expect(refreshClientSessionCredentialMock).toHaveBeenCalledTimes(49);
+        });
+    });
+
+    it('Caliber zero-change compatibility: preserves a single stable AgentSessionId across multiple token refreshes and transcript/tool relays', async () => {
+        const caliberSessionId = 'ca11be20-0000-4000-8000-000000000001';
+        const createdSession = makeSessionEntity({
+            ID: caliberSessionId,
+            AgentID: 'co-agent-1',
+            ConversationID: 'conv-caliber-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1' }),
+        });
+        const conversation = makeSessionEntity({ ID: 'conv-caliber-1', UserID: USER.ID });
+        const detail = makeSessionEntity({ ID: 'detail-1' });
+        currentProvider = makeProvider((name: string) => {
+            if (name === 'MJ: Conversations') return conversation;
+            if (name === 'MJ: Conversation Details') return detail;
+            return createdSession;
+        });
+        createSessionMock.mockResolvedValue(createdSession);
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            CoAgentRunID: CO_RUN_ID,
+            PromptRunID: PROMPT_RUN_ID,
+            CoAgentRunStepID: 'c0c0c0c0-0000-4000-8000-0000000000a1',
+            ClientConfig: {
+                Provider: 'gemini-enterprise',
+                Model: 'gemini-live-2.5-flash-native-audio',
+                EphemeralToken: '',
+                ExpiresAt: '2026-12-01T00:15:00Z',
+                Transport: 'relay',
+                RelayUrl: 'wss://mjapi.example.test/realtime/relay/ticket-caliber-1',
+                SessionConfig: { model: 'gemini-live-2.5-flash-native-audio', connectionMaxSeconds: 600 },
+            },
+            MintSnapshot: {
+                coAgentID: 'co-agent-1',
+                targetAgentID: 'target-1',
+                modelID: 'm-1',
+                driverClass: 'GeminiEnterpriseRealtime',
+                credentialScope: 'Any',
+                transport: 'relay',
+            },
+        });
+        refreshClientSessionCredentialMock.mockResolvedValue({
+            Success: true,
+            EphemeralToken: '',
+            ExpiresAt: '2026-12-01T00:30:00Z',
+            RelayUrl: 'wss://mjapi.example.test/realtime/relay/ticket-caliber-1',
+        });
+
+        const resolver = makeResolver();
+        const started = await resolver.StartRealtimeClientSession('target-1', makeCtx(), 'conv-caliber-1');
+        expect(started.AgentSessionId).toBe(caliberSessionId);
+        expect(createSessionMock).toHaveBeenCalledTimes(1);
+
+        // Two mid-call reconnects refresh credentials against the SAME AgentSessionId:
+        const refresh1 = await resolver.RefreshRealtimeClientSessionToken(started.AgentSessionId, makeCtx());
+        const refresh2 = await resolver.RefreshRealtimeClientSessionToken(started.AgentSessionId, makeCtx());
+        expect(refresh1.Success).toBe(true);
+        expect(refresh2.Success).toBe(true);
+        expect(createSessionMock).toHaveBeenCalledTimes(1); // No new AIAgentSession rows created!
+
+        // Post-reconnect transcript relays still stamp the original AgentSessionId:
+        const relayed = await resolver.RelayRealtimeTranscript(
+            started.AgentSessionId,
+            'user',
+            'Answer after second reconnect',
+            makeCtx(),
+        );
+        expect(relayed).toBe(true);
+        expect(detail.AgentSessionID).toBe(caliberSessionId);
+    });
+});
+
+
+describe('RealtimeClientSessionResolver — catalog timing reaches the browser (F1)', () => {
+    const TIMING = { ConnectionMaxSeconds: 45, SessionMaxSeconds: 1200, ReconnectBufferSeconds: 7, TrustNativeResumption: false };
+
+    it('returns the typed ClientConfig timing fields on the StartRealtimeClientSession result', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        currentProvider = makeProvider(() => makeSessionEntity());
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-f1', ConversationID: 'conv-f1' }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: {
+                Provider: 'gemini', Model: 'gemini-live', EphemeralToken: 'ek', ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {}, ...TIMING,
+            },
+        });
+
+        const result = await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-f1');
+
+        expect(result.ConnectionMaxSeconds).toBe(45);
+        expect(result.SessionMaxSeconds).toBe(1200);
+        expect(result.ReconnectBufferSeconds).toBe(7);
+        expect(result.TrustNativeResumption).toBe(false);
+    });
+
+    it('returns the timing fields on the RefreshRealtimeClientSessionToken result', async () => {
+        const sessionId = 'f1f1f1f1-0000-4000-8000-0000000000f1';
+        const session = makeSessionEntity({
+            ID: sessionId,
+            AgentID: 'co-agent-1',
+            Config_: JSON.stringify({ targetAgentID: 'target-1', realtimeMintSnapshot: MINT_SNAPSHOT_FOR_TARGET_1 }),
+        });
+        currentProvider = makeProvider(() => session);
+        hasPermissionMock.mockResolvedValue(true);
+        refreshClientSessionCredentialMock.mockResolvedValue({
+            Success: true, Kind: 'token', EphemeralToken: 'ek2', ExpiresAt: '2099-01-01T00:00:00Z', SessionConfigJson: '{}',
+            ...TIMING,
+        });
+
+        const result = await makeResolver().RefreshRealtimeClientSessionToken(sessionId, makeCtx());
+
+        expect(result).toMatchObject({ Success: true, ...TIMING });
+    });
+});
+
+describe('RealtimeClientSessionResolver — conversation artifact hydration', () => {
+    it('hydrates deduplicated latest ConversationArtifacts from branch details into PrepareClientSession', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const permSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: 'art-1',
+            CanRead: true,
+            CanEdit: false,
+            CanDelete: false,
+            CanShare: false,
+            Source: 'Owner',
+        });
+        const runViewMock = vi.fn(async (params: { EntityName?: string }) => {
+            switch (params.EntityName) {
+                case 'MJ: Conversation Details':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'cd-1', Role: 'User', Message: 'Write a Diffusion doc', HiddenToUser: false, AgentSessionID: null },
+                            { ID: 'cd-2', Role: 'AI', Message: 'Created doc v1 and v2', HiddenToUser: false, AgentSessionID: null },
+                        ],
+                    };
+                case 'MJ: Conversation Detail Artifacts':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ConversationDetailID: 'cd-2', ArtifactVersionID: 'ver-1' },
+                            { ConversationDetailID: 'cd-2', ArtifactVersionID: 'ver-2' },
+                        ],
+                    };
+                case 'MJ: Artifact Versions':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'ver-1', ArtifactID: 'art-1', VersionNumber: 1, Name: 'Diffusion Doc' },
+                            { ID: 'ver-2', ArtifactID: 'art-1', VersionNumber: 2, Name: 'Diffusion Doc' },
+                        ],
+                    };
+                case 'MJ: Artifacts':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'art-1', Name: 'Diffusion Doc', Type: 'Markdown Document' },
+                        ],
+                    };
+                default:
+                    return { Success: true, Results: [] };
+            }
+        });
+        const runViewsMock = vi.fn(async (list: Array<{ EntityName?: string }>) => Promise.all(list.map((p) => runViewMock(p))));
+        currentProvider = makeProvider(() => makeSessionEntity(), { RunView: runViewMock, RunViews: runViewsMock });
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-art-1', ConversationID: 'conv-art-1' }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: {
+                Provider: 'gemini',
+                Model: 'gemini-live',
+                EphemeralToken: 'ek',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+
+        try {
+            await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-art-1');
+
+            expect(prepareClientSessionMock).toHaveBeenCalledTimes(1);
+            const prepArg = prepareClientSessionMock.mock.calls[0][0] as {
+                ConversationMessages?: Array<{ role: string; content: string }>;
+                ConversationArtifacts?: Array<{
+                    ArtifactID: string;
+                    Name: string;
+                    Type?: string;
+                    LatestVersionID?: string;
+                    LatestVersionNumber?: number;
+                }>;
+            };
+            expect(prepArg.ConversationMessages).toHaveLength(2);
+            expect(prepArg.ConversationArtifacts).toEqual([
+                {
+                    ArtifactID: 'art-1',
+                    Name: 'Diffusion Doc',
+                    Type: 'Markdown Document',
+                    LatestVersionID: 'ver-2',
+                    LatestVersionNumber: 2,
+                },
+            ]);
+        } finally {
+            permSpy.mockRestore();
+        }
+    });
+
+    it('P1-5: filters out ConversationArtifacts where ArtifactPermissionEngine denies CanRead', async () => {
+        hasPermissionMock.mockResolvedValue(true);
+        const permSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
+            async (_p, artId) => ({
+                ArtifactID: artId,
+                CanRead: artId === 'art-allow',
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                Source: artId === 'art-allow' ? 'Owner' : 'None',
+            }),
+        );
+        const runViewMock = vi.fn(async (params: { EntityName?: string; ExtraFilter?: string }) => {
+            switch (params.EntityName) {
+                case 'MJ: Conversation Details':
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'cd-1', Role: 'AI', Message: 'Artifacts created', HiddenToUser: false, AgentSessionID: null }],
+                    };
+                case 'MJ: Conversation Detail Artifacts':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ConversationDetailID: 'cd-1', ArtifactVersionID: 'ver-allow' },
+                            { ConversationDetailID: 'cd-1', ArtifactVersionID: 'ver-deny' },
+                        ],
+                    };
+                case 'MJ: Artifact Versions':
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'ver-allow', ArtifactID: 'art-allow', VersionNumber: 1, Name: 'Allowed Doc' },
+                            { ID: 'ver-deny', ArtifactID: 'art-deny', VersionNumber: 1, Name: 'Denied Doc' },
+                        ],
+                    };
+                case 'MJ: Artifacts': {
+                    const allArts = [
+                        { ID: 'art-allow', Name: 'Allowed Doc', Type: 'Markdown Document' },
+                        { ID: 'art-deny', Name: 'Denied Doc', Type: 'Markdown Document' },
+                    ];
+                    const filter = params.ExtraFilter ?? '';
+                    return {
+                        Success: true,
+                        Results: filter ? allArts.filter((a) => filter.includes(a.ID)) : allArts,
+                    };
+                }
+                default:
+                    return { Success: true, Results: [] };
+            }
+        });
+        const runViewsMock = vi.fn(async (list: Array<{ EntityName?: string }>) => Promise.all(list.map((p) => runViewMock(p))));
+        currentProvider = makeProvider(() => makeSessionEntity(), { RunView: runViewMock, RunViews: runViewsMock });
+        createSessionMock.mockResolvedValue(makeSessionEntity({ ID: 'session-art-acl', ConversationID: 'conv-acl' }));
+        prepareClientSessionMock.mockResolvedValue({
+            Success: true,
+            ClientConfig: {
+                Provider: 'gemini',
+                Model: 'gemini-live',
+                EphemeralToken: 'ek',
+                ExpiresAt: '2099-01-01T00:00:00Z',
+                SessionConfig: {},
+            },
+        });
+        try {
+            await makeResolver().StartRealtimeClientSession('target-1', makeCtx(), 'conv-acl');
+            const prepArg = prepareClientSessionMock.mock.calls[0][0] as {
+                ConversationArtifacts?: Array<{ ArtifactID: string }>;
+            };
+            expect(prepArg.ConversationArtifacts).toHaveLength(1);
+            expect(prepArg.ConversationArtifacts?.[0]?.ArtifactID).toBe('art-allow');
+        } finally {
+            permSpy.mockRestore();
+        }
+    });
+
+    it('P1-5: rejects UploadRealtimeRecording and UploadRealtimeRecordingSegment when RecordingStartedAt is null or MIME is disallowed', async () => {
+        const audioB64 = Buffer.from([1, 2, 3, 4]).toString('base64');
+        const noRecordingSession = makeSessionEntity({ UserID: 'user-1', RecordingStartedAt: null });
+        const agent = makeSessionEntity({ ID: 'co-agent-1' });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : noRecordingSession)),
+        };
+
+        const noStartUpload = await makeResolver().UploadRealtimeRecording('session-1', audioB64, 'audio/wav', makeCtx(), 1000, true);
+        expect(noStartUpload.Success).toBe(false);
+        expect(noStartUpload.ErrorMessage).toMatch(/not been started/i);
+
+        const noStartSeg = await makeResolver().UploadRealtimeRecordingSegment('session-1', 0, audioB64, 'audio/wav', makeCtx());
+        expect(noStartSeg).toBe(false);
+
+        const startedSession = makeSessionEntity({ UserID: 'user-1', RecordingStartedAt: new Date('2026-01-01T00:00:00Z') });
+        currentProvider = {
+            GetEntityObject: vi.fn(async (name: string) => (name === 'MJ: AI Agents' ? agent : startedSession)),
+        };
+        const badMimeUpload = await makeResolver().UploadRealtimeRecording('session-1', audioB64, 'text/html', makeCtx(), 1000, true);
+        expect(badMimeUpload.Success).toBe(false);
+        expect(badMimeUpload.ErrorMessage).toMatch(/unsupported recording mime/i);
     });
 });

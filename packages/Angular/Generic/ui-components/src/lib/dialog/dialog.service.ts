@@ -177,6 +177,11 @@ import { Component, Input, Output, EventEmitter } from '@angular/core';
 
     .mj-dialog-body {
       flex: 1;
+      /* CONTRACT: the body pads only STRING content (the "> p" rule below). A COMPONENT body arrives with no
+         inset and pads itself — see rating-dialog and input-dialog in ng-conversations, which both apply
+         4px 20px 8px. Padding here would double-pad them and break deliberately full-bleed bodies (About,
+         Profile, the action gallery, the sharing centre). If a third component rediscovers this, add a
+         padded setting to MJDialogSettings rather than a special case. */
       padding: 0;
       overflow: hidden;
       display: flex;
@@ -268,7 +273,7 @@ export class MJDialogContainerComponent {
 }
 
 /**
- * MJDialogService — Programmatic dialog opening. Replaces Kendo `DialogService`.
+ * MJDialogService — Programmatic dialog opening.
  *
  * @example
  * ```typescript
@@ -300,7 +305,7 @@ export class MJDialogService {
   /**
    * Open a dialog programmatically.
    *
-   * Kendo-compatible API: accepts `content` as string or Component class,
+   * Accepts `content` as a string or a Component class,
    * returns a ref with `.Content.instance` and `.Result` observable.
    */
   Open(settings: MJDialogSettings): MJDialogRef {
@@ -373,9 +378,9 @@ export class MJDialogService {
   }
 
   /**
-   * Kendo-compatible alias — lowercase `open` for easier migration.
+   * Lowercase `open` alias.
    */
-  open(settings: MJDialogSettings): MJDialogRef {
+  open(settings: MJDialogSettings): MJDialogRef {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
     return this.Open(settings);
   }
 }

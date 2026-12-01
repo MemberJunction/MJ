@@ -7,6 +7,7 @@ import { RSSItem } from './RSS.types';
 import { HttpGet, HttpHead } from '@memberjunction/network-utils';
 import crypto from 'crypto';
 import Parser from 'rss-parser';
+import { AccessArtifact, ConfidenceScale, DiscoverRequest, DiscoveredItem } from '@memberjunction/content-pipeline-base';
 
 /**
  * Autotag provider for RSS and Atom feeds. Parses feed items, follows article
@@ -21,6 +22,8 @@ import Parser from 'rss-parser';
  */
 @RegisterClass(AutotagBase, 'AutotagRSSFeed')
 export class AutotagRSSFeed extends AutotagBase {
+    public override readonly SupportsExhaustiveWalk = false;
+
     private contextUser!: UserInfo;
     private engine!: AutotagBaseEngine;
     protected contentSourceTypeID!: string;
@@ -69,7 +72,7 @@ export class AutotagRSSFeed extends AutotagBase {
 
         for (const contentSource of contentSources) {
             try {
-                const items = await this.ProcessContentSource(contentSource);
+                const items = await this.processContentSource(contentSource);
                 contentItemsToProcess.push(...items);
             } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
@@ -84,7 +87,7 @@ export class AutotagRSSFeed extends AutotagBase {
      * Process a single content source: parse the RSS feed, detect new/modified
      * items, fetch full article text, and create/update ContentItems.
      */
-    private async ProcessContentSource(contentSource: MJContentSourceEntity): Promise<MJContentItemEntity[]> {
+    private async processContentSource(contentSource: MJContentSourceEntity): Promise<MJContentItemEntity[]> {
         const contentSourceParams: ContentSourceParams = {
             contentSourceID: contentSource.ID,
             name: contentSource.Name ?? '',
@@ -103,7 +106,7 @@ export class AutotagRSSFeed extends AutotagBase {
         LogStatus(`[RSS] Parsed ${allRSSItems.length} items from "${contentSource.Name}"`);
 
         // Load existing content items for upsert by URL
-        const existingItems = await this.LoadExistingContentItems(contentSourceParams.contentSourceID);
+        const existingItems = await this.loadExistingContentItems(contentSourceParams.contentSourceID);
         LogStatus(`[RSS] ${existingItems.size} existing items for "${contentSource.Name}"`);
 
         const items: MJContentItemEntity[] = [];
@@ -111,7 +114,7 @@ export class AutotagRSSFeed extends AutotagBase {
             const rssItem = allRSSItems[idx];
             try {
                 LogStatus(`[RSS] Processing item ${idx + 1}/${allRSSItems.length}: "${rssItem.title?.substring(0, 60) ?? 'untitled'}"...`);
-                const item = await this.ProcessSingleFeedItem(rssItem, contentSourceParams, existingItems);
+                const item = await this.processSingleFeedItem(rssItem, contentSourceParams, existingItems);
                 if (item) {
                     items.push(item);
                     LogStatus(`[RSS] Item ${idx + 1} created/updated (text: ${item.Text?.length ?? 0} chars)`);
@@ -132,13 +135,13 @@ export class AutotagRSSFeed extends AutotagBase {
      * Process a single RSS feed item: fetch full article text, compute checksum,
      * create or update the ContentItem.
      */
-    private async ProcessSingleFeedItem(
+    private async processSingleFeedItem(
         rssItem: RSSItem,
         contentSourceParams: ContentSourceParams,
         existingItems: Map<string, MJContentItemEntity>
     ): Promise<MJContentItemEntity | null> {
         // Fetch full article text from the link URL
-        const articleText = await this.FetchArticleText(rssItem);
+        const articleText = await this.fetchArticleText(rssItem);
         if (!articleText || articleText.trim().length === 0) {
             return null;
         }
@@ -191,7 +194,7 @@ export class AutotagRSSFeed extends AutotagBase {
      * 2. Otherwise, follow the item's link URL and extract text with Cheerio
      * 3. Fall back to the RSS description if link fetching fails
      */
-    private async FetchArticleText(rssItem: RSSItem): Promise<string> {
+    private async fetchArticleText(rssItem: RSSItem): Promise<string> {
         // 1. Prefer inline content if it's substantial (> 200 chars after HTML stripping)
         if (rssItem.content && rssItem.content.trim().length > 200) {
             return rssItem.content; // Already HTML-parsed by parseRSSFeed
@@ -200,7 +203,7 @@ export class AutotagRSSFeed extends AutotagBase {
         // 2. Follow the link URL to get the full article
         if (rssItem.link) {
             try {
-                const fullText = await this.FetchAndParseWebPage(rssItem.link);
+                const fullText = await this.fetchAndParseWebPage(rssItem.link);
                 if (fullText && fullText.trim().length > 100) {
                     return fullText;
                 }
@@ -223,7 +226,7 @@ export class AutotagRSSFeed extends AutotagBase {
      * Fetch a web page and extract its main text content using Cheerio.
      * Strips navigation, headers, footers, scripts, and styles.
      */
-    private async FetchAndParseWebPage(url: string): Promise<string> {
+    private async fetchAndParseWebPage(url: string): Promise<string> {
         const response = await HttpGet<string>(url, {
             Timeout: 8000,
             ResponseType: 'text',
@@ -241,42 +244,17 @@ export class AutotagRSSFeed extends AutotagBase {
     }
 
     /**
-     * Parse an RSS/Atom feed URL and return structured items.
+     * Parse an RSS/Atom feed URL and return structured items, or none on any failure.
      * The content field is HTML-stripped via the engine's parseHTML.
      */
-    public async ParseRSSFeed(url: string): Promise<RSSItem[]> {
-        if (!await this.UrlIsValid(url)) {
+    public async ParseRSSFeed(url: string, access?: AccessArtifact | null, options?: { ValidateUrl?: boolean }): Promise<RSSItem[]> {
+        const validateUrl = options?.ValidateUrl ?? false;
+        if (!await this.urlIsValid(url, validateUrl)) {
             LogError(`AutotagRSSFeed: invalid feed URL: ${url}`);
             return [];
         }
-
         try {
-            const parser = new Parser();
-            const feed = await parser.parseURL(url);
-
-            const items: RSSItem[] = [];
-            for (const item of feed.items) {
-                const rssItem = new RSSItem();
-                rssItem.title = item.title ?? '';
-                rssItem.link = item.link ?? '';
-                rssItem.description = item.contentSnippet ?? item.description ?? '';
-                rssItem.pubDate = item.pubDate ?? '';
-                rssItem.guid = item.guid ?? '';
-                rssItem.category = item.categories?.join(', ') ?? '';
-                rssItem.author = item.creator ?? item.author ?? '';
-                rssItem.comments = (item as Record<string, unknown>)['comments'] as string ?? '';
-                rssItem.source = (item as Record<string, unknown>)['source'] as string ?? '';
-
-                // Parse inline content (content:encoded or content)
-                const rawContent = item['content:encoded'] ?? item.content ?? '';
-                if (rawContent) {
-                    rssItem.content = await this.engine.parseHTML(rawContent);
-                }
-
-                items.push(rssItem);
-            }
-
-            return items;
+            return await this.readFeed(url, access, undefined, validateUrl);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`AutotagRSSFeed: error parsing feed "${url}": ${msg}`);
@@ -284,23 +262,107 @@ export class AutotagRSSFeed extends AutotagBase {
         }
     }
 
+    /** List the feed's entries for the pipeline. Throws on an unreadable feed so the walk stays due. */
+    public async *Discover(request: DiscoverRequest): AsyncIterable<DiscoveredItem> {
+        const confidence = request.Confidence ?? ConfidenceScale;
+        const validateUrl = !this.allowInternalHosts(request);
+        for (const entry of await this.readFeed(request.URL, request.Access, request.Signal, validateUrl, false)) {
+            if (request.Signal.aborted) {
+                return;
+            }
+            if (!entry.link) {
+                LogError(`AutotagRSSFeed: skipping an entry with no link in '${request.URL}'`);
+                continue;
+            }
+            const published = entry.pubDate ? new Date(entry.pubDate) : undefined;
+            const validPublished = published && !Number.isNaN(published.getTime()) ? published : undefined;
+            if (request.Since && validPublished && validPublished <= request.Since) {
+                continue;
+            }
+            yield {
+                URL: entry.link,
+                Fields: [
+                    ...(entry.title ? [{ Field: 'Title' as const, Value: entry.title, Confidence: confidence.DiscoveredTitle }] : []),
+                    ...(validPublished
+                        ? [{ Field: 'Date' as const, Value: validPublished, Confidence: confidence.DiscoveredDate }]
+                        : []),
+                ],
+            };
+        }
+    }
+
+    /** Fetch and parse a feed, applying the session if there is one. Throws on failure. */
+    private async readFeed(
+        url: string,
+        access?: AccessArtifact | null,
+        signal?: AbortSignal,
+        validateUrl = true,
+        parseInlineHtml = true,
+    ): Promise<RSSItem[]> {
+        const { Data } = await HttpGet<string>(url, {
+            ResponseType: 'text',
+            ValidateUrl: validateUrl,
+            StripHeadersOnCrossOriginRedirect: true,
+            Signal: signal,
+            Headers: access?.Headers ? { ...access.Headers } : undefined,
+            Query: access?.QueryParameters ? { ...access.QueryParameters } : undefined,
+        });
+        const feed = await new Parser().parseString(Data);
+        const items: RSSItem[] = [];
+        for (const item of feed.items) {
+            const rssItem = new RSSItem();
+            rssItem.title = item.title ?? '';
+            rssItem.link = item.link ?? '';
+            rssItem.description = item.contentSnippet ?? item.description ?? '';
+            rssItem.pubDate = item.pubDate ?? (item as { isoDate?: string }).isoDate ?? '';
+            rssItem.guid = item.guid ?? '';
+            rssItem.category = item.categories?.join(', ') ?? '';
+            rssItem.author = item.creator ?? item.author ?? '';
+            rssItem.comments = (item as Record<string, unknown>)['comments'] as string ?? '';
+            rssItem.source = (item as Record<string, unknown>)['source'] as string ?? '';
+
+            // Parse inline content (content:encoded or content) when requested
+            const rawContent = item['content:encoded'] ?? item.content ?? '';
+            if (rawContent && parseInlineHtml) {
+                rssItem.content = await this.engine.parseHTML(rawContent);
+            }
+            items.push(rssItem);
+        }
+        return items;
+    }
+
     /**
      * Check if a URL is reachable via HTTP HEAD request.
      */
-    private async UrlIsValid(url: string): Promise<boolean> {
+    private async urlIsValid(url: string, validateUrl = false): Promise<boolean> {
         try {
             // ThrowOnError off so a 3xx/4xx is reported by status rather than as a throw.
-            const response = await HttpHead(url, { Timeout: 10000, ThrowOnError: false });
+            const response = await HttpHead(url, { Timeout: 10000, ThrowOnError: false, ValidateUrl: validateUrl });
             return response.Status >= 200 && response.Status < 400;
-        } catch {
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`AutotagRSSFeed: feed URL check failed for "${url}": ${msg}`);
             return false;
         }
+    }
+
+    /** True when the source explicitly opts in to private/loopback feed URLs (`AllowInternalHosts`). */
+    private allowInternalHosts(request: DiscoverRequest): boolean {
+        const raw = request.Parameters['AllowInternalHosts'] ?? request.Configuration['AllowInternalHosts'];
+        if (typeof raw === 'boolean') {
+            return raw;
+        }
+        if (typeof raw === 'string') {
+            const normalized = raw.trim().toLowerCase();
+            return normalized === 'true' || normalized === '1' || normalized === 'yes';
+        }
+        return false;
     }
 
     /**
      * Load existing ContentItems for this source, keyed by lowercase URL for upsert.
      */
-    private async LoadExistingContentItems(contentSourceID: string): Promise<Map<string, MJContentItemEntity>> {
+    private async loadExistingContentItems(contentSourceID: string): Promise<Map<string, MJContentItemEntity>> {
         const rv = new RunView();
         const result = await rv.RunView<MJContentItemEntity>({
             EntityName: 'MJ: Content Items',

@@ -240,6 +240,16 @@ describe('ProviderBase Fields-Override Gate — PreRunView', () => {
             expect(lastCapturedFields(provider)).toEqual(FULL_FIELDS);
         });
 
+        it('TrustLocalCacheCompletely=true (server mode) with explicit CacheLocal=false → narrow Fields preserved on miss', async () => {
+            provider.trustLocalCache = true;
+            await provider.RunView({
+                EntityName: 'Cacheable',
+                Fields: NARROW_FIELDS,
+                CacheLocal: false,
+            });
+            expect(lastCapturedFields(provider)).toEqual(NARROW_FIELDS);
+        });
+
         it('CacheLocal=true with no Fields requested → Fields is still rewritten (caller wanted all anyway)', async () => {
             await provider.RunView({
                 EntityName: 'Cacheable',
@@ -356,16 +366,18 @@ describe('ProviderBase Fields-Override Gate — PreRunViews', () => {
         expect(capturedFieldsAt(provider,1)).toEqual(NARROW_FIELDS);
     });
 
-    it('Batch under TrustLocalCacheCompletely=true: per-entity gating still applies', async () => {
+    it('Batch under TrustLocalCacheCompletely=true: per-entity gating still applies and CacheLocal=false opts out', async () => {
         provider.trustLocalCache = true;
         await provider.RunViews([
             { EntityName: 'Cacheable', Fields: NARROW_FIELDS },
             { EntityName: 'NoCaching', Fields: NARROW_FIELDS },
             { EntityName: 'MJ: Record Changes', Fields: NARROW_FIELDS },
+            { EntityName: 'Cacheable', Fields: NARROW_FIELDS, CacheLocal: false },
         ]);
         expect(capturedFieldsAt(provider,0)).toEqual(FULL_FIELDS);
         expect(capturedFieldsAt(provider,1)).toEqual(NARROW_FIELDS);
         expect(capturedFieldsAt(provider,2)).toEqual(NARROW_FIELDS);
+        expect(capturedFieldsAt(provider,3)).toEqual(NARROW_FIELDS);
     });
 
     it('Batch with BypassCache=true on every item: every item keeps narrow Fields', async () => {
@@ -399,8 +411,8 @@ describe('ProviderBase Fields-Override Gate — PreRunViews', () => {
     it('Batch with one BypassCache=true item under server mode: only that item keeps narrow Fields', async () => {
         provider.trustLocalCache = true;
         await provider.RunViews([
-            { EntityName: 'Cacheable', Fields: NARROW_FIELDS },                      // server-mode → override
-            { EntityName: 'Cacheable', Fields: NARROW_FIELDS, BypassCache: true },   // bypassed → no override
+            { EntityName: 'Cacheable', Fields: NARROW_FIELDS },                                         // server mode default → override
+            { EntityName: 'Cacheable', Fields: NARROW_FIELDS, BypassCache: true },                     // bypassed → no override
         ]);
         expect(capturedFieldsAt(provider,0)).toEqual(FULL_FIELDS);
         expect(capturedFieldsAt(provider,1)).toEqual(NARROW_FIELDS);
@@ -503,12 +515,16 @@ describe('ProviderBase Fields-Override Gate — Edge cases', () => {
     });
 
     describe('ResultType variants', () => {
-        // Note: ResultType='entity_object' has its OWN unconditional Fields override at
-        // PreProcessRunView (line ~2288 in providerBase.ts) which runs INSIDE concrete
-        // provider subclasses, AFTER the gate. So entity_object always ends up with full
-        // fields regardless of the gate — the gate doesn't break that contract.
-        // This test asserts the gate's narrow-Fields behavior for the simple case which
-        // is what production code paths actually flow through.
+        // ResultType='entity_object' widens to full fields IN THE GATE ITSELF, independent of
+        // cache eligibility. This used to be left to the unconditional override in
+        // PreProcessRunView — but that hook runs only inside the DATABASE provider subclasses,
+        // so it never covered the GraphQL client: a client entity_object request without
+        // CacheLocal shipped the caller's narrow Fields over the wire and materialized PARTIAL
+        // entities, which round-trip missing state into a save. (It went unnoticed because the
+        // pre-not-loaded `GetAll` emitted every field name regardless of what had actually been
+        // loaded — even the integration oracle written for this, runview-matrix.RVM4, could not
+        // fail.) Widening in the gate makes the contract hold on every provider; the DB-side
+        // PreProcessRunView override remains as a harmless second assertion of the same thing.
 
         it('ResultType="simple" on non-cached entity → narrow Fields preserved', async () => {
             await provider.RunView({
@@ -532,19 +548,17 @@ describe('ProviderBase Fields-Override Gate — Edge cases', () => {
             expect(lastCapturedFields(provider)).toEqual(NARROW_FIELDS);
         });
 
-        it('ResultType="entity_object" on non-cached entity → gate skips override; PreProcessRunView in concrete provider handles full-fields requirement separately', async () => {
-            // The base ProviderBase gate skips the override (entity is non-cacheable).
-            // In production, a concrete provider's PreProcessRunView would then run AFTER
-            // and force Fields to full for entity_object. We're testing the base gate here:
-            // it should not interfere — narrow Fields reach our InternalRunView (which is
-            // standing in for what would have been routed through PreProcessRunView).
+        it('ResultType="entity_object" on a NON-CACHED entity → gate widens to full fields anyway (entities must hydrate complete)', async () => {
+            // The entity is cache-ineligible, so the cache-coherence reason to widen does not
+            // apply — but the ENTITY-OBJECT reason does, and it is the one that matters for
+            // data safety. Every provider, cached or not, must fetch the full width here.
             await provider.RunView({
                 EntityName: 'NoCaching',
                 Fields: NARROW_FIELDS,
                 ResultType: 'entity_object',
                 CacheLocal: true,
             });
-            expect(lastCapturedFields(provider)).toEqual(NARROW_FIELDS);
+            expect(lastCapturedFields(provider)).toEqual(FULL_FIELDS);
         });
     });
 
@@ -1049,13 +1063,27 @@ describe('ProviderBase Fields-Override Gate — cache MISS projection (hit/miss 
         expect(lastCapturedFields(provider)).toEqual(FULL_FIELDS);
         // …the cache entry stored the full-width rows…
         const fp = cacheManager.GenerateRunViewFingerprint(
-            { EntityName: 'Cacheable' } as unknown as Parameters<typeof cacheManager.GenerateRunViewFingerprint>[0],
+            { EntityName: 'Cacheable' },
             provider.InstanceConnectionString
         );
         const stored = await cacheManager.GetRunViewResult(fp);
-        expect(Object.keys(stored!.results[0] as Record<string, unknown>).sort()).toEqual([...FULL_FIELDS].sort());
+        expect(Object.keys(stored!.results[0] as Record<string, string | number | boolean | null>).sort()).toEqual([...FULL_FIELDS].sort());
         // …but the CALLER received exactly the columns they asked for.
         expect(rowKeys(result)).toEqual(['ID', 'Name']);
+    });
+
+    it('Explicit CacheLocal: false in server mode preserves narrow SQL on miss and avoids cache poisoning', async () => {
+        await provider.RunView({
+            EntityName: 'Cacheable',
+            Fields: ['ID', 'Name'],
+            CacheLocal: false,
+        });
+        expect(lastCapturedFields(provider)).toEqual(['ID', 'Name']);
+        const fp = cacheManager.GenerateRunViewFingerprint(
+            { EntityName: 'Cacheable' },
+            provider.InstanceConnectionString
+        );
+        expect(await cacheManager.GetRunViewResult(fp)).toBeNull();
     });
 
     it('MISS and subsequent HIT return byte-identical shapes for the same request (the regression this fix exists for)', async () => {
@@ -1069,7 +1097,7 @@ describe('ProviderBase Fields-Override Gate — cache MISS projection (hit/miss 
             EntityName: 'Cacheable',
             Fields: ['Name', 'Status'],
         });
-        // Second call really was a HIT (no DB query)
+        // Second call really was a HIT (no DB query, even without CacheLocal once warmed)
         expect(provider.captured).toHaveLength(0);
 
         expect(missResult.Results).toEqual(hitResult.Results);
@@ -1097,13 +1125,13 @@ describe('ProviderBase Fields-Override Gate — cache MISS projection (hit/miss 
 
     it('Batch RunViews with a mixed HIT + MISS keeps per-index alignment (merge + projection agree on ordering)', async () => {
         // Warm the unfiltered-query cache entry
-        await provider.RunView({ EntityName: 'Cacheable', Fields: ['ID'] });
+        await provider.RunView({ EntityName: 'Cacheable' });
         provider.reset();
 
         const [hit, miss] = await provider.RunViews([
-            // Same fingerprint as the warmed entry (Fields excluded from fingerprint) → HIT
+            // Same fingerprint as the warmed entry (Fields excluded from fingerprint) → HIT even without CacheLocal!
             { EntityName: 'Cacheable', Fields: ['ID', 'Status'] },
-            // Different filter → different fingerprint → MISS
+            // Different filter → different fingerprint → MISS with CacheLocal=true
             { EntityName: 'Cacheable', Fields: ['Name'], ExtraFilter: "Status='Active'" },
         ]);
 

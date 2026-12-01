@@ -50,8 +50,18 @@
 
 /* The main landmark is also the skip-link target; focusing it programmatically must
    not paint a ring on a region the user did not tab to. */
-mj-tab-container:focus {
+mj-tab-container:focus,
+.shell-no-access-main:focus {
   outline: none;
+}
+
+.shell-no-access-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--mj-bg-page);
 }
 
 .shell-container {
@@ -100,8 +110,10 @@ mj-tab-container.hide-tab-bar ::ng-deep .main-region .lm_content {
   height: 100% !important;
 }
 
-/* Ensure smooth transitions */
-mj-tab-container ::ng-deep .lm_stack {
+/* Animate the stacks of the shell's own layouts (main and records regions) only.
+   A Golden Layout inside a tab's content (the dashboard viewer) sizes its own
+   stacks: with this transition they grow from zero height on every rebuild. */
+mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:not(.lm_content .lm_stack) {
   transition: all 0.2s ease-in-out;
 }
 
@@ -164,7 +176,7 @@ mj-tab-container ::ng-deep .lm_stack {
    Shared active-tint recipe. */
 .nav-bar-app-btn.active {
   background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
-  color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary-active);
 }
 
 .nav-bar-app-btn i {
@@ -310,7 +322,7 @@ mj-tab-container ::ng-deep .lm_stack {
   font-family: inherit;
   font-size: 10.5px;
   font-weight: var(--mj-font-semibold);
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
   background: var(--mj-bg-surface);
   border: 1px solid var(--mj-border-strong);
   border-bottom-width: 2px;
@@ -318,9 +330,18 @@ mj-tab-container ::ng-deep .lm_stack {
   padding: 1.5px var(--mj-space-1-5);
 }
 
-/* Notification button with badge */
+/* Notification button with badge and anchored popover */
+.notification-wrap {
+  position: relative;
+}
+
 .notification-btn {
   position: relative;
+}
+
+.notification-btn.is-open {
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+  color: var(--mj-brand-primary);
 }
 
 .notification-badge {
@@ -330,7 +351,7 @@ mj-tab-container ::ng-deep .lm_stack {
   min-width: 16px;
   height: 16px;
   padding: 0 var(--mj-space-1);
-  background: var(--mj-status-error);
+  background: var(--mj-status-error-text);
   color: var(--mj-text-inverse);
   font-size: 10px;
   font-weight: var(--mj-font-semibold);
@@ -440,8 +461,15 @@ mj-tab-container ::ng-deep .lm_stack {
   border-radius: var(--mj-radius-md);
   box-shadow: var(--mj-shadow-lg);
   min-width: 180px;
+  /* Never wider than the viewport, never taller than what is left below the 60px header:
+     a short window (or a phone) used to leave the bottom items unreachable, because the
+     menu had no height limit and clipped instead of scrolling. */
+  max-width: min(360px, calc(100vw - 2 * var(--mj-space-4)));
+  max-height: calc(100vh - 60px - 3 * var(--mj-space-2));
+  max-height: calc(100dvh - 60px - 3 * var(--mj-space-2));
   z-index: 10000;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .user-menu-item {
@@ -920,47 +948,6 @@ mj-tab-container ::ng-deep .lm_stack {
   border: none !important;
 }
 
-::ng-deep .settings-fullscreen-window .k-window-titlebar {
-  background: var(--mj-bg-surface);
-  border-bottom: 1px solid var(--mj-border-default);
-  padding: var(--mj-space-3) var(--mj-space-4);
-}
-
-::ng-deep .settings-fullscreen-window .k-window-title {
-  font-size: var(--mj-text-lg);
-  font-weight: var(--mj-font-semibold);
-  color: var(--mj-text-primary);
-}
-
-::ng-deep .settings-fullscreen-window .k-window-titlebar-actions {
-  gap: var(--mj-space-1);
-}
-
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--mj-radius-md);
-}
-
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action:hover {
-  background: var(--mj-bg-surface-hover);
-}
-
-::ng-deep .settings-fullscreen-window .k-window-content {
-  padding: 0;
-  overflow: auto;
-  background: var(--mj-bg-page);
-}
-
-/* Hide minimize/maximize buttons - only show close */
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action[title="Minimize"],
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action[title="Maximize"],
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action .k-i-window-minimize,
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action .k-i-window-maximize,
-::ng-deep .settings-fullscreen-window .k-window-titlebar-action .k-i-window {
-  display: none !important;
-}
-
 /* Universal search is a right-anchored bar affordance in header-actions
    (2026-07 design review round 2): both experiences still open as overlays —
    the bar is a trigger, not an inline input. Icon-only under 768px. */
@@ -1084,7 +1071,7 @@ mj-tab-container ::ng-deep .lm_stack {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  background: var(--mj-status-error);
+  background: var(--mj-status-error-text);
   color: var(--mj-text-inverse);
   font-size: 11px;
   font-weight: var(--mj-font-semibold);

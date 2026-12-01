@@ -1,20 +1,41 @@
-import { Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
+import { Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
+import type { VideoSourceState } from '@memberjunction/ai-realtime-client';
 import { UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJStorageMediaPlayerComponent, MediaTranscriptCue } from '@memberjunction/ng-media-player';
-import { RealtimeConnectionState, RealtimeSessionService } from '../../services/realtime-session.service';
-import { ParsedDelegationArtifact } from '../../services/delegation-result-parser';
+import {
+  DescribeCallEnd,
+  REALTIME_CAPTURES_OFF,
+  REALTIME_CAPTURE_OFFERS_NONE,
+  REALTIME_MICROPHONE_NONE,
+  type RealtimeAvatarNotice,
+  type RealtimeCaptureOffers,
+  type RealtimeCaptureState,
+  type RealtimeCaptureStates,
+  type RealtimeConnectionState,
+  type RealtimeMicrophoneState,
+} from '@memberjunction/realtime-runtime';
+import { MJAlertComponent } from '@memberjunction/ng-ui-components';
+import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
 import { RealtimeSessionState } from './realtime-session-state';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
 import { RealtimeSessionThreadComponent } from './realtime-session-thread.component';
 import { RealtimeChannelStripComponent } from './realtime-channel-strip.component';
+import { RealtimePerceptionChipComponent, RealtimePerceptionToggle } from './realtime-perception-chip.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
-import { RealtimeSurfaceTabsComponent } from './realtime-surface-tabs.component';
+import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
+import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
+import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
+import { IsNarrowRealtimeViewport } from './capture/realtime-capture-channel';
+import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
+import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
+import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
 import {
   ClampSurfacePanelWidth, DefaultSurfacePanelWidth, IsSurfacePanelDrag, ParseSurfacePanelPref,
   SerializeSurfacePanelPref, SurfacePanelDragWidth,
@@ -22,15 +43,45 @@ import {
 } from './realtime-surface-panel-prefs';
 import { RealtimeDisclosureModel, RealtimeUxDensity, SerializeUxMilestones, REALTIME_UX_PREF_KEY } from './realtime-disclosure';
 import {
-  resolveRealtimeUi, DEFAULT_REALTIME_UI_INPUTS, DEFAULT_REALTIME_UI_SIGNALS,
+  ResolveRealtimeUi, DEFAULT_REALTIME_UI_INPUTS, DEFAULT_REALTIME_UI_SIGNALS,
   RealtimeUiInputs, RealtimeUiSignals, ResolvedRealtimeUi,
   RealtimeChromeMode, RealtimeControlId, RealtimeUiConnectionState
 } from './realtime-ui-config';
 import { RealtimeAudioVisualFrame, RealtimeAudioVisualSmoother, RealtimeDirection } from './realtime-audio-visuals';
-import { RealtimeChannelTabRegistration, ShouldRemoveReviewWhiteboardTab } from './realtime-surface-tabs.model';
-import { ShouldRegisterChannelTabUpFront } from './realtime-surface-tab-style';
-import { BaseRealtimeChannelClient } from './channels/base-realtime-channel-client';
+import { RealtimeChannelTabRegistration, ShouldRemoveReviewChannelTab } from './realtime-surface-tabs.model';
+import { ChannelTabSortOrder, ShouldRegisterChannelTabUpFront } from './realtime-surface-tab-style';
+import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
+import { SafeJSONParse } from '@memberjunction/global';
 import { RealtimeWhiteboardBoardComponent, WhiteboardState } from '@memberjunction/ng-whiteboard';
+import { ArtifactWorkspaceEngine } from './artifact-workspace/artifact-workspace-engine';
+import { RealtimeArtifactWorkspaceSurfaceComponent } from './artifact-workspace/realtime-artifact-workspace-surface.component';
+import { IsComponentArtifactDescriptor, type ArtifactWorkspaceOpenPayload } from './artifact-workspace/artifact-workspace-types';
+import { IsAllowedExternalMediaUrl, MediaChannelState } from './media/media-channel-state';
+import { RealtimeMediaSurfaceComponent } from './media/realtime-media-surface.component';
+import {
+  IsSafeRasterImageDataUrl,
+  RemoteBrowserSurfaceComponent,
+  type RemoteBrowserHistoryEntry,
+  type SerializedRemoteBrowserState,
+} from './remote-browser/remote-browser-surface.component';
+import {
+  AvatarNoticeText, MediaMoveMenuComponent, MediaStageComponent, MediaStagePipActionsDirective, MediaStageSurfaceDirective,
+  SharePanelDirective, SharePanelRegistry,
+  type AvatarNoticeOverrides, type MediaMoveRequest, type MediaSharePanel, type MediaShareRequest, type MediaStagePipRectChange
+} from '@memberjunction/ng-realtime-media';
+import { MediaLayoutPrefs, RecordPipRect, type MediaDevice, type MediaDeviceSelection, type MediaPipRect } from '@memberjunction/ai-realtime-client/media';
+
+/** How long the call's avatar notice stays before it hides itself (N5: it also has a dismiss button). */
+const AVATAR_NOTICE_VISIBLE_MS = 10_000;
+
+/**
+ * What the call says while no microphone works, by why: a microphone the browser blocked must be allowed before a pick
+ * can open it. `{Agent}` stands for the agent's name. The arrow is the device chevron on the microphone button.
+ */
+const MICROPHONE_NOTICE_TEXT = {
+  Blocked: "{Agent} can't hear you: the browser blocked the microphone. Allow it for this site, then choose it from the arrow next to the microphone button.",
+  Lost: "{Agent} can't hear you: no microphone is working. Connect one, or choose one from the arrow next to the microphone button.",
+} as const;
 
 /**
  * A request to open an entity record, emitted by the call overlay's gear-gated developer
@@ -60,6 +111,12 @@ export interface RealtimeStartLiveRequest {
   LastSessionId: string;
 }
 
+/** A caption as it runs over the agent's video: who said it (`null` for the agent, whose video it is) and what. */
+export interface RealtimeAvatarCaption {
+  Speaker: string | null;
+  Text: string;
+}
+
 
 /**
  * The "call mode" overlay for a live real-time voice session. Hosted by the
@@ -81,11 +138,18 @@ export interface RealtimeStartLiveRequest {
  *
  * INTERACTIVE CHANNELS ARE PLUGINS — this shell is channel-agnostic. It subscribes
  * {@link RealtimeSessionService.ActiveChannels$} and registers one surface tab per
- * {@link BaseRealtimeChannelClient} (key/title/icon from the plugin); the tab pane creates
- * the plugin's surface component dynamically and the PLUGIN wires its own inputs/outputs.
- * The only channel-generic affordance the shell owns is the FOCUS layout: any channel may
- * request it (via its context's `SetFocusMode` → {@link RealtimeSessionService.ChannelFocus$}),
- * which collapses the main call column (`.board-focus`) and shows the floating call pill.
+ * {@link BaseRealtimeChannelClient} (key/title/icon from the plugin). Every plugin's surface
+ * lives on ONE STAGE (`mj-media-stage`) over the whole overlay: created the first time it is
+ * seen, laid over its tab's pane while that tab is active, and kept until its channel leaves
+ * (see {@link RealtimeSurfaceStageModel}). The PLUGIN wires its own inputs/outputs.
+ * Each surface starts where its channel's registry row places it (its tab unless the row says
+ * otherwise). The user moves it with "Move to…" (beside its tab, in the call pill, or on a
+ * picture-in-picture box): to the STAGE, a picture-in-picture box, its tab, or out of sight,
+ * as far as its channel allows. The moves are saved per user and carry over to later
+ * sessions. A surface on the stage is the FOCUS layout: the main call column collapses
+ * (`.board-focus`), the surface fills the overlay and the floating call pill appears. A channel
+ * may ask for it too (via its context's `SetFocusMode` → {@link RealtimeSessionService.ChannelFocus$}),
+ * which moves its surface to the stage or back.
  *
  * Owns the shared {@link RealtimeSessionState} — the SINGLE merge of the service's
  * caption/delegation/narration streams — and passes it to both thread and rail via
@@ -115,18 +179,31 @@ export interface RealtimeStartLiveRequest {
     CommonModule,
     SharedGenericModule,
     RealtimeAgentBannerComponent,
+    RealtimeAgentOrbComponent,
+    RealtimeCameraCheckCardComponent,
     RealtimeSessionThreadComponent,
     RealtimeChannelStripComponent,
+    RealtimePerceptionChipComponent,
     RealtimeComposerComponent,
     RealtimeSurfaceTabsComponent,
+    RealtimeChannelPaneComponent,
+    MediaMoveMenuComponent,
+    MediaStageComponent,
+    MediaStageSurfaceDirective,
+    MediaStagePipActionsDirective,
+    SharePanelDirective,
     RealtimeWhiteboardBoardComponent,
-    MJStorageMediaPlayerComponent
+    RealtimeArtifactWorkspaceSurfaceComponent,
+    RealtimeMediaSurfaceComponent,
+    RemoteBrowserSurfaceComponent,
+    MJStorageMediaPlayerComponent,
+    MJAlertComponent
   ],
   templateUrl: './realtime-session-overlay.component.html',
   styleUrl: './realtime-session-overlay.component.css'
 })
-export class RealtimeSessionOverlayComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
-  private _agentName = 'Sage';
+export class RealtimeSessionOverlayComponent extends BaseAngularComponent implements AfterViewInit, AfterViewChecked, OnDestroy {
+  private _agentName = 'Assistant';
 
   /**
    * True while the call is MINIMIZED: the overlay hides itself (CSS, not destruction) so
@@ -136,10 +213,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   @Input() Hidden = false;
 
-  /** Display name of the agent the voice session fronts (e.g. "Sage"). */
+  /** Display name of the agent the voice session fronts. */
   @Input()
   set AgentName(value: string) {
-    this._agentName = value || 'Sage';
+    this._agentName = value || 'Assistant';
     this.State.AgentName = this._agentName;
   }
   get AgentName(): string {
@@ -151,6 +228,30 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** The active environment id, threaded to the surface panel's artifact viewer. */
   @Input() EnvironmentID = '';
+
+  /**
+   * The host's own words for why the call shows no avatar, per reason (for example its product's name for "this app").
+   * A reason it leaves out keeps the stock line from `ng-realtime-media` (`AVATAR_NOTICE_TEXT`). `unknown` words a reason
+   * this version doesn't know, such as a newer server's, in place of `AVATAR_NOTICE_CALL_UNKNOWN_REASON_TEXT`.
+   */
+  @Input() AvatarNoticeLabels: AvatarNoticeOverrides | null = null;
+
+  /**
+   * Whether the top "Audio only: this voice model can't show an avatar" notice banner is shown when
+   * an audio-only call connects. Default `false` so standard voice sessions stay calm and uncluttered
+   * unless a host explicitly opts into showing avatar capability notices.
+   */
+  @Input() ShowAvatarNotice = false;
+
+  /**
+   * Whether the bottom "Agent can see" perception chip is always shown even when only background channel
+   * bridges exist. Default `false`: the chip is only shown when the user actively captures their camera or
+   * screen ({@link CameraOn} / {@link Sharing}), or when explicitly enabled via `[ShowPerceptionChip]="true"`.
+   */
+  @Input() ShowPerceptionChip = false;
+
+  /** Whether inline markdown links in the session thread open in a new browser tab. Default true. */
+  @Input() OpenLinksInNewTab = true;
 
   // ── Declarative UI configuration (host controls every aspect of the surface) ──
   //
@@ -195,10 +296,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   set Compact(value: boolean | undefined) { this.setUiInput('compact', value); }
   get Compact(): boolean | undefined { return this._uiInputs.compact; }
 
-  /** Fade non-essential controls when the session is idle (orb chrome only). Default `true`. */
+  /**
+   * @deprecated No-op since 6.2: the idle fade was never implemented. Kept so existing bindings compile.
+   */
   @Input()
-  set AutoHideControls(value: boolean | undefined) { this.setUiInput('autoHideControls', value); }
-  get AutoHideControls(): boolean | undefined { return this._uiInputs.autoHideControls; }
+  set AutoHideControls(value: boolean | undefined) { void value; }
+  get AutoHideControls(): boolean | undefined { return undefined; }
 
   /**
    * May the user reveal the transcript at all? `false` makes the widget a pure voice orb
@@ -207,6 +310,18 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Input()
   set AllowTextReveal(value: boolean | undefined) { this.setUiInput('allowTextReveal', value); }
   get AllowTextReveal(): boolean | undefined { return this._uiInputs.allowTextReveal; }
+
+  /**
+   * May the user type into the live session? Default `true`. Mirrors {@link RealtimeUiInputs.allowTyping}.
+   *
+   * Invariant: `false` removes every road to the composer (the strip's Type button, the lean sheet's Type
+   * button, the type-to-compose hotkey, and a programmatic open) and nothing else. It does not touch the
+   * transcript, captions, the surface panel or the channel strip. `AllowTextReveal=false` implies
+   * `AllowTyping=false`. Turning it off while the dock is open closes the dock; the draft is kept.
+   */
+  @Input()
+  set AllowTyping(value: boolean | undefined) { this.setUiInput('allowTyping', value); }
+  get AllowTyping(): boolean | undefined { return this._uiInputs.allowTyping; }
 
   /** Show the captions toggle. Default `true`. */
   @Input()
@@ -300,6 +415,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     return this._reviewData;
   }
 
+  /**
+   * Review mode: whether the "Start live session" action is offered. A host turns it off where
+   * a voice session cannot start (the chat area does so while a draft fork is open).
+   */
+  @Input() AllowStartLive = true;
+
   /** Emitted after the call ends so the host can react (visibility is driven by Active$). */
   @Output() Ended = new EventEmitter<void>();
 
@@ -346,7 +467,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /**
    * A generic hook fired when ANY control is invoked — even one the host hid via inputs
    * and re-rendered itself. Lets a host observe/react to the full control surface from a
-   * single binding.
+   * single binding. An open of the typing box that first reveals the conversation reports
+   * `'captions'` and `'reveal-text'` before `'type'`.
    */
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
@@ -365,7 +487,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /**
    * The latest measured width (px) of the rendered overlay element, fed to the resolver as
-   * {@link RealtimeUiSignals.containerWidthPx}. Maintained by a {@link ResizeObserver}; 0
+   * {@link RealtimeUiSignals.ContainerWidthPx}. Maintained by a {@link ResizeObserver}; 0
    * until the first measurement (the resolver treats 0 as "narrow", i.e. an orb in auto).
    */
   private containerWidthPx = 0;
@@ -385,7 +507,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   // Seed from a dependency-free baseline — this runs as a field initializer, BEFORE the
   // disclosure model / session state / ResizeObserver exist. recomputeUi() produces the real
   // value once dependencies are ready (post-init + on every wired change source).
-  private _ui: ResolvedRealtimeUi = resolveRealtimeUi(DEFAULT_REALTIME_UI_INPUTS, DEFAULT_REALTIME_UI_SIGNALS);
+  private _ui: ResolvedRealtimeUi = ResolveRealtimeUi(DEFAULT_REALTIME_UI_INPUTS, DEFAULT_REALTIME_UI_SIGNALS);
 
   /**
    * The current resolved UI view-model. Every visibility/affordance decision the template
@@ -426,18 +548,34 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * True while the surface panel carries the REVIEW-registered (template-based, read-only)
-   * Whiteboard tab. Drives the review→live continuation edge: when the resumed live
-   * session's channel set resolves WITHOUT a Whiteboard channel, the stale review tab is
-   * removed (see {@link cleanupStaleReviewBoardTab}); when it resolves WITH one, the live
-   * plugin re-registers the same key and the tab upgrades in place.
+   * Keys of template-based review tabs currently registered on the surface panel
+   * (`ArtifactWorkspace`, `Whiteboard`, `Media`, `Recording`). Drives cleanup when
+   * switching reviewed sessions, closing review, or transitioning review → live.
    */
-  private reviewWhiteboardTabRegistered = false;
+  private registeredReviewTabs = new Set<string>();
 
   /** True while the overlay renders a PAST session (review data set, no live call). */
   public get IsReviewing(): boolean {
     return this._reviewData !== null && !this.realtime.IsActive;
   }
+
+  /**
+   * The reviewed session's rehydrated Docs workspace (`ArtifactWorkspace` state or deduplicated
+   * non-component artifacts) — rendered read-only by the review Docs tab. Null = no tab.
+   */
+  public ReviewWorkspaceEngine: ArtifactWorkspaceEngine | null = null;
+
+  /**
+   * The reviewed session's rehydrated Media surface state, when it saved valid Media items.
+   * Null = no tab.
+   */
+  public ReviewMedia: MediaChannelState | null = null;
+
+  /**
+   * The reviewed session's rehydrated Remote Browser snapshot + visited-page history (from
+   * `ChannelStates` or `DirectActions` fallback). Null = no tab.
+   */
+  public ReviewBrowser: SerializedRemoteBrowserState | null = null;
 
   /**
    * The reviewed session's rehydrated whiteboard, when it saved a parseable Whiteboard
@@ -459,8 +597,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   public ReviewCues: MediaTranscriptCue[] = [];
 
-  /** True while the Recording tab is registered (a recording exists for the reviewed session). */
-  private reviewRecordingTabRegistered = false;
+  /** True while the overlay renders a PAST session's recording tab (also tracked in {@link registeredReviewTabs}). */
+  private get reviewRecordingTabRegistered(): boolean {
+    return this.registeredReviewTabs.has('Recording');
+  }
 
   /** Shared session state — single source for the thread AND the activity rail. */
   public readonly State = new RealtimeSessionState();
@@ -501,8 +641,15 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   public ShowCaptions = false;
 
+  /**
+   * Whether the user asked for the conversation itself (the hero's "Show the conversation", {@link RevealText}), not only
+   * captions. While the agent's video presents in the hero, captions alone keep the hero and run over the video; this
+   * opens the thread. Cleared when captions turn off.
+   */
+  private conversationShown = false;
+
   /** UserInfoEngine key for the persisted captions (text-vs-orb) preference. */
-  private static readonly CaptionsPrefKey = 'mj.realtimeVoice.captions.v1';
+  private static readonly captionsPrefKey = 'mj.realtimeVoice.captions.v1';
 
   /**
    * Whether developer affordances (open-record links) are revealed. Per-session view
@@ -524,8 +671,18 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private surfaceTabs?: RealtimeSurfaceTabsComponent;
   @ViewChild(RealtimeSurfaceTabsComponent)
   private set surfaceTabsRef(ref: RealtimeSurfaceTabsComponent | undefined) {
+    if (ref === this.surfaceTabs) {
+      return;
+    }
     this.surfaceTabs = ref;
-    if (ref) {
+    if (!ref) {
+      // The panel went away with its slots. StageSlot reads null while it is away, so the bindings don't change.
+      this.channelSlot = null;
+      this.SurfaceStage.SetActiveTab(null);
+      // The panel that comes back is a new one, which starts as PanelCollapsed says: expanded unless only the call's
+      // width hid this one (#5387, #5433).
+      this.resetPanelCollapseUnlessWaitingForRoom();
+    } else {
       // A (re)created panel starts with a FRESH tab model. Re-register the live channel set
       // here (gated to whiteboard + already-used channels) so hiding the panel (pure-audio
       // return, Details off) never loses the Whiteboard or an already-used channel's tab.
@@ -535,17 +692,28 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.flushPendingChannelTabs();
       const reveal = this.pendingRevealKey;
       this.pendingRevealKey = null;
+      const revealSeq = this.revealSequence;
       // Deferred: focus/expand feed the parent's width bindings (wide tier) — never
       // mutate those inside the change-detection pass that created the panel.
       setTimeout(() => {
+        if (revealSeq !== this.revealSequence) {
+          return;
+        }
         if (reveal) {
-          // The agent's first channel activity caused this creation — land ON the board.
+          // The agent's channel activity caused this creation — land ON that channel.
           ref.RevealChannel(reveal);
         } else {
           // Default for a fresh panel (live AND review): the marquee surface — channels
           // lead the strip — NOT the Activity rail; agent-run plumbing is opt-in only.
           // (Review channel tabs register a beat later and take focus themselves.)
           ref.FocusFirstTab();
+          // The panel reports its wide tier only when it flips, from a start that is not wide, so landing on Activity
+          // reports nothing. PanelWide may still hold the tier of the panel before, whose focused channel left the call
+          // while it was away, so it takes the tier of the tab this one landed on (#5433). Only a different tier moves
+          // the width. A reveal always lands on a channel's tab, which the panel reports itself.
+          if (ref.IsWide !== this.PanelWide) {
+            this.OnPanelWideChanged(ref.IsWide);
+          }
         }
       });
     }
@@ -554,14 +722,29 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** The bottom dock — type-to-compose seeds + focuses its input. */
   @ViewChild(RealtimeComposerComponent) private composer?: RealtimeComposerComponent;
 
-  /** Channel keys already auto-revealed this session (first activity only). */
-  private revealedChannelKeys = new Set<string>();
+  /** Presenter channel keys already auto-revealed this session (avoid re-placing video on repeat frames). */
+  private revealedPresenterKeys = new Set<string>();
+
+  /** Interactive surface channel keys already surfaced in the live panel during this session. */
+  private surfacedLiveChannelKeys = new Set<string>();
 
   /** Auto-reveal that arrived before the (disclosure-gated) panel rendered. */
   private pendingRevealKey: string | null = null;
 
+  /** Monotonic sequence guarding deferred initial-mount reveals against newer channel switches. */
+  private revealSequence = 0;
+
   /** Previous Active$ value — edges drive disclosure session begin/ratchet. */
   private prevActive = false;
+
+  /** Template hosting the read-only review Docs (`ArtifactWorkspace`) surface. */
+  @ViewChild('reviewDocsTpl') private reviewDocsTpl?: TemplateRef<unknown>;
+
+  /** Template hosting the read-only review Media surface. */
+  @ViewChild('reviewMediaTpl') private reviewMediaTpl?: TemplateRef<unknown>;
+
+  /** Template hosting the read-only review Remote Browser surface. */
+  @ViewChild('reviewBrowserTpl') private reviewBrowserTpl?: TemplateRef<unknown>;
 
   /** Template hosting the read-only review whiteboard (root-level, so always resolvable). */
   @ViewChild('reviewBoardTpl') private reviewBoardTpl?: TemplateRef<unknown>;
@@ -578,22 +761,99 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   // ── Channel FOCUS layout (channel-generic — any plugin may request it) ─────
 
   /**
-   * True while a channel surface is in FOCUS mode: the main call column collapses
+   * True while a channel's surface is on the stage (FOCUS mode): the main call column collapses
    * (`.board-focus` on the overlay) and a compact floating call pill (orb + state +
-   * mute / show-thread / end) rides over the surface.
+   * mute / show-thread / move / end) rides over the surface. A surface that presents the agent
+   * ({@link PresenterOnStage}) takes the agent's place in the call instead, so it is not focus mode.
    */
-  public ChannelFocusMode = false;
+  public get ChannelFocusMode(): boolean {
+    return this.SurfaceStage.StageKey !== null && !this.PresenterOnStage;
+  }
+
+  /**
+   * Whether the surface on the stage presents the agent: its channel shows the agent's video (the Avatar). It lies over
+   * {@link PresenterSlot}, in the agent's place in the call (the hero, or above the thread in the console), rather than
+   * filling the overlay.
+   */
+  public get PresenterOnStage(): boolean {
+    return this.StagePlugin?.ShowsAgentVideo ?? false;
+  }
+
+  /** Whether captions run over the agent's video: they are on, and the video presents in the hero. */
+  public get ShowAvatarCaptions(): boolean {
+    return this._ui.allowTextReveal && this.ShowCaptions && this.ShowHero && this.PresenterOnStage;
+  }
+
+  /**
+   * Whether the call body shows the connecting screen for `state`: while the call connects, outside review, unless the
+   * agent's video presents in the hero. The hero then stays, so a resume on a new connection keeps the video in its place
+   * with its last frame on screen, and the video's tile says the call is connecting. Taking the hero away would take the
+   * video's place with it, and the stage would lay the video over the whole call until the hero came back.
+   */
+  public ShowConnectingScreen(state: RealtimeConnectionState): boolean {
+    return !this.IsReviewing && state === 'connecting' && !(this.ShowHero && this.PresenterOnStage);
+  }
+
+  /** The newest caption, as the captions over the agent's video show it: the user's is marked "You". `null` before any. */
+  public get AvatarCaption(): RealtimeAvatarCaption | null {
+    const items = this.State.Items;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.Kind === 'caption') {
+        return { Speaker: item.Role === 'User' ? 'You' : null, Text: item.Text };
+      }
+    }
+    return null;
+  }
+
+  /** The agent's place in the call, as last reported to the stage, or `null` while the call shows none. */
+  public PresenterSlot: HTMLElement | null = null;
+
+  /** The element the stage lays its stage surface over: the agent's place while it presents, else none (it fills the stage). */
+  public get StageSurfaceSlot(): HTMLElement | null {
+    return this.PresenterOnStage ? this.PresenterSlot : null;
+  }
+
+  /** The agent's place in the call: in the hero, or above the thread in the console. */
+  @ViewChild('presenterSlot') private presenterSlotRef?: ElementRef<HTMLElement>;
+
+  /** The presenter slot last reported through {@link PresenterSlot}. */
+  private reportedPresenterSlot: HTMLElement | null = null;
 
   /** Mic-muted state reflected on the focus pill's mute button. */
   public FocusPillMuted = false;
 
-  /** The channel currently holding the focus layout (the pill's exit routes back to it). */
-  private focusChannel: BaseRealtimeChannelClient | null = null;
+  /** The channel whose surface is on the stage (the pill's exit routes back to it), or `null`. */
+  public get StagePlugin(): BaseRealtimeChannelClient | null {
+    const key = this.SurfaceStage.StageKey;
+    return key ? this.SurfaceStage.PluginFor(key) : null;
+  }
+
+  // ── The stage: every channel surface, in one layer over the overlay ─────────
+
+  /** Which channel surfaces the stage holds and where each shows. */
+  public readonly SurfaceStage = new RealtimeSurfaceStageModel();
+
+  /** The active channel tab's slot, as the panel last reported it. */
+  private channelSlot: RealtimeChannelSlot | null = null;
+
+  /** The slot the stage lays the active channel tab's surface over: none while the panel is away. */
+  public get StageSlot(): RealtimeChannelSlot | null {
+    return this.ShowPanelArea ? this.channelSlot : null;
+  }
+
+  /** The panel's active channel slot moved, or went away. */
+  public OnChannelSlotChange(slot: RealtimeChannelSlot | null): void {
+    this.channelSlot = slot;
+    this.SurfaceStage.SetActiveTab(slot?.Key ?? null);
+    this.cdr.markForCheck();
+  }
 
   private subs: Subscription[] = [];
 
   constructor() {
     super();
+    this.loadPlacementPref();
     this.loadPanelWidthPref();
     this.loadDisclosurePref();
     this.loadCaptionsPref();
@@ -604,28 +864,355 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       // Disclosure ratchet moved — re-resolve the view-model (thread/composer/gear gates).
       this.Disclosure.Changed$.subscribe(() => this.recomputeUi()),
       // One surface tab per registry-resolved channel plugin (replays the current set).
-      this.realtime.ActiveChannels$.subscribe(channels => { this.registerChannelTabs(channels); this.recomputeUi(); }),
+      this.realtime.ActiveChannels$.subscribe(channels => this.onActiveChannelsChanged(channels)),
       // Any channel may request the focus layout through its host context.
       this.realtime.ChannelFocus$.subscribe(event => this.onChannelFocus(event.Channel, event.Focused)),
       // The agent ACTED on a channel — auto-reveal its surface tab on first activity.
       this.realtime.ChannelActivity$.subscribe(plugin => this.onChannelActivity(plugin)),
+      // What the agent can see (frames flowing from a whiteboard, browser, shared screen): feeds the
+      // "agent can see" chip. Not gated by disclosure level — it is a privacy indicator, never earned.
+      this.realtime.VideoSources$.subscribe(sources => { this.VideoSources = sources; this.cdr.markForCheck(); }),
+      // The camera and screen share, and which of them the call offers: the composer's Camera and Share follow both.
+      this.realtime.Captures$.subscribe(states => this.onCapturesChanged(states)),
+      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.cdr.markForCheck(); }),
+      // The call's microphone and the ones it can move to: the composer's device menu lists them.
+      this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
+      // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
+      // ends its share.
+      this.sharePanelRegistry.PanelsFor$(this.hostRef.nativeElement).subscribe(panels => {
+        this.SharePanels = panels;
+        this.cdr.markForCheck();
+      }),
+      this.sharePanelRegistry.Removed$.subscribe(key => this.onSharePanelRemoved(key)),
       // Live/idle flips: reset/ratchet disclosure + re-evaluate the review-vs-live branch.
       this.realtime.Active$.subscribe(active => this.onActiveChanged(active)),
       // Connection lifecycle drives chrome (the `connecting` loader) + the public output.
-      this.realtime.ConnectionState$.subscribe(state => this.onConnectionStateChanged(state))
+      this.realtime.ConnectionState$.subscribe(state => this.onConnectionStateChanged(state)),
+      // Why the call shows no avatar its agent asked for: once per call, after it connects.
+      this.realtime.AvatarNotice$.subscribe(notice => this.onAvatarNotice(notice))
     );
+  }
+
+  /** The runtime's notice for this call (`null` when none). */
+  private avatarNotice: RealtimeAvatarNotice | null = null;
+
+  /** The notice the user dismissed or that hid itself; this call does not show it again. */
+  private avatarNoticeDone: RealtimeAvatarNotice | null = null;
+
+  /** Hides the notice {@link AVATAR_NOTICE_VISIBLE_MS} after it appears. */
+  private avatarNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Why this live call shows no avatar its agent asked for, while the notice shows: from the moment the call connects
+   * until the user dismisses it or it hides itself. `null` otherwise, when {@link ShowAvatarNotice} is off, and always in review.
+   */
+  public get AvatarNotice(): RealtimeAvatarNotice | null {
+    const notice = this.avatarNotice;
+    return this.ShowAvatarNotice && notice && notice !== this.avatarNoticeDone && !this.IsReviewing ? notice : null;
+  }
+
+  /**
+   * The notice's line, in the host's words when it gave some ({@link AvatarNoticeLabels}); a notice without a reason (one
+   * this version doesn't know) reads the call's line for it.
+   */
+  public get AvatarNoticeMessage(): string {
+    const notice = this.AvatarNotice;
+    return notice ? AvatarNoticeText(notice.Reason ?? null, this.AvatarNoticeLabels, this.AgentName) : '';
+  }
+
+  /** The user dismissed the notice: it does not come back in this call. */
+  public OnAvatarNoticeDismissed(): void {
+    this.finishAvatarNotice();
+  }
+
+  /** A new notice starts its timer; a call's end (`null`) takes it away. */
+  private onAvatarNotice(notice: RealtimeAvatarNotice | null): void {
+    if (notice === this.avatarNotice) {
+      return;
+    }
+    this.clearAvatarNoticeTimer();
+    this.avatarNotice = notice;
+    if (notice && notice !== this.avatarNoticeDone) {
+      this.avatarNoticeTimer = setTimeout(() => this.ngZone.run(() => this.finishAvatarNotice()), AVATAR_NOTICE_VISIBLE_MS);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Hides the current notice for the rest of its call. */
+  private finishAvatarNotice(): void {
+    this.clearAvatarNoticeTimer();
+    this.avatarNoticeDone = this.avatarNotice;
+    this.cdr.markForCheck();
+  }
+
+  private clearAvatarNoticeTimer(): void {
+    if (this.avatarNoticeTimer !== null) {
+      clearTimeout(this.avatarNoticeTimer);
+      this.avatarNoticeTimer = null;
+    }
+  }
+
+  /** The video sources the agent can or could see right now (see {@link RealtimeSessionService.VideoSources$}). */
+  public VideoSources: readonly VideoSourceState[] = [];
+
+  /**
+   * The video sources surfaced to `<mj-realtime-perception-chip>`.
+   * By default (`ShowPerceptionChip = false`), the chip only appears when the user has an active camera or
+   * screen capture (`CameraOn`, `Sharing`, or an enabled `'camera'` / `'screen'` source), preventing
+   * background channel bridges from cluttering pure-voice calls.
+   */
+  public get VisibleVideoSources(): readonly VideoSourceState[] {
+    const hasUserCapture =
+      this.CameraOn ||
+      this.Sharing ||
+      this.VideoSources.some((s) => (s.Kind === 'camera' || s.Kind === 'screen') && s.Enabled);
+    if (!this.ShowPerceptionChip && !hasUserCapture) {
+      return [];
+    }
+    return this.VideoSources;
+  }
+
+  /** The user's camera and screen share (see {@link RealtimeSessionService.Captures$}). */
+  public CaptureStates: RealtimeCaptureStates = REALTIME_CAPTURES_OFF;
+
+  /** Which captures the call offers (see {@link RealtimeSessionService.CaptureOffers$}); the composer shows Camera and Share from it. */
+  public CaptureOffers: RealtimeCaptureOffers = REALTIME_CAPTURE_OFFERS_NONE;
+
+  /** Whether the camera is on or starting: the composer's Camera button reads as on. */
+  public get CameraOn(): boolean {
+    return isCapturing(this.CaptureStates.Camera);
+  }
+
+  /** The camera while the user checks it, before the agent sees it; `null` otherwise. The camera check card shows it. */
+  public get CameraCheck(): RealtimeCaptureState | null {
+    return this.CaptureStates.Camera.Checking ? this.CaptureStates.Camera : null;
+  }
+
+  /** The camera check's "Turn on camera": the agent sees the camera from now on. */
+  public OnCameraCheckConfirmed(): void {
+    this.realtime.ConfirmCamera();
+  }
+
+  /** The camera check's "Not now": the camera turns off. */
+  public OnCameraCheckDeclined(): void {
+    this.realtime.StopCamera();
+  }
+
+  /** Moves the camera being checked to another device: the camera check's picker. */
+  public readonly SwitchCheckedCamera = (deviceId: string): Promise<RealtimeCaptureState> => this.realtime.SwitchCamera(deviceId);
+
+  /** Whether a share is on or starting: the composer's Share button reads as sharing. */
+  public get Sharing(): boolean {
+    return isCapturing(this.CaptureStates.Screen);
+  }
+
+  /**
+   * The composer's Camera button. The session starts or stops the camera; its channel's box shows it, or why it could not
+   * start.
+   */
+  public OnCameraToggled(on: boolean): void {
+    if (on) {
+      void this.realtime.StartCamera();
+    } else {
+      this.realtime.StopCamera();
+    }
+    this.ControlInvoked.emit('camera');
+  }
+
+  /** The app's shareable panels: what the Share menu offers under "This panel", and the panel a pick names. */
+  private readonly sharePanelRegistry = inject(SharePanelRegistry);
+
+  /**
+   * The panels of the page the Share menu offers under "This panel": those on screen, in page order, leaving out any that
+   * holds this call. Empty where the browser cannot share a single panel.
+   */
+  public SharePanels: readonly MediaSharePanel[] = [];
+
+  /** The key of the panel being shared, while a share of one panel starts or runs; `null` otherwise. */
+  private sharedPanelKey: string | null = null;
+
+  /**
+   * The composer's Share button or menu: the session asks the browser's picker, offering the kind of surface picked first,
+   * or this tab, to share the picked panel alone.
+   */
+  public OnShareRequested(request: MediaShareRequest): void {
+    if (request.Kind === 'display') {
+      void this.realtime.StartScreenShare(request.PreferredSurface ? { PreferredSurface: request.PreferredSurface } : undefined);
+    } else {
+      this.startPanelShare(request.PanelKey);
+    }
+    this.ControlInvoked.emit('share');
+  }
+
+  /** The composer's Stop sharing. */
+  public OnStopShareRequested(): void {
+    this.realtime.StopScreenShare();
+    this.ControlInvoked.emit('share');
+  }
+
+  /** Shares one panel of the page, named by its label. A panel that went away since the menu listed it shares nothing. */
+  private startPanelShare(key: string): void {
+    const panel = this.sharePanelRegistry.Get(key);
+    if (!panel) {
+      return;
+    }
+    this.sharedPanelKey = key;
+    void this.realtime.StartScreenShare({ Panel: panel.Element, PanelLabel: panel.Label });
+  }
+
+  /**
+   * A panel went away, such as the whiteboard when its channel leaves the call. When it is the one shared, the share ends:
+   * no frame comes from an element that is gone. A panel that is only out of sight keeps its share.
+   */
+  private onSharePanelRemoved(key: string): void {
+    if (key === this.sharedPanelKey) {
+      this.sharedPanelKey = null;
+      this.realtime.StopScreenShare();
+    }
+  }
+
+  /** The captures changed: the composer follows them, and a share that is over no longer holds its panel. */
+  private onCapturesChanged(states: RealtimeCaptureStates): void {
+    this.CaptureStates = states;
+    if (!isCapturing(states.Screen)) {
+      this.sharedPanelKey = null;
+    }
+    this.refreshCallDevices();
+    this.cdr.markForCheck();
+  }
+
+  /** The call's microphone (see {@link RealtimeSessionService.Microphone$}). */
+  private microphone: RealtimeMicrophoneState = REALTIME_MICROPHONE_NONE;
+
+  /** The microphone and the camera the user picked in the device menu, each while the call switches to it. */
+  private switchingTo: { microphone: string | null; camera: string | null } = { microphone: null, camera: null };
+
+  /**
+   * The microphones and cameras the composer's device menu offers: the call's microphones, and its cameras while the
+   * camera is open (a browser names cameras only once the user has allowed one).
+   */
+  public CallDevices: readonly MediaDevice[] = [];
+
+  /** The microphone the device menu shows: the one being switched to, else the one in use. */
+  public get SelectedMicrophoneID(): string | null {
+    return this.switchingTo.microphone ?? this.microphone.DeviceID ?? null;
+  }
+
+  /** The camera the device menu shows: the one being switched to, else the one in use. */
+  public get SelectedCameraID(): string | null {
+    return this.switchingTo.camera ?? this.CaptureStates.Camera.DeviceID ?? null;
+  }
+
+  /**
+   * What the call says while no microphone works: the call lost its microphone (the one in use failed and so did the
+   * default, or the last one went away), so the agent hears nothing until the user picks one in the device menu. Shown
+   * under the banner for as long as that lasts. `null` while the microphone works, outside a call, and always in review.
+   */
+  public get MicrophoneNotice(): string | null {
+    const failure = this.microphone.Failure;
+    if (!failure || this.IsReviewing) {
+      return null;
+    }
+    const line = failure === 'denied' ? MICROPHONE_NOTICE_TEXT.Blocked : MICROPHONE_NOTICE_TEXT.Lost;
+    return line.split('{Agent}').join(this.AgentName);
+  }
+
+  /**
+   * A microphone or camera picked in the composer's device menu: the session switches to it. The menu shows the pick
+   * while the switch runs, then the device in use: the new one, or the old one when the new one could not open. A pick of
+   * the device in use changes nothing. While no microphone works, the session opens the picked microphone, and the menu
+   * then shows it, or none when it could not open.
+   */
+  public async OnDeviceSelected(selection: MediaDeviceSelection): Promise<void> {
+    if (selection.Kind !== 'microphone' && selection.Kind !== 'camera') {
+      return;
+    }
+    const kind = selection.Kind;
+    const inUse = kind === 'microphone' ? this.microphone.DeviceID : this.CaptureStates.Camera.DeviceID;
+    if (selection.DeviceID === inUse && this.switchingTo[kind] === null) {
+      return;
+    }
+    this.ControlInvoked.emit('devices');
+    this.switchingTo = { ...this.switchingTo, [kind]: selection.DeviceID };
+    this.cdr.markForCheck();
+    try {
+      if (kind === 'microphone') {
+        await this.realtime.SwitchMicrophone(selection.DeviceID);
+      } else {
+        await this.realtime.SwitchCamera(selection.DeviceID);
+      }
+    } finally {
+      if (this.switchingTo[kind] === selection.DeviceID) {
+        this.switchingTo = { ...this.switchingTo, [kind]: null };
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** The microphone changed: the device menu follows it. */
+  private onMicrophoneChanged(microphone: RealtimeMicrophoneState): void {
+    this.microphone = microphone;
+    this.refreshCallDevices();
+    this.cdr.markForCheck();
+  }
+
+  /** Lists the call's microphones and its cameras for the device menu, as a new list only when one of them changed. */
+  private refreshCallDevices(): void {
+    const cameras = this.CaptureStates.Camera.Devices ?? [];
+    const devices = [...this.microphone.Devices, ...cameras];
+    const same = devices.length === this.CallDevices.length && devices.every((d, i) => d === this.CallDevices[i]);
+    if (!same) {
+      this.CallDevices = devices;
+    }
+  }
+
+  /**
+   * The user switched one of the agent's video sources on or off in the "agent can see" chip. The session
+   * applies it (and remembers it per channel) and tells the agent.
+   */
+  public OnVideoSourceToggled(toggle: RealtimePerceptionToggle): void {
+    this.realtime.SetVideoSourceEnabled(toggle.SourceID, toggle.Enabled);
+  }
+
+  /**
+   * The user picked the video source the agent sees in the "agent can see" chip, or let the call choose again (`null`).
+   * The session's arbiter applies it and tells the agent.
+   */
+  public OnVideoSourcePicked(sourceId: string | null): void {
+    this.realtime.SelectVideoSource(sourceId);
+  }
+
+  /**
+   * The user moved to another channel's tab (or to a tab that is not a channel). When the model can watch only one
+   * video source, the channel the user is looking at is the one it sees.
+   */
+  public OnActiveChannelChange(channelKey: string | null): void {
+    this.realtime.SetFocusedChannel(channelKey);
+  }
+
+  ngAfterViewChecked(): void {
+    this.reportPresenterSlot();
+  }
+
+  /** Reports the agent's place in the call when the element changed (the chrome switched, or the call body changed). */
+  private reportPresenterSlot(): void {
+    const element = this.presenterSlotRef?.nativeElement ?? null;
+    if (element === this.reportedPresenterSlot) {
+      return;
+    }
+    this.reportedPresenterSlot = element;
+    // The view was just checked and the stage binds the slot, so it hears about it in a fresh turn.
+    queueMicrotask(() => {
+      this.PresenterSlot = element;
+      this.cdr.markForCheck();
+    });
   }
 
   ngAfterViewInit(): void {
     this.viewReady = true;
     this.startResizeObserver();
     this.flushPendingChannelTabs();
-    this.registerReviewBoardTab();
-    this.registerReviewArtifactTabs();
-    // Cues were already built by enterReview() when ReviewData was set; here we only need to
-    // (re)register the recording tab now that the #recordingTpl ref exists. The storage media
-    // player resolves the authenticated audio itself from the RecordingFileID.
-    this.registerReviewRecordingTab();
+    this.registerReviewTabs();
   }
 
   // ── Declarative UI config: inputs → signals → resolved view-model ────────────
@@ -679,24 +1266,25 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     }
     const reviewing = this.IsReviewing;
     return {
-      containerWidthPx: this.containerWidthPx ?? 0,
+      ContainerWidthPx: this.containerWidthPx ?? 0,
       // Text intent = the user EXPLICITLY asked to see text this session — i.e. captions are on
       // (the captions toggle, the hero's "Show the conversation", RevealText(), and SetCaptions()
       // all route through ShowCaptions). NOT the disclosure ratchet: a power user still opens to
       // the calm orb until they ask for text, matching the historical ShowHero = !ShowCaptions.
-      textRevealed: this.ShowCaptions,
-      disclosureShowThread: disclosure.ShowThread,
-      disclosureShowComposer: disclosure.ShowComposer,
-      disclosureShowPanel: disclosure.ShowPanel,
-      disclosureShowGear: disclosure.ShowGear,
+      // While the agent's video presents, captions alone keep the hero (they run over the video);
+      // only asking for the conversation opens the thread.
+      TextRevealed: this.ShowCaptions && (this.conversationShown || !this.PresenterOnStage),
+      DisclosureShowThread: disclosure.ShowThread,
+      DisclosureShowPanel: disclosure.ShowPanel,
+      DisclosureShowGear: disclosure.ShowGear,
       // A surface to populate: the on-demand Details peek, or review (always has a surface).
-      surfacePanelEarned: this.DetailsPeek || reviewing,
+      SurfacePanelEarned: this.DetailsPeek || reviewing,
       hasChannels: (this.realtime?.ActiveChannels ?? []).some(c => c.HasSurface()),
-      hasActivity: (this.State?.Cards?.length ?? 0) > 0,
-      devMode: this.DevMode,
-      isReviewing: reviewing,
+      HasActivity: (this.State?.Cards?.length ?? 0) > 0,
+      DevMode: this.DevMode,
+      IsReviewing: reviewing,
       channelFocus: this.ChannelFocusMode,
-      connectionState: this.mapConnectionState(this.currentConnectionState)
+      ConnectionState: this.mapConnectionState(this.currentConnectionState)
     };
   }
 
@@ -707,12 +1295,18 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * the resolver is pure so redundant calls are cheap. Always marks for check.
    */
   private recomputeUi(): void {
-    const next = resolveRealtimeUi(this.mergedUiInputs, this.buildSignals());
+    const next = ResolveRealtimeUi(this.mergedUiInputs, this.buildSignals());
     const prevChrome = this._ui.chrome;
     this._ui = next;
+    // The host just took typing away: close an open dock (the composer keeps its draft).
+    if (!next.allowTyping && this.ComposerOpen) {
+      this.ComposerOpen = false;
+    }
     if (next.chrome !== prevChrome) {
       this.ChromeChanged.emit(next.chrome);
     }
+    // The panel's area may have just hidden, or, while it waited for room, been hidden for another reason too.
+    this.resetPanelCollapseUnlessWaitingForRoom();
     this.cdr.markForCheck();
   }
 
@@ -785,9 +1379,17 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   // (width follows the pointer delta) and the click-vs-drag guard keeps it from being
   // adopted or persisted.
 
-  /** Whether the surface panel is collapsed to its slim strip (reported by the panel). */
+  /**
+   * Whether the surface panel is collapsed to its slim strip, as the panel reports it. A panel created again starts this
+   * way (the overlay binds the panel's `Collapsed`). Back to `false` while the panel's area is hidden for any reason but
+   * room, so the panel comes back expanded after Details, a channel on the stage or a review turning into a live call,
+   * and as the user left it when only the call's width hid it.
+   */
   public PanelCollapsed = false;
-  /** Wide tier active (a content tab is focused) — drives the DEFAULT width only. */
+  /**
+   * Wide tier active (a content tab is focused) — drives the DEFAULT width only. The panel reports it when it flips; a
+   * panel created again also sets it from the tab it lands on.
+   */
   public PanelWide = false;
   /** The user's explicit dragged width (persisted); null = follow the default tiers. */
   private userPanelWidth: number | null = null;
@@ -809,19 +1411,41 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /**
    * Resizing is meaningless while collapsed or when the surface fills (focus mode), and a
-   * host may hard-disable it via `[AllowResize]="false"` — in review the resolver's
-   * `allowResize` is false (no live surface to resize), so this also reads the host flag
-   * directly (defaulting to the historical `true`) rather than the resolved value, keeping
-   * drag available in review exactly as before.
+   * host may hard-disable it via `[AllowResize]="false"`. The resolver has no resize output,
+   * so this reads the host flag directly (defaulting to the historical `true`), which keeps
+   * drag available in review too.
    */
   public get PanelResizeDisabled(): boolean {
     const hostAllows = this.mergedUiInputs.allowResize ?? DEFAULT_REALTIME_UI_INPUTS.allowResize;
     return this.PanelCollapsed || this.ChannelFocusMode || !hostAllows;
   }
 
+  /**
+   * The host's ceiling on developer links (`[ShowDevLinks]` / the bag), for the banner's gear toggle. Not the
+   * resolved `Ui.showDevLinks`: that one is already ANDed with {@link DevMode}, which the toggle itself sets, so
+   * binding it would hide the toggle until it was on.
+   */
+  public get AllowDevLinks(): boolean {
+    return this.mergedUiInputs.showDevLinks ?? DEFAULT_REALTIME_UI_INPUTS.showDevLinks;
+  }
+
   public OnPanelCollapsedChange(collapsed: boolean): void {
     this.PanelCollapsed = collapsed;
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Resets {@link PanelCollapsed} while the panel's area is hidden for any reason but room. Details, a channel taking the
+   * stage and a reviewed session turning into a live call hide the panel on purpose, and what brings it back asks to see
+   * it, so it comes back expanded (#5387). A call that only got too narrow asked for nothing, so the panel comes back as
+   * the user left it (#5433). Runs when the panel goes away and on every re-resolve, so a panel that waits for room and
+   * is then hidden on purpose (Details closed meanwhile) comes back expanded too. No binding reads PanelCollapsed while
+   * the area is hidden, so a change here trips no NG0100 check.
+   */
+  private resetPanelCollapseUnlessWaitingForRoom(): void {
+    if (!this.ShowPanelArea && !this._ui.SurfacePanelWaitsForRoom) {
+      this.PanelCollapsed = false;
+    }
   }
 
   /** Wide-tier flips only move the DEFAULT width — an explicit user width always wins. */
@@ -973,17 +1597,20 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     return this._ui.showSurfacePanel || this.IsReviewing;
   }
 
-  /** The Details (tabs) toggle is offered while live — it's the panel's one door. */
+  /**
+   * The Details (tabs) toggle is offered while live — it's the panel's one door — unless the host turned the surface
+   * panel off. Reads the host ceiling, not the resolved {@link Ui.showSurfacePanel}: that one also needs the panel to be
+   * earned, and Details is what earns it (same shape as {@link AllowDevLinks}).
+   */
   public get ShowDetailsControl(): boolean {
-    return !this.IsReviewing;
+    return !this.IsReviewing && !IsNarrowRealtimeViewport() && (this.mergedUiInputs.showSurfacePanel ?? DEFAULT_REALTIME_UI_INPUTS.showSurfacePanel);
   }
 
   /**
-   * Whether the active-channels strip renders. Preserves the historical disclosure gate
-   * (level 2+, {@link RealtimeDisclosureModel.ShowComposer}) AND honours the host's
-   * `[ShowChannels]` input + the resolver's focus rule: a host that sets `[ShowChannels]`
-   * false hard-disables the strip, and channel-focus mode hides it. The strip component
-   * itself self-hides when no channels are active, so this stays decluttered.
+   * Whether the active-channels strip renders: the resolved {@link Ui.showChannelStrip}, which
+   * honours the host's `[ShowChannels]` input (false hard-disables the strip), needs an active
+   * channel and console chrome, and hides it in channel-focus mode. The strip component itself
+   * self-hides when no channels are active, so this stays decluttered.
    */
   public get ChannelStripVisible(): boolean {
     // Reads the RESOLVED Ui.showChannelStrip flag — which already ANDs the host's
@@ -1017,7 +1644,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Reads the persisted text-vs-orb preference (tolerant; default = voice-first OFF). */
   private loadCaptionsPref(): void {
     try {
-      this.ShowCaptions = UserInfoEngine.Instance.GetSetting(RealtimeSessionOverlayComponent.CaptionsPrefKey) === 'true';
+      this.ShowCaptions = UserInfoEngine.Instance.GetSetting(RealtimeSessionOverlayComponent.captionsPrefKey) === 'true';
     } catch {
       // UserInfoEngine not configured — voice-first default applies.
     }
@@ -1026,7 +1653,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /** Persists the text-vs-orb preference (debounced, best-effort). */
   private persistCaptionsPref(): void {
     try {
-      UserInfoEngine.Instance.SetSettingDebounced(RealtimeSessionOverlayComponent.CaptionsPrefKey, String(this.ShowCaptions));
+      UserInfoEngine.Instance.SetSettingDebounced(RealtimeSessionOverlayComponent.captionsPrefKey, String(this.ShowCaptions));
     } catch {
       // engine unavailable — the preference still applies for this session
     }
@@ -1054,30 +1681,48 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * The agent ACTED on a channel (a tool call routed to its local executor — e.g. the
-   * first whiteboard write). THE ONE AUTO-REVEAL: the surface panel opens (as a peek —
-   * the left column stays exactly as it was, pure audio included) with the channel's tab
-   * focused and flashed, exactly once per channel — so the user discovers the board the
-   * moment it comes alive. Disclosure levels are NOT raised: no text, no composer, no
-   * extra chrome — just the board.
+   * The agent ACTED on a channel (a native channel tool call, ContextTool dispatch, or
+   * accepted delegation artifact). Auto-reveals and switches to that channel's surface tab
+   * whenever the agent switches resources or the panel is hidden/collapsed, while leaving
+   * the user alone if they are already viewing that exact expanded channel tab.
+   * Headless channels (no surface) never open the panel, and presenter video is placed once.
    */
   private onChannelActivity(plugin: BaseRealtimeChannelClient): void {
-    if (this.IsReviewing || this.revealedChannelKeys.has(plugin.ChannelName)) {
+    if (this.IsReviewing) {
       return;
     }
-    this.revealedChannelKeys.add(plugin.ChannelName);
-    this.DetailsPeek = true; // the panel shows via the same on-demand mechanism Details uses
-    // FIRST USE: a non-whiteboard channel was tab-less until now — register its tab
-    // SYNCHRONOUSLY (before the reveal/focus below) so the channel exists to be revealed.
-    // The whiteboard already has its tab from session start; re-registering is idempotent.
-    if (plugin.HasSurface()) {
+    if (plugin.ShowsAgentVideo) {
+      if (this.revealedPresenterKeys.has(plugin.ChannelName)) {
+        return;
+      }
+      this.revealedPresenterKeys.add(plugin.ChannelName);
+      this.revealPresenter(plugin);
+      return;
+    }
+    if (!plugin.HasSurface()) {
+      return;
+    }
+
+    const hadPanel = this.DetailsPeek && Boolean(this.surfaceTabs);
+    const alreadyViewing =
+      hadPanel &&
+      !this.surfaceTabs!.Collapsed &&
+      this.surfaceTabs!.ActiveTab.Key === plugin.ChannelName;
+
+    if (!this.hasChannelTab(plugin)) {
       this.registerPluginChannelTab(plugin);
     }
+
+    if (alreadyViewing) {
+      return;
+    }
+
+    this.DetailsPeek = true; // the panel shows via the same on-demand mechanism Details uses
+    this.revealSequence++;
     if (this.surfaceTabs) {
       // Stream handler (a tool call), not a change-detection pass — reveal synchronously
-      // so the board is the visible tab the instant the agent's first stroke lands. The
-      // microtask-deferred RegisterChannelTab above is ordered before this RevealChannel,
-      // so the tab is in place when the focus lands.
+      // so the channel is visible the instant the agent acts. Any microtask-deferred
+      // RegisterChannelTab above is ordered before this RevealChannel.
       this.surfaceTabs.RevealChannel(plugin.ChannelName);
     } else {
       // Panel not rendered yet (the peek just created it) — reveal once it exists.
@@ -1087,14 +1732,38 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.recomputeUi();
   }
 
+  /** Whether the channel's tab and current plugin instance are already registered. */
+  private hasChannelTab(plugin: BaseRealtimeChannelClient): boolean {
+    if (this.SurfaceStage.PluginFor(plugin.ChannelName) !== plugin) {
+      return false;
+    }
+    if (this.surfaceTabs) {
+      return this.surfaceTabs.Model.Tabs.some(t => t.Key === plugin.ChannelName);
+    }
+    return this.pendingChannelTabs.some(t => t.Key === plugin.ChannelName);
+  }
+
+  /**
+   * The agent's video arrived: its channel's surface goes where its row places it (the stage is the agent's place in the
+   * call) and gets its tab, where it can be moved from, without opening the panel: the video shows in the call itself.
+   */
+  private revealPresenter(plugin: BaseRealtimeChannelClient): void {
+    if (plugin.HasSurface()) {
+      this.registerPluginChannelTab(plugin);
+    }
+    this.recomputeUi();
+  }
+
   /** Active$ edges: session start resets the volatile level; session end ratchets + persists. */
   private onActiveChanged(active: boolean): void {
     if (active && !this.prevActive) {
       this.Disclosure.BeginSession();
       this.DetailsPeek = false;
       this.ComposerOpen = false; // typing is opt-in per session (voice-first)
-      this.revealedChannelKeys.clear();
+      this.revealedPresenterKeys.clear();
+      this.surfacedLiveChannelKeys.clear();
       this.pendingRevealKey = null;
+      this.revealSequence++;
       this.startAudioVisualLoop();
     } else if (!active && this.prevActive) {
       this.persistDisclosure(this.Disclosure.RatchetOnSessionEnd());
@@ -1215,8 +1884,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.recomputeUi();
   }
 
-  /** The hero's "Show the conversation" affordance — turns the text preference on. */
+  /** The hero's "Show the conversation" affordance — turns the text preference on, and opens the thread even over the agent's video. */
   public OnTextReveal(): void {
+    if (!this._ui.allowTextReveal) {
+      return;
+    }
+    this.conversationShown = true;
     this.OnCaptionsToggled(true);
     this.TextRevealed.emit();
     this.ControlInvoked.emit('reveal-text');
@@ -1237,12 +1910,16 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /** Maps the realtime state onto the hero orb's `data-state` (active turn-states only). */
-  public HeroOrbState(state: RealtimeConnectionState): 'speaking' | 'listening' | 'thinking' {
-    switch (state) {
-      case 'speaking': return 'speaking';
-      case 'thinking': return 'thinking';
-      default: return 'listening';
-    }
+  public HeroOrbState(state: RealtimeConnectionState): RealtimeAgentOrbState {
+    return AgentOrbStateFor(state);
+  }
+
+  /**
+   * Why the call ended, when its client said so (a relayed call that reached its time limit): the label the banner and the
+   * hero show in the `'error'` state in place of "Connection error"; `null` otherwise.
+   */
+  public get CallEndLabel(): string | null {
+    return DescribeCallEnd(this.realtime.LastSessionError)?.Label ?? null;
   }
 
   /** Short first-person status line for the pure-audio hero. */
@@ -1252,7 +1929,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       case 'thinking': return `${this.AgentName} is working…`;
       case 'listening': return 'Listening';
       case 'connecting': return 'Connecting…';
-      case 'error': return 'Connection error';
+      case 'error': return this.CallEndLabel ?? 'Connection error';
       default: return 'On call';
     }
   }
@@ -1270,7 +1947,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   @HostListener('document:keydown', ['$event'])
   public OnDocumentKeydown(event: KeyboardEvent): void {
-    if (this.Hidden || this.IsReviewing || !this.realtime.IsActive) {
+    if (this.Hidden || this.IsReviewing || !this.realtime.IsActive || !this._ui.allowTyping) {
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) {
@@ -1286,7 +1963,10 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     const typedChar = event.key;
     this.OnComposerOpenChanged(true);
     // The dock may have just been created — seed the typed character + focus after this CD pass.
-    setTimeout(() => this.composer?.AppendAndFocus(typedChar));
+    setTimeout(() => {
+      this.composer?.AppendAndFocus(typedChar);
+      this.cdr.markForCheck();
+    });
   }
 
   /**
@@ -1319,10 +1999,30 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * The composer dock opened (strip Type control / type-to-compose keystroke) or closed (the
    * dock's hide control). Opening raises the 'engaged' milestone for the cross-session ratchet —
    * but the dock itself stays a per-session, user-owned toggle either way.
+   *
+   * Invariant: the typing box is open only while the conversation is readable — a participant must
+   * see what they type (Caliber). Readable = the thread is shown AND captions are on: a console keeps
+   * the thread with captions off, but the thread then hides every caption turn. (While the agent's
+   * video presents in the hero, captions run over the video instead, and the thread waits for an
+   * explicit reveal.) So an open while the conversation is unreadable reveals it first, through the
+   * same path as the hero's "Show the conversation" ({@link OnTextReveal}: captions on and persisted,
+   * {@link TextRevealed} emitted). Every road to the box (Type buttons, the hotkey, a programmatic
+   * open) funnels through here; {@link OnCaptionsToggled} holds the other half.
    */
   public OnComposerOpenChanged(open: boolean): void {
+    // The host disallows typing: refuse any open (closing is always allowed). Checked before the reveal,
+    // so a refused open reveals nothing.
+    if (open && !this._ui.allowTyping) {
+      return;
+    }
+    if (open && !(this._ui.showThread && this.ShowCaptions)) {
+      this.OnTextReveal();
+    }
     this.ComposerOpen = open;
     if (open) {
+      // Opening the box asks for the conversation, like "Show the conversation": pin the thread, so the agent's video
+      // arriving later (which keeps the hero for captions alone) does not hide it under an open box.
+      this.conversationShown = true;
       this.Disclosure.Raise('engaged'); // emits Changed$ → recomputeUi()
       this.ControlInvoked.emit('type');
       setTimeout(() => this.composer?.FocusInput());
@@ -1333,6 +2033,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   ngOnDestroy(): void {
     this.stopAudioVisualLoop();
     this.stopResizeObserver();
+    this.clearAvatarNoticeTimer();
     if (this.IsPanelResizing) {
       this.teardownPanelResize();
       this.IsPanelResizing = false;
@@ -1341,6 +2042,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       sub.unsubscribe();
     }
     this.subs = [];
+    this.disposeReviewModels();
     this.State.Detach();
   }
 
@@ -1385,21 +2087,103 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * tab — their tools + perception are wired by the session service regardless.
    */
   private registerChannelTabs(channels: BaseRealtimeChannelClient[]): void {
-    this.cleanupStaleReviewBoardTab(channels);
-    for (const plugin of channels) {
+    this.cleanupStaleReviewChannelTabs(channels);
+    const ordered = [...channels].sort(
+      (a, b) => ChannelTabSortOrder(a.ChannelName) - ChannelTabSortOrder(b.ChannelName)
+    );
+    let newlyUsedSurface = false;
+    let firstSurfacedKey: string | null = null;
+    for (const plugin of ordered) {
       if (!plugin.HasSurface()) {
         continue; // server-only channel — no surface to tab.
       }
       if (!ShouldRegisterChannelTabUpFront(plugin.ChannelName, this.realtime.HasChannelBeenUsed(plugin.ChannelName))) {
         continue; // not the whiteboard and not used yet — it earns its tab on first activity.
       }
+      if (!firstSurfacedKey) {
+        firstSurfacedKey = plugin.ChannelName;
+      }
+      if (!this.surfacedLiveChannelKeys.has(plugin.ChannelName)) {
+        this.surfacedLiveChannelKeys.add(plugin.ChannelName);
+        newlyUsedSurface = true;
+      }
       this.registerPluginChannelTab(plugin);
+    }
+    // Resuming a prior session restores used channels before live tools fire; auto-open the
+    // surface panel once per newly-surfaced channel so restored tabs (Workspace/Whiteboard/Browser/Media)
+    // keep their canonical order and pick up visibly where the previous session left off.
+    if (newlyUsedSurface && this.realtime.IsActive && !this.IsReviewing && !this.DetailsPeek) {
+      this.DetailsPeek = true;
+      if (!this.pendingRevealKey && firstSurfacedKey) {
+        this.pendingRevealKey = firstSurfacedKey;
+      }
+      this.recomputeUi();
     }
     this.cdr.markForCheck();
   }
 
-  /** Registers (or upgrades) one channel plugin's surface tab on the panel. */
+  /**
+   * The session's channel set changed: surfaces whose channel left are dropped (focus ends with a surface that leaves
+   * the stage this way, while the user's move stays saved) and the channels in play get their tabs.
+   */
+  private onActiveChannelsChanged(channels: BaseRealtimeChannelClient[]): void {
+    this.SurfaceStage.KeepOnly(channels);
+    this.registerChannelTabs(channels);
+    this.recomputeUi();
+  }
+
+  // ── Moving surfaces: "Move to…", saved per user ────────────────────────────
+
+  /** The user moved a channel's surface ("Move to…", "Bring it here"). */
+  public OnMoveRequested(move: MediaMoveRequest): void {
+    this.moveSurface(move);
+  }
+
+  /** The user put every surface back where its channel places it (and every picture-in-picture box back in its corner). */
+  public OnResetLayout(): void {
+    this.SurfaceStage.ResetLayout();
+    this.PipRects = new Map();
+    this.layoutPrefs.SaveMoves(this.SurfaceStage.Moves);
+    this.layoutPrefs.SavePipRects(this.PipRects);
+    this.recomputeUi();
+  }
+
+  /** Where the user put each picture-in-picture box, by channel key, as fractions of the stage. */
+  public PipRects: ReadonlyMap<string, MediaPipRect> = new Map();
+
+  /** The user's saved layout of the call's surfaces, per user, under the call's own keys. */
+  private readonly layoutPrefs = new MediaLayoutPrefs(() => UserInfoEngine.Instance, {
+    Moves: SURFACE_PLACEMENT_PREF_KEY,
+    PipRects: SURFACE_PIP_PREF_KEY,
+  });
+
+  /** The user moved or resized a picture-in-picture box: keep it and save it. */
+  public OnPipRectChange(change: MediaStagePipRectChange): void {
+    this.PipRects = RecordPipRect(this.PipRects, change.Key, change.Rect);
+    this.layoutPrefs.SavePipRects(this.PipRects);
+  }
+
+  /** Moves a surface, saves the layout, and re-resolves the UI (a surface on the stage is the focus layout). */
+  private moveSurface(move: MediaMoveRequest): void {
+    if (!this.SurfaceStage.Move(move.Key, move.Placement)) {
+      return;
+    }
+    this.layoutPrefs.SaveMoves(this.SurfaceStage.Moves);
+    this.recomputeUi();
+  }
+
+  /**
+   * Starts from the user's saved layout and picture-in-picture boxes. While `UserInfoEngine` is not configured (plain
+   * node tests, early bootstrap), nothing is saved and every surface starts where its channel places it.
+   */
+  private loadPlacementPref(): void {
+    this.SurfaceStage.LoadMoves(this.layoutPrefs.LoadMoves());
+    this.PipRects = this.layoutPrefs.LoadPipRects();
+  }
+
+  /** Registers (or upgrades) one channel plugin's surface tab on the panel, and its surface on the stage. */
   private registerPluginChannelTab(plugin: BaseRealtimeChannelClient): void {
+    this.SurfaceStage.Register(plugin);
     this.RegisterChannelTab({
       Key: plugin.ChannelName,
       Title: plugin.TabTitle,
@@ -1411,23 +2195,24 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /**
    * REVIEW→LIVE continuation edge: when the resumed live session resolves its channel set
-   * WITHOUT a Whiteboard channel, the review-registered read-only board tab is now a dead
-   * surface — remove it (Activity regains focus if it was active). When the set HAS a
-   * Whiteboard channel, the plugin registration above upgrades the same tab key in place,
-   * so the review flag is simply released. Review ARTIFACT tabs are deliberately kept —
-   * they are wanted carryover into the live session.
+   * WITHOUT a matching up-front live channel, remove any stale read-only review template tab
+   * (`ArtifactWorkspace`, `Media`, `Whiteboard`) so dead/empty review panes never linger.
+   * Up-front live channels (`Whiteboard`) upgrade the matching tab key in place.
    */
-  private cleanupStaleReviewBoardTab(channels: BaseRealtimeChannelClient[]): void {
-    if (!this.reviewWhiteboardTabRegistered) {
-      return;
-    }
-    if (ShouldRemoveReviewWhiteboardTab(this.realtime.IsActive, this.reviewWhiteboardTabRegistered, channels)) {
-      this.surfaceTabs?.RemoveTab('Whiteboard');
-      // Also drop a still-queued review registration (panel not rendered yet — rare but possible).
-      this.pendingChannelTabs = this.pendingChannelTabs.filter(r => !(r.Key === 'Whiteboard' && r.Content));
-      this.reviewWhiteboardTabRegistered = false;
-    } else if (channels.some(c => c.ChannelName === 'Whiteboard')) {
-      this.reviewWhiteboardTabRegistered = false; // live plugin owns the tab now (upgraded in place)
+  private cleanupStaleReviewChannelTabs(channels: BaseRealtimeChannelClient[]): void {
+    for (const key of [...this.registeredReviewTabs]) {
+      if (key === 'Recording') {
+        continue;
+      }
+      const hasLiveUpFront =
+        this.realtime.IsActive &&
+        channels.some(c => c.ChannelName.trim().toLowerCase() === key.toLowerCase()) &&
+        ShouldRegisterChannelTabUpFront(key, this.realtime.HasChannelBeenUsed(key));
+      if (ShouldRemoveReviewChannelTab(this.realtime.IsActive, true, key, channels) || (this.realtime.IsActive && !hasLiveUpFront)) {
+        this.removeReviewTab(key);
+      } else if (hasLiveUpFront) {
+        this.registeredReviewTabs.delete(key); // live plugin owns the tab now (upgraded in place)
+      }
     }
   }
 
@@ -1445,11 +2230,25 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * The captions toggle = the persisted text-vs-orb switch: on → the thread renders
    * (raising the text disclosure milestone); off → the orb hero owns the screen again,
    * at any level. Persisted per-user so the choice survives refresh and devices.
+   *
+   * Invariant: the typing box is open only while the conversation is readable (thread shown AND
+   * captions on) — a participant must see what they type (Caliber). So turning captions off closes an
+   * open box, in a console too, where the thread stays but hides its caption turns; the composer instance
+   * is kept, so its draft survives and comes back with the next open. Every captions road (the CC
+   * buttons, {@link SetCaptions}, {@link ToggleCaptions}) funnels through here;
+   * {@link OnComposerOpenChanged} holds the other half.
    */
   public OnCaptionsToggled(on: boolean): void {
+    // The host disallows text: refuse turning captions on (nothing persisted or emitted). Off is always allowed.
+    if (on && !this._ui.allowTextReveal) {
+      return;
+    }
     this.ShowCaptions = on;
     if (on) {
       this.Disclosure.Raise('text'); // emits Changed$ → recomputeUi()
+    } else {
+      this.conversationShown = false;
+      this.ComposerOpen = false;
     }
     this.persistCaptionsPref();
     this.ControlInvoked.emit('captions');
@@ -1505,7 +2304,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   public OnStartLive(): void {
     const review = this._reviewData;
-    if (!review) {
+    if (!review || !this.AllowStartLive) {
       return;
     }
     this.pendingLiveContinuation = true;
@@ -1522,15 +2321,19 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * Enters review: replaces the shared state's thread with the historical items (all
-   * chain legs, dividers between legs), names the cards after the reviewed agent,
-   * rehydrates the saved whiteboard (when any), and registers the chain's history
-   * ARTIFACTS as unfocused surface tabs.
+   * Enters review: clears any prior review tabs, populates the thread with historical items,
+   * rehydrates saved workspace channels (`Docs` / `ArtifactWorkspace`, `Whiteboard`, `Media`)
+   * plus the recording and `Activity` rail, and registers their read-only surface tabs.
    */
   private enterReview(review: RealtimeSessionReview): void {
+    this.clearReviewSurfaceTabs();
+    this.disposeReviewModels();
     this.State.AgentName = review.AgentName;
     this.State.LoadHistoricalItems(BuildReviewThreadItems(review));
+    this.ReviewWorkspaceEngine = this.parseReviewDocsWorkspace(review);
     this.ReviewWhiteboard = this.parseReviewWhiteboard(review);
+    this.ReviewMedia = this.parseReviewMedia(review);
+    this.ReviewBrowser = this.parseReviewBrowser(review);
     this.reviewArtifacts = review.Artifacts ?? [];
     this.ReviewCues = this.buildReviewCues(review);
     if (this.viewReady) {
@@ -1538,11 +2341,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       // ngZone.run is REQUIRED: review often opens through the deep-link/query-param
       // path (a plain RxJS stream outside Angular's zone) — without re-entering the
       // zone, the registration's markForCheck never gets a change-detection pass and
-      // the Whiteboard tab stays invisible until the user's next click.
+      // the review tabs stay invisible until the user's next click.
       setTimeout(() => this.ngZone.run(() => {
-        this.registerReviewBoardTab();
-        this.registerReviewArtifactTabs();
-        this.registerReviewRecordingTab();
+        this.registerReviewTabs();
       }), 0);
     }
     // isReviewing flipped on — review always wants the console (marks for check).
@@ -1594,22 +2395,109 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    *  - plain CLOSE: clear everything so the conversation view returns clean.
    */
   private exitReview(): void {
-    this.ReviewWhiteboard = null;
-    this.ReviewCues = [];
+    this.disposeReviewModels();
     if (this.reviewRecordingTabRegistered) {
-      this.surfaceTabs?.RemoveTab('Recording');
-      this.pendingChannelTabs = this.pendingChannelTabs.filter(r => r.Key !== 'Recording');
-      this.reviewRecordingTabRegistered = false;
+      this.removeReviewTab('Recording');
     }
     if (this.pendingLiveContinuation) {
       this.pendingLiveContinuation = false;
       this.State.StartLiveContinuation();
     } else {
+      this.clearReviewSurfaceTabs();
       this.reviewArtifacts = [];
       this.State.Clear();
     }
     // isReviewing flipped off — re-resolve the chrome/gates (marks for check).
     this.recomputeUi();
+  }
+
+  /** Removes a single review-registered template tab (both live strip and pending queue). */
+  private removeReviewTab(key: string): void {
+    this.surfaceTabs?.RemoveTab(key);
+    this.pendingChannelTabs = this.pendingChannelTabs.filter(
+      r => !(r.Key.trim().toLowerCase() === key.toLowerCase() && r.Content)
+    );
+    this.registeredReviewTabs.delete(key);
+  }
+
+  /** Removes all review-registered template tabs. */
+  private clearReviewSurfaceTabs(): void {
+    for (const key of [...this.registeredReviewTabs]) {
+      this.removeReviewTab(key);
+    }
+  }
+
+  /** Disposes / clears all rehydrated review models. */
+  private disposeReviewModels(): void {
+    this.ReviewWorkspaceEngine?.Dispose();
+    this.ReviewWorkspaceEngine = null;
+    this.ReviewMedia = null;
+    this.ReviewBrowser = null;
+    this.ReviewWhiteboard = null;
+    this.ReviewCues = [];
+  }
+
+  /**
+   * Registers all review-mode surface tabs in live-call order (`Workspace`, `Whiteboard`,
+   * `Browser`, `Media`, `Recording`, plus `Activity` on the right) and focuses the primary
+   * workspace tab so past sessions open with the same tabbed workspace layout as live calls.
+   */
+  private registerReviewTabs(): void {
+    const focusKey = this.ReviewWorkspaceEngine
+      ? 'ArtifactWorkspace'
+      : this.ReviewWhiteboard
+        ? 'Whiteboard'
+        : this.ReviewBrowser
+          ? 'Remote Browser'
+          : this.ReviewMedia
+            ? 'Media'
+            : null;
+
+    if (this.ReviewWorkspaceEngine && this.reviewDocsTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'ArtifactWorkspace',
+        Title: 'Workspace',
+        Icon: 'fa-solid fa-file-lines',
+        Content: this.reviewDocsTpl,
+        Focus: focusKey === 'ArtifactWorkspace'
+      });
+    }
+    if (this.ReviewWhiteboard && this.reviewBoardTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'Whiteboard',
+        Title: 'Whiteboard',
+        Icon: 'fa-solid fa-chalkboard',
+        Content: this.reviewBoardTpl,
+        Focus: focusKey === 'Whiteboard'
+      });
+    }
+    if (this.ReviewBrowser && this.reviewBrowserTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'Remote Browser',
+        Title: 'Browser',
+        Icon: 'fa-solid fa-globe',
+        Content: this.reviewBrowserTpl,
+        Focus: focusKey === 'Remote Browser'
+      });
+    }
+    if (this.ReviewMedia && this.reviewMediaTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'Media',
+        Title: 'Media',
+        Icon: 'fa-solid fa-images',
+        Content: this.reviewMediaTpl,
+        Focus: focusKey === 'Media'
+      });
+    }
+    this.registerReviewArtifactTabs();
+    this.registerReviewRecordingTab();
+  }
+
+  /** Shared registration helper for read-only review template tabs. */
+  private registerReviewTemplateTab(registration: RealtimeChannelTabRegistration): void {
+    this.RegisterChannelTab(registration);
+    this.registeredReviewTabs.add(registration.Key);
+    this.cdr.markForCheck();
   }
 
   /**
@@ -1626,6 +2514,152 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     // flips the gate on without opening any tab of its own.
     this.surfaceTabs.RegisterArtifactTab(this.reviewArtifacts[0], false);
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Rehydrates the reviewed session's saved `ArtifactWorkspace` (`Docs`) state from
+   * `review.ChannelStates`, falling back to deduplicated non-component artifacts from
+   * `review.Artifacts` when an older session has no saved `ArtifactWorkspace` channel row.
+   */
+  private parseReviewDocsWorkspace(review: RealtimeSessionReview): ArtifactWorkspaceEngine | null {
+    const channel = review.ChannelStates.find(c => c.ChannelName.trim().toLowerCase() === 'artifactworkspace');
+    if (channel?.StateJson) {
+      const parsed = SafeJSONParse<{
+        activeArtifactId?: string | null;
+        instances?: ArtifactWorkspaceOpenPayload[];
+      }>(channel.StateJson);
+      if (parsed && Array.isArray(parsed.instances) && parsed.instances.length > 0) {
+        const validItems = parsed.instances.filter(
+          item =>
+            item != null &&
+            typeof item === 'object' &&
+            Boolean(item.ArtifactID) &&
+            !IsComponentArtifactDescriptor(item.ArtifactTypeName, item.DriverClass)
+        );
+        if (validItems.length > 0) {
+          const engine = new ArtifactWorkspaceEngine(Math.min(Math.max(validItems.length, 6), 12));
+          for (const item of validItems) {
+            engine.AddOrFocus({ ...item, CanEdit: false });
+          }
+          if (parsed.activeArtifactId) {
+            const active = engine.FindByArtifact(parsed.activeArtifactId);
+            if (active) {
+              engine.SetActive(active.InstanceID);
+            }
+          }
+          return engine;
+        }
+      }
+    }
+
+    const fallback = (review.Artifacts ?? []).filter(
+      a => Boolean(a.ArtifactID) && !IsComponentArtifactDescriptor(a.ArtifactTypeName, a.DriverClass)
+    );
+    if (fallback.length === 0) {
+      return null;
+    }
+    const uniqueCount = new Set(fallback.map(a => a.ArtifactID.trim().toLowerCase())).size;
+    const engine = new ArtifactWorkspaceEngine(Math.min(Math.max(uniqueCount, 6), 12));
+    for (const artifact of fallback) {
+      engine.AddOrFocus({
+        ArtifactID: artifact.ArtifactID,
+        ArtifactVersionID: artifact.ArtifactVersionID,
+        Name: artifact.Name,
+        ArtifactTypeName: artifact.ArtifactTypeName,
+        DriverClass: artifact.DriverClass,
+        CanEdit: false
+      });
+    }
+    return engine;
+  }
+
+  /**
+   * Rehydrates the reviewed session's saved Media channel state. TOLERANT: missing,
+   * empty, or malformed state returns null so review skips the Media tab cleanly.
+   */
+  private parseReviewMedia(review: RealtimeSessionReview): MediaChannelState | null {
+    const channel = review.ChannelStates.find(c => c.ChannelName.trim().toLowerCase() === 'media');
+    if (!channel?.StateJson) {
+      return null;
+    }
+    const state = new MediaChannelState();
+    return state.LoadFromJSON(channel.StateJson) && state.Items.length > 0 ? state : null;
+  }
+
+  /**
+   * Rehydrates the reviewed session's Remote Browser snapshot & visited-page history from
+   * saved `ChannelStates` and/or recorded `browser_*` `DirectActions` (fallback for sessions
+   * before client-side browser persistence existed).
+   */
+  private parseReviewBrowser(review: RealtimeSessionReview): SerializedRemoteBrowserState | null {
+    const channel = review.ChannelStates.find(c => c.ChannelName.trim().toLowerCase() === 'remote browser');
+    const saved = channel?.StateJson
+      ? SafeJSONParse<Partial<SerializedRemoteBrowserState>>(channel.StateJson)
+      : null;
+
+    let currentUrl =
+      saved && typeof saved.CurrentUrl === 'string' && IsAllowedExternalMediaUrl(saved.CurrentUrl)
+        ? saved.CurrentUrl.trim()
+        : null;
+    const savedHistory: RemoteBrowserHistoryEntry[] =
+      saved && Array.isArray(saved.History)
+        ? saved.History.filter(
+            (h): h is RemoteBrowserHistoryEntry =>
+              h != null && typeof h === 'object' && typeof h.Url === 'string' && IsAllowedExternalMediaUrl(h.Url)
+          )
+        : [];
+    const screenshot =
+      saved && typeof saved.ScreenshotDataUrl === 'string' && IsSafeRasterImageDataUrl(saved.ScreenshotDataUrl)
+        ? saved.ScreenshotDataUrl
+        : null;
+
+    const actionHistory: RemoteBrowserHistoryEntry[] = [];
+    for (const action of review.DirectActions ?? []) {
+      if (!action.ToolName.startsWith('browser_')) {
+        continue;
+      }
+      const parsedResult = action.ResultJson
+        ? SafeJSONParse<{ currentUrl?: string; detail?: string }>(action.ResultJson)
+        : null;
+      const parsedArgs = action.ArgsJson
+        ? SafeJSONParse<{ url?: string }>(action.ArgsJson)
+        : null;
+      const candidateUrl =
+        typeof parsedResult?.currentUrl === 'string' && IsAllowedExternalMediaUrl(parsedResult.currentUrl)
+          ? parsedResult.currentUrl.trim()
+          : typeof parsedArgs?.url === 'string' && IsAllowedExternalMediaUrl(parsedArgs.url)
+            ? parsedArgs.url.trim()
+            : null;
+      if (!candidateUrl) {
+        continue;
+      }
+      currentUrl = candidateUrl;
+      const actionLabel = action.ToolName.replace(/^browser_/, '');
+      const detail = typeof parsedResult?.detail === 'string' ? parsedResult.detail : undefined;
+      const prev = actionHistory[actionHistory.length - 1];
+      if (!prev || prev.Url !== candidateUrl || detail) {
+        actionHistory.push({
+          Url: candidateUrl,
+          ActionLabel: actionLabel,
+          ...(detail ? { Detail: detail } : {}),
+          ...(action.At ? { VisitedAt: action.At.toISOString() } : {}),
+        });
+      }
+    }
+
+    const history = actionHistory.length > 0 ? actionHistory : savedHistory;
+    if (!currentUrl && history.length > 0) {
+      currentUrl = history[history.length - 1].Url;
+    }
+    if (!currentUrl && history.length === 0 && !screenshot) {
+      return null;
+    }
+    return {
+      V: 1,
+      CurrentUrl: currentUrl,
+      History: history,
+      ...(screenshot ? { ScreenshotDataUrl: screenshot } : {}),
+    };
   }
 
   /**
@@ -1646,26 +2680,6 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * Registers the read-only review whiteboard tab (no-op without a board / template) —
-   * FOCUSED: the session's channel surface is what the reviewer came to see; the
-   * Activity rail stays available but is never the default focus.
-   */
-  private registerReviewBoardTab(): void {
-    if (!this.ReviewWhiteboard || !this.reviewBoardTpl) {
-      return;
-    }
-    this.RegisterChannelTab({
-      Key: 'Whiteboard',
-      Title: 'Whiteboard',
-      Icon: 'fa-solid fa-chalkboard',
-      Content: this.reviewBoardTpl,
-      Focus: true
-    });
-    this.reviewWhiteboardTabRegistered = true;
-    this.cdr.markForCheck();
-  }
-
-  /**
    * Registers the read-only review RECORDING tab (the time-aligned storage media player) — ONLY when
    * the reviewed session carried a `RecordingFileID`. Idempotent (re-registering the same key updates
    * it in place). The player resolves the authenticated audio itself from the `RecordingFileID` and
@@ -1676,14 +2690,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     if (!this._reviewData?.RecordingFileID || !this.recordingTpl) {
       return;
     }
-    this.RegisterChannelTab({
+    this.registerReviewTemplateTab({
       Key: 'Recording',
       Title: 'Recording',
       Icon: 'fa-solid fa-circle-play',
       Content: this.recordingTpl
     });
-    this.reviewRecordingTabRegistered = true;
-    this.cdr.markForCheck();
   }
 
   /**
@@ -1703,12 +2715,17 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   // ── Focus layout + pill ────────────────────────────────────────────────────
 
-  /** A channel requested (or released) the focus layout via its host context. */
+  /**
+   * A channel asked for the focus layout via its host context (the whiteboard's "Move to stage"): its surface moves to
+   * the stage, or, when released, back where its channel places it.
+   */
   private onChannelFocus(channel: BaseRealtimeChannelClient, focused: boolean): void {
-    this.ChannelFocusMode = focused;
-    this.focusChannel = focused ? channel : null;
-    // channelFocus drives the resolver (hides panel + strip) — re-resolve (marks for check).
-    this.recomputeUi();
+    const key = channel.ChannelName;
+    if (focused) {
+      this.moveSurface({ Key: key, Placement: 'stage' });
+    } else if (this.SurfaceStage.StageKey === key) {
+      this.moveSurface({ Key: key, Placement: this.SurfaceStage.OffStagePlacement(key) });
+    }
   }
 
   /** Focus pill: toggle the mic mute (routes through the overlay's single mute path). */
@@ -1716,14 +2733,16 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.ToggleMute();
   }
 
-  /** Focus pill: leave focus mode (show the thread column again). */
+  /** Focus pill: leave focus mode: the surface on the stage goes back where its channel places it (show the thread column again). */
   public OnFocusPillExit(): void {
-    // Route through the focus-holding channel so ITS surface toggle stays in sync — it
-    // re-emits SetFocusMode(false) → onChannelFocus. Defensively clear the layout flag
-    // too (idempotent), covering channels whose surface isn't instantiated.
-    this.focusChannel?.RequestFocusExit();
-    this.ChannelFocusMode = false;
-    this.focusChannel = null;
+    const key = this.SurfaceStage.StageKey;
+    // Route through the channel on the stage so ITS surface toggle stays in sync — it may
+    // re-emit SetFocusMode(false) → onChannelFocus. Move it here too (idempotent), covering
+    // channels that don't.
+    this.StagePlugin?.RequestFocusExit();
+    if (key) {
+      this.moveSurface({ Key: key, Placement: this.SurfaceStage.OffStagePlacement(key) });
+    }
   }
 
   /** Focus pill: end the call (mirrors the controls row's End button). */
@@ -1776,7 +2795,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   /**
    * Reveal the transcript programmatically — the imperative twin of the orb's "Show the
    * conversation" affordance. Raises the text disclosure level, turns captions on, and
-   * emits {@link TextRevealed}.
+   * emits {@link TextRevealed}. Does nothing when the host disallows text (`AllowTextReveal=false`).
    */
   public RevealText(): void {
     this.OnTextReveal();
@@ -1810,7 +2829,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /**
    * Set captions (the text-vs-orb preference) to an explicit state. Persisted per-user;
-   * turning them on also raises the text disclosure level.
+   * turning them on also raises the text disclosure level. Turning them on does nothing when
+   * the host disallows text (`AllowTextReveal=false`); turning them off is always allowed.
    *
    * @param on whether captions/text should be shown.
    */
@@ -1876,4 +2896,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   public EndSession(): void {
     void this.OnEndCall();
   }
+}
+
+/** Whether a capture is on or on its way, as the composer's buttons show it. */
+function isCapturing(capture: RealtimeCaptureState): boolean {
+  return capture.Status === 'on' || capture.Status === 'starting';
 }

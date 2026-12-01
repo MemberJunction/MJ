@@ -348,7 +348,7 @@ export interface TargetEntityInfo {
  * - If the source field is a foreign key, target is the related entity
  * Also retrieves the target entity's icon for display in column headers.
  */
-export function resolveTargetEntity(
+export function ResolveTargetEntity(
     sourceEntityName: string | undefined,
     sourceFieldName: string | undefined,
     md: IMetadataProvider
@@ -395,10 +395,19 @@ export function resolveTargetEntity(
     return { isPrimaryKey: false, isForeignKey: false };
 }
 
+/** @deprecated Use {@link ResolveTargetEntity}. */
+export function resolveTargetEntity(
+    sourceEntityName: string | undefined,
+    sourceFieldName: string | undefined,
+    md: IMetadataProvider
+): TargetEntityInfo {
+    return ResolveTargetEntity(sourceEntityName, sourceFieldName, md);
+}
+
 /**
  * Builds column configs from QueryFieldInfo metadata
  */
-export function buildColumnsFromQueryFields(fields: MJQueryFieldEntity[], provider?: IMetadataProvider): QueryGridColumnConfig[] {
+export function BuildColumnsFromQueryFields(fields: MJQueryFieldEntity[], provider?: IMetadataProvider): QueryGridColumnConfig[] {
     // Metadata.Provider IS the global IMetadataProvider — no cast needed, and it names the fallback.
     const md = provider ?? Metadata.Provider;
 
@@ -406,7 +415,7 @@ export function buildColumnsFromQueryFields(fields: MJQueryFieldEntity[], provid
         .sort((a, b) => (a.Sequence || 0) - (b.Sequence || 0))
         .map((field, index) => {
             // Resolve the target entity using metadata
-            const targetInfo = resolveTargetEntity(field.SourceEntity ?? undefined, field.SourceFieldName ?? undefined, md);
+            const targetInfo = ResolveTargetEntity(field.SourceEntity ?? undefined, field.SourceFieldName ?? undefined, md);
 
             // Determine if this is an entity link
             // It's linkable if we have a valid target entity (either PK or FK)
@@ -451,25 +460,40 @@ export function buildColumnsFromQueryFields(fields: MJQueryFieldEntity[], provid
         });
 }
 
+/** @deprecated Use {@link BuildColumnsFromQueryFields}. */
+export function buildColumnsFromQueryFields(fields: MJQueryFieldEntity[], provider?: IMetadataProvider): QueryGridColumnConfig[] {
+    return BuildColumnsFromQueryFields(fields, provider);
+}
+
 /**
  * Gets the User Settings key for query grid state
  */
-export function getQueryGridStateKey(queryId: string): string {
+export function GetQueryGridStateKey(queryId: string): string {
     return `QueryViewer_${queryId}_GridState`;
+}
+
+/** @deprecated Use {@link GetQueryGridStateKey}. */
+export function getQueryGridStateKey(queryId: string): string {
+    return GetQueryGridStateKey(queryId);
 }
 
 /**
  * Gets the User Settings key for query parameters
  */
-export function getQueryParamsKey(queryId: string): string {
+export function GetQueryParamsKey(queryId: string): string {
     return `QueryViewer_${queryId}_LastParams`;
+}
+
+/** @deprecated Use {@link GetQueryParamsKey}. */
+export function getQueryParamsKey(queryId: string): string {
+    return GetQueryParamsKey(queryId);
 }
 
 /**
  * Infers column configuration from actual data when query has no field metadata.
  * Examines the first row to determine column names and types.
  */
-export function buildColumnsFromData(data: Record<string, unknown>[]): QueryGridColumnConfig[] {
+export function BuildColumnsFromData(data: Record<string, unknown>[]): QueryGridColumnConfig[] {
     if (!data || data.length === 0) {
         return [];
     }
@@ -528,4 +552,65 @@ export function buildColumnsFromData(data: Record<string, unknown>[]): QueryGrid
             flex: undefined
         };
     });
+}
+
+/**
+ * The names of the columns a result actually carries, in the order the server returned them: the
+ * keys of the first row, then any key a later row adds.
+ */
+export function ResultColumnNames(data: Record<string, unknown>[]): string[] {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const row of data ?? []) {
+        if (!row) continue;
+        for (const key of Object.keys(row)) {
+            if (!seen.has(key)) {
+                seen.add(key);
+                names.push(key);
+            }
+        }
+    }
+    return names;
+}
+
+/**
+ * Builds the grid's columns from the columns a result actually carries. A column the query's
+ * field metadata describes (matched by name, ignoring case) takes that metadata's type, format and
+ * entity link; any other column is inferred from its values. Field metadata for a column the
+ * result does not carry is ignored, so a column the server left out of the result (for example
+ * one the user may not read) never appears and leaves no trace in the grid.
+ *
+ * @param data The result rows.
+ * @param fields The query's field metadata; may be empty.
+ * @param provider The metadata provider used to resolve entity links.
+ */
+export function BuildColumnsForResult(
+    data: Record<string, unknown>[],
+    fields: MJQueryFieldEntity[],
+    provider?: IMetadataProvider,
+): QueryGridColumnConfig[] {
+    const names = ResultColumnNames(data);
+    if (names.length === 0) return [];
+    const described = new Map(BuildColumnsFromQueryFields([...(fields ?? [])], provider).map(c => [c.field.toLowerCase(), c]));
+    // One inferred column per name, in the same order: the values row's keys are `names`.
+    const inferred = BuildColumnsFromData([valuesRow(data, names)]);
+    return inferred.map((column, index) => {
+        const fromField = described.get(column.field.toLowerCase());
+        return fromField ? { ...fromField, field: column.field, title: column.field, order: index } : { ...column, order: index };
+    });
+}
+
+/** One row holding, for each column, the first non-null value any row has, so inference sees a value where one exists. */
+function valuesRow(data: Record<string, unknown>[], names: string[]): Record<string, unknown> {
+    const row: Record<string, unknown> = {};
+    for (const name of names) {
+        const found = data.find(r => r && r[name] !== null && r[name] !== undefined);
+        row[name] = found ? found[name] : null;
+    }
+    return row;
+}
+
+/** @deprecated Use {@link BuildColumnsFromData}. */
+export function buildColumnsFromData(data: Record<string, unknown>[]): QueryGridColumnConfig[] {
+    return BuildColumnsFromData(data);
 }

@@ -18,15 +18,11 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'agentIdentityPresentation', sectionName: 'Agent Identity & Presentation', isExpanded: true },
             { sectionKey: 'hierarchyInvocation', sectionName: 'Hierarchy & Invocation', isExpanded: true },
-            { sectionKey: 'contextCompression', sectionName: 'Context Compression', isExpanded: true },
-            { sectionKey: 'payloadDataFlow', sectionName: 'Payload & Data Flow', isExpanded: true },
             { sectionKey: 'runtimeLimitsExecutionSettings', sectionName: 'Runtime Limits & Execution Settings', isExpanded: true },
             { sectionKey: 'attachmentStorage', sectionName: 'Attachment Storage', isExpanded: true },
-            { sectionKey: 'scopeConfiguration', sectionName: 'Scope Configuration', isExpanded: true },
-            { sectionKey: 'retentionArchiving', sectionName: 'Retention & Archiving', isExpanded: true },
-            { sectionKey: 'retrievalRanking', sectionName: 'Retrieval & Ranking', isExpanded: true },
+            { sectionKey: 'contextCompression', sectionName: 'Context Compression', isExpanded: true },
+            { sectionKey: 'payloadDataFlow', sectionName: 'Payload & Data Flow', isExpanded: true },
             { sectionKey: 'contextMemoryManagement', sectionName: 'Context & Memory Management', isExpanded: true },
-            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentActions', sectionName: 'AIAgent Actions', isExpanded: false },
             { sectionKey: 'mJAIAgentArtifactTypes', sectionName: 'AI Agent Artifact Types', isExpanded: false },
@@ -65,7 +61,18 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentSkills', sectionName: 'AI Agent Skills', isExpanded: false },
             { sectionKey: 'mJConversationWidgetInstances', sectionName: 'Conversation Widget Instances', isExpanded: false },
             { sectionKey: 'mJAISkillSubAgents', sectionName: 'AI Skill Sub Agents', isExpanded: false },
-            { sectionKey: 'mJAIAgentCredentials', sectionName: 'AI Agent Credentials', isExpanded: false }
+            { sectionKey: 'mJAIAgentCredentials', sectionName: 'AI Agent Credentials', isExpanded: false },
+            { sectionKey: 'mJAIAgentPersonas', sectionName: 'AI Agent Personas', isExpanded: false },
+            { sectionKey: 'mJAIAgentRubrics', sectionName: 'AI Agent Rubrics', isExpanded: false },
+            { sectionKey: 'mJInteractionEvents', sectionName: 'Interaction Events', isExpanded: false },
+            { sectionKey: 'mJMeetingParticipants', sectionName: 'Meeting Participants', isExpanded: false },
+            { sectionKey: 'mJInteractionOffers', sectionName: 'Interaction Offers', isExpanded: false },
+            { sectionKey: 'mJAgentChannelParticipants', sectionName: 'Agent Channel Participants', isExpanded: false },
+            { sectionKey: 'mJAIAgentRhythmTemplates', sectionName: 'AI Agent Rhythm Templates', isExpanded: false },
+            { sectionKey: 'mJAIAgentUserPolicies', sectionName: 'AI Agent User Policies', isExpanded: false },
+            { sectionKey: 'mJAIAgentSuggestions', sectionName: 'AI Agent Suggestions', isExpanded: false },
+            { sectionKey: 'mJAIAgentsBaseAgentID', sectionName: 'AI Agents (Base Agent ID)', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
         ]);
     }
 }

@@ -140,6 +140,42 @@ describe('Realtime convergence — drift protection', () => {
         it('returns null when nothing is overridden (cascade stays at its lower layers)', () => {
             expect(BuildRealtimeOverridesJson(null, null)).toBeNull();
             expect(BuildRealtimeOverridesJson('  ', '  ')).toBeNull();
+            expect(BuildRealtimeOverridesJson('  ', '  ', '  ')).toBeNull();
+        });
+
+        it("carries a picked avatar as realtime.video with enabled: true (the same literal the client pins)", () => {
+            // Pinned byte for byte in ng-conversations' realtime-pairing.test.ts: the two builders must not drift.
+            expect(BuildRealtimeOverridesJson('m', 'Puck', ' Ben ')).toBe(
+                '{"realtime":{"modelPreference":"m","voice":{"default":{"voice":"Puck"}},"video":{"enabled":true,"avatarId":"Ben"}}}',
+            );
+            expect(JSON.parse(BuildRealtimeOverridesJson(null, null, 'Ben')!)).toEqual({
+                realtime: { video: { enabled: true, avatarId: 'Ben' } },
+            });
+            // No avatar, no video block: a voice pick alone leaves the agent's own video setting alone.
+            expect(JSON.parse(BuildRealtimeOverridesJson('m', 'Puck', '  ')!)).toEqual({
+                realtime: { modelPreference: 'm', voice: { default: { voice: 'Puck' } } },
+            });
+        });
+
+        it('a picked avatar beats the agents’ video and avatar in the cascade, while audio-only picks preserve lower layers', () => {
+            const off = JSON.stringify({ realtime: { video: { enabled: false, avatarId: 'Other', watchMeetings: true } } });
+            const offEff = ResolveEffectiveRealtimeConfig(null, null, BuildRealtimeOverridesJson(null, 'Puck', 'Ben'), off);
+            expect(offEff.realtime?.video).toEqual({ enabled: true, avatarId: 'Ben', watchMeetings: true });
+            const audioOnlyEff = ResolveEffectiveRealtimeConfig(null, null, BuildRealtimeOverridesJson('m', 'Puck'), off);
+            expect(audioOnlyEff.realtime?.video).toEqual({ enabled: false, avatarId: 'Other', watchMeetings: true });
+            const on = JSON.stringify({ realtime: { video: { enabled: true, avatarId: 'Other' } } });
+            const onEff = ResolveEffectiveRealtimeConfig(null, null, BuildRealtimeOverridesJson(null, 'Puck', 'Ben'), on);
+            expect(onEff.realtime?.video).toEqual({ enabled: true, avatarId: 'Ben' });
+        });
+
+        it('an explicit runtime override can turn video on or off when authorized', () => {
+            const enable = JSON.stringify({ realtime: { video: { enabled: true, avatarId: 'Ben' } } });
+            expect(ResolveEffectiveRealtimeConfig(null, null, enable).realtime?.video?.enabled).toBe(true);
+            const off = JSON.stringify({ realtime: { video: { enabled: false } } });
+            expect(ResolveEffectiveRealtimeConfig(null, null, enable, off).realtime?.video?.enabled).toBe(true);
+            // It can still turn video off.
+            const on = JSON.stringify({ realtime: { video: { enabled: true } } });
+            expect(ResolveEffectiveRealtimeConfig(null, null, off, on).realtime?.video?.enabled).toBe(false);
         });
 
         it('round-trips through the cascade as the highest-precedence layer', () => {

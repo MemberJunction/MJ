@@ -46,7 +46,13 @@ export class MJAIModelFormComponent extends BaseFormComponent {
             { sectionKey: 'mJTags', sectionName: 'Tags', isExpanded: false },
             { sectionKey: 'mJAIModels', sectionName: 'AI Models', isExpanded: false },
             { sectionKey: 'mJScopedPromptConfigs', sectionName: 'Scoped Prompt Configs', isExpanded: false },
-            { sectionKey: 'mJAIAgentHarnesses', sectionName: 'AI Agent Harnesses', isExpanded: false }
+            { sectionKey: 'mJAIAgentHarnesses', sectionName: 'AI Agent Harnesses', isExpanded: false },
+            { sectionKey: 'mJAIModelPersonas', sectionName: 'AI Model Personas', isExpanded: false },
+            { sectionKey: 'mJFeaturePipelineVersions', sectionName: 'Feature Pipeline Versions', isExpanded: false },
+            { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
+            { sectionKey: 'mJFeatureValueCaches', sectionName: 'Feature Value Caches', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposalsProposingModelID', sectionName: 'AI Agent Learning Cycle Proposals (Proposing Model)', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposalsAIReviewerModelID', sectionName: 'AI Agent Learning Cycle Proposals (AI Reviewer Model)', isExpanded: false }
         ]);
     }
 }

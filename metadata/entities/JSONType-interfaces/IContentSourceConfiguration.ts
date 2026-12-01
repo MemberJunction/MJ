@@ -11,6 +11,16 @@
  */
 export interface IContentSourceConfiguration {
     /**
+     * The entity this source's items are created, loaded and saved as: an IS-A extension of `MJ: Content Items`
+     * (for example a product's own `Content Items` entity), by name. Saving an item as its extension
+     * writes both rows under one ID, so no item exists without its extension row; an existing item that
+     * has none gets it added. Overrides the source type's, the content type's and the system default
+     * (`ContentPipeline.ItemEntity` on the default AI Configuration). Unset everywhere means plain
+     * `MJ: Content Items`. An entity that is not an extension of `MJ: Content Items` fails the item.
+     */
+    ItemEntity?: string;
+
+    /**
      * Options passed to the segmentation strategy named by SegmenterKey.
      *
      * Sizing note: TargetTokens should be driven by the shape of your QUERIES, not by the
@@ -153,6 +163,23 @@ export interface IContentSourceConfiguration {
      * - Website: { URL: "https://example.com" } — see Website sub-object below for crawl knobs
      */
     SourceSpecificConfiguration?: Record<string, unknown>;
+
+    /**
+     * Settings for individual extractors, keyed by extractor key, handed to that extractor as
+     * `ExtractRequest.Options`. Layered: the Content Source Type's, then the source's
+     * `SourceSpecificConfiguration`, then the source's own, then a run's `Options`. For example the
+     * `Manifest` extractor (a CSV or TSV listing documents) reads `{ "Manifest": { "LinkColumn": "Link",
+     * "TextColumn": "Body", "TitleColumn": "Title", "DateColumn": "Published", "DecoratorColumn": "Journal",
+     * "KeyColumn": "ID", "Columns": { "Member Type": "Audience" }, "Delimiter": "," } }`.
+     */
+    ExtractorOptions?: Record<string, Record<string, unknown>>;
+
+    /**
+     * The registered page renderer (`BasePageRenderer`) that loads this source's web pages, for sites
+     * built by script in the browser: `Headless` loads them in a headless Chromium (needs the
+     * `playwright` package). Used by the website crawler and by Extract. Unset: a plain HTTP GET.
+     */
+    PageRenderer?: string;
     /**
      * Website-crawler settings — only meaningful for content sources whose ContentSourceType is
      * "Website". Replaces the legacy per-key ContentSourceParam rows; AutotagWebsite reads from
@@ -164,6 +191,123 @@ export interface IContentSourceConfiguration {
      * implementation; other source types will follow the same pattern as their knobs grow.
      */
     Website?: IContentSourceWebsiteConfiguration;
+    /**
+     * Optional Semantic Graph overlay configuration for the Content Pipeline `Graph` stage
+     * (`@RegisterClass(BasePipelineStage, 'Graph')`). When enabled on a Content Source that
+     * is linked to a `GraphID` (either a Canon graph or a shared/per-source Knowledge graph),
+     * the pipeline clusters ingested chunks into higher-level `MJ: Graph Concepts` and emits
+     * typed `MJ: Graph Edges` (`SourcedFrom`, `Mentions`, `BroaderThan`, `Contradicts`, etc.).
+     */
+    GraphOverlay?: IContentSourceGraphOverlayConfig;
+    /**
+     * Optional artifact indexing for a push-only (`Upload`) source. When set, the Content Pipeline's
+     * `ArtifactGraphIndexer` pushes the latest version of every artifact of these types into this
+     * source as it is saved, one Content Item per artifact, linked to the `MJ: Artifacts` record
+     * so graph access follows the artifact's own permissions. Combine with `GraphOverlay` to put
+     * the documents into a graph.
+     */
+    Artifacts?: IContentSourceArtifactsConfiguration;
+}
+
+/**
+ * Which artifacts a push-only source indexes, and how eagerly.
+ */
+export interface IContentSourceArtifactsConfiguration {
+    /** `MJ: Artifact Types` names whose versions are indexed, e.g. `["Markdown Document"]`. Matched case-insensitively. */
+    ArtifactTypes?: string[];
+    /**
+     * Quiet period after the last save of an artifact before it is indexed, in milliseconds.
+     * Collaborative editing saves often; indexing waits for the edits to settle. Default 10000.
+     */
+    DebounceMs?: number;
+    /**
+     * When false, the source is skipped by the indexer while keeping what it already indexed.
+     * Default true.
+     */
+    Enabled?: boolean;
+}
+
+/**
+ * Per-target graph entry stored under `ContentSource.Configuration.GraphOverlay.TargetGraphs` (D60).
+ * Index 0 mirrors `ContentSource.GraphID`; extraction runs once per section and fans out per target.
+ */
+export interface IContentSourceGraphOverlayTargetConfig {
+    /** Target `MJ: Graphs` ID. */
+    GraphID: string;
+    /** Optional evidentiary authority tier name overriding the graph type's default. */
+    AuthorityTier?: string;
+    /** Optional `MJ: Graph Authority Tiers` ID overriding `AuthorityTier` and the graph type default. */
+    AuthorityTierID?: string | null;
+    /** Optional per-target concept taxonomy mode override. */
+    ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow';
+    /** Optional per-target metadata grounding depth override. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
+    /** Optional minimum similarity score (0..1) to bind extracted candidates to existing concepts. */
+    ConceptMatchThreshold?: number;
+    /** Optional maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
+}
+
+/**
+ * Per-source Semantic Graph overlay configuration for the Content Pipeline `Graph` stage.
+ *
+ * Canonical persisted shape: `{ GraphOverlay: { Enabled: boolean, GraphID?: string | null, TargetGraphs?: IContentSourceGraphOverlayTargetConfig[] } }` (Finding 141).
+ * `GraphStage` extracts concepts and edges with a model, one document section at a time, through the
+ * `Graph Concept Extraction` managed prompt (D56). Everything it writes is `Status = 'Proposed'`; when no
+ * model or AI configuration resolves it skips with no writes (D58).
+ */
+export interface IContentSourceGraphOverlayConfig {
+    /** Enable the Graph overlay stage after Embed for this Content Source (strict boolean). Default false. */
+    Enabled?: boolean;
+    /** Optional primary target `MJ: Graphs` ID (overridden by the first-class `ContentSource.GraphID` column when set). */
+    GraphID?: string | null;
+    /** Ordered target graphs with optional per-target overrides (`ContentSource.GraphID` always comes first, D60). */
+    TargetGraphs?: IContentSourceGraphOverlayTargetConfig[];
+    /**
+     * Concept taxonomy mode:
+     * - 'constrained': only link chunks to existing GraphConcepts in the target Graph; never propose new ones.
+     * - 'propose-only': link to existing GraphConcepts and propose new ones as `Proposed`.
+     * - 'auto-grow': same writes as 'propose-only' — new concepts and edges are `Proposed`, never `Approved`.
+     * - 'free-flow': not read by the pipeline (left from the removed rule-based path); the graph type's default applies.
+     * Unset: the target graph type's `DefaultConceptTaxonomyMode`.
+     */
+    ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow' | 'free-flow';
+    /** Metadata grounding depth. Unset: the target graph type's `DefaultGroundingMode`. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
+    /** Default evidentiary authority tier name (from MJ: Graph Authority Tiers) assigned to concepts extracted from this Content Source. */
+    DefaultAuthorityTier?: string;
+    /** Optional default GraphAuthorityTier ID assigned to concepts extracted from this Content Source. */
+    DefaultAuthorityTierID?: string;
+    /** Minimum vector similarity score (0..1) to bind extracted concepts to existing concepts. Default 0.82. */
+    ConceptMatchThreshold?: number;
+    /** Maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
+    /** Not read by the pipeline (left from the removed rule-based path). */
+    SynthesizeConcepts?: boolean;
+    /** Not read by the pipeline (left from the removed rule-based clustering). */
+    MinChunksForConceptCluster?: number;
+    /** Not read by the pipeline (left from the removed rule-based clustering). */
+    ConceptSimilarityThreshold?: number;
+    /** Not read by the pipeline. Model output is never auto-approved: every extracted concept and edge is `Proposed` (D56). */
+    AutoApproveThreshold?: number;
+    /** Not read by the pipeline. `Contradicts` edges are proposed by the model when a section conflicts with an existing concept. */
+    DetectContradictions?: boolean;
+    /** ClassFactory key of the `BaseConceptSynthesizer` model extractor. Default 'ManagedPrompt'. */
+    SynthesizerKey?: string;
+    /** Not read by the pipeline; use `MaxNewConceptsPerRun` to cap new concepts per run. */
+    MaxConceptsPerRun?: number;
+    /**
+     * USD spend ceiling for model extraction calls in one run of this source. Default 5.0. A call whose cost is
+     * unknown is never counted as zero: the run stops after it and reports that the cap could not be enforced.
+     */
+    MaxCostPerRunUSD?: number;
+    /**
+     * `MJ: AI Configurations` ID that selects the extraction model (the model tier). Unset: the prompt's own
+     * active `MJ: AI Prompt Models` decide. No model resolved means the stage skips with no writes.
+     */
+    AIConfigurationID?: string | null;
+    /** `MJ: AI Prompts` name used for extraction. Default 'Graph Concept Extraction'. */
+    ExtractionPromptName?: string;
 }
 
 /**
@@ -224,6 +368,12 @@ export interface IContentSourceVectorMetadataFieldConfig {
      * SQL numeric column types store as numbers automatically without setting this.
      */
     StoreAs?: 'string' | 'number' | 'boolean' | 'epochSeconds' | 'epochMilliseconds';
+    /**
+     * Write this field under a different metadata key (for example `Date` as `ContentDate`). Unset: the
+     * field's own name. The identity keys (`Entity`, `RecordID`, `ContentItemID`, `Sequence`) cannot be
+     * written this way.
+     */
+    MetadataKey?: string;
 }
 
 /**
@@ -259,6 +409,20 @@ export interface IContentSourceWebsiteConfiguration {
      * origin to crawl the whole site).
      */
     RootURL?: string;
+    /**
+     * Seed the crawl from the site's sitemaps: those in {@link SitemapURLs}, else the ones robots.txt
+     * names, else `/sitemap.xml`. Each in-scope page a sitemap lists is found (unless its `lastmod` is
+     * older than the walk's `Since`) and its links are followed like any other page's. Default false.
+     */
+    UseSitemaps?: boolean;
+    /** Sitemaps to read instead of looking in robots.txt. A sitemap index is followed. */
+    SitemapURLs?: string[];
+    /** Pause after reading each page, in ms, to be polite to the site. Default 1000. */
+    CrawlDelayMs?: number;
+    /** The most pages whose links one walk reads (across all its parts). Unset: no limit. */
+    MaxPages?: number;
+    /** How long the page renderer may take to load and settle a page, in ms. Default 30000. */
+    RenderTimeoutMs?: number;
 }
 
 /**

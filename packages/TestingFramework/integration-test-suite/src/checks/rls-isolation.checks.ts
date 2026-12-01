@@ -14,6 +14,9 @@
  *   RLS5 — a live RunView as a non-exempt user returns ONLY rows satisfying its RLS predicate (real scoping)
  *   RLS6 — empty effective clause shares the slot / non-empty diverges (always-runnable fingerprint invariant)
  *   RLS7 — client smart-cache validation does not cross-serve User A's slot to User B (client transport)
+ *   RLS13 — a seeded user with a filtered + an unfiltered role (and a Deny row) gets exactly the filtered
+ *           predicate, and that predicate is in the SQL sent to the database
+ *   RLS14 — that user's live row set is exactly its own rows
  *
  * The mechanism under test is already in the product: ProviderBase computes a per-user
  * RLS WHERE clause (EntityInfo.GetUserRowLevelSecurityWhereClause) and threads it as
@@ -39,9 +42,10 @@
  */
 import { RunView, LocalCacheManager, EntityPermissionType } from '@memberjunction/core';
 import { RowLevelSecurityFilterInfo } from '@memberjunction/core';
-import type { IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import type { IMetadataProvider, RunViewParams, ExecuteSQLOptions, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext, RlsFixture } from '@memberjunction/testing-integration';
 import {
@@ -49,6 +53,7 @@ import {
     SEEDED_SCOPED_A_EMAIL, SEEDED_SCOPED_B_EMAIL, SEEDED_NOGRANT_EMAIL,
     SEEDED_RLS_ENTITY, SEED_FIXTURES_COMMAND
 } from '@memberjunction/testing-integration';
+import { CheckRls12TwoFilterLoadById } from './rls-two-filter-load';
 
 /** ProviderBase exposes the per-instance connection string used in the fingerprint. */
 function connStrOf(provider: IMetadataProvider): string {
@@ -65,16 +70,14 @@ function coldFilter(tag: string): string {
     return `'${tag}' <> 'zzz-cache-test-marker'`;
 }
 
-/** A check on an unusable two-user RLS fixture skip-passes (degrade gracefully) with a loud log. */
-function skipIfUnusable(fx: RlsFixture | undefined, checkId: string): fx is RlsFixture {
+/** A check on an unusable two-user RLS fixture is recorded as skipped ({@link SkipCheck}), not passed. */
+function requireUsableFixture(fx: RlsFixture | undefined): asserts fx is RlsFixture {
     if (!fx || !fx.Usable) {
-        console.warn(
-            `  ⚠ ${checkId} SKIPPED — no two non-exempt users with distinct RLS clauses ` +
-            `(${fx?.Reason ?? 'fixture not provisioned'}). RLS isolation not exercised on this DB.`
+        SkipCheck(
+            `no two non-exempt users with distinct RLS clauses ` +
+            `(${fx?.Reason ?? 'fixture not provisioned'}); RLS isolation is not exercisable on this DB.`
         );
-        return false;
     }
-    return true;
 }
 
 
@@ -85,15 +88,19 @@ function skipIfUnusable(fx: RlsFixture | undefined, checkId: string): fx is RlsF
  * failed, every scoped query would carry a broken predicate. Needs only a `{{UserID}}`
  * filter + the run's context user; skips-as-pass when no such filter exists.
  */
-export async function CheckRls1_TokenSubstitution(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls1TokenSubstitution(ctx: IntegrationCheckContext): Promise<void> {
     const filter = ctx.RlsFixture?.TokenFilter;
     if (!filter) {
-        console.warn('  ⚠ rls-isolation.RLS1 SKIPPED — no {{UserID}}-scoped RLS filter in metadata; token substitution not exercised.');
-        return;
+        SkipCheck('no {{UserID}}-scoped RLS filter in metadata, so token substitution cannot be exercised.');
     }
     const markup = filter.MarkupFilterText(ctx.User);
     Assert(markup.includes(ctx.User.ID), `{{UserID}} not substituted to ${ctx.User.ID}: ${markup}`);
     Assert(!markup.includes('{{UserID}}'), `token left unsubstituted: ${markup}`);
+}
+
+/** @deprecated Use {@link CheckRls1TokenSubstitution}. */
+export async function CheckRls1_TokenSubstitution(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls1TokenSubstitution(ctx);
 }
 
 /**
@@ -102,21 +109,24 @@ export async function CheckRls1_TokenSubstitution(ctx: IntegrationCheckContext):
  * itself (each marked-up filter embeds its own user's id, and the two texts differ). Needs a
  * `{{UserID}}` filter + two distinct users; skips-as-pass when either is unavailable.
  */
-export async function CheckRls2_DistinctPredicateText(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls2DistinctPredicateText(ctx: IntegrationCheckContext): Promise<void> {
     const fx = ctx.RlsFixture;
     const filter = fx?.TokenFilter;
     if (!filter) {
-        console.warn('  ⚠ rls-isolation.RLS2 SKIPPED — no {{UserID}}-scoped RLS filter in metadata.');
-        return;
+        SkipCheck('no {{UserID}}-scoped RLS filter in metadata.');
     }
     if (!fx || UUIDsEqual(fx.UserA.ID, fx.UserB.ID)) {
-        console.warn('  ⚠ rls-isolation.RLS2 SKIPPED — only one distinct user available; isolation not demonstrable (RLS1 proves the mechanism).');
-        return;
+        SkipCheck('only one distinct user is available, so isolation is not demonstrable (RLS1 proves the mechanism).');
     }
     const ma = filter.MarkupFilterText(fx.UserA);
     const mb = filter.MarkupFilterText(fx.UserB);
     Assert(ma !== mb, `two users produced identical RLS text — A's cache slot could serve B: ${ma}`);
     Assert(ma.includes(fx.UserA.ID) && mb.includes(fx.UserB.ID), 'each predicate is scoped to its own user');
+}
+
+/** @deprecated Use {@link CheckRls2DistinctPredicateText}. */
+export async function CheckRls2_DistinctPredicateText(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls2DistinctPredicateText(ctx);
 }
 
 /**
@@ -125,10 +135,8 @@ export async function CheckRls2_DistinctPredicateText(ctx: IntegrationCheckConte
  * fingerprints for the SAME params. Directly exercises the third arg of
  * GenerateRunViewFingerprint (the `rls:<hash>` segment).
  */
-export async function CheckRls3_FingerprintDiverges(ctx: IntegrationCheckContext): Promise<void> {
-    if (!skipIfUnusable(ctx.RlsFixture, 'rls-isolation.RLS3')) {
-        return;
-    }
+export async function CheckRls3FingerprintDiverges(ctx: IntegrationCheckContext): Promise<void> {
+    requireUsableFixture(ctx.RlsFixture);
     const fx = ctx.RlsFixture;
     const entity = ctx.Provider.EntityByName(fx.EntityName);
     Assert(entity != null, `RLS entity '${fx.EntityName}' not found in provider metadata`);
@@ -147,6 +155,11 @@ export async function CheckRls3_FingerprintDiverges(ctx: IntegrationCheckContext
         `User B could be served User A's cached rows.`);
 }
 
+/** @deprecated Use {@link CheckRls3FingerprintDiverges}. */
+export async function CheckRls3_FingerprintDiverges(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls3FingerprintDiverges(ctx);
+}
+
 /**
  * RLS4 — server superset slot cannot cross-serve (live, mutation-free).
  * Warm the cache as User A, then read the SAME params as User B. User B's different RLS
@@ -154,10 +167,8 @@ export async function CheckRls3_FingerprintDiverges(ctx: IntegrationCheckContext
  * slot — and no A-scoped rows may leak into B's result. Counters are scoped to
  * 'RunViewCache' (the registry index lives in another category).
  */
-export async function CheckRls4_ServerSupersetNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
-    if (!skipIfUnusable(ctx.RlsFixture, 'rls-isolation.RLS4')) {
-        return;
-    }
+export async function CheckRls4ServerSupersetNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
+    requireUsableFixture(ctx.RlsFixture);
     const fx = ctx.RlsFixture;
     const rv = new RunView();
     const params = (): RunViewParams => ({ EntityName: fx.EntityName, ExtraFilter: coldFilter('rls4'), ResultType: 'simple' });
@@ -185,17 +196,21 @@ export async function CheckRls4_ServerSupersetNoCrossServe(ctx: IntegrationCheck
     }
 }
 
+/** @deprecated Use {@link CheckRls4ServerSupersetNoCrossServe}. */
+export async function CheckRls4_ServerSupersetNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls4ServerSupersetNoCrossServe(ctx);
+}
+
 /**
  * RLS5 — live RunView as a non-exempt user returns ONLY rows satisfying its RLS predicate.
  * The end-to-end proof (not just the fingerprint / predicate text): run a real, cache-bypassing
  * RunView as a discovered non-exempt user and assert no row carries another user's UserID.
  * Needs the single-user LivePair; skips-as-pass when every available user is RLS-exempt (admins).
  */
-export async function CheckRls5_LiveRunViewScoping(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls5LiveRunViewScoping(ctx: IntegrationCheckContext): Promise<void> {
     const pair = ctx.RlsFixture?.LivePair;
     if (!pair) {
-        console.warn('  ⚠ rls-isolation.RLS5 SKIPPED — all available users are RLS-exempt (admins); live scoping not observable here (RLS1/RLS3 prove the mechanism).');
-        return;
+        SkipCheck('all available users are RLS-exempt (admins), so live scoping is not observable here (RLS1/RLS3 prove the mechanism).');
     }
     const entity = ctx.Provider.EntityByName(pair.EntityName);
     Assert(entity != null, `live-pair entity '${pair.EntityName}' not found in provider metadata`);
@@ -210,6 +225,11 @@ export async function CheckRls5_LiveRunViewScoping(ctx: IntegrationCheckContext)
     }
 }
 
+/** @deprecated Use {@link CheckRls5LiveRunViewScoping}. */
+export async function CheckRls5_LiveRunViewScoping(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls5LiveRunViewScoping(ctx);
+}
+
 /**
  * RLS6 — the COMPLEMENT of RLS3, and always-runnable (no two-user discovery needed).
  * RLS3/RLS4 SKIP whenever the DB has no two users with distinct RLS clauses (the common
@@ -221,7 +241,7 @@ export async function CheckRls5_LiveRunViewScoping(ctx: IntegrationCheckContext)
  *   - a NON-EMPTY clause MUST alter it (the isolation half RLS3 proves for two users).
  * Exactly one branch runs per deployment, but the check always executes and always asserts.
  */
-export async function CheckRls6_EmptyClauseSharesSlot(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls6EmptyClauseSharesSlot(ctx: IntegrationCheckContext): Promise<void> {
     const entityName = 'MJ: User Settings';
     const entity = ctx.Provider.EntityByName(entityName);
     Assert(entity != null, `${entityName} must exist in provider metadata`);
@@ -241,6 +261,11 @@ export async function CheckRls6_EmptyClauseSharesSlot(ctx: IntegrationCheckConte
     }
 }
 
+/** @deprecated Use {@link CheckRls6EmptyClauseSharesSlot}. */
+export async function CheckRls6_EmptyClauseSharesSlot(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls6EmptyClauseSharesSlot(ctx);
+}
+
 /**
  * RLS8 — DETERMINISTIC divergence on the seeded scoped users (no discovery guesswork).
  * The two purpose-built users (it-rls-a / it-rls-b), each in ONLY the scoped role, MUST get
@@ -248,12 +273,11 @@ export async function CheckRls6_EmptyClauseSharesSlot(ctx: IntegrationCheckConte
  * fingerprints. This is RLS3's guarantee pinned to a known, version-controlled two-user scenario
  * so it runs on any DB the seed metadata was pushed to. Skips-as-pass when the seed is absent.
  */
-export async function CheckRls8_SeededScopedDivergence(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls8SeededScopedDivergence(ctx: IntegrationCheckContext): Promise<void> {
     const a = ctx.RlsFixture?.SeededScopedA;
     const b = ctx.RlsFixture?.SeededScopedB;
     if (!a || !b) {
-        console.warn(`  ⚠ rls-isolation.RLS8 SKIPPED — seeded scoped users (${SEEDED_SCOPED_A_EMAIL} / ${SEEDED_SCOPED_B_EMAIL}) not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
-        return;
+        SkipCheck(`seeded scoped users (${SEEDED_SCOPED_A_EMAIL} / ${SEEDED_SCOPED_B_EMAIL}) are not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
     }
     const entity = ctx.Provider.EntityByName(SEEDED_RLS_ENTITY);
     Assert(entity != null, `seeded RLS entity '${SEEDED_RLS_ENTITY}' not found in provider metadata`);
@@ -275,17 +299,21 @@ export async function CheckRls8_SeededScopedDivergence(ctx: IntegrationCheckCont
     Assert(fpA !== fpB, `RLS LEAK RISK: seeded users A/B collide on one cache fingerprint (${fpA})`);
 }
 
+/** @deprecated Use {@link CheckRls8SeededScopedDivergence}. */
+export async function CheckRls8_SeededScopedDivergence(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls8SeededScopedDivergence(ctx);
+}
+
 /**
  * RLS9 — DETERMINISTIC live no-leak on a seeded scoped user.
  * A real cache-bypassing RunView on the seeded entity as user A returns ONLY rows whose UserID is A's
  * (0 rows is a valid pass — a fresh test user owns none — and still proves nothing else leaks through).
  * Skips-as-pass when the seed is absent.
  */
-export async function CheckRls9_SeededLiveNoLeak(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls9SeededLiveNoLeak(ctx: IntegrationCheckContext): Promise<void> {
     const a = ctx.RlsFixture?.SeededScopedA;
     if (!a) {
-        console.warn(`  ⚠ rls-isolation.RLS9 SKIPPED — seeded scoped user ${SEEDED_SCOPED_A_EMAIL} not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
-        return;
+        SkipCheck(`seeded scoped user ${SEEDED_SCOPED_A_EMAIL} is not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
     }
     const result = await new RunView().RunView<{ UserID?: string }>(
         { EntityName: SEEDED_RLS_ENTITY, ResultType: 'simple', MaxRows: 50, BypassCache: true }, a
@@ -295,6 +323,11 @@ export async function CheckRls9_SeededLiveNoLeak(ctx: IntegrationCheckContext): 
     Assert(leaks.length === 0, `RLS LEAK on '${SEEDED_RLS_ENTITY}': ${leaks.length} row(s) with another user's UserID reached ${a.Email}`);
 }
 
+/** @deprecated Use {@link CheckRls9SeededLiveNoLeak}. */
+export async function CheckRls9_SeededLiveNoLeak(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls9SeededLiveNoLeak(ctx);
+}
+
 /**
  * RLS10 — DETERMINISTIC negative case: a user with NO read grant is served NO rows.
  * The seeded no-grant user (it-nogrant, no roles) has no permission on the seeded entity, so a live
@@ -302,11 +335,10 @@ export async function CheckRls9_SeededLiveNoLeak(ctx: IntegrationCheckContext): 
  * the deterministic replacement for the old incidental reliance on anonymous@magic-link.local.
  * Skips-as-pass when the seed is absent.
  */
-export async function CheckRls10_NoGrantUserDenied(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls10NoGrantUserDenied(ctx: IntegrationCheckContext): Promise<void> {
     const nogrant = ctx.RlsFixture?.SeededNoGrant;
     if (!nogrant) {
-        console.warn(`  ⚠ rls-isolation.RLS10 SKIPPED — seeded no-grant user ${SEEDED_NOGRANT_EMAIL} not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
-        return;
+        SkipCheck(`seeded no-grant user ${SEEDED_NOGRANT_EMAIL} is not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
     }
     const result = await new RunView().RunView<{ UserID?: string }>(
         { EntityName: SEEDED_RLS_ENTITY, ResultType: 'simple', MaxRows: 50, BypassCache: true }, nogrant
@@ -315,6 +347,11 @@ export async function CheckRls10_NoGrantUserDenied(ctx: IntegrationCheckContext)
     // either way, ZERO rows must reach them.
     const rows = result.Success ? result.Results.length : 0;
     Assert(rows === 0, `RLS LEAK: no-grant user ${nogrant.Email} was served ${rows} row(s) of '${SEEDED_RLS_ENTITY}' (must be denied all)`);
+}
+
+/** @deprecated Use {@link CheckRls10NoGrantUserDenied}. */
+export async function CheckRls10_NoGrantUserDenied(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls10NoGrantUserDenied(ctx);
 }
 
 /**
@@ -326,10 +363,8 @@ export async function CheckRls10_NoGrantUserDenied(ctx: IntegrationCheckContext)
  * (the 'rls-isolation-client' bundle), like the client-cache suite — parked until MJAPI
  * is provisioned, exactly as IT03 is.
  */
-export async function CheckRls7_ClientSmartCacheNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
-    if (!skipIfUnusable(ctx.RlsFixture, 'rls-isolation-client.RLS7')) {
-        return;
-    }
+export async function CheckRls7ClientSmartCacheNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
+    requireUsableFixture(ctx.RlsFixture);
     const fx = ctx.RlsFixture;
     const rv = new RunView();
     const params = (): RunViewParams => ({ EntityName: fx.EntityName, CacheLocal: true, ResultType: 'simple' });
@@ -380,6 +415,11 @@ export async function CheckRls7_ClientSmartCacheNoCrossServe(ctx: IntegrationChe
     Assert(bRes.Success, `User B client RunView failed: ${bRes.ErrorMessage}`);
 }
 
+/** @deprecated Use {@link CheckRls7ClientSmartCacheNoCrossServe}. */
+export async function CheckRls7_ClientSmartCacheNoCrossServe(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls7ClientSmartCacheNoCrossServe(ctx);
+}
+
 /** The 'rls-isolation' bundle (server transport): RLS1–RLS6 (discovery) + RLS8–RLS10 (seeded, deterministic). */
 
 /**
@@ -402,7 +442,7 @@ export async function CheckRls7_ClientSmartCacheNoCrossServe(ctx: IntegrationChe
  * The principal is a CLONE with the hostile name stamped in memory — the same carrier the
  * KF checks use — so nothing is written and teardown stays a no-op.
  */
-export async function CheckRls11_DollarInUserProperty(ctx: IntegrationCheckContext): Promise<void> {
+export async function CheckRls11DollarInUserProperty(ctx: IntegrationCheckContext): Promise<void> {
     // `$` before an ordinary character is NOT special; it must survive too.
     const HOSTILE = ['a$$b', 'a$&b', 'a$`b', "a$'b", 'a$1b', 'a$b', "x$&$`$'$$y"];
     // Core entities carry the `MJ: ` prefix as of v5.0; the bare name is kept as a
@@ -436,56 +476,272 @@ export async function CheckRls11_DollarInUserProperty(ctx: IntegrationCheckConte
     }
 }
 
+/** @deprecated Use {@link CheckRls11DollarInUserProperty}. */
+export async function CheckRls11_DollarInUserProperty(ctx: IntegrationCheckContext): Promise<void> {
+    return CheckRls11DollarInUserProperty(ctx);
+}
+
+/**
+ * The seeded mixed-role fixture (metadata-optional/integration-test): one user holding a FILTERED
+ * role and an UNFILTERED role on the same entity, where the unfiltered role also carries a Deny row.
+ *   - 'Integration Test: RLS Mixed Filtered'   — Allow Read, bound to MIXED_RLS_FILTER.
+ *   - 'Integration Test: RLS Mixed Unfiltered' — Allow Create with no filter (grants no Read), plus a
+ *     Deny row on Create that cancels it.
+ * `MJ: User Roles` is the entity because every user owns rows in it (this user owns exactly its two
+ * role assignments), so the narrowed row set can be compared with the full one on any database.
+ */
+const SEEDED_MIXED_EMAIL = 'it-rls-mixed@integration.test';
+const MIXED_RLS_ENTITY = 'MJ: User Roles';
+const MIXED_RLS_FILTER = 'Integration Test: Own Rows by UserID';
+const MIXED_ROLE_ASSIGNMENTS = 2;
+
+/** The seeded mixed-role user, resolved from the live user cache; skips when the seed is absent. */
+function requireSeededMixedUser(): UserInfo {
+    const user = findUserByEmail(UserCache.Instance.Users, SEEDED_MIXED_EMAIL);
+    if (!user) {
+        SkipCheck(`seeded mixed-role user ${SEEDED_MIXED_EMAIL} is not in the user cache; run \`${SEED_FIXTURES_COMMAND}\` to enable.`);
+    }
+    return user;
+}
+
+interface CapturedSqlStatement {
+    Sql: string;
+    Parameters?: unknown[];
+}
+
+/**
+ * Resolves bound `@rls_p<n>` / `$<n>` parameter placeholders in `stmt.Sql` back to their SQL string
+ * literals so the emitted statement can be verified against both literal and parameterized (#5713)
+ * row-level security predicates — proving BOTH the SQL placeholder and the bound parameter value
+ * reached the driver.
+ */
+function resolveBoundParametersInSql(stmt: CapturedSqlStatement): string {
+    if (!Array.isArray(stmt.Parameters) || stmt.Parameters.length === 0) {
+        return stmt.Sql;
+    }
+    let resolved = stmt.Sql;
+    for (const rawParam of stmt.Parameters) {
+        if (!rawParam || typeof rawParam !== 'object') {
+            continue;
+        }
+        const paramObj = rawParam as { Name?: unknown; Value?: unknown };
+        if (typeof paramObj.Name !== 'string' || paramObj.Name.length === 0 || paramObj.Value === undefined) {
+            continue;
+        }
+        const token = paramObj.Name.startsWith('@') || paramObj.Name.startsWith('$')
+            ? paramObj.Name
+            : `@${paramObj.Name}`;
+        const literal = paramObj.Value === null
+            ? 'NULL'
+            : `'${String(paramObj.Value).replace(/'/g, "''")}'`;
+        const escapedToken = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        resolved = resolved.replace(new RegExp(`${escapedToken}(?![A-Za-z0-9_])`, 'g'), () => literal);
+    }
+    return resolved;
+}
+
+/**
+ * Records every statement (and its bound parameters) the provider sends while `run` executes.
+ * RunView reaches the database through `ExecuteSQL` (one statement), `ExecuteSQLBatch` (unparameterized
+ * batch), or `ExecuteSQLBatchWithSharedParameters` (parameterized batch), so all three are wrapped on
+ * the instance and the prototype methods are restored afterwards.
+ */
+async function captureEmittedSql(provider: GenericDatabaseProvider, run: () => Promise<void>): Promise<CapturedSqlStatement[]> {
+    const statements: CapturedSqlStatement[] = [];
+    const single = provider.ExecuteSQL.bind(provider);
+    const batch = provider.ExecuteSQLBatch.bind(provider);
+    const providerWithSharedBatch = provider as unknown as {
+        ExecuteSQLBatchWithSharedParameters: (
+            queries: string[],
+            parameters: unknown[],
+            options?: unknown,
+            contextUser?: UserInfo,
+        ) => Promise<Record<string, unknown>[][]>;
+    };
+    const sharedBatch = providerWithSharedBatch.ExecuteSQLBatchWithSharedParameters.bind(provider);
+    provider.ExecuteSQL = <T>(query: string, parameters?: unknown[], options?: ExecuteSQLOptions, contextUser?: UserInfo): Promise<T[]> => {
+        statements.push({ Sql: query, Parameters: parameters });
+        return single<T>(query, parameters, options, contextUser);
+    };
+    provider.ExecuteSQLBatch = (...args: Parameters<GenericDatabaseProvider['ExecuteSQLBatch']>): ReturnType<GenericDatabaseProvider['ExecuteSQLBatch']> => {
+        for (const q of args[0]) {
+            statements.push({ Sql: q });
+        }
+        return batch(...args);
+    };
+    providerWithSharedBatch.ExecuteSQLBatchWithSharedParameters = (
+        queries: string[],
+        parameters: unknown[],
+        options?: unknown,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>[][]> => {
+        for (const q of queries) {
+            statements.push({ Sql: q, Parameters: parameters });
+        }
+        return sharedBatch(queries, parameters, options, contextUser);
+    };
+    try {
+        await run();
+    } finally {
+        Reflect.deleteProperty(provider, 'ExecuteSQL');
+        Reflect.deleteProperty(provider, 'ExecuteSQLBatch');
+        Reflect.deleteProperty(provider, 'ExecuteSQLBatchWithSharedParameters');
+    }
+    return statements;
+}
+
+/**
+ * RLS13 — a user holding a filtered and an unfiltered role gets the filtered role's predicate,
+ * and that predicate reaches the SQL sent to the database.
+ *
+ * The unit tests (entityInfo.rlsFilterCollection / rlsExemption) prove the collection logic with
+ * hand-built permission objects. This pins the seams they mock away, on real permission rows:
+ *   - the permission gate: Read is granted by the filtered role, and the unfiltered role's Create
+ *     grant is cancelled by its own Deny row (Deny subtracts from Allow);
+ *   - the RLS reader: the unfiltered role grants no Read, so it must not exempt the user from the
+ *     read filter; exactly the one bound filter is collected;
+ *   - the emitted SQL: a live RunView sends a statement that carries that exact clause.
+ */
+export async function CheckRls13MixedRolesEmittedSql(ctx: IntegrationCheckContext): Promise<void> {
+    const user = requireSeededMixedUser();
+    const entity = ctx.Provider.EntityByName(MIXED_RLS_ENTITY);
+    Assert(entity != null, `'${MIXED_RLS_ENTITY}' not found in provider metadata`);
+    const provider = ctx.Provider;
+    if (!(provider instanceof GenericDatabaseProvider)) {
+        throw new Error('RLS13 needs a database provider (server transport) to observe the emitted SQL');
+    }
+
+    // Permission gate.
+    const perms = entity!.GetUserPermisions(user);
+    Assert(perms != null && perms.CanRead, `${SEEDED_MIXED_EMAIL} must be able to read '${MIXED_RLS_ENTITY}' through the filtered role`);
+    Assert(entity!.AllowCreateAPI, `'${MIXED_RLS_ENTITY}' must allow Create through the API, or the Deny assertion below proves nothing`);
+    Assert(!perms!.CanCreate, `the Deny row must cancel the unfiltered role's Create grant, but ${SEEDED_MIXED_EMAIL} can still create`);
+
+    // RLS reader.
+    Assert(!entity!.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Read),
+        `${SEEDED_MIXED_EMAIL} is exempt from read RLS: the unfiltered role grants no Read, so it must not lift the filtered role's predicate`);
+    const filters = entity!.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
+    AssertEqual(filters.map(f => f.Name).join(', '), MIXED_RLS_FILTER, 'exactly the filtered role\'s read filter is collected');
+    const clause = entity!.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
+    AssertEqual(clause, `((${filters[0].MarkupFilterText(user)}))`, 'the effective read clause is the one collected filter');
+    Assert(clause.toLowerCase().includes(user.ID.toLowerCase()), `the effective read clause is not scoped to ${SEEDED_MIXED_EMAIL}: ${clause}`);
+
+    // Emitted SQL.
+    const view = entity!.BaseView.toLowerCase();
+    const statements = await captureEmittedSql(provider, async () => {
+        const result = await RunView.FromMetadataProvider(provider).RunView(
+            { EntityName: MIXED_RLS_ENTITY, ResultType: 'simple', BypassCache: true }, user
+        );
+        Assert(result.Success, `RunView on '${MIXED_RLS_ENTITY}' as ${SEEDED_MIXED_EMAIL} failed: ${result.ErrorMessage}`);
+    });
+    const reads = statements.filter(s => s.Sql.toLowerCase().includes(view));
+    Assert(reads.length > 0, `no statement against ${entity!.BaseView} was sent (captured ${statements.length} statement(s))`);
+    const unscoped = reads.filter(s => !resolveBoundParametersInSql(s).includes(clause));
+    Assert(unscoped.length === 0, `RLS LEAK: a read of ${entity!.BaseView} was sent without the clause ${clause}: ${unscoped[0]?.Sql}`);
+}
+
+/**
+ * RLS14 — the live row set of the mixed-role user is exactly its own rows.
+ *
+ * The RunView result as the seeded user must equal what an unrestricted read filtered to that user
+ * returns (its two role assignments), and the unrestricted read of the whole entity must be larger,
+ * so the comparison shows the filter narrowed the set rather than an empty table agreeing with itself.
+ */
+export async function CheckRls14MixedRolesLiveRows(ctx: IntegrationCheckContext): Promise<void> {
+    const user = requireSeededMixedUser();
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+
+    const mine = await rv.RunView<{ ID: string; UserID: string }>(
+        { EntityName: MIXED_RLS_ENTITY, Fields: ['ID', 'UserID'], ResultType: 'simple', BypassCache: true }, user
+    );
+    Assert(mine.Success, `RunView on '${MIXED_RLS_ENTITY}' as ${SEEDED_MIXED_EMAIL} failed: ${mine.ErrorMessage}`);
+    const leaks = mine.Results.filter(r => !UUIDsEqual(r.UserID, user.ID));
+    Assert(leaks.length === 0, `RLS LEAK: ${leaks.length} '${MIXED_RLS_ENTITY}' row(s) of other users reached ${SEEDED_MIXED_EMAIL}`);
+
+    const expected = await rv.RunView<{ ID: string }>(
+        { EntityName: MIXED_RLS_ENTITY, Fields: ['ID'], ExtraFilter: `UserID = '${user.ID}'`, ResultType: 'simple', BypassCache: true }, ctx.User
+    );
+    Assert(expected.Success, `unrestricted RunView filtered to ${SEEDED_MIXED_EMAIL} failed: ${expected.ErrorMessage}`);
+    AssertEqual(expected.Results.length, MIXED_ROLE_ASSIGNMENTS, `${SEEDED_MIXED_EMAIL} should hold exactly the two seeded roles`);
+    const got = mine.Results.map(r => r.ID.toLowerCase()).sort();
+    const want = expected.Results.map(r => r.ID.toLowerCase()).sort();
+    AssertEqual(got.join(','), want.join(','), `the scoped row set of ${SEEDED_MIXED_EMAIL} must be exactly its own rows`);
+
+    const all = await rv.RunView(
+        { EntityName: MIXED_RLS_ENTITY, ResultType: 'count_only', BypassCache: true }, ctx.User
+    );
+    Assert(all.Success, `unrestricted count of '${MIXED_RLS_ENTITY}' failed: ${all.ErrorMessage}`);
+    Assert(all.TotalRowCount !== undefined, `the count_only read of '${MIXED_RLS_ENTITY}' returned no TotalRowCount`);
+    const total = all.TotalRowCount ?? 0;
+    Assert(total > got.length,
+        `precondition: other users must own '${MIXED_RLS_ENTITY}' rows (total ${total}, scoped ${got.length}), or the filter is not observable`);
+}
+
 export const RlsIsolationChecks: NamedCheck[] = [
     {
         Id: 'rls-isolation.RLS1',
         Name: 'RLS1: the marked-up predicate embeds the user\'s own UserID (token substitution)',
-        Fn: CheckRls1_TokenSubstitution
+        Fn: CheckRls1TokenSubstitution
     },
     {
         Id: 'rls-isolation.RLS2',
         Name: 'RLS2: two different users get DIFFERENT self-scoped predicate text (SQL-level segregation)',
-        Fn: CheckRls2_DistinctPredicateText
+        Fn: CheckRls2DistinctPredicateText
     },
     {
         Id: 'rls-isolation.RLS3',
         Name: 'RLS3: two distinct RLS clauses yield distinct cache fingerprints (no cross-user collision)',
-        Fn: CheckRls3_FingerprintDiverges
+        Fn: CheckRls3FingerprintDiverges
     },
     {
         Id: 'rls-isolation.RLS4',
         Name: 'RLS4: server superset slot does not cross-serve — User B is a separate cold slot, no A-scoped rows leak',
-        Fn: CheckRls4_ServerSupersetNoCrossServe
+        Fn: CheckRls4ServerSupersetNoCrossServe
     },
     {
         Id: 'rls-isolation.RLS5',
         Name: 'RLS5: a live RunView as a non-exempt user returns ONLY rows satisfying its RLS predicate',
-        Fn: CheckRls5_LiveRunViewScoping
+        Fn: CheckRls5LiveRunViewScoping
     },
     {
         Id: 'rls-isolation.RLS11',
         Name: 'RLS11: a $ in a substituted user property does not rewrite the predicate (#3171)',
-        Fn: CheckRls11_DollarInUserProperty
+        Fn: CheckRls11DollarInUserProperty
     },
     {
         Id: 'rls-isolation.RLS6',
         Name: 'RLS6: empty RLS clause shares the slot / non-empty diverges (always-runnable fingerprint invariant)',
-        Fn: CheckRls6_EmptyClauseSharesSlot
+        Fn: CheckRls6EmptyClauseSharesSlot
     },
     {
         Id: 'rls-isolation.RLS8',
         Name: 'RLS8: two SEEDED scoped users get distinct non-empty clauses + distinct fingerprints (deterministic)',
-        Fn: CheckRls8_SeededScopedDivergence
+        Fn: CheckRls8SeededScopedDivergence
     },
     {
         Id: 'rls-isolation.RLS9',
         Name: 'RLS9: a live RunView as a SEEDED scoped user returns ONLY its own rows (deterministic no-leak)',
-        Fn: CheckRls9_SeededLiveNoLeak
+        Fn: CheckRls9SeededLiveNoLeak
     },
     {
         Id: 'rls-isolation.RLS10',
         Name: 'RLS10: a SEEDED no-grant user is served ZERO rows (deterministic negative — no unauthorized set)',
-        Fn: CheckRls10_NoGrantUserDenied
+        Fn: CheckRls10NoGrantUserDenied
+    },
+    {
+        Id: 'rls-isolation.RLS12',
+        Name: 'RLS12: a user holding two Read RLS filters loads one record by ID and gets exactly that record (role clause, single-record resolver, BaseEntity.Load), and list reads return exactly the rows either filter admits',
+        Fn: CheckRls12TwoFilterLoadById
+    },
+    {
+        Id: 'rls-isolation.RLS13',
+        Name: 'RLS13: a user with a filtered and an unfiltered role gets the filtered predicate, the Deny row wins the gate, and the predicate reaches the emitted SQL',
+        Fn: CheckRls13MixedRolesEmittedSql
+    },
+    {
+        Id: 'rls-isolation.RLS14',
+        Name: 'RLS14: the live row set of the mixed-role user is exactly its own rows',
+        Fn: CheckRls14MixedRolesLiveRows
     }
 ];
 
@@ -494,7 +750,7 @@ export const RlsIsolationClientChecks: NamedCheck[] = [
     {
         Id: 'rls-isolation-client.RLS7',
         Name: 'RLS7: client smart-cache validation does not cross-serve User A\'s slot to User B',
-        Fn: CheckRls7_ClientSmartCacheNoCrossServe
+        Fn: CheckRls7ClientSmartCacheNoCrossServe
     }
 ];
 

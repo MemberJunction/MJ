@@ -1,11 +1,27 @@
 export { gql } from 'graphql-request';
-export { setupGraphQLClient } from './config';
+export { SetupGraphQLClient, setupGraphQLClient, ConnectGraphQLClient } from './config';
 export { PACKAGE_VERSION } from './version.generated';
-export { GraphQLDataProvider, GraphQLProviderConfigData } from './graphQLDataProvider';
-export type { AuthenticationErrorCallback, SocketConnectionState, TaskGraphFrameEvent } from './graphQLDataProvider';
+export {
+    GraphQLDataProvider,
+    GraphQLProviderConfigData,
+    RegisterNetworkDiagnosticObserver,
+    RegisterResponseHeaderObserver,
+} from './graphQLDataProvider';
+export type {
+    AuthenticationErrorCallback,
+    ExecuteGQLOptions,
+    SocketConnectionState,
+    TaskGraphFrameEvent,
+    NetworkDiagnosticObservation,
+    NetworkDiagnosticObserver,
+    GraphQLResponseHeaders,
+    ResponseHeaderObserver,
+} from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';
 export { SanitizeGraphQLError, ToSafeGraphQLError, SafeGraphQLError } from './sanitizeGraphQLError';
+export { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from './graphQLOperationKind';
+export type { GraphQLOperationKind } from './graphQLOperationKind';
 export type { SanitizedGraphQLError, SanitizedGraphQLErrorDetail, VariableShape } from './sanitizeGraphQLError';
 export * from './rolesAndUsersType';
 export * from './graphQLSystemUserClient';
@@ -17,14 +33,22 @@ export { GraphQLAIClient } from './graphQLAIClient';
 export type {
     RunAIPromptParams,
     RunAIPromptResult,
+    RunDecisionParams,
+    RunDecisionResult,
     ExecuteSimplePromptParams,
     SimplePromptResult,
     EmbedTextParams,
     EmbedTextResult,
     RunAIAgentFromConversationDetailParams,
+    AgentReplyAcknowledgement,
     AutotagPipelineResult,
+    MergeTagsResult,
     VectorizeEntityParams,
-    VectorizeEntityResult
+    VectorizeEntityResult,
+    DuplicateEntryCheckParams,
+    DuplicateEntryCheckStatus,
+    DuplicateEntryCandidate,
+    DuplicateEntryCheckResult
 } from './graphQLAIClient';
 export { GraphQLClusterClient } from './graphQLClusterClient';
 export type {
@@ -41,9 +65,23 @@ export type {
     StartLiveKitAgentRoomSessionInput,
     LiveKitAgentRoomSessionResult,
     LiveKitRecordingResult,
+    LiveKitAgentVisionResult,
+    LiveKitRoomTurnState,
+    LiveKitRoomTurnStateResult,
+    LiveKitRoomTurnAgent,
+    LiveKitRoomTurnEvent,
+    LiveKitTurnEventType,
     RealtimeModelVoices,
     RealtimeVoiceOption
 } from './graphQLLiveKitClient';
+export { GraphQLHandoffClient } from './graphQLHandoffClient';
+export type {
+    HandoffOfferInfo,
+    HandoffOfferStatus,
+    HandoffOfferChange,
+    AcceptHandoffOfferResult,
+    DeclineHandoffOfferResult
+} from './graphQLHandoffClient';
 export { GraphQLClassifyClient } from './graphQLClassifyClient';
 export type {
     GenerateSeedTaxonomyInput,
@@ -88,7 +126,8 @@ export type {
     SearchClientFilters,
     SearchClientProviderInfo,
     SearchSourceCounts,
-    SearchScoreBreakdown
+    SearchScoreBreakdown,
+    SearchStreamClientEvent
 } from './graphQLSearchClient';
 
 export { GraphQLIntegrationClient } from './graphQLIntegrationClient';
@@ -110,3 +149,118 @@ export type {
     SourceObjectListItem,
     SourceObjectSelectionInput
 } from './graphQLIntegrationClient';
+export { GraphQLConversationClient } from './graphQLConversationClient';
+export type { ConversationRunEvent, ConversationTailResult } from './graphQLConversationClient';
+export { GraphQLRealtimeSessionClient, IsKnownRealtimeSessionVerificationErrorCode } from './graphQLRealtimeSessionClient';
+export type {
+    RealtimeSessionVerificationState,
+    RealtimeSessionVerificationErrorCode,
+    RealtimeSessionVerificationResult,
+    RealtimeSessionClientEvent,
+    RequestRealtimeSessionVerificationInput,
+    SubmitRealtimeSessionVerificationCodeInput,
+} from './graphQLRealtimeSessionClient';
+
+export { GraphQLMeetingClient } from './graphQLMeetingClient';
+export type {
+  MeetingInfo,
+  MeetingParticipantInfo,
+  DialInPhoneNumberInfo,
+  MeetingParticipantInput,
+  CreateMeetingInput,
+  UpdateMeetingInput,
+  RSVPMeetingInput,
+  MeetingResult,
+  StartMeetingResult,
+} from './graphQLMeetingClient';
+
+export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';
+export type {
+    TabMultiplexerEnvironment,
+    BroadcastChannelLike,
+    WebLocksLike,
+    SharedWorkerLike,
+    TabInvalidationMessage,
+    CacheInvalidationEventData,
+    TabMultiplexerCallbacks,
+    ClientTabInvalidationMultiplexerOptions,
+} from './ClientTabInvalidationMultiplexer';
+
+export { SharedTabKernelClient } from './SharedTabKernelClient';
+export type {
+    SharedTabKernelMode,
+    SharedWorkerFactory,
+    SharedTabKernelCatchUpPayload,
+    SharedTabKernelClientOptions,
+    KernelRunViewSlotAcquisition,
+    KernelRunViewSlotFollowUp,
+} from './SharedTabKernelClient';
+
+export {
+    SharedTabKernelHost,
+    ComputeKernelContentDigest,
+    StartSharedTabKernelWorker,
+} from './SharedTabKernelHost';
+
+export { SharedTabKernelStorageProvider } from './SharedTabKernelStorageProvider';
+
+export {
+    WrapNativeMessagePortForKernel,
+    WrapNativeSharedWorkerForKernel,
+    WrapNativeSharedWorkerGlobalScope,
+    WrapGraphQLWsClient,
+    AttachTabPortMessageListener,
+    CloneKernelValue,
+    CanonicalizeKernelRequestKey,
+    IsLegacyTabInvalidationMessage,
+} from './SharedTabKernelProtocol';
+export type {
+    KernelPortMessageEventLike,
+    TabPortLike,
+    TabKernelWorkerLike,
+    SharedWorkerConnectEventLike,
+    SharedWorkerGlobalScopeLike,
+    KernelWsSink,
+    KernelWsSubscribePayload,
+    KernelWsClientConfig,
+    KernelWsClientLike,
+    SharedTabKernelEnvironment,
+    SharedTabKernelHostOptions,
+    SharedTabKernelStats,
+    KernelSubscriptionKind,
+    KernelStorageOperation,
+    KernelHelloMessage,
+    KernelHelloAckMessage,
+    KernelHeartbeatMessage,
+    KernelHeartbeatAckMessage,
+    KernelDisconnectMessage,
+    KernelTokenUpdateMessage,
+    KernelTokenSyncedMessage,
+    KernelRefreshTokenRequestMessage,
+    KernelRefreshTokenResponseMessage,
+    KernelCoordinateRefreshRequestMessage,
+    KernelCoordinateRefreshResultMessage,
+    KernelAuthErrorMessage,
+    KernelSubscribeMessage,
+    KernelUnsubscribeMessage,
+    KernelSubscriptionEventMessage,
+    KernelSocketStateMessage,
+    KernelForceReconnectMessage,
+    KernelInvalidationPushMessage,
+    KernelCatchUpRequestMessage,
+    KernelCatchUpDelegateMessage,
+    KernelCatchUpDelegateResultMessage,
+    KernelCatchUpResultMessage,
+    KernelWatermarkSyncMessage,
+    KernelMutationNoticeMessage,
+    KernelRunViewAcquireMessage,
+    KernelRunViewAcquireAckMessage,
+    KernelRunViewCompleteMessage,
+    KernelStorageRequestMessage,
+    KernelStorageResponseMessage,
+    KernelStatsRequestMessage,
+    KernelStatsResponseMessage,
+    KernelClientToHostMessage,
+    KernelHostToClientMessage,
+} from './SharedTabKernelProtocol';
+

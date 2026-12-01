@@ -8,10 +8,15 @@ import {
   MJCollectionEntity,
   MJCollectionArtifactEntity,
   MJTaskEntity,
-  MJArtifactEntity
+  MJArtifactEntity,
+  MJArtifactVersionEntity,
+  ConversationEngine,
+  UserInfoEngine
 } from '@memberjunction/core-entities';
 import { RunView, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
+import { ArtifactPermissionService } from './artifact-permission.service';
+import { BuildConversationTasksFilter } from './conversation-tasks-filter';
 
 /**
  * Types of searchable content
@@ -27,38 +32,59 @@ export type SearchFilter = 'all' | 'conversations' | 'messages' | 'artifacts' | 
  * Unified search result
  */
 export interface SearchResult {
-  id: string;
-  type: SearchResultType;
-  title: string;
-  preview: string;
-  matchedText?: string;
-  conversationId?: string;
-  conversationName?: string;
-  artifactType?: string;
-  collectionId?: string;
-  collectionName?: string;
-  createdAt: Date;
-  relevanceScore: number;
+  id: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  type: SearchResultType;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  title: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  preview: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  matchedText?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  conversationId?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  conversationName?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  artifactType?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  collectionId?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  collectionName?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  createdAt: Date;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  relevanceScore: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** A message hit's branch; null is the trunk. */
+  branchId?: string | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** A message hit's position in its conversation. */
+  sequence?: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
+
+/** The message columns a message hit reads. */
+type MessageSearchRow = Pick<
+  MJConversationDetailEntity,
+  'ID' | 'ConversationID' | 'Conversation' | 'Message' | 'BranchID' | 'Sequence' | '__mj_CreatedAt'
+>;
+
+/** Columns of {@link MessageSearchRow}, as the message query's `Fields`. */
+const MESSAGE_SEARCH_FIELDS: ReadonlyArray<keyof MessageSearchRow> = [
+  'ID', 'ConversationID', 'Conversation', 'Message', 'BranchID', 'Sequence', '__mj_CreatedAt'
+];
+
+/** The version columns the artifact search reads to find each artifact's collection. */
+type ArtifactVersionIdRow = Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID'>;
+
+/** The collection-link columns the artifact search reads. */
+type ArtifactCollectionRow = Pick<MJCollectionArtifactEntity, 'ArtifactVersionID' | 'CollectionID' | 'Collection'>;
 
 /**
  * Search results grouped by type
  */
 export interface GroupedSearchResults {
-  conversations: SearchResult[];
-  messages: SearchResult[];
-  artifacts: SearchResult[];
-  collections: SearchResult[];
-  tasks: SearchResult[];
-  total: number;
+  conversations: SearchResult[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  messages: SearchResult[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  artifacts: SearchResult[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  collections: SearchResult[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  tasks: SearchResult[];  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  total: number;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
  * Date range filter
  */
 export interface DateRange {
-  start: Date | null;
-  end: Date | null;
+  start: Date | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  end: Date | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -97,24 +123,60 @@ export class SearchService {
   private readonly MAX_RECENT_SEARCHES = 10;
 
   // Public observables
-  public readonly searchQuery$ = this._searchQuery$.asObservable();
-  public readonly searchFilter$ = this._searchFilter$.asObservable();
-  public readonly dateRange$ = this._dateRange$.asObservable();
-  public readonly isSearching$ = this._isSearching$.asObservable();
-  public readonly searchResults$ = this._searchResults$.asObservable();
+  public readonly SearchQuery$ = this._searchQuery$.asObservable();
+
+  /** @deprecated Use {@link SearchQuery$}. */
+  public get searchQuery$() {
+    return this.SearchQuery$;
+  }
+  public readonly SearchFilter$ = this._searchFilter$.asObservable();
+
+  /** @deprecated Use {@link SearchFilter$}. */
+  public get searchFilter$() {
+    return this.SearchFilter$;
+  }
+  public readonly DateRange$ = this._dateRange$.asObservable();
+
+  /** @deprecated Use {@link DateRange$}. */
+  public get dateRange$() {
+    return this.DateRange$;
+  }
+  public readonly IsSearching$ = this._isSearching$.asObservable();
+
+  /** @deprecated Use {@link IsSearching$}. */
+  public get isSearching$() {
+    return this.IsSearching$;
+  }
+  public readonly SearchResults$ = this._searchResults$.asObservable();
+
+  /** @deprecated Use {@link SearchResults$}. */
+  public get searchResults$() {
+    return this.SearchResults$;
+  }
 
   private _provider: IMetadataProvider | null = null;
 
-  constructor() {
+  /**
+   * Bumped by every {@link Search} call and by {@link ClearResults}. A search publishes its
+   * results and clears the busy flag only while its generation is still the newest, so a slow
+   * older search cannot replace newer results or end the busy state of a newer one.
+   */
+  private _searchGeneration = 0;
+
+  constructor(private artifactPermissions: ArtifactPermissionService) {
     this.initializeSearch();
     this.loadRecentSearches();
   }
 
   /**
    * Set the metadata provider this service should use. When unset, falls back to Metadata.Provider.
+   * Setting it also propagates to the artifact-permission service this depends on.
    */
   public set Provider(value: IMetadataProvider | null) {
       this._provider = value;
+      if (value !== null) {
+          this.artifactPermissions.Provider = value;
+      }
   }
 
   public get Provider(): IMetadataProvider {
@@ -138,11 +200,12 @@ export class SearchService {
   /**
    * Search across all content types
    */
-  public async search(
+  public async Search(
     query: string,
     environmentId: string,
     currentUser: UserInfo
   ): Promise<GroupedSearchResults> {
+    const generation = ++this._searchGeneration;
     if (!query || query.trim().length === 0) {
       const emptyResults: GroupedSearchResults = {
         conversations: [],
@@ -153,6 +216,7 @@ export class SearchService {
         total: 0
       };
       this._searchResults$.next(emptyResults);
+      this._isSearching$.next(false);
       return emptyResults;
     }
 
@@ -191,15 +255,36 @@ export class SearchService {
         total: conversations.length + messages.length + artifacts.length + collections.length + tasks.length
       };
 
-      this._searchResults$.next(results);
+      // An older search still returns its results to its own caller, but only the newest
+      // one publishes them to the panel.
+      if (this.isCurrentSearch(generation)) {
+        this._searchResults$.next(results);
+      }
       return results;
     } finally {
-      this._isSearching$.next(false);
+      if (this.isCurrentSearch(generation)) {
+        this._isSearching$.next(false);
+      }
     }
   }
 
+  /** True when no newer search or clear has started since the given generation. */
+  private isCurrentSearch(generation: number): boolean {
+    return generation === this._searchGeneration;
+  }
+
+  /** @deprecated Use {@link Search}. */
+  public async search(
+    query: string,
+    environmentId: string,
+    currentUser: UserInfo
+  ): Promise<GroupedSearchResults> {
+    return this.Search(query, environmentId, currentUser);
+  }
+
   /**
-   * Search conversations by name and description
+   * Search conversations by name and description, limited to the conversations the
+   * conversation list shows the user
    */
   private async searchConversations(
     query: string,
@@ -210,7 +295,7 @@ export class SearchService {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    let filter = `EnvironmentID='${environmentId}' AND (IsArchived IS NULL OR IsArchived=0)`;
+    let filter = await ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser);
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
     if (dateRange.start) {
@@ -240,7 +325,8 @@ export class SearchService {
   }
 
   /**
-   * Search message content
+   * Search message content inside the conversations the conversation list shows the user,
+   * on every branch of each conversation
    */
   private async searchMessages(
     query: string,
@@ -248,11 +334,17 @@ export class SearchService {
     currentUser: UserInfo,
     dateRange: DateRange
   ): Promise<SearchResult[]> {
+    const conversationIds = await this.getVisibleConversationIds(environmentId, currentUser);
+    if (conversationIds.length === 0) {
+      return [];
+    }
+
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    // First get conversations in this environment
-    let filter = `ConversationID IN (SELECT ID FROM vwConversations WHERE EnvironmentID='${environmentId}' AND (IsArchived IS NULL OR IsArchived=0))`;
+    // The IDs come from a separate query so this filter names only Conversation Details
+    // columns, which every provider can quote.
+    let filter = `ConversationID IN (${conversationIds.map(id => `'${id}'`).join(',')})`;
     filter += ` AND LOWER(Message) LIKE '%${EscapeSQLString(lowerQuery)}%'`;
     filter += ` AND (HiddenToUser IS NULL OR HiddenToUser=0)`;
 
@@ -263,13 +355,15 @@ export class SearchService {
       filter += ` AND __mj_CreatedAt <= '${dateRange.end.toISOString()}'`;
     }
 
-    const result = await rv.RunView<MJConversationDetailEntity>(
+    // conversation-scope: search spans every path on purpose; opening a hit switches to its branch
+    const result = await rv.RunView<MessageSearchRow>(
       {
         EntityName: 'MJ: Conversation Details',
         ExtraFilter: filter,
         OrderBy: '__mj_CreatedAt DESC',
         MaxRows: 100,
-        ResultType: 'entity_object'
+        Fields: [...MESSAGE_SEARCH_FIELDS],
+        ResultType: 'simple'
       },
       currentUser
     );
@@ -283,7 +377,30 @@ export class SearchService {
   }
 
   /**
-   * Search artifacts by name and description
+   * IDs of every conversation the conversation list shows the user. Not capped, so older
+   * conversations stay searchable.
+   */
+  private async getVisibleConversationIds(environmentId: string, currentUser: UserInfo): Promise<string[]> {
+    const rv = RunView.FromMetadataProvider(this.Provider);
+    const result = await rv.RunView<Pick<MJConversationEntity, 'ID'>>(
+      {
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: await ConversationEngine.Instance.GetVisibleConversationsFilter(environmentId, currentUser),
+        Fields: ['ID'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+
+    if (!result.Success || !result.Results) {
+      console.error('Failed to load conversations to search messages in:', result.ErrorMessage);
+      return [];
+    }
+    return result.Results.map(c => c.ID);
+  }
+
+  /**
+   * Search artifacts by name and description, limited to the artifacts the user can read
    * Includes artifacts from both conversations and collections
    */
   private async searchArtifacts(
@@ -295,8 +412,8 @@ export class SearchService {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    // Search artifacts directly by name and description
-    let filter = `EnvironmentID='${environmentId}'`;
+    const readableFilter = await this.artifactPermissions.GetReadableArtifactsFilter(currentUser.ID, currentUser);
+    let filter = `EnvironmentID='${environmentId}' AND ${readableFilter}`;
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
     if (dateRange.start) {
@@ -322,40 +439,80 @@ export class SearchService {
       return [];
     }
 
-    const searchResults: SearchResult[] = [];
+    const collections = await this.loadArtifactCollections(
+      result.Results.map(a => a.ID),
+      currentUser
+    );
+    return result.Results.map(artifact => {
+      const collection = collections.get(artifact.ID.toLowerCase());
+      return collection
+        ? this.mapArtifactToSearchResult(artifact, query, collection.CollectionID, collection.Collection ?? undefined)
+        : this.mapArtifactToSearchResult(artifact, query);
+    });
+  }
 
-    // For each artifact, check if it's in a collection for context
-    for (const artifact of result.Results) {
-      // Check for collection associations
-      const collResult = await rv.RunView<MJCollectionArtifactEntity>(
-        {
-          EntityName: 'MJ: Collection Artifacts',
-          ExtraFilter: `ArtifactVersionID IN (
-            SELECT ID FROM [__mj].[vwArtifactVersions] WHERE ArtifactID='${artifact.ID}'
-          )`,
-          MaxRows: 1,
-          ResultType: 'entity_object'
-        },
-        currentUser
-      );
+  /**
+   * The first collection each artifact sits in, keyed by lower-cased artifact ID.
+   *
+   * Two batched reads, each filtering only its own entity's columns (no subquery on another
+   * entity's view, so it runs on every provider): the artifacts' versions, then the
+   * collection rows for those versions. A failed read leaves the artifacts without a
+   * collection, as before.
+   */
+  private async loadArtifactCollections(
+    artifactIds: string[],
+    currentUser: UserInfo
+  ): Promise<Map<string, ArtifactCollectionRow>> {
+    const byArtifact = new Map<string, ArtifactCollectionRow>();
+    if (artifactIds.length === 0) {
+      return byArtifact;
+    }
+    const rv = RunView.FromMetadataProvider(this.Provider);
 
-      if (collResult.Success && collResult.Results && collResult.Results.length > 0) {
-        const collArtifact = collResult.Results[0];
-        searchResults.push(
-          this.mapArtifactToSearchResult(
-            artifact,
-            query,
-            collArtifact.CollectionID,
-            collArtifact.Collection
-          )
-        );
-      } else {
-        // No collection association
-        searchResults.push(this.mapArtifactToSearchResult(artifact, query));
-      }
+    const versions = await rv.RunView<ArtifactVersionIdRow>(
+      {
+        EntityName: 'MJ: Artifact Versions',
+        ExtraFilter: `ArtifactID IN (${artifactIds.map(id => `'${EscapeSQLString(id)}'`).join(',')})`,
+        Fields: ['ID', 'ArtifactID'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+    if (!versions.Success) {
+      console.error('Failed to load artifact versions for search results:', versions.ErrorMessage);
+      return byArtifact;
+    }
+    const versionRows = versions.Results ?? [];
+    if (versionRows.length === 0) {
+      return byArtifact;
     }
 
-    return searchResults;
+    const links = await rv.RunView<ArtifactCollectionRow>(
+      {
+        EntityName: 'MJ: Collection Artifacts',
+        ExtraFilter: `ArtifactVersionID IN (${versionRows.map(v => `'${EscapeSQLString(v.ID)}'`).join(',')})`,
+        Fields: ['ArtifactVersionID', 'CollectionID', 'Collection'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+    if (!links.Success) {
+      console.error('Failed to load collections for search results:', links.ErrorMessage);
+      return byArtifact;
+    }
+
+    const artifactByVersion = new Map<string, string>();
+    for (const version of versionRows) {
+      artifactByVersion.set(version.ID.toLowerCase(), version.ArtifactID.toLowerCase());
+    }
+    for (const link of links.Results ?? []) {
+      const artifactKey = artifactByVersion.get(link.ArtifactVersionID.toLowerCase());
+      // First collection wins, as with the single-row lookup this replaces.
+      if (artifactKey && !byArtifact.has(artifactKey)) {
+        byArtifact.set(artifactKey, link);
+      }
+    }
+    return byArtifact;
   }
 
   /**
@@ -372,14 +529,28 @@ export class SearchService {
     const lowerQuery = query.toLowerCase();
 
     const ownerFilter = `OwnerID='${currentUser.ID}'`;
-    const permissionSubquery = `ID IN (
-      SELECT CollectionID
-      FROM [__mj].[vwCollectionPermissions]
-      WHERE UserID='${currentUser.ID}'
-    )`;
+    const permRes = await rv.RunView<{ CollectionID?: string | null }>(
+      {
+        EntityName: 'MJ: Collection Permissions',
+        ExtraFilter: `UserID='${currentUser.ID}'`,
+        Fields: ['CollectionID'],
+        ResultType: 'simple'
+      },
+      currentUser
+    );
+    const sharedIds = Array.from(
+      new Set(
+        (permRes.Success && permRes.Results ? permRes.Results : [])
+          .map((row) => (row.CollectionID ?? '').trim())
+          .filter((id) => id.length > 0)
+      )
+    );
+    const permissionClause = sharedIds.length > 0
+      ? ` OR ID IN (${sharedIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ')})`
+      : '';
 
     let filter = `EnvironmentID='${environmentId}'`;
-    filter += ` AND (OwnerID IS NULL OR ${ownerFilter} OR ${permissionSubquery})`;
+    filter += ` AND (OwnerID IS NULL OR ${ownerFilter}${permissionClause})`;
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
     if (dateRange.start) {
@@ -421,24 +592,8 @@ export class SearchService {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const lowerQuery = query.toLowerCase();
 
-    // Build filter using same logic as TasksFullViewComponent
-    const md = this.Provider;
-    const cd = md.EntityByName('MJ: Conversation Details');
-    const c = md.EntityByName('MJ: Conversations');
-
-    if (!cd || !c) {
-      console.warn('⚠️ Missing metadata for Conversations or Conversation Details');
-      return [];
-    }
-
-    let filter = `ParentID IS NULL AND (UserID = '${currentUser.ID}' OR ConversationDetailID IN (
-      SELECT ID FROM [${cd.SchemaName}].[${cd.BaseView}]
-      WHERE
-      UserID ='${currentUser.ID}' OR
-      ConversationID IN (
-        SELECT ID FROM [${c.SchemaName}].[${c.BaseView}] WHERE UserID='${currentUser.ID}'
-      )
-    ))`;
+    // The same tasks the conversation workspace's tasks view shows (bypassing the 30s polling cache for explicit user searches).
+    let filter = await BuildConversationTasksFilter(this.Provider, currentUser, { bypassCache: true });
 
     filter += ` AND (LOWER(Name) LIKE '%${EscapeSQLString(lowerQuery)}%' OR LOWER(Description) LIKE '%${EscapeSQLString(lowerQuery)}%')`;
 
@@ -501,9 +656,9 @@ export class SearchService {
   }
 
   /**
-   * Map message entity to search result
+   * Map a message row to a search result, with the branch and sequence that locate it
    */
-  private mapMessageToSearchResult(message: MJConversationDetailEntity, query: string): SearchResult {
+  private mapMessageToSearchResult(message: MessageSearchRow, query: string): SearchResult {
     const messageText = message.Message || '';
     const matchedText = this.extractMatchContext(messageText, query);
 
@@ -516,7 +671,9 @@ export class SearchService {
       conversationId: message.ConversationID,
       conversationName: message.Conversation || undefined,
       createdAt: message.__mj_CreatedAt,
-      relevanceScore: 5
+      relevanceScore: 5,
+      branchId: message.BranchID ?? null,
+      sequence: message.Sequence
     };
   }
 
@@ -645,29 +802,47 @@ export class SearchService {
   /**
    * Set search filter
    */
-  public setSearchFilter(filter: SearchFilter): void {
+  public SetSearchFilter(filter: SearchFilter): void {
     this._searchFilter$.next(filter);
+  }
+
+  /** @deprecated Use {@link SetSearchFilter}. */
+  public setSearchFilter(filter: SearchFilter): void {
+    return this.SetSearchFilter(filter);
   }
 
   /**
    * Set date range filter
    */
-  public setDateRange(range: DateRange): void {
+  public SetDateRange(range: DateRange): void {
     this._dateRange$.next(range);
+  }
+
+  /** @deprecated Use {@link SetDateRange}. */
+  public setDateRange(range: DateRange): void {
+    return this.SetDateRange(range);
   }
 
   /**
    * Clear all filters
    */
-  public clearFilters(): void {
+  public ClearFilters(): void {
     this._searchFilter$.next('all');
     this._dateRange$.next({ start: null, end: null });
+  }
+
+  /** @deprecated Use {@link ClearFilters}. */
+  public clearFilters(): void {
+    return this.ClearFilters();
   }
 
   /**
    * Clear search results
    */
-  public clearResults(): void {
+  public ClearResults(): void {
+    // A search still in flight must not repopulate the cleared panel.
+    this._searchGeneration++;
+    this._isSearching$.next(false);
     this._searchResults$.next({
       conversations: [],
       messages: [],
@@ -678,11 +853,21 @@ export class SearchService {
     });
   }
 
+  /** @deprecated Use {@link ClearResults}. */
+  public clearResults(): void {
+    return this.ClearResults();
+  }
+
   /**
    * Get recent searches
    */
-  public getRecentSearches(): string[] {
+  public GetRecentSearches(): string[] {
     return [...this.recentSearches];
+  }
+
+  /** @deprecated Use {@link GetRecentSearches}. */
+  public getRecentSearches(): string[] {
+    return this.GetRecentSearches();
   }
 
   /**
@@ -709,17 +894,22 @@ export class SearchService {
   /**
    * Clear recent searches
    */
-  public clearRecentSearches(): void {
+  public ClearRecentSearches(): void {
     this.recentSearches = [];
     this.saveRecentSearches();
   }
 
+  /** @deprecated Use {@link ClearRecentSearches}. */
+  public clearRecentSearches(): void {
+    return this.ClearRecentSearches();
+  }
+
   /**
-   * Load recent searches from localStorage
+   * Load recent searches from server-backed UserInfoEngine
    */
   private loadRecentSearches(): void {
     try {
-      const stored = localStorage.getItem('mj-recent-searches');
+      const stored = UserInfoEngine.Instance.GetSetting('mj-recent-searches');
       if (stored) {
         this.recentSearches = JSON.parse(stored);
       }
@@ -730,11 +920,11 @@ export class SearchService {
   }
 
   /**
-   * Save recent searches to localStorage
+   * Save recent searches via UserInfoEngine
    */
   private saveRecentSearches(): void {
     try {
-      localStorage.setItem('mj-recent-searches', JSON.stringify(this.recentSearches));
+      UserInfoEngine.Instance.SetSettingDebounced('mj-recent-searches', JSON.stringify(this.recentSearches));
     } catch (error) {
       console.error('Failed to save recent searches:', error);
     }

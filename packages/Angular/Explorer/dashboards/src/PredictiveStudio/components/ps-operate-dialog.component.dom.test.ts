@@ -1,7 +1,16 @@
+import '@angular/compiler';
 import { describe, it, expect } from 'vitest';
+import { getTestBed } from '@angular/core/testing';
+import { BrowserTestingModule, platformBrowserTesting } from '@angular/platform-browser/testing';
 import { renderComponentFixture, query, queryAll, capture, createFakeProvider } from '@memberjunction/ng-test-utils';
 import type { PredictiveStudioEngine } from '../engine/predictive-studio.engine';
 import { PSOperateDialogComponent } from './ps-operate-dialog.component';
+
+try {
+  getTestBed().initTestEnvironment(BrowserTestingModule, platformBrowserTesting());
+} catch {
+  // already initialized
+}
 
 /**
  * DOM coverage for <ps-operate-dialog> — "Operate this model" (scope + output knobs → run/schedule). It
@@ -25,7 +34,7 @@ const render = (visible = true) =>
       // ProviderToUse) synchronously during setInput, and inputs apply in insertion order.
       Provider: createFakeProvider({ runViewResults: [], entities: [] }),
       modelId: 'm1',
-      modelLabel: 'Renewal Model',
+      ModelLabel: 'Renewal Model',
       engine: ENGINE,
       Visible: visible,
     },
@@ -71,7 +80,7 @@ describe('PSOperateDialogComponent (DOM)', () => {
   it('emits Close({changed:false}) when Cancel is clicked', () => {
     const fixture = render(true);
     const closed = capture(fixture.componentInstance.Close);
-    fixture.componentInstance.onCancel();
+    fixture.componentInstance.OnCancel();
     expect(closed).toEqual([{ changed: false }]);
   });
 });

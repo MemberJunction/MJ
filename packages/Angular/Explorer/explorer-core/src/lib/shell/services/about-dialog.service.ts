@@ -10,6 +10,7 @@ import { AboutDialogComponent } from '../../about/about-dialog.component';
 export interface AboutDialogOpenOptions {
     avatarUrl?: string | null;
     avatarIconClass?: string | null;
+    onReportProblem?: () => void;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -18,7 +19,7 @@ export class AboutDialogService {
 
     constructor(private dialogService: MJDialogService) {}
 
-    public open(containerRef: ViewContainerRef, options: AboutDialogOpenOptions = {}): void {
+    public Open(containerRef: ViewContainerRef, options: AboutDialogOpenOptions = {}): void {
         if (this.dialogRef) return;
 
         this.dialogRef = this.dialogService.open({
@@ -31,7 +32,11 @@ export class AboutDialogService {
         if (instance) {
             instance.AvatarUrl = options.avatarUrl ?? null;
             instance.AvatarIconClass = options.avatarIconClass ?? null;
-            instance.CloseRequested.subscribe(() => this.close());
+            instance.CloseRequested.subscribe(() => this.Close());
+            instance.ReportProblemRequested.subscribe(() => {
+                this.Close();
+                options.onReportProblem?.();
+            });
         }
 
         this.dialogRef.Result.subscribe(() => {
@@ -39,14 +44,29 @@ export class AboutDialogService {
         });
     }
 
-    public close(): void {
+    /** @deprecated Use {@link Open}. */
+    public open(containerRef: ViewContainerRef, options: AboutDialogOpenOptions = {}): void {
+        return this.Open(containerRef, options);
+    }
+
+    public Close(): void {
         if (this.dialogRef) {
             this.dialogRef.Close();
             this.dialogRef = null;
         }
     }
 
-    public get isOpen(): boolean {
+    /** @deprecated Use {@link Close}. */
+    public close(): void {
+        return this.Close();
+    }
+
+    public get IsOpen(): boolean {
         return this.dialogRef !== null;
+    }
+
+    /** @deprecated Use {@link IsOpen}. */
+    public get isOpen(): boolean {
+        return this.IsOpen;
     }
 }

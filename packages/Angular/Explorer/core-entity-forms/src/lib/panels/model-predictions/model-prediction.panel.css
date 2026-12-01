@@ -1,7 +1,19 @@
-/* Entity-agnostic model-prediction panel.
-   Design-token-clean: every color is a --mj-* semantic token. The gauge bands
-   are intentionally NEUTRAL — they encode position on the value axis (low/mid/high)
-   via opacity of a single brand color, never green=good / red=bad. */
+/* Entity-agnostic model-prediction panel (§5.8.5).
+   Design-token-clean: every color is a --mj-* semantic token. A classification's gauge is the adverse-class
+   probability, colored by its risk band (the At-Risk list's bands); a regression shows its value without a band. */
+
+/* A failed read: the reason, in place of the cards. */
+.mpp-load-error {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--mj-status-error-border);
+    border-radius: var(--mj-radius-md, 8px);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+    font-size: 0.85rem;
+}
 
 .mpp-cards {
     display: flex;
@@ -51,7 +63,42 @@
 
 /* ---- Primary value ---- */
 .mpp-value-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     margin: 2px 0 10px;
+}
+
+/* ---- Status Badge ---- */
+.mpp-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border-radius: var(--mj-radius-full, 9999px);
+    line-height: 1.3;
+}
+
+.mpp-badge-green {
+    background: color-mix(in srgb, var(--mj-status-success) 15%, transparent);
+    color: var(--mj-status-success);
+}
+
+.mpp-badge-red {
+    background: color-mix(in srgb, var(--mj-status-error) 15%, transparent);
+    color: var(--mj-status-error);
+}
+
+.mpp-badge-amber {
+    background: color-mix(in srgb, var(--mj-status-warning) 15%, transparent);
+    color: var(--mj-status-warning);
+}
+
+.mpp-badge-gray {
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-muted);
 }
 
 .mpp-value {
@@ -87,15 +134,18 @@
     transition: width 0.3s ease;
 }
 
-/* Band shading: same brand hue, varied opacity = neutral position cue only. */
-.mpp-band-low {
-    background: color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+/* Outcome polarity gauge fill colors */
+.mpp-gauge-fill.mpp-color-green {
+    background: var(--mj-status-success);
 }
-.mpp-band-mid {
-    background: color-mix(in srgb, var(--mj-brand-primary) 78%, transparent);
+.mpp-gauge-fill.mpp-color-red {
+    background: var(--mj-status-error);
 }
-.mpp-band-high {
-    background: var(--mj-brand-primary);
+.mpp-gauge-fill.mpp-color-amber {
+    background: var(--mj-status-warning);
+}
+.mpp-gauge-fill.mpp-color-gray {
+    background: var(--mj-text-muted);
 }
 
 .mpp-gauge-scale {
@@ -156,4 +206,128 @@
     border-radius: var(--mj-radius-full, 9999px);
     background: color-mix(in srgb, var(--mj-brand-primary) 70%, transparent);
     transition: width 0.3s ease;
+}
+
+/* ---- Card header ---- */
+.mpp-head-left {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+/* ---- Predicted class ---- */
+.mpp-class {
+    font-size: 0.82rem;
+    color: var(--mj-text-secondary);
+    margin: -4px 0 8px;
+}
+
+.mpp-muted {
+    color: var(--mj-text-muted);
+}
+
+.mpp-classes {
+    margin-top: 10px;
+}
+
+.mpp-up {
+    color: var(--mj-status-error);
+}
+
+.mpp-down {
+    color: var(--mj-status-success);
+}
+
+/* ---- History sparkline ---- */
+.mpp-history {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+}
+
+.mpp-sparkline {
+    display: block;
+    width: 100%;
+    height: 48px;
+    overflow: visible;
+}
+
+.mpp-sparkline-line {
+    fill: none;
+    stroke: var(--mj-brand-primary);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+.mpp-sparkline-point {
+    fill: var(--mj-bg-surface-card);
+    stroke: var(--mj-brand-primary);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+/* ---- Lineage ---- */
+.mpp-lineage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+    font-size: 0.75rem;
+    color: var(--mj-text-muted);
+}
+
+.mpp-optimistic {
+    color: var(--mj-status-warning);
+    font-weight: 600;
+}
+
+/* ---- Derived values ---- */
+.mpp-derived {
+    margin-top: 12px;
+    padding: 10px 2px 4px;
+}
+
+.mpp-derived-row {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--mj-border-subtle, var(--mj-border-default));
+}
+
+.mpp-derived-row:last-child {
+    border-bottom: none;
+}
+
+.mpp-derived-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.mpp-derived-name {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+}
+
+.mpp-derived-value {
+    font-size: 0.85rem;
+    color: var(--mj-text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.mpp-derived-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 2px;
+    font-size: 0.72rem;
+    color: var(--mj-text-muted);
+}
+
+.mpp-derived-reasoning {
+    margin-top: 4px;
+    font-size: 0.78rem;
+    color: var(--mj-text-secondary);
 }

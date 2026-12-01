@@ -20,6 +20,8 @@ export * from './custom/crud/write-entity-fields.action';
 
 // Data processing
 export * from './custom/data/run-record-process.action';
+export * from './custom/record-cloning/clone-record.action';
+export * from './custom/record-cloning/clone-records.action';
 
 // Demo Actions
 export * from './custom/demo/get-weather.action';
@@ -31,12 +33,14 @@ export * from './custom/demo/unit-converter.action';
 
 // Utility Actions
 export * from './custom/utilities/vectorize-entity.action';
+export * from './custom/utilities/reembed-local-vectors.action';
 export * from './custom/utilities/business-days-calculator.action';
 export * from './custom/utilities/ip-geolocation.action';
 export * from './custom/utilities/census-data-lookup.action';
 export * from './custom/utilities/external-change-detection.action';
 export * from './custom/utilities/qr-code.action';
 export * from './custom/utilities/address-services.action';
+export * from './custom/utilities/refresh-and-snapshot-artifact.action';
 
 // Geo Actions
 export * from './custom/geo/scheduled-geocoding.action';
@@ -52,6 +56,7 @@ export * from './custom/web/url-metadata-extractor.action';
 export * from './custom/web/perplexity-search.action';
 export * from './custom/web/google-custom-search.action';
 export * from './custom/web/tavily-search.action';
+export * from './custom/web/brave-search.action';
 export * from './custom/web/rss-feed-read.action';
 export * from './custom/web/rss-feed-parsing';
 
@@ -65,11 +70,15 @@ export * from './custom/data/explore-database-schema.action';
 export * from './custom/data/run-adhoc-query.action';
 export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
+export * from './custom/data/get-graph-context.action';
+export * from './custom/data/find-graph-path.action';
+export * from './custom/data/propose-canon-domains.action';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
 
 // Code Execution Actions
+export * from './custom/ai/base-find-actions.action';
 export * from './custom/code-execution/execute-code.action';
 
 // File Operation Actions
@@ -100,18 +109,17 @@ export * from './custom/esignature/void-signature-request.action';
 // Security Actions
 export * from './custom/security/password-strength.action';
 
-// Code Execution Actions
-export * from './custom/code-execution/execute-code.action';
-
 // Workflow Control Actions
 export * from './custom/workflow/conditional.action';
 export * from './custom/workflow/loop.action';
 export * from './custom/workflow/parallel-execute.action';
 export * from './custom/workflow/retry.action';
 export * from './custom/workflow/delay.action';
+export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
 export * from './custom/ai/execute-ai-prompt.action';
+export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
 export * from './custom/ai/create-runtime-action.action';
 export * from './custom/ai/test-runtime-action.action';
@@ -124,10 +132,26 @@ export * from './custom/ai/find-candidate-actions.action';
 // tree-shaking — and a shaken-out registration silently resolves to BaseAction.
 export * from './custom/ai/find-best-action.action';
 export * from './custom/ai/find-best-agent.action';
+export * from './custom/ai/base-find-skills.action';
+export * from './custom/ai/find-candidate-skills.action';
+export * from './custom/ai/find-best-skill.action';
+export * from './custom/ai/get-skill-details.action';
 export * from './custom/ai/load-agent-spec.action';
 export * from './custom/ai/generate-image.action';
+export * from './custom/ai/generate-video.action';
 export * from './custom/ai/run-cluster-analysis.action';
 export * from './custom/ai/actionsmith-agent';
+export * from './custom/ai/schedule-next-agent-wake.action';
+export * from './custom/ai/configure-agent-user-policy.action';
+export * from './custom/ai/send-inter-agent-request.action';
+export * from './custom/ai/trigger-agent-wake.action';
+export * from './custom/ai/prepare-outbound-call-brief.action';
+export * from './custom/ai/user-scoped-communication.action';
+export * from './custom/ai/communication-oauth-service';
+export * from './custom/ai/chief-of-staff-core-reads.action';
+export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
+export * from './custom/ai/agent-channel.action';
+export * from './custom/ai/manage-my-agent-instance.action';
 
 // User Management Actions
 export * from './custom/user-management/check-user-permission.action';
@@ -147,6 +171,8 @@ export * from './custom/visualization/create-svg-network.action';
 export * from './custom/visualization/create-svg-infographic.action';
 export * from './custom/visualization/create-svg-sketch-diagram.action';
 export * from './custom/visualization/create-mermaid-diagram.action';
+export * from './custom/visualization/render-architecture-diagram.action';
+export * from './custom/visualization/get-architecture-diagram-reference.action';
 export * from './custom/visualization/shared/svg-types';
 export * from './custom/visualization/shared/svg-utils';
 export * from './custom/visualization/shared/svg-theming';
@@ -155,7 +181,15 @@ export * from './custom/visualization/shared/mermaid-types';
 // MCP Actions
 export * from './custom/mcp';
 
+// GitHub Actions & Core Client
+export * from './custom/github';
+
 export * from './custom/search/search.action';
 export * from './custom/search/scoped-search.action';
+export * from './custom/search/search-query.util';
+
+// Governed Artifact Actions
+export * from './custom/artifacts';
+
 
 

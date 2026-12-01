@@ -3,6 +3,7 @@ import {
   ChangeDetectorRef, ElementRef, ViewEncapsulation, ChangeDetectionStrategy, HostListener
 } from '@angular/core';
 import { Subject } from 'rxjs';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { FFlowComponent, FCanvasComponent, FZoomDirective, FCreateConnectionEvent,
          FCreateNodeEvent, FSelectionChangeEvent, FCanvasChangeEvent, FMoveNodesEvent,
          FReassignConnectionEvent } from '@foblex/flow';
@@ -17,7 +18,12 @@ import {
 } from '../interfaces/flow-types';
 import { FlowStateService } from '../services/flow-state.service';
 import { FlowLayoutService } from '../services/flow-layout.service';
-import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import {
+  ComputeCappedFitViewport,
+  FlowViewportStore,
+  MAX_FIT_SCALE,
+} from '../services/flow-viewport.util';
+import { UUIDsEqual, UUIDMap, UUIDSet, FilterByUUIDs, ExcludeByUUIDs, IndexByUUID } from '@memberjunction/global';
 
 /**
  * Generic, entity-agnostic visual flow editor component.
@@ -65,6 +71,29 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   @Input() ShowLegend = true;
   @Input() GridSize = 20;
   @Input() AutoLayoutDirection: FlowLayoutDirection = 'vertical';
+  /** Expand inline X-Ray telemetry slots on nodes that supply telemetry. */
+  @Input() XRayEnabled = false;
+  /** Enable left-gutter breakpoint clicking directly on nodes. */
+  @Input() AllowBreakpointClick = false;
+  /**
+   * Optional persistence key (e.g. `'agent:<id>'` or `'run:<id>'`). When set, pan `{ x, y }`
+   * and zoom `scale` are automatically restored on mount and saved per-user via `UserInfoEngine`.
+   */
+  private _viewportKey: string | null = null;
+  @Input()
+  set ViewportKey(value: string | null) {
+    const normalized = value?.trim() || null;
+    if (normalized === this._viewportKey) return;
+    this._viewportKey = normalized;
+    this.hasAutoFitted = false;
+    this.viewportOwnedByUser = false;
+    if (this.initialized && this.fCanvas && this.Nodes.length > 0) {
+      this.applyInitialViewport();
+    }
+  }
+  get ViewportKey(): string | null {
+    return this._viewportKey;
+  }
   /** Background color for connection labels */
   // Design tokens, not literals — the canvas renders on both themes, and a near-white pill on a
   // dark canvas made the least important element the most visually dominant thing on screen.
@@ -74,11 +103,16 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   /** Text color for connection labels */
   @Input() ConnectionLabelTextColor = 'var(--mj-text-secondary)';
 
+  /** Only draggable/authorable node types appear in the authoring palette sidebar. */
+  public get PaletteNodeTypes(): FlowNodeTypeConfig[] {
+    return this.NodeTypes.filter(nt => nt.Draggable !== false);
+  }
+
   /** Title for the canvas empty-state overlay — depends on read-only mode. */
   public get EmptyStateTitle(): string {
     return this.ReadOnly
-      ? 'No steps defined for this flow'
-      : 'Click a step in the palette — or drag one onto the canvas — to start building your flow';
+      ? 'No steps defined for this workflow'
+      : 'Click a step in the palette — or drag one onto the canvas — to start building your workflow';
   }
 
   // ── Outputs ─────────────────────────────────────────────────
@@ -102,6 +136,14 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   @Output() GridToggled = new EventEmitter<boolean>();
   @Output() MinimapToggled = new EventEmitter<boolean>();
   @Output() LegendToggled = new EventEmitter<boolean>();
+  /** Emitted when the user flips layout orientation (LR ⇄ TB) from the canvas toolbar. */
+  @Output() LayoutDirectionChanged = new EventEmitter<FlowLayoutDirection>();
+  /** Emitted when the user clicks a node's left-gutter breakpoint dot. */
+  @Output() NodeBreakpointClicked = new EventEmitter<FlowNode>();
+  /** Emitted when the user clicks the `+` quick-add affordance on a node's output port. */
+  @Output() NodeQuickAddClicked = new EventEmitter<FlowNode>();
+  /** Emitted when the user clicks the inline `Run This Step` action inside a node's X-Ray slot. */
+  @Output() NodeRunStepClicked = new EventEmitter<FlowNode>();
   /** The person changed shown / minimized / hidden from the canvas chrome. */
   @Output() ToolbarVisibilityChanged = new EventEmitter<FlowToolbarVisibility>();
 
@@ -135,10 +177,11 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   protected selectedNodeIDs: string[] = [];
   protected selectedConnectionIDs: string[] = [];
   protected panMode = false;
+  protected spacePressed = false;
 
-  /** Trigger function for canvas panning — only allows panning in pan mode */
+  /** Trigger function for canvas panning — allows panning in pan mode OR while holding Space. */
   protected canvasMoveTriggerFn = (_event: MouseEvent | TouchEvent): boolean => {
-    return this.panMode;
+    return this.panMode || this.spacePressed;
   };
 
   /* Context menu state */
@@ -151,6 +194,8 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   protected contextMenuItems: FlowContextMenuItem[] = [];
 
   private destroy$ = new Subject<void>();
+  /** Set in ngOnDestroy. The auto-fit timers are not cancelled, so one can still fire afterwards. */
+  private destroyed = false;
   private initialized = false;
   private lastConnectionClickTime = 0;
 
@@ -159,6 +204,15 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   /** Pixels (canvas units) each cascaded click-placed node is offset by. */
   private static readonly CLICK_CASCADE_OFFSET = 40;
   private clickPlacementIndex = 0;
+
+  private viewportStore = new FlowViewportStore({
+    Get: (key) => {
+      try { return UserInfoEngine.Instance.GetSetting(key); } catch { return undefined; }
+    },
+    Set: (key, value) => {
+      try { UserInfoEngine.Instance.SetSettingDebounced(key, value); } catch { /* noop */ }
+    },
+  });
 
   constructor(
     private cdr: ChangeDetectorRef,
@@ -173,16 +227,55 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     this.destroy$.next();
     this.destroy$.complete();
   }
 
   // ── Public Methods ──────────────────────────────────────────
 
-  /** Fit all nodes within the viewport */
-  ZoomToFit(): void {
+  /** Restores saved viewport if `ViewportKey` has one, otherwise fits capped at MAX_FIT_SCALE. */
+  FitOrRestoreViewport(): void {
+    const saved = this.viewportStore.Load(this._viewportKey);
+    if (saved) {
+      this.hasAutoFitted = true;
+      this.applyProgrammaticViewport(saved.x, saved.y, saved.scale);
+      return;
+    }
+    this.ZoomToFit(false);
+  }
+
+  /**
+   * Fit all steps within the viewport, capped at MAX_FIT_SCALE (95%) so small 1–5 step workflows
+   * stay crisp and centered instead of over-zooming to 200%+. Persists when triggered explicitly.
+   */
+  ZoomToFit(persist: boolean = true): void {
+    // A fit scheduled with setTimeout (a ViewportKey change, AutoArrange, a host's own timer) can
+    // land after the editor is gone. Foblex's canvas then registers a destroy hook on a destroyed
+    // view, which throws NG0911.
+    if (this.destroyed) return;
+    const el = this.canvasArea?.nativeElement;
+    const vw = el?.clientWidth ?? 0;
+    const vh = el?.clientHeight ?? 0;
+    const fitted = ComputeCappedFitViewport(this.Nodes, vw, vh);
+    if (fitted) {
+      this.applyProgrammaticViewport(fitted.x, fitted.y, fitted.scale);
+      this.hasAutoFitted = true;
+      if (persist && this._viewportKey) {
+        this.viewportStore.Save(this._viewportKey, fitted);
+      }
+      return;
+    }
+
+    // Fallback when container dimensions are not measurable yet (e.g., jsdom tests)
     this.applyingProgrammaticViewport = true;
-    this.fCanvas?.fitToScreen({ x: 150, y: 150 }, true);
+    this.fCanvas?.fitToScreen({ x: 120, y: 120 }, false);
+    const currentScale = this.fCanvas?.getScale() ?? this.canvasScale;
+    if (currentScale > MAX_FIT_SCALE) {
+      this.canvasScale = MAX_FIT_SCALE;
+      this.updateZoomLevel(MAX_FIT_SCALE);
+      this.fCanvas?.setScale(MAX_FIT_SCALE);
+    }
     this.hasAutoFitted = true;
     queueMicrotask(() => { this.applyingProgrammaticViewport = false; });
   }
@@ -211,10 +304,12 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     }
   }
 
-  /** Run auto-layout using dagre */
+  /** Run auto-layout using dagre and align node port sides to the active flow direction. */
   AutoArrange(direction?: FlowLayoutDirection): void {
     const dir = direction ?? this.AutoLayoutDirection;
+    this.AutoLayoutDirection = dir;
     this.pushUndoState();
+    this.syncPortSidesToDirection(dir);
     const result = this.layoutService.CalculateLayout(this.Nodes, this.Connections, dir);
     for (const node of this.Nodes) {
       const newPos = result.Positions.get(node.ID);
@@ -224,8 +319,20 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     }
     this.NodesChanged.emit(this.Nodes);
     this.cdr.detectChanges();
-    // Fit to screen after layout
     setTimeout(() => this.ZoomToFit(), 100);
+  }
+
+  /** Aligns input/output port sides with LR ('left'/'right') or TB ('top'/'bottom') layout direction. */
+  private syncPortSidesToDirection(dir: FlowLayoutDirection): void {
+    const inputSide = dir === 'horizontal' ? 'left' : 'top';
+    const outputSide = dir === 'horizontal' ? 'right' : 'bottom';
+    this.Nodes = this.Nodes.map(node => ({
+      ...node,
+      Ports: node.Ports.map(port => ({
+        ...port,
+        Side: port.Direction === 'input' ? inputSide : outputSide
+      }))
+    }));
   }
 
   /** Center the canvas on a specific node */
@@ -279,15 +386,21 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
 
   /** Highlight a sequence of nodes (e.g., execution path) */
   HighlightPath(nodeIds: string[]): void {
+    // First index of each ID (same answer as findIndex), built once so the node and connection
+    // passes are linear rather than nodes x path and connections x path.
+    const pathIndex = new UUIDMap<number>();
+    nodeIds.forEach((id, i) => {
+      if (!pathIndex.Has(id)) pathIndex.Set(id, i);
+    });
     for (const node of this.Nodes) {
-      if (nodeIds.some(id => UUIDsEqual(id, node.ID))) {
+      if (pathIndex.Has(node.ID)) {
         node.Status = 'running';
       }
     }
     // Highlight connections along the path
     for (const conn of this.Connections) {
-      const srcIdx = nodeIds.findIndex(id => UUIDsEqual(id, conn.SourceNodeID));
-      const tgtIdx = nodeIds.findIndex(id => UUIDsEqual(id, conn.TargetNodeID));
+      const srcIdx = pathIndex.Get(conn.SourceNodeID) ?? -1;
+      const tgtIdx = pathIndex.Get(conn.TargetNodeID) ?? -1;
       if (srcIdx >= 0 && tgtIdx >= 0 && tgtIdx === srcIdx + 1) {
         conn.Animated = true;
       }
@@ -358,8 +471,30 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
       this.restoreViewport();
       return;
     }
+    this.applyInitialViewport();
+  }
+
+  /** Restores persisted viewport for `ViewportKey` when available, otherwise fits with max-zoom cap. */
+  private applyInitialViewport(): void {
+    const saved = this.viewportStore.Load(this._viewportKey);
+    if (saved) {
+      this.hasAutoFitted = true;
+      this.applyProgrammaticViewport(saved.x, saved.y, saved.scale);
+      return;
+    }
     this.hasAutoFitted = true;
-    setTimeout(() => this.ZoomToFit(), 200);
+    setTimeout(() => this.ZoomToFit(false), 120);
+  }
+
+  private applyProgrammaticViewport(x: number, y: number, scale: number): void {
+    this.applyingProgrammaticViewport = true;
+    this.canvasPosition = { x, y };
+    this.canvasScale = scale;
+    this.updateZoomLevel(scale);
+    this.fCanvas?.setScale(scale);
+    this.fCanvas?.redraw();
+    this.cdr.markForCheck();
+    queueMicrotask(() => { this.applyingProgrammaticViewport = false; });
   }
 
   /** Canvas zoom/pan changed */
@@ -367,14 +502,21 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     this.canvasPosition = event.position;
     this.canvasScale = event.scale;
     this.updateZoomLevel(event.scale);
-    if (!this.applyingProgrammaticViewport) this.viewportOwnedByUser = true;
+    if (!this.applyingProgrammaticViewport) {
+      this.viewportOwnedByUser = true;
+      if (this._viewportKey) {
+        this.viewportStore.Save(this._viewportKey, {
+          x: event.position.x,
+          y: event.position.y,
+          scale: event.scale,
+        });
+      }
+    }
   }
 
   private restoreViewport(): void {
     if (!this.fCanvas) return;
-    this.applyingProgrammaticViewport = true;
-    this.fCanvas.setScale(this.canvasScale);
-    queueMicrotask(() => { this.applyingProgrammaticViewport = false; });
+    this.applyProgrammaticViewport(this.canvasPosition.x, this.canvasPosition.y, this.canvasScale);
   }
 
   /** User drew a new connection */
@@ -568,8 +710,9 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     if (this.ReadOnly || !event.fNodes || event.fNodes.length === 0) return;
     this.pushUndoState();
 
+    const nodesByID = IndexByUUID(this.Nodes);
     for (const moved of event.fNodes) {
-      const node = this.Nodes.find(n => UUIDsEqual(n.ID, moved.id));
+      const node = nodesByID.Get(moved.id);
       if (node) {
         const oldPosition = { ...node.Position };
         node.Position = { X: moved.position.x, Y: moved.position.y };
@@ -606,6 +749,16 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
   protected onPanModeToggled(enabled: boolean): void {
     this.panMode = enabled;
     this.cdr.detectChanges();
+  }
+
+  protected onLayoutDirectionToggled(direction: FlowLayoutDirection): void {
+    this.AutoLayoutDirection = direction;
+    this.LayoutDirectionChanged.emit(direction);
+    if (this.Nodes.length > 0) {
+      this.AutoArrange(direction);
+    } else {
+      this.cdr.detectChanges();
+    }
   }
 
   // ── Context Menu ───────────────────────────────────────────
@@ -736,16 +889,24 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
 
   @HostListener('keydown', ['$event'])
   protected onKeyDown(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null;
+    const isTyping = target != null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
+
+    if (event.code === 'Space' && !isTyping) {
+      if (!this.spacePressed) {
+        this.spacePressed = true;
+        this.cdr.detectChanges();
+      }
+      event.preventDefault();
+      return;
+    }
+
     if (this.ReadOnly) return;
 
     const isCtrlOrMeta = event.ctrlKey || event.metaKey;
 
     if (event.key === 'Delete' || event.key === 'Backspace') {
-      // Don't delete if user is typing in an input
-      const target = event.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
-        return;
-      }
+      if (isTyping) return;
       event.preventDefault();
       this.DeleteSelected();
     } else if (isCtrlOrMeta && event.key === 'z' && !event.shiftKey) {
@@ -757,6 +918,14 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     } else if (isCtrlOrMeta && event.key === 'a') {
       event.preventDefault();
       this.fFlow?.selectAll();
+    }
+  }
+
+  @HostListener('document:keyup', ['$event'])
+  protected onKeyUp(event: KeyboardEvent): void {
+    if (event.code === 'Space' && this.spacePressed) {
+      this.spacePressed = false;
+      this.cdr.detectChanges();
     }
   }
 
@@ -787,8 +956,13 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
     }
   }
 
-  get selectedCount(): number {
+  get SelectedCount(): number {
     return this.selectedNodeIDs.length + this.selectedConnectionIDs.length;
+  }
+
+  /** @deprecated Use {@link SelectedCount}. */
+  get selectedCount(): number {
+    return this.SelectedCount;
   }
 
   private pushUndoState(): void {
@@ -836,9 +1010,11 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
 
   private createDefaultNode(config: FlowNodeTypeConfig, position: FlowPosition): FlowNode {
     const id = this.generateId();
+    const inputSide = this.AutoLayoutDirection === 'horizontal' ? 'left' as const : 'top' as const;
+    const outputSide = this.AutoLayoutDirection === 'horizontal' ? 'right' as const : 'bottom' as const;
     const defaultPorts = config.DefaultPorts ?? [
-      { ID: `${id}-input`, Direction: 'input' as const, Side: 'top' as const, Multiple: true },
-      { ID: `${id}-output`, Direction: 'output' as const, Side: 'bottom' as const, Multiple: true }
+      { ID: `${id}-input`, Direction: 'input' as const, Side: inputSide, Multiple: true },
+      { ID: `${id}-output`, Direction: 'output' as const, Side: outputSide, Multiple: true }
     ];
 
     return {
@@ -850,6 +1026,7 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
       Position: position,
       Ports: defaultPorts.map(p => ({
         ...p,
+        Side: p.Direction === 'input' ? inputSide : outputSide,
         ID: p.ID.startsWith(id) ? p.ID : `${id}-${p.ID}`
       }))
     };
@@ -857,23 +1034,24 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
 
   private removeSelectedItems(): void {
     // Remove selected connections
-    const removedConnections = this.Connections.filter(c => this.selectedConnectionIDs.some(id => UUIDsEqual(id, c.ID)));
-    this.Connections = this.Connections.filter(c => !this.selectedConnectionIDs.some(id => UUIDsEqual(id, c.ID)));
+    const selectedConnections = new UUIDSet(this.selectedConnectionIDs);
+    const removedConnections = FilterByUUIDs(this.Connections, selectedConnections);
+    this.Connections = ExcludeByUUIDs(this.Connections, selectedConnections);
     for (const conn of removedConnections) {
       this.ConnectionRemoved.emit(conn);
     }
 
     // Remove selected nodes and their connections
-    const removedNodes = this.Nodes.filter(n => this.selectedNodeIDs.some(id => UUIDsEqual(id, n.ID)));
-    this.Nodes = this.Nodes.filter(n => !this.selectedNodeIDs.some(id => UUIDsEqual(id, n.ID)));
+    const deletedNodeIDs = new UUIDSet(this.selectedNodeIDs);
+    const removedNodes = FilterByUUIDs(this.Nodes, deletedNodeIDs);
+    this.Nodes = ExcludeByUUIDs(this.Nodes, deletedNodeIDs);
 
     // Also remove connections attached to deleted nodes
-    const deletedNodeIDs = new Set(this.selectedNodeIDs.map(id => NormalizeUUID(id)));
     const orphanedConnections = this.Connections.filter(
-      c => deletedNodeIDs.has(NormalizeUUID(c.SourceNodeID)) || deletedNodeIDs.has(NormalizeUUID(c.TargetNodeID))
+      c => deletedNodeIDs.Has(c.SourceNodeID) || deletedNodeIDs.Has(c.TargetNodeID)
     );
     this.Connections = this.Connections.filter(
-      c => !deletedNodeIDs.has(NormalizeUUID(c.SourceNodeID)) && !deletedNodeIDs.has(NormalizeUUID(c.TargetNodeID))
+      c => !deletedNodeIDs.Has(c.SourceNodeID) && !deletedNodeIDs.Has(c.TargetNodeID)
     );
 
     for (const conn of orphanedConnections) {
@@ -894,7 +1072,7 @@ export class FlowEditorComponent implements OnInit, OnDestroy {
 }
 
 function defaultContextMenuItems(target: FlowContextMenuTarget): FlowContextMenuItem[] {
-    const noun = target === 'node' ? 'Node' : 'Connection';
+    const noun = target === 'node' ? 'Step' : 'Path';
     return [
         { ID: 'edit', Label: `Edit ${noun}`, Icon: 'fa-pen-to-square' },
         { ID: 'remove', Label: `Remove ${noun}`, Icon: 'fa-trash-can', Danger: true },

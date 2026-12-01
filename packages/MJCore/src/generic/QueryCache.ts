@@ -1,4 +1,5 @@
 import { QueryCacheConfig, QueryCacheEntry } from './QueryCacheConfig';
+import { LimitsConfigResolver } from './limitsConfig';
 import { LogStatus } from './logging';
 
 /**
@@ -24,8 +25,14 @@ export class QueryCache {
     private cache = new Map<string, QueryCacheEntry>();
     private countCache = new Map<string, CountCacheEntry>();
     private accessOrder: string[] = [];
-    private readonly DEFAULT_MAX_SIZE = 1000;
-    private readonly DEFAULT_TTL_MINUTES = 60;
+
+    private get defaultMaxSize(): number {
+        return LimitsConfigResolver.Resolve().Limits.Tuning.QueryCacheDefaultMaxSize;
+    }
+
+    private get defaultTtlMinutes(): number {
+        return LimitsConfigResolver.Resolve().Limits.Tuning.QueryCacheDefaultTtlMinutes;
+    }
 
     /**
      * Performance statistics for cache monitoring
@@ -94,7 +101,7 @@ export class QueryCache {
      * @param config - Cache configuration settings
      * @returns The cached entry if valid, null otherwise
      */
-    get(queryId: string, params: Record<string, unknown>, config: QueryCacheConfig): QueryCacheEntry | null {
+    Get(queryId: string, params: Record<string, unknown>, config: QueryCacheConfig): QueryCacheEntry | null {
         if (!config.enabled) return null;
 
         const key = this.getCacheKey(queryId, params);
@@ -124,6 +131,11 @@ export class QueryCache {
         
         return entry;
     }
+
+    /** @deprecated Use {@link Get}. */
+    get(queryId: string, params: Record<string, unknown>, config: QueryCacheConfig): QueryCacheEntry | null {
+        return this.Get(queryId, params, config);
+    }
     
     /**
      * Cache query results with TTL and LRU eviction.
@@ -134,11 +146,11 @@ export class QueryCache {
      * @param results - The query results to cache
      * @param config - Cache configuration settings
      */
-    set(queryId: string, params: Record<string, unknown>, results: unknown[], config: QueryCacheConfig): void {
+    Set(queryId: string, params: Record<string, unknown>, results: unknown[], config: QueryCacheConfig): void {
         if (!config.enabled) return;
 
         const key = this.getCacheKey(queryId, params);
-        const maxSize = config.maxCacheSize || this.DEFAULT_MAX_SIZE;
+        const maxSize = config.maxCacheSize || this.defaultMaxSize;
         
         // Evict LRU entries if at capacity
         if (this.cache.size >= maxSize && !this.cache.has(key)) {
@@ -155,12 +167,17 @@ export class QueryCache {
             parameters: params as Record<string, unknown>,
             results,
             timestamp: Date.now(),
-            ttlMinutes: config.ttlMinutes || this.DEFAULT_TTL_MINUTES,
+            ttlMinutes: config.ttlMinutes || this.defaultTtlMinutes,
             hitCount: 0
         };
 
         this.cache.set(key, entry);
         this.updateAccessOrder(key);
+    }
+
+    /** @deprecated Use {@link Set}. */
+    set(queryId: string, params: Record<string, unknown>, results: unknown[], config: QueryCacheConfig): void {
+        return this.Set(queryId, params, results, config);
     }
 
     // ────────────────────────────────────────────────────────────────────────
@@ -217,7 +234,7 @@ export class QueryCache {
         if (!config.enabled) return;
 
         const key = this.getCacheKey(queryId, params, startRow, maxRows);
-        const maxSize = config.maxCacheSize || this.DEFAULT_MAX_SIZE;
+        const maxSize = config.maxCacheSize || this.defaultMaxSize;
 
         if (this.cache.size >= maxSize && !this.cache.has(key)) {
             const lruKey = this.accessOrder.shift();
@@ -232,7 +249,7 @@ export class QueryCache {
             parameters: params,
             results,
             timestamp: Date.now(),
-            ttlMinutes: config.ttlMinutes || this.DEFAULT_TTL_MINUTES,
+            ttlMinutes: config.ttlMinutes || this.defaultTtlMinutes,
             hitCount: 0,
         });
         this.updateAccessOrder(key);
@@ -272,7 +289,7 @@ export class QueryCache {
         this.countCache.set(key, {
             count,
             timestamp: Date.now(),
-            ttlMinutes: config.ttlMinutes || this.DEFAULT_TTL_MINUTES,
+            ttlMinutes: config.ttlMinutes || this.defaultTtlMinutes,
         });
     }
 
@@ -281,7 +298,7 @@ export class QueryCache {
      * 
      * @param queryId - Optional query ID to clear specific query cache
      */
-    clear(queryId?: string): void {
+    Clear(queryId?: string): void {
         if (queryId) {
             // Clear all data entries for specific query
             const keysToDelete = Array.from(this.cache.keys())
@@ -306,6 +323,11 @@ export class QueryCache {
             this.accessOrder = [];
             LogStatus(`Cleared entire query cache (${size} data + ${countSize} count entries)`);
         }
+    }
+
+    /** @deprecated Use {@link Clear}. */
+    clear(queryId?: string): void {
+        return this.Clear(queryId);
     }
     
     /**
@@ -339,7 +361,7 @@ export class QueryCache {
      * 
      * @returns Object containing cache performance metrics
      */
-    getStats(): {
+    GetStats(): {
         size: number;
         hits: number;
         misses: number;
@@ -359,6 +381,18 @@ export class QueryCache {
             expirations: this.stats.expirations
         };
     }
+
+    /** @deprecated Use {@link GetStats}. */
+    getStats(): {
+        size: number;
+        hits: number;
+        misses: number;
+        hitRate: number;
+        evictions: number;
+        expirations: number;
+    } {
+        return this.GetStats();
+    }
     
     /**
      * Clean up expired entries from the cache.
@@ -366,7 +400,7 @@ export class QueryCache {
      * 
      * @returns Number of expired entries removed
      */
-    cleanupExpired(): number {
+    CleanupExpired(): number {
         const now = Date.now();
         let cleaned = 0;
 
@@ -390,5 +424,10 @@ export class QueryCache {
         }
 
         return cleaned;
+    }
+
+    /** @deprecated Use {@link CleanupExpired}. */
+    cleanupExpired(): number {
+        return this.CleanupExpired();
     }
 }

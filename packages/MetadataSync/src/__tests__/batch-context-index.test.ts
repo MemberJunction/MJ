@@ -10,6 +10,7 @@ vi.mock('@memberjunction/core', () => {
           return {
             Name: name,
             PrimaryKeys: [{ Name: 'ID' }],
+            FirstPrimaryKey: { Name: 'ID' },
             Fields: [{ Name: 'ID' }],
           };
         }),

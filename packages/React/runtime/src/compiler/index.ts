@@ -4,12 +4,17 @@
  */
 
 export { ComponentCompiler } from './component-compiler';
-export { 
+export {
   DEFAULT_PRESETS,
+  TSX_BABEL_PRESET,
   DEFAULT_PLUGINS,
   PRODUCTION_CONFIG,
   DEVELOPMENT_CONFIG,
-  getBabelConfig,
-  validateBabelPresets,
-  getJSXConfig
+  BabelPresetRegistry,
+  ResolveBabelPresetsForLanguage,
+  ResolveBabelFilename,
+  ResolveSpecCodeLanguage,
+  GetBabelConfig, getBabelConfig,
+  ValidateBabelPresets, validateBabelPresets,
+  GetJSXConfig, getJSXConfig
 } from './babel-config';

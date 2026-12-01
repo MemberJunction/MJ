@@ -13,6 +13,7 @@
 
 import { UserInfo } from '@memberjunction/core';
 import { MJCredentialEntity } from '@memberjunction/core-entities';
+import type { AICredentialScope } from '@memberjunction/ai';
 
 import {
     RunComputerUseParams,
@@ -108,6 +109,32 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
      * runs are only linked to the run (via AgentRunId), not nested under a step.
      */
     public AgentRunStepID?: string;
+
+    /**
+     * Whether to persist each step's screenshot as an `MJ: AI Prompt Run Medias`
+     * row (base64 PNG) during the run. Defaults to `true` (prior
+     * behavior) when undefined. Set `false` for high-volume regression runs to
+     * stop writing tens of GB of base64 into the SQL Server serving the app
+     * under test — a direct contributor to mid-run render degradation.
+     * Screenshots remain in the in-memory step history / run result regardless.
+     */
+    public PersistStepMedia?: boolean;
+
+    /**
+     * Per-test controller generation overrides threaded into the
+     * controller `AIPromptParams` — `temperature` (rides `additionalParameters`)
+     * and `effortLevel` (1–100). The determinism knobs for pinned regression
+     * runs (e.g. `temperature: 0`). Judge generation is unaffected.
+     */
+    public ControllerGeneration?: { temperature?: number; effortLevel?: number };
+
+    /**
+     * Which credentials this run's controller, judge and heal prompts may spend — the calling agent
+     * run's `CredentialScope`, forwarded onto each prompt's `AIPromptParams.CredentialScope`. Under
+     * `'RuntimeOnly'` only {@link APIKeyResolver}'s answers count, so a vendor the run has no key for
+     * is not a candidate. Absent means `'Any'`.
+     */
+    public CredentialScope?: AICredentialScope;
 }
 
 // ─── MJ Domain Auth Binding ──────────────────────────────────

@@ -7,6 +7,7 @@ import {
     ViewChild,
     ViewContainerRef,
     ComponentRef,
+    Type,
     OnDestroy,
     AfterViewInit
 } from '@angular/core';
@@ -14,18 +15,10 @@ import { MJGlobal } from '@memberjunction/global';
 import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { PanelConfig, DashboardPanel } from '../../models/dashboard-types';
 import { BaseConfigPanel, ConfigPanelResult } from '../../config-panels/base-config-panel';
+import type { DashboardPartDialogResult } from '../part-dialog/dashboard-part-dialog.component';
 
-/**
- * Result from the edit part dialog
- */
-export interface EditPartDialogResult {
-    /** The updated panel configuration */
-    Config: PanelConfig;
-    /** Updated title */
-    Title: string;
-    /** Updated icon (optional) */
-    Icon?: string;
-}
+/** @deprecated Use {@link DashboardPartDialogResult}. */
+export type EditPartDialogResult = Omit<DashboardPartDialogResult, 'PartType'>;
 
 /**
  * Generic dialog for editing dashboard part configuration.
@@ -35,6 +28,8 @@ export interface EditPartDialogResult {
  *
  * This allows new part types to be added without modifying this dialog -
  * just create a config panel, register it, and set the ConfigDialogClass.
+ *
+ * @deprecated Use `DashboardPartDialogComponent` (`<mj-dashboard-part-dialog Mode="edit">`), which adds and edits parts on `mj-dialog`.
  */
 @Component({
   standalone: false,
@@ -95,7 +90,16 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
      * Container for dynamically loaded config panel
      */
     @ViewChild('configPanelContainer', { read: ViewContainerRef, static: false })
-    configPanelContainer!: ViewContainerRef;
+    ConfigPanelContainer!: ViewContainerRef;
+
+    /** @deprecated Use {@link ConfigPanelContainer}. */
+    get configPanelContainer(): ViewContainerRef {
+      return this.ConfigPanelContainer;
+    }
+    /** @deprecated Use {@link ConfigPanelContainer}. */
+    set configPanelContainer(value: ViewContainerRef) {
+      this.ConfigPanelContainer = value;
+    }
 
     /**
      * Reference to the dynamically created config panel component
@@ -177,7 +181,7 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
             return;
         }
 
-        if (!this.configPanelContainer) {
+        if (!this.ConfigPanelContainer) {
             // Container not ready yet - will be called again from ngAfterViewInit
             console.log('[EditPartDialog] Container not ready yet');
             return;
@@ -187,16 +191,16 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
         this.cdr.detectChanges();
 
         try {
-            // Use ClassFactory to create the config panel instance
-            console.log('[EditPartDialog] Attempting to create instance via ClassFactory:', this.PartType.ConfigDialogClass);
-            const panelInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseConfigPanel>(
+            // Resolve the registered config panel class via ClassFactory WITHOUT instantiating
+            // outside Angular's DI context (panels using inject() would throw NG0203).
+            console.log('[EditPartDialog] Resolving config panel registration via ClassFactory:', this.PartType.ConfigDialogClass);
+            const registration = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseConfigPanel,
                 this.PartType.ConfigDialogClass
             );
 
-            console.log('[EditPartDialog] ClassFactory returned:', panelInstance);
-
-            if (!panelInstance) {
+            const componentClass = registration?.SubClass as Type<BaseConfigPanel> | undefined;
+            if (!componentClass) {
                 this.LoadError = `Could not create config panel: ${this.PartType.ConfigDialogClass}`;
                 console.error('[EditPartDialog]', this.LoadError);
                 this.IsLoading = false;
@@ -205,14 +209,11 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
                 return;
             }
 
-            // Get the component class from the instance
-            // We need to find the Angular component class that was registered
-            const componentClass = (panelInstance as object).constructor as typeof BaseConfigPanel;
             console.log('[EditPartDialog] Component class:', componentClass.name);
 
-            // Clear the container and create the component
-            this.configPanelContainer.clear();
-            this.configPanelRef = this.configPanelContainer.createComponent(componentClass as never);
+            // Clear the container and create the component inside Angular's injection context
+            this.ConfigPanelContainer.clear();
+            this.configPanelRef = this.ConfigPanelContainer.createComponent<BaseConfigPanel>(componentClass);
             console.log('[EditPartDialog] Component created successfully');
 
             // Set inputs on the component
@@ -223,7 +224,7 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
 
             // Subscribe to config changes
             panel.configChanged.subscribe((result: ConfigPanelResult) => {
-                this.onConfigChanged(result);
+                this.OnConfigChanged(result);
             });
 
             this.IsLoading = false;
@@ -252,18 +253,28 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
     /**
      * Handle configuration changes from the embedded panel
      */
-    public onConfigChanged(result: ConfigPanelResult): void {
+    public OnConfigChanged(result: ConfigPanelResult): void {
         this.latestResult = result;
         this.IsValid = result.isValid;
         this.cdr.detectChanges();
     }
 
+    /** @deprecated Use {@link OnConfigChanged}. */
+    public onConfigChanged(result: ConfigPanelResult): void {
+      return this.OnConfigChanged(result);
+    }
+
     /**
      * Get the dialog title based on part type
      */
-    public getDialogTitle(): string {
+    public GetDialogTitle(): string {
         const partName = this.PartType?.Name || 'Part';
         return this.Panel ? `Configure ${partName}` : `Add ${partName}`;
+    }
+
+    /** @deprecated Use {@link GetDialogTitle}. */
+    public getDialogTitle(): string {
+      return this.GetDialogTitle();
     }
 
     /**
@@ -298,7 +309,12 @@ export class EditPartDialogComponent implements OnDestroy, AfterViewInit {
     /**
      * Get save button text
      */
-    public getSaveButtonText(): string {
+    public GetSaveButtonText(): string {
         return this.Panel ? 'Save Changes' : 'Add Part';
+    }
+
+    /** @deprecated Use {@link GetSaveButtonText}. */
+    public getSaveButtonText(): string {
+      return this.GetSaveButtonText();
     }
 }

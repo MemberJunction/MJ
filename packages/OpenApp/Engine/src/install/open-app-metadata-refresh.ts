@@ -17,6 +17,7 @@
  */
 
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
+import { AssertPasswordSourceTransport, IsAzureSqlHost } from './migration-runner.js';
 
 export interface RefreshDatabaseConfig {
     Host: string;
@@ -27,27 +28,41 @@ export interface RefreshDatabaseConfig {
     Encrypt?: boolean;
     TrustServerCertificate?: boolean;
     RequestTimeout?: number;
+    /** PostgreSQL TLS options in node-postgres' `ssl` shape; omitted means plain TCP. */
+    SSL?: Record<string, unknown>;
+    /** PostgreSQL token logins only: gives the password when the connection opens. Used instead of `Password`. */
+    PasswordSource?: () => Promise<string>;
 }
 
 const ALWAYS_EXCLUDE_FROM_FIELD_PROCS = ['sys', 'staging'];
 const VIEW_REFRESH_EXCLUDED = ['sys', 'INFORMATION_SCHEMA'];
 
-export function isOpenAppSchema(targetSchema: string, coreSchema: string): boolean {
-    return normalizeSchema(targetSchema) !== normalizeSchema(coreSchema);
+export function IsOpenAppSchema(targetSchema: string, coreSchema: string): boolean {
+    return NormalizeSchema(targetSchema) !== NormalizeSchema(coreSchema);
 }
 
-export function normalizeSchema(name: string): string {
+/** @deprecated Use {@link IsOpenAppSchema}. */
+export function isOpenAppSchema(targetSchema: string, coreSchema: string): boolean {
+    return IsOpenAppSchema(targetSchema, coreSchema);
+}
+
+export function NormalizeSchema(name: string): string {
     return name.trim().toLowerCase();
 }
 
-export function buildFieldProcExcludedSchemaNames(appSchema: string, otherEntitySchemas: string[]): string {
+/** @deprecated Use {@link NormalizeSchema}. */
+export function normalizeSchema(name: string): string {
+    return NormalizeSchema(name);
+}
+
+export function BuildFieldProcExcludedSchemaNames(appSchema: string, otherEntitySchemas: string[]): string {
     const seen = new Set<string>();
     const names: string[] = [];
     for (const name of [...ALWAYS_EXCLUDE_FROM_FIELD_PROCS, ...otherEntitySchemas]) {
         const trimmed = name.trim();
         if (!trimmed) continue;
-        if (normalizeSchema(trimmed) === normalizeSchema(appSchema)) continue;
-        const key = normalizeSchema(trimmed);
+        if (NormalizeSchema(trimmed) === NormalizeSchema(appSchema)) continue;
+        const key = NormalizeSchema(trimmed);
         if (seen.has(key)) continue;
         seen.add(key);
         names.push(trimmed);
@@ -55,7 +70,12 @@ export function buildFieldProcExcludedSchemaNames(appSchema: string, otherEntity
     return names.join(',');
 }
 
-export function buildOpenAppRefreshMetadataSQL(
+/** @deprecated Use {@link BuildFieldProcExcludedSchemaNames}. */
+export function buildFieldProcExcludedSchemaNames(appSchema: string, otherEntitySchemas: string[]): string {
+    return BuildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas);
+}
+
+export function BuildOpenAppRefreshMetadataSQL(
     platform: DatabasePlatform,
     coreSchema: string,
     appSchema: string,
@@ -67,6 +87,16 @@ export function buildOpenAppRefreshMetadataSQL(
     return platform === 'postgresql'
         ? buildPostgresRefreshSQL(core, app, otherEntitySchemas)
         : buildSqlServerRefreshSQL(core, app, otherEntitySchemas);
+}
+
+/** @deprecated Use {@link BuildOpenAppRefreshMetadataSQL}. */
+export function buildOpenAppRefreshMetadataSQL(
+    platform: DatabasePlatform,
+    coreSchema: string,
+    appSchema: string,
+    otherEntitySchemas: string[],
+): string {
+    return BuildOpenAppRefreshMetadataSQL(platform, coreSchema, appSchema, otherEntitySchemas);
 }
 
 function sqlN(value: string): string {
@@ -89,7 +119,7 @@ function buildSqlServerRefreshSQL(coreSchema: string, appSchema: string, otherEn
     const core = bracketIdent(coreSchema);
     const included = sqlN(appSchema);
     const viewExcluded = sqlN(VIEW_REFRESH_EXCLUDED.join(','));
-    const fieldExcluded = sqlN(buildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas));
+    const fieldExcluded = sqlN(BuildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas));
 
     return [
         `EXEC ${core}.spRecompileAllViews @ExcludedSchemaNames=${viewExcluded}, @IncludedSchemaNames=${included};`,
@@ -103,14 +133,23 @@ function buildSqlServerRefreshSQL(coreSchema: string, appSchema: string, otherEn
 
 function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEntitySchemas: string[]): string {
     const core = pgIdent(coreSchema);
-    const fieldExcluded = sqlStr(buildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas));
+    const fieldExcluded = sqlStr(BuildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas));
     const app = sqlStr(appSchema);
 
     // Mirrors migrations-pg/v5/R__RefreshMetadata.pg-only.sql (AllowsNull + orphan prune)
     // PLUS spUpdateExistingEntityFieldsFromSchema so MAX+N / shifted view ordinals
     // get rewritten from the live catalog. Layered outers are restarred first so
     // Sequence heal reads the re-expanded g.* column list.
+    //
+    // Disable nested-loop joins for this refresh batch: on migrations-only PostgreSQL
+    // databases (where `mj codegen` has not run to install the materialized support
+    // objects from CodeGenLib), `spUpdateExistingEntityFieldsFromSchema` joins four
+    // pg_catalog views directly; PG estimates those view scans at rows=1 and picks
+    // nested loops that take 2–5+ minutes per call (hanging IT178 OLS1 on the 300s
+    // budget). Hash/merge joins complete the exact same batch in ~1.7s, and
+    // `RESET enable_nestloop` restores the session setting immediately afterward.
     return [
+        `SET enable_nestloop = off;`,
         `SELECT ${core}."spRebindLayeredOuterViewsInSchema"(${app});`,
         `UPDATE ${core}."EntityField" ef`,
         `   SET "AllowsNull" = (c.is_nullable = 'YES')`,
@@ -128,10 +167,11 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
         `SELECT * FROM ${core}."spDeleteUnneededEntityFields"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spUpdateExistingEntityFieldsFromSchema"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spSetDefaultColumnWidthWhereNeeded"(${fieldExcluded});`,
+        `RESET enable_nestloop;`,
     ].join('\n');
 }
 
-export function buildOtherEntitySchemasQuery(platform: DatabasePlatform, coreSchema: string, appSchema: string): string {
+export function BuildOtherEntitySchemasQuery(platform: DatabasePlatform, coreSchema: string, appSchema: string): string {
     const d = GetDialect(platform);
     const core = d.CanonicalSchemaName(coreSchema);
     const app = d.CanonicalSchemaName(appSchema);
@@ -141,11 +181,16 @@ export function buildOtherEntitySchemasQuery(platform: DatabasePlatform, coreSch
     return `SELECT DISTINCT ${col} AS "SchemaName" FROM ${entity} WHERE ${col} <> ${lit}`;
 }
 
+/** @deprecated Use {@link BuildOtherEntitySchemasQuery}. */
+export function buildOtherEntitySchemasQuery(platform: DatabasePlatform, coreSchema: string, appSchema: string): string {
+    return BuildOtherEntitySchemasQuery(platform, coreSchema, appSchema);
+}
+
 /**
  * Open a driver connection, run the heal SQL, close. Used by `mj migrate` and
  * `RunAppMigrations` (`mj app install` / upgrade).
  */
-export async function executeOpenAppMetadataRefresh(options: {
+export async function ExecuteOpenAppMetadataRefresh(options: {
     platform: DatabasePlatform;
     coreSchema: string;
     appSchema: string;
@@ -157,9 +202,9 @@ export async function executeOpenAppMetadataRefresh(options: {
     const appSchema = dialect.CanonicalSchemaName(options.appSchema);
     const runner = await openRefreshConnection(platform, database);
     try {
-        const schemaQuery = buildOtherEntitySchemasQuery(platform, coreSchema, appSchema);
+        const schemaQuery = BuildOtherEntitySchemasQuery(platform, coreSchema, appSchema);
         const rows = await runner.query<{ SchemaName: string }>(schemaQuery);
-        const sql = buildOpenAppRefreshMetadataSQL(
+        const sql = BuildOpenAppRefreshMetadataSQL(
             platform,
             coreSchema,
             appSchema,
@@ -171,6 +216,16 @@ export async function executeOpenAppMetadataRefresh(options: {
     }
 }
 
+/** @deprecated Use {@link ExecuteOpenAppMetadataRefresh}. */
+export async function executeOpenAppMetadataRefresh(options: {
+    platform: DatabasePlatform;
+    coreSchema: string;
+    appSchema: string;
+    database: RefreshDatabaseConfig;
+}): Promise<void> {
+    return ExecuteOpenAppMetadataRefresh(options);
+}
+
 interface RefreshRunner {
     query<T = Record<string, unknown>>(sql: string): Promise<T[]>;
     close(): Promise<void>;
@@ -178,14 +233,17 @@ interface RefreshRunner {
 
 async function openRefreshConnection(platform: DatabasePlatform, database: RefreshDatabaseConfig): Promise<RefreshRunner> {
     if (platform === 'postgresql') {
+        AssertPasswordSourceTransport(database);
         const pgMod = await import('pg');
         const pg = (pgMod as { Client?: typeof pgMod.Client }).Client ? pgMod : (pgMod as unknown as { default: typeof pgMod }).default;
         const client = new pg.Client({
             host: database.Host,
             port: database.Port,
             user: database.User,
-            password: database.Password,
+            password: database.PasswordSource ?? database.Password,
             database: database.Database,
+            // Explicit, so an unset value means plain TCP instead of falling back to PGSSLMODE.
+            ssl: database.SSL ?? false,
         });
         await client.connect();
         return {
@@ -203,7 +261,7 @@ async function openRefreshConnection(platform: DatabasePlatform, database: Refre
     const mssql = (mssqlMod as { ConnectionPool?: typeof mssqlMod.ConnectionPool }).ConnectionPool
         ? mssqlMod
         : (mssqlMod as unknown as { default: typeof mssqlMod }).default;
-    const isAzureSql = database.Host.includes('.database.windows.net');
+    const isAzureSql = IsAzureSqlHost(database.Host);
     const pool = await new mssql.ConnectionPool({
         server: database.Host,
         port: database.Port ?? 1433,

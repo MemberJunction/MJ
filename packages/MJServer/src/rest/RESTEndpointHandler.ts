@@ -2,10 +2,11 @@ import express from 'express';
 import {
     BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
     EntityPermissionType, EntitySaveOptions, LogError, Metadata,
-    RunView, RunViewParams, UserInfo
+    RunView, RunViewParams, StripServerOnlyRunViewParams, UserInfo
 } from '@memberjunction/core';
 import { EntityCRUDHandler } from './EntityCRUDHandler.js';
 import { ViewOperationsHandler } from './ViewOperationsHandler.js';
+import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 
 /**
  * Configuration options for RESTEndpointHandler
@@ -16,7 +17,7 @@ export interface RESTEndpointHandlerOptions {
      * If provided, only these entities will be accessible through the REST API
      * Supports wildcards using '*' (e.g., 'User*' matches 'User', 'UserRole', etc.)
      */
-    includeEntities?: string[];
+    IncludeEntities?: string[];
     
     /**
      * Array of entity names to exclude from the API (case-insensitive)
@@ -24,20 +25,20 @@ export interface RESTEndpointHandlerOptions {
      * Supports wildcards using '*' (e.g., 'Secret*' matches 'Secret', 'SecretKey', etc.)
      * Note: Exclude patterns always override include patterns
      */
-    excludeEntities?: string[];
+    ExcludeEntities?: string[];
     
     /**
      * Array of schema names to include in the API (case-insensitive)
      * If provided, only entities in these schemas will be accessible through the REST API
      */
-    includeSchemas?: string[];
+    IncludeSchemas?: string[];
     
     /**
      * Array of schema names to exclude from the API (case-insensitive)
      * Entities in these schemas will not be accessible through the REST API
      * Note: Exclude patterns always override include patterns
      */
-    excludeSchemas?: string[];
+    ExcludeSchemas?: string[];
 }
 
 /**
@@ -51,8 +52,19 @@ export class RESTEndpointHandler {
 
     constructor(options: RESTEndpointHandlerOptions = {}) {
         this.router = express.Router();
-        this.options = options;
+        // Normalize every list to lowercase once, so the exact-name comparisons in
+        // isEntityAllowed match whatever casing the caller configured.
+        this.options = {
+            IncludeEntities: RESTEndpointHandler.lowercaseList(options.IncludeEntities),
+            ExcludeEntities: RESTEndpointHandler.lowercaseList(options.ExcludeEntities),
+            IncludeSchemas: RESTEndpointHandler.lowercaseList(options.IncludeSchemas),
+            ExcludeSchemas: RESTEndpointHandler.lowercaseList(options.ExcludeSchemas),
+        };
         this.setupRoutes();
+    }
+
+    private static lowercaseList(list: string[] | undefined): string[] | undefined {
+        return list?.map(item => item.toLowerCase());
     }
 
     /**
@@ -85,21 +97,21 @@ export class RESTEndpointHandler {
         const schemaName = entity.SchemaName.toLowerCase();
         
         // 1. Check schema exclusions first (these take highest precedence)
-        if (this.options.excludeSchemas && this.options.excludeSchemas.length > 0) {
-            if (this.options.excludeSchemas.some(schema => schema.toLowerCase() === schemaName)) {
+        if (this.options.ExcludeSchemas && this.options.ExcludeSchemas.length > 0) {
+            if (this.options.ExcludeSchemas.some(schema => schema.toLowerCase() === schemaName)) {
                 return false;
             }
         }
         
         // 2. Check entity exclusions next (these override entity inclusions)
-        if (this.options.excludeEntities && this.options.excludeEntities.length > 0) {
+        if (this.options.ExcludeEntities && this.options.ExcludeEntities.length > 0) {
             // Check for direct match
-            if (this.options.excludeEntities.includes(name)) {
+            if (this.options.ExcludeEntities.includes(name)) {
                 return false;
             }
             
             // Check for wildcard matches
-            for (const pattern of this.options.excludeEntities) {
+            for (const pattern of this.options.ExcludeEntities) {
                 if (pattern.includes('*')) {
                     const regex = new RegExp('^' + pattern.toLowerCase().replace(/\*/g, '.*') + '$');
                     if (regex.test(name)) {
@@ -110,21 +122,21 @@ export class RESTEndpointHandler {
         }
         
         // 3. Check schema inclusions (if specified, only entities from these schemas are allowed)
-        if (this.options.includeSchemas && this.options.includeSchemas.length > 0) {
-            if (!this.options.includeSchemas.some(schema => schema.toLowerCase() === schemaName)) {
+        if (this.options.IncludeSchemas && this.options.IncludeSchemas.length > 0) {
+            if (!this.options.IncludeSchemas.some(schema => schema.toLowerCase() === schemaName)) {
                 return false;
             }
         }
         
         // 4. Check entity inclusions
-        if (this.options.includeEntities && this.options.includeEntities.length > 0) {
+        if (this.options.IncludeEntities && this.options.IncludeEntities.length > 0) {
             // Check for direct match
-            if (this.options.includeEntities.includes(name)) {
+            if (this.options.IncludeEntities.includes(name)) {
                 return true;
             }
             
             // Check for wildcard matches
-            for (const pattern of this.options.includeEntities) {
+            for (const pattern of this.options.IncludeEntities) {
                 if (pattern.includes('*')) {
                     const regex = new RegExp('^' + pattern.toLowerCase().replace(/\*/g, '.*') + '$');
                     if (regex.test(name)) {
@@ -155,13 +167,14 @@ export class RESTEndpointHandler {
         this.router.use('/users/:userId/favorites/:entityName', this.checkEntityAccess.bind(this));
 
         // Entity collection operations
-        this.router.get('/entities/:entityName', this.getEntityList.bind(this));
-        this.router.post('/entities/:entityName', this.createEntity.bind(this));
+        // Listing an entity is a RunView, so it takes the same scope as POST /views/:entityName
+        this.router.get('/entities/:entityName', this.requireAPIKeyScope('view:run', this.entityResource.bind(this)), this.getEntityList.bind(this));
+        this.router.post('/entities/:entityName', this.requireAPIKeyScope('entity:create', this.entityResource.bind(this)), this.createEntity.bind(this));
 
         // Individual entity operations
         this.router.get('/entities/:entityName/:id', this.getEntity.bind(this));
-        this.router.put('/entities/:entityName/:id', this.updateEntity.bind(this));
-        this.router.delete('/entities/:entityName/:id', this.deleteEntity.bind(this));
+        this.router.put('/entities/:entityName/:id', this.requireAPIKeyScope('entity:update', this.entityResource.bind(this)), this.updateEntity.bind(this));
+        this.router.delete('/entities/:entityName/:id', this.requireAPIKeyScope('entity:delete', this.entityResource.bind(this)), this.deleteEntity.bind(this));
         
         // Record changes and dependencies
         this.router.get('/entities/:entityName/:id/changes', this.getRecordChanges.bind(this));
@@ -169,8 +182,8 @@ export class RESTEndpointHandler {
         this.router.get('/entities/:entityName/:id/name', this.getEntityRecordName.bind(this));
 
         // View operations
-        this.router.post('/views/:entityName', this.runView.bind(this));
-        this.router.post('/views/batch', this.runViews.bind(this));
+        this.router.post('/views/:entityName', this.requireAPIKeyScope('view:run', this.entityResource.bind(this)), this.runView.bind(this));
+        this.router.post('/views/batch', this.requireAPIKeyScope('view:batch'), this.runViews.bind(this));
         this.router.get('/views/entity', this.getViewEntity.bind(this));
         
         // Metadata endpoints
@@ -183,8 +196,8 @@ export class RESTEndpointHandler {
         // User operations
         this.router.get('/users/current', this.getCurrentUser.bind(this));
         this.router.get('/users/:userId/favorites/:entityName/:id', this.getRecordFavoriteStatus.bind(this));
-        this.router.put('/users/:userId/favorites/:entityName/:id', this.setRecordFavoriteStatus.bind(this));
-        this.router.delete('/users/:userId/favorites/:entityName/:id', this.removeRecordFavoriteStatus.bind(this));
+        this.router.put('/users/:userId/favorites/:entityName/:id', this.requireAPIKeyScope('entity:update', () => 'User Favorites'), this.setRecordFavoriteStatus.bind(this));
+        this.router.delete('/users/:userId/favorites/:entityName/:id', this.requireAPIKeyScope('entity:delete', () => 'User Favorites'), this.removeRecordFavoriteStatus.bind(this));
         
         // Transaction operations
         this.router.post('/transactions', this.executeTransaction.bind(this));
@@ -229,6 +242,52 @@ export class RESTEndpointHandler {
             return;
         }
         next();
+    }
+
+    /**
+     * Route middleware enforcing the API-key SCOPE tier on this transport. GraphQL checks
+     * `entity:create|update|delete` / `view:run` / `view:batch` on every CRUD and view resolver
+     * (ResolverBase.CheckAPIKeyScopeAuthorization); without this, a narrowly-scoped key (e.g.
+     * `agent:execute` only) would get full entity writes and RunView through `/api/v1/*`, silently
+     * voiding the scope tier on a whole transport. It runs the same `AssertAPIKeyScopeForRequest`
+     * the resolvers run, which does nothing for a session not authenticated via API key, so JWT
+     * users are unaffected.
+     */
+    private requireAPIKeyScope(
+        scopePath: string,
+        resourceFrom?: (req: express.Request) => string
+    ): express.RequestHandler {
+        // Parameters are typed as `express.Request` explicitly: contextual typing from
+        // `express.RequestHandler` gives the core Request, which lacks the `userPayload` augmentation.
+        return async (req: express.Request, res: express.Response, next: express.NextFunction): Promise<void> => {
+            try {
+                const user = req['mjUser'] as UserInfo | undefined;
+                if (!user) {
+                    res.status(401).json({ error: 'Authentication required' });
+                    return;
+                }
+                await AssertAPIKeyScopeForRequest(
+                    req.userPayload?.apiKeyHash,
+                    scopePath,
+                    resourceFrom ? resourceFrom(req) : '*',
+                    user,
+                    {
+                        endpoint: req.originalUrl,
+                        method: req.method,
+                        ipAddress: req.ip,
+                        userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+                    }
+                );
+                next();
+            } catch (error) {
+                res.status(403).json({ error: error instanceof Error ? error.message : 'Forbidden' });
+            }
+        };
+    }
+
+    /** Resolves the `:entityName` route param for scope-check resource attribution. */
+    private entityResource(req: express.Request): string {
+        return this.getStringParam(req.params.entityName) || '*';
     }
 
     /**
@@ -499,10 +558,11 @@ export class RESTEndpointHandler {
             
             const user = req['mjUser'];
             
-            // Create RunViewParams from the request body
+            // Create RunViewParams from the request body, without the fields only server code sets;
+            // the time zone comes from the x-mj-timezone header, as on the GraphQL path
             const params: RunViewParams = {
-                EntityName: entityName,
-                ...viewParams
+                ...StripServerOnlyRunViewParams({ ...viewParams, EntityName: entityName }),
+                TimeZone: req.userPayload?.TimeZone
             };
             
             const result = await ViewOperationsHandler.runView(params, user);
@@ -533,7 +593,9 @@ export class RESTEndpointHandler {
             
             // Filter out any views for entities that aren't allowed
             // using our enhanced entity filtering with wildcards and schema support
-            const filteredParams = params.filter(p => this.isEntityAllowed(p.EntityName));
+            const filteredParams = params
+                .filter(p => this.isEntityAllowed(p.EntityName))
+                .map(p => ({ ...StripServerOnlyRunViewParams(p), TimeZone: req.userPayload?.TimeZone }));
             
             // If all requested entities were filtered out, return an error
             if (filteredParams.length === 0 && params.length > 0) {
@@ -794,31 +856,22 @@ export class RESTEndpointHandler {
     }
 
     /**
-     * Helper method to create a composite key from an ID
+     * Build the record key from the `:id` path segment. A single-column key (any column name) is
+     * the bare value; a composite key is the URL-encoded `Field1|Value1||Field2|Value2` segment.
      */
     private createCompositeKey(entityInfo: EntityInfo, id: string): CompositeKey {
-        if (entityInfo.PrimaryKeys.length === 1) {
-            // Single primary key
-            const primaryKeyField = entityInfo.PrimaryKeys[0].Name;
-            const compositeKey = new CompositeKey();
-            
-            // Use key-value pairs instead of SetValue
-            compositeKey.KeyValuePairs = [
-                { FieldName: primaryKeyField, Value: id }
-            ];
-            
-            return compositeKey;
-        } else {
-            // Composite primary key
-            // This is a simplification - in a real implementation, we would need to handle composite keys properly
-            throw new Error('Composite primary keys are not supported in this implementation');
-        }
+        return CompositeKey.FromURLSegment(entityInfo, id);
     }
 
     /**
      * Get the Express router with all configured routes
      */
-    public getRouter(): express.Router {
+    public GetRouter(): express.Router {
         return this.router;
+    }
+
+    /** @deprecated Use {@link GetRouter}. */
+    public getRouter(): express.Router {
+        return this.GetRouter();
     }
 }

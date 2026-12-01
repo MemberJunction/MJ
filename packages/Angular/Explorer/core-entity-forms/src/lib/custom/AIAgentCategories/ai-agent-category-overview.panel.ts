@@ -1,119 +1,190 @@
 import { Component, ChangeDetectionStrategy, OnInit, inject, ChangeDetectorRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { RunView } from '@memberjunction/core';
-import { RegisterClassEx } from '@memberjunction/global';
-import { BaseFormPanel } from '@memberjunction/ng-base-forms';
-import { MJAIAgentCategoryEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClassEx } from '@memberjunction/global';
+import { BaseFormPanel, BaseFormsModule } from '@memberjunction/ng-base-forms';
+import { MJAIAgentCategoryEntity, MJAIAgentEntity } from '@memberjunction/core-entities';
+import {
+    MJBadgeComponent,
+    MJCardBodyDirective,
+    MJCardComponent,
+    MJCardHeaderDirective,
+    MJRowComponent,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJStatTileComponent,
+    MJSurfaceComponent,
+} from '@memberjunction/ui-primitives-core/angular';
 
 interface AgentRow {
     ID: string;
     Name: string;
-    Status: string;
-    ExecutionModel: string;
+    Status: MJAIAgentEntity['Status'];
 }
 
 @RegisterClassEx(BaseFormPanel, {
-    key: 'form-panel:AI Agent Categories:overview',
+    key: 'form-panel:MJ: AI Agent Categories:overview',
+    skipNullKeyWarning: true,
     metadata: {
-        entity: 'AI Agent Categories',
+        entity: 'MJ: AI Agent Categories',
         slot: 'before-fields',
-        sortKey: 10,
+        sortKey: 250,
+        contributionKey: 'overview',
+        sectionKey: 'overview',
+        inclusion: 'Primary',
+        count: false,
     },
 })
 @Component({
     selector: 'mj-ai-agent-category-overview-panel',
     standalone: true,
-    imports: [CommonModule],
+    imports: [
+        CommonModule,
+        BaseFormsModule,
+        MJSurfaceComponent,
+        MJCardComponent,
+        MJCardHeaderDirective,
+        MJCardBodyDirective,
+        MJStatTileComponent,
+        MJBadgeComponent,
+        MJRowComponent,
+        MJRowContentDirective,
+        MJRowTrailingDirective,
+    ],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <div class="mj-category-overview-grid">
-            <!-- Card 1: Active Cluster Agents -->
-            <div class="mj-overview-card">
-                <div class="mj-card-header">
-                    <div class="mj-card-title"><i class="fa-solid fa-robot" style="color: var(--mj-brand-primary, #38bdf8);"></i> Active Agents in Category</div>
-                    <span class="mj-card-badge">{{ Agents.length }} Registered</span>
+        <mj-collapsible-panel
+            SectionKey="overview"
+            SectionName="Overview"
+            Icon="fa-solid fa-gauge-high"
+            [Order]="DisplayOrder"
+            [Form]="FormComponent"
+            [FormContext]="FormContext"
+            [DefaultExpanded]="true">
+            <mj-surface class="mj-overview-frameless" Level="base" Padding="none" Radius="none">
+                <div class="mj-category-overview-stats">
+                    <mj-stat-tile
+                        Label="Registered Agents"
+                        [Value]="LoadError ? '—' : Agents.length"
+                        IconName="activity"
+                        IconTone="info"
+                        Size="sm"
+                        Level="elevated"
+                        Elevation="sm" />
+                    <mj-stat-tile
+                        Label="Category Status"
+                        [Value]="Category?.Status || 'Active'"
+                        [Tone]="Category?.Status === 'Disabled' ? 'error' : Category?.Status === 'Pending' ? 'warning' : 'success'"
+                        IconName="check"
+                        [IconTone]="Category?.Status === 'Disabled' ? 'error' : Category?.Status === 'Pending' ? 'warning' : 'success'"
+                        Size="sm"
+                        Level="elevated"
+                        Elevation="sm" />
                 </div>
-                <div class="mj-card-body">
-                    @if (Agents.length === 0) {
-                        <span style="font-size: 12px; color: var(--mj-text-muted);">No agents assigned to this category yet.</span>
-                    } @else {
-                        @for (agent of Agents; track agent.ID) {
-                            <div class="mj-metric-row">
-                                <span class="mj-metric-label">{{ agent.Name }}</span>
-                                <span class="mj-pill mj-pill-green">{{ agent.Status || 'Active' }}</span>
-                            </div>
-                        }
-                    }
-                </div>
-            </div>
 
-            <!-- Card 2: Execution & Model Settings -->
-            <div class="mj-overview-card">
-                <div class="mj-card-header">
-                    <div class="mj-card-title"><i class="fa-solid fa-microchip" style="color: #a855f7;"></i> Cluster Configuration</div>
-                    <span class="mj-card-badge">Governance</span>
+                <div class="mj-category-overview-grid">
+                    <!-- Card 1: Active Category Agents -->
+                    <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                        <div mjCardHeader class="mj-card-header">
+                            <div class="mj-card-title">
+                                <i class="fa-solid fa-robot mj-title-icon--brand" aria-hidden="true"></i>
+                                <span>Active Agents in Category</span>
+                            </div>
+                            @if (!LoadError) {
+                                <span class="mj-card-badge">
+                                    <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{ Agents.length }} Registered</mj-badge>
+                                </span>
+                            }
+                        </div>
+                        <div mjCardBody class="mj-card-body">
+                            @if (LoadError) {
+                                <span class="mj-load-error">{{ LoadError }}</span>
+                            } @else if (Agents.length === 0) {
+                                <span class="mj-empty-note">No agents assigned to this category yet.</span>
+                            } @else {
+                                @for (agent of Agents; track agent.ID) {
+                                    <mj-row Density="sm" class="mj-metric-row">
+                                        <span mjRowContent class="mj-metric-label">{{ agent.Name }}</span>
+                                        <span mjRowTrailing>
+                                            <mj-badge [Tone]="agent.Status === 'Disabled' ? 'error' : agent.Status === 'Pending' ? 'warning' : 'success'" Variant="subtle" Size="xs" Pill>
+                                                {{ agent.Status || 'Active' }}
+                                            </mj-badge>
+                                        </span>
+                                    </mj-row>
+                                }
+                            }
+                        </div>
+                    </mj-card>
+
+                    <!-- Card 2: Hierarchy & Governance -->
+                    <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                        <div mjCardHeader class="mj-card-header">
+                            <div class="mj-card-title">
+                                <i class="fa-solid fa-microchip mj-title-icon--accent" aria-hidden="true"></i>
+                                <span>Category Governance</span>
+                            </div>
+                            <span class="mj-card-badge">
+                                <mj-badge Tone="neutral" Variant="outline" Size="xs" Pill>Governance</mj-badge>
+                            </span>
+                        </div>
+                        <div mjCardBody class="mj-card-body">
+                            <mj-row Density="sm" class="mj-metric-row">
+                                <span mjRowContent class="mj-metric-label">Parent Category</span>
+                                <span mjRowTrailing class="mj-metric-val">{{ Category?.Parent || 'Root Category' }}</span>
+                            </mj-row>
+                            <mj-row Density="sm" class="mj-metric-row">
+                                <span mjRowContent class="mj-metric-label">Default Configuration</span>
+                                <span mjRowTrailing class="mj-metric-val">{{ Category?.DefaultConfiguration ? 'Explicit Defaults' : 'Inherited' }}</span>
+                            </mj-row>
+                            <mj-row Density="sm" class="mj-metric-row">
+                                <span mjRowContent class="mj-metric-label">Assignment Strategy</span>
+                                <span mjRowTrailing class="mj-metric-val">{{ Category?.AssignmentStrategy ? 'Configured' : 'Inherited' }}</span>
+                            </mj-row>
+                        </div>
+                    </mj-card>
                 </div>
-                <div class="mj-card-body">
-                    <div class="mj-metric-row">
-                        <span class="mj-metric-label">Execution Mode</span>
-                        <span class="mj-metric-val">Parallel Cluster</span>
-                    </div>
-                    <div class="mj-metric-row">
-                        <span class="mj-metric-label">Default Execution Model</span>
-                        <span class="mj-metric-val">Gemini 3.1 Flash-Lite</span>
-                    </div>
-                    <div class="mj-metric-row">
-                        <span class="mj-metric-label">Max Token Ceiling</span>
-                        <span class="mj-metric-val">100,000 / run</span>
-                    </div>
-                </div>
-            </div>
-        </div>
+            </mj-surface>
+        </mj-collapsible-panel>
     `,
     styles: [`
-        :host { display: block; width: 100%; margin-bottom: 20px; }
+        .mj-overview-frameless { background: transparent; border: none; box-shadow: none; padding: 0; }
+        :host { display: contents; }
+        .mj-category-overview-stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
         .mj-category-overview-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
             gap: 16px;
         }
-        .mj-overview-card {
-            background: var(--mj-bg-surface-card, #141f36);
-            border: 1px solid var(--mj-border-default, #223254);
-            border-radius: 10px;
-            display: flex;
-            flex-direction: column;
-            overflow: hidden;
-        }
         .mj-card-header {
             padding: 10px 14px;
-            background: var(--mj-bg-surface, #111a2e);
-            border-bottom: 1px solid var(--mj-border-default, #223254);
+            background: var(--mj-bg-surface);
+            border-bottom: 1px solid var(--mj-border-default);
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 8px;
         }
         .mj-card-title {
             font-size: 12.5px;
             font-weight: 700;
-            color: var(--mj-text-primary, #f8fafc);
+            color: var(--mj-text-primary);
             display: flex;
             align-items: center;
             gap: 8px;
         }
-        .mj-card-badge {
-            font-size: 11px;
-            padding: 2px 7px;
-            border-radius: 9999px;
-            background: var(--mj-bg-surface-elevated, #1a2744);
-            color: var(--mj-text-secondary, #94a3b8);
-            border: 1px solid var(--mj-border-default, #223254);
-        }
+        .mj-title-icon--brand { color: var(--mj-brand-primary); }
+        .mj-title-icon--accent { color: var(--mj-text-violet); }
+        .mj-card-badge { display: contents; }
         .mj-card-body {
-            padding: 14px;
+            padding: 12px 14px;
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 6px;
         }
         .mj-metric-row {
             display: flex;
@@ -121,42 +192,52 @@ interface AgentRow {
             justify-content: space-between;
             font-size: 12px;
         }
-        .mj-metric-label { color: var(--mj-text-secondary, #94a3b8); }
-        .mj-metric-val { font-weight: 600; color: var(--mj-text-primary, #f8fafc); font-family: monospace; }
-        .mj-pill {
-            font-size: 10.5px;
-            font-weight: 700;
-            padding: 2px 6px;
-            border-radius: 4px;
-        }
-        .mj-pill-green { background: rgba(16, 185, 129, 0.15); color: #10b981; }
+        .mj-metric-label { color: var(--mj-text-secondary); }
+        .mj-metric-val { font-weight: 600; color: var(--mj-text-primary); font-family: monospace; }
+        .mj-empty-note { font-size: 12px; color: var(--mj-text-muted); }
+        .mj-load-error { font-size: 12px; color: var(--mj-status-error); }
     `]
 })
 export class AIAgentCategoryOverviewPanel extends BaseFormPanel<MJAIAgentCategoryEntity> implements OnInit {
     private cdr = inject(ChangeDetectorRef);
     public Agents: AgentRow[] = [];
+    /** Set when the query fails, so the card shows the failure instead of an empty list. */
+    public LoadError: string | null = null;
 
-    public ngOnInit(): void {
-        this.LoadCategoryAgents();
+    public get Category(): MJAIAgentCategoryEntity | null {
+        return this.Record ?? null;
     }
 
-    private async LoadCategoryAgents(): Promise<void> {
+    public ngOnInit(): void {
+        void this.loadCategoryAgents();
+    }
+
+    private async loadCategoryAgents(): Promise<void> {
         if (!this.Record?.ID) return;
         try {
-            const rv = new RunView();
+            const provider = this.FormComponent?.ProviderToUse;
+            const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
             const res = await rv.RunView<AgentRow>({
-                EntityName: 'AI Agents',
-                ExtraFilter: `CategoryID = '${this.Record.ID}'`,
+                EntityName: 'MJ: AI Agents',
+                ExtraFilter: `CategoryID = '${EscapeSQLString(this.Record.ID)}'`,
                 Fields: ['ID', 'Name', 'Status'],
                 MaxRows: 20,
                 ResultType: 'simple'
             });
-            if (res.Success && res.Results) {
-                this.Agents = res.Results;
-                this.cdr.markForCheck();
+            if (res.Success) {
+                this.Agents = res.Results ?? [];
+            } else {
+                this.showLoadError(res.ErrorMessage);
             }
         } catch (e) {
             console.error('Failed to load category agents:', e);
+            this.showLoadError(e instanceof Error ? e.message : undefined);
         }
+        this.cdr.markForCheck();
+    }
+
+    /** Shows a short "could not load" line, with the underlying message when there is one. */
+    private showLoadError(detail: string | undefined): void {
+        this.LoadError = detail ? `Could not load agents: ${detail}` : 'Could not load agents.';
     }
 }

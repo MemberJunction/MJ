@@ -8,35 +8,50 @@
 
 import fs from 'fs-extra';
 import path from 'path';
+import type { SqlSchemaPlaceholder } from '@memberjunction/generic-database-provider';
 import { SyncConfig } from '../config';
+import { ApplySchemaPlaceholders, DEFAULT_SCHEMA_PLACEHOLDER } from './schema-placeholders';
 
 export interface SQLLoggerOptions {
-  enabled: boolean;
-  outputDirectory: string;
-  formatAsMigration: boolean;
+  enabled: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  outputDirectory: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  formatAsMigration: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 export class SQLLogger {
   private options: SQLLoggerOptions;
   private statements: string[] = [];
   private isInitialized = false;
+  private readonly schemaPlaceholders: SqlSchemaPlaceholder[];
   
-  constructor(syncConfig: SyncConfig | null) {
+  /**
+   * `schemaPlaceholders` are the rules a migration-format log applies (see `ResolveSchemaPlaceholders`);
+   * without them, `__mj` becomes `${flyway:defaultSchema}`. Kept for API callers: `mj sync push`
+   * passes no rules here and writes its log through the provider's `SqlLoggingSessionImpl`, so the
+   * tests of this parameter cover no production path.
+   */
+  constructor(syncConfig: SyncConfig | null, schemaPlaceholders?: SqlSchemaPlaceholder[]) {
     this.options = {
       enabled: syncConfig?.sqlLogging?.enabled ?? false,
       outputDirectory: syncConfig?.sqlLogging?.outputDirectory ?? './sql_logging',
       formatAsMigration: syncConfig?.sqlLogging?.formatAsMigration ?? false
     };
+    this.schemaPlaceholders = schemaPlaceholders && schemaPlaceholders.length > 0 ? schemaPlaceholders : [DEFAULT_SCHEMA_PLACEHOLDER];
   }
   
-  get enabled(): boolean {
+  get Enabled(): boolean {
     return this.options.enabled;
+  }
+
+  /** @deprecated Use {@link Enabled}. */
+  get enabled(): boolean {
+    return this.Enabled;
   }
   
   /**
    * Initialize the SQL logger and prepare output directory
    */
-  async initialize(): Promise<void> {
+  async Initialize(): Promise<void> {
     if (!this.options.enabled || this.isInitialized) {
       return;
     }
@@ -45,11 +60,16 @@ export class SQLLogger {
     await fs.ensureDir(this.options.outputDirectory);
     this.isInitialized = true;
   }
+
+  /** @deprecated Use {@link Initialize}. */
+  async initialize(): Promise<void> {
+    return this.Initialize();
+  }
   
   /**
    * Log a SQL statement
    */
-  logStatement(sql: string, params?: any[]): void {
+  LogStatement(sql: string, params?: any[]): void {
     if (!this.options.enabled) {
       return;
     }
@@ -69,27 +89,37 @@ export class SQLLogger {
     
     this.statements.push(formattedSql);
   }
+
+  /** @deprecated Use {@link LogStatement}. */
+  logStatement(sql: string, params?: any[]): void {
+    return this.LogStatement(sql, params);
+  }
   
   /**
    * Log a transaction boundary
    */
-  logTransaction(action: 'BEGIN' | 'COMMIT' | 'ROLLBACK'): void {
+  LogTransaction(action: 'BEGIN' | 'COMMIT' | 'ROLLBACK'): void {
     if (!this.options.enabled) {
       return;
     }
     
     this.statements.push(`${action} TRANSACTION;`);
   }
+
+  /** @deprecated Use {@link LogTransaction}. */
+  logTransaction(action: 'BEGIN' | 'COMMIT' | 'ROLLBACK'): void {
+    return this.LogTransaction(action);
+  }
   
   /**
    * Write the collected SQL statements to file
    */
-  async writeLog(): Promise<string | undefined> {
+  async WriteLog(): Promise<string | undefined> {
     if (!this.options.enabled || this.statements.length === 0) {
       return undefined;
     }
     
-    await this.initialize();
+    await this.Initialize();
     
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     let filename: string;
@@ -105,13 +135,10 @@ export class SQLLogger {
         `-- Generated at: ${new Date().toISOString()}`,
         '-- Description: Metadata changes pushed via mj sync push command',
         '',
-        '-- Note: Schema placeholders can be replaced during deployment',
-        '-- Replace ${flyway:defaultSchema} with your target schema name',
+        '-- Note: schema names are written as Flyway placeholders',
         '',
-        ...this.statements.map(stmt => {
-          // Add schema placeholders for migration format
-          return stmt.replace(/(\[?)__mj(\]?)\./g, '${flyway:defaultSchema}.');
-        })
+        // One pass, brackets kept; `schema.` inside string data is rewritten too
+        ...this.statements.map(stmt => ApplySchemaPlaceholders(stmt, this.schemaPlaceholders))
       ].join('\n');
     } else {
       // Regular SQL log format
@@ -131,12 +158,22 @@ export class SQLLogger {
     
     return filePath;
   }
+
+  /** @deprecated Use {@link WriteLog}. */
+  async writeLog(): Promise<string | undefined> {
+    return this.WriteLog();
+  }
   
   /**
    * Clear all logged statements
    */
-  clear(): void {
+  Clear(): void {
     this.statements = [];
+  }
+
+  /** @deprecated Use {@link Clear}. */
+  clear(): void {
+    return this.Clear();
   }
   
   /**

@@ -1,10 +1,11 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { NormalizeUUID } from "@memberjunction/global";
+import { NormalizeUUID, UUIDsEqual } from "@memberjunction/global";
+import type { BoundActionParams } from "@memberjunction/ai-core-plus";
 import { BaseAction } from "@memberjunction/actions";
 import { AIEngine } from "@memberjunction/aiengine";
 import { RunView } from "@memberjunction/core";
 import { MJActionEntity, MJActionParamEntity } from "@memberjunction/core-entities";
-import { runSemanticEntitySearch, getActionParamValue, getActionBooleanParam } from "./semantic-entity-search.helper";
+import { RunSemanticEntitySearch, GetActionParamValue, GetActionBooleanParam } from "./semantic-entity-search.helper";
 
 /**
  * Shared base for the "Find Best Action" / "Find Candidate Actions" wrappers.
@@ -19,17 +20,41 @@ import { runSemanticEntitySearch, getActionParamValue, getActionBooleanParam } f
  * it from a concrete subclass does not register an extra action.
  */
 export abstract class BaseFindActionsAction extends BaseAction {
+    /**
+     * Actions whose code is supplied dynamically (`Generated` or `Runtime`) must have
+     * `CodeApprovalStatus === 'Approved'` before they can be discovered or executed.
+     */
+    public static IsExecutableAction(action: Pick<MJActionEntity, 'Type' | 'CodeApprovalStatus'>): boolean {
+        if (action.Type === 'Generated' || action.Type === 'Runtime') {
+            return action.CodeApprovalStatus === 'Approved';
+        }
+        return true;
+    }
+
     /** Entity searched by this action. */
     protected get entityName(): string { return 'MJ: Actions'; }
     /** Verb used in error messages (e.g. "find best action"). */
     protected abstract get actionLabel(): string;
 
+    /**
+     * The action's parameters minus any the calling agent run binds (`Context.BoundActionParams`): keys are
+     * Action IDs compared as UUIDs, names compare case-insensitively. The same rule `@memberjunction/ai-agents`
+     * applies to its catalog, `UnboundParams(params, BindingsForAction(bound, actionID))` in
+     * `packages/AI/Agents/src/bound-action-params.ts`; it is kept inline so this action module does not load the agent
+     * runtime. `__tests__/bound-params-parity.test.ts` runs both on the same inputs: change them together.
+     */
+    private visibleParams(definitions: MJActionParamEntity[], bound: BoundActionParams | undefined, actionID: string): MJActionParamEntity[] {
+        const key = bound ? Object.keys(bound).find(id => UUIDsEqual(id, actionID)) : undefined;
+        const hidden = bound && key ? Object.keys(bound[key]).map(n => n.trim().toLowerCase()) : [];
+        return hidden.length === 0 ? definitions : definitions.filter(p => !hidden.includes((p.Name ?? '').trim().toLowerCase()));
+    }
+
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
-            const taskDescription = getActionParamValue(params, 'taskdescription') as string | undefined;
-            const maxResults = parseInt(String(getActionParamValue(params, 'maxresults') ?? '10'));
-            const minimumSimilarityScore = parseFloat(String(getActionParamValue(params, 'minimumsimilarityscore') ?? '0.5'));
-            const excludeAgentManagement = getActionBooleanParam(params, 'excludeagentmanagement', true);
+            const taskDescription = GetActionParamValue(params, 'taskdescription') as string | undefined;
+            const maxResults = parseInt(String(GetActionParamValue(params, 'maxresults') ?? '10'));
+            const minimumSimilarityScore = parseFloat(String(GetActionParamValue(params, 'minimumsimilarityscore') ?? '0.5'));
+            const excludeAgentManagement = GetActionBooleanParam(params, 'excludeagentmanagement', true);
 
             if (!taskDescription || taskDescription.trim().length === 0) {
                 return { Success: false, ResultCode: 'INVALID_INPUT', Message: 'TaskDescription parameter is required and cannot be empty' };
@@ -45,7 +70,7 @@ export abstract class BaseFindActionsAction extends BaseAction {
             }
 
             // Rank via the unified SearchEntity pipeline (over-fetch to allow post-filtering)
-            const search = await runSemanticEntitySearch(params, this.entityName, taskDescription, maxResults * 2, minimumSimilarityScore);
+            const search = await RunSemanticEntitySearch(params, this.entityName, taskDescription, maxResults * 2, minimumSimilarityScore);
             if (!search.ok) {
                 return { Success: false, ResultCode: search.resultCode ?? 'SEARCH_FAILED', Message: search.message ?? 'Semantic search failed' };
             }
@@ -64,6 +89,7 @@ export abstract class BaseFindActionsAction extends BaseAction {
             if (excludeAgentManagement) {
                 matched = matched.filter(m => m.action.Category !== 'Agent Management');
             }
+            matched = matched.filter(m => BaseFindActionsAction.IsExecutableAction(m.action));
             matched = matched.slice(0, maxResults);
 
             if (matched.length === 0) {
@@ -93,6 +119,10 @@ export abstract class BaseFindActionsAction extends BaseAction {
                 }
             }
 
+            // A parameter the calling agent run binds (ExecuteAgentParams.boundActionParams, stamped on the
+            // action Context as BoundActionParams) is left out, exactly as the agent's own catalog leaves it out:
+            // this action is where a model is sent to learn an action's parameters, so it must hide the same names.
+            const bound = (params.Context as { BoundActionParams?: BoundActionParams } | undefined)?.BoundActionParams;
             const actionsWithParams = matched.map(m => ({
                 actionId: m.action.ID,
                 actionName: m.action.Name,
@@ -101,7 +131,7 @@ export abstract class BaseFindActionsAction extends BaseAction {
                 categoryName: m.action.Category,
                 status: m.action.Status,
                 driverClass: m.action.DriverClass,
-                parameters: (paramsByActionId.get(m.action.ID) || []).map(p => ({
+                parameters: this.visibleParams(paramsByActionId.get(m.action.ID) || [], bound, m.action.ID).map(p => ({
                     name: p.Name,
                     type: p.Type,
                     valueType: p.ValueType,

@@ -9,6 +9,7 @@ import {
     ProviderType,
     CompositeKey,
     EntityDependency,
+    GetRecordDependenciesOptions,
     BaseEntity,
     BaseEntityResult,
     SaveSQLResult,
@@ -18,15 +19,43 @@ import {
     IMetadataProvider,
     RunQuerySQLFilterManager,
     RestoreContext,
+    CloneContext,
+    SyncContext,
+    RecordChangeSource,
     RecordChangePayload,
     EntityDeleteOptions,
+    EntitySaveOptions,
+    GetDiagnosticContext,
+    IsDiagnosticCaptureSuppressed,
+    RunViewWithCacheCheckParams,
+    Metadata,
+    LocalCacheManager,
 } from '@memberjunction/core';
 
 
-import { GenericDatabaseProvider, SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '@memberjunction/generic-database-provider';
+import {
+    GenericDatabaseProvider,
+    SaveCoercedValue,
+    SaveCallBinding,
+    SaveSQLFragment,
+    SaveReturnContext,
+    DescribeStatementFailure,
+    SummarizeSqlParameters,
+    FormatSqlParameterTypesForError,
+    ExecuteSQLBatchOptions,
+    NamedQueryParameter,
+    RecordChangeSnapshotColumnKindOf,
+    DoomedTransactionError,
+} from '@memberjunction/generic-database-provider';
+import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
+import {
+    DescribeCatalogParameters, DescribeWrapperSQL, FieldDescriptionOf, MapPostgreSQLDescribeFields, POSTGRESQL_DESCRIBE_CATALOG_SQL, POSTGRESQL_DESCRIBE_TIMEOUT_MS,
+    type PostgreSQLDescribeCatalogRow,
+} from './statementDescription.js';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
+import { BytesToBase64, EscapeSQLString, IsByteArray, TryBase64ToBytes } from '@memberjunction/global';
 import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
-import { PGConnectionManager } from './pgConnectionManager.js';
+import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionManager.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
@@ -71,11 +100,72 @@ export const POSTGRESQL_PROCEDURE_PARAM_LIMIT = 90;
  * - Boolean columns use true/false instead of 1/0
  * - Identifier quoting uses "double quotes" instead of [brackets]
  */
+/**
+ * Optional `ChangeContext` and `IntegrationID` columns and their `$n` placeholders for a Record Change
+ * insert, or nothing when neither is set. Only clones and sync operations set them, so every other
+ * tracked write keeps working on a database whose RecordChange table doesn't have the columns yet.
+ */
+function changeContextSQL(
+    changeContext: string | null | undefined,
+    placeholder: number,
+    integrationID?: string | null,
+): { column: string; value: string; parameters: string[] } {
+    let column = '';
+    let value = '';
+    const parameters: string[] = [];
+    let nextPlaceholder = placeholder;
+    if (changeContext) {
+        column += ', "ChangeContext"';
+        value += `, $${nextPlaceholder++}::text`;
+        parameters.push(changeContext);
+    }
+    if (integrationID) {
+        column += ', "IntegrationID"';
+        value += `, $${nextPlaceholder++}::uuid`;
+        parameters.push(integrationID);
+    }
+    return { column, value, parameters };
+}
+
 export class PostgreSQLDataProvider extends GenericDatabaseProvider implements IColocatedVectorHost {
+    private static readonly PG_VERSION_MAJOR_DIVISOR = 10000; // PostgreSQL encodes server_version_num as major * 10000 + minor
+    private static readonly DEFAULT_PG_PORT = 5432; // Standard PostgreSQL TCP port when PGConnectionConfig.Port is omitted
+
+    /**
+     * Per-pool memoized server version probe results (both succeeded version numbers and
+     * attempted-but-failed `null` entries) so per-request providers sharing a pool never
+     * re-probe or spam `LogError` on repeated `Config()` / `ConfigWithSharedPool()` calls (Finding 180).
+     */
+    private static readonly _serverVersionByPool = new WeakMap<pg.Pool, { VersionNum: number | null }>();
+    /**
+     * Per-target (`host:port:database`) memoized server version probe results so independent
+     * providers opening pools against the same target also probe and log at most once (Finding 180).
+     */
+    private static readonly _serverVersionByTarget = new Map<string, { VersionNum: number | null }>();
+    /** Deduplicates concurrent initial `SHOW server_version_num` probes on the same pool. */
+    private static readonly _inFlightServerVersionByPool = new WeakMap<pg.Pool, Promise<number | null>>();
+
     private _connectionManager: PGConnectionManager = new PGConnectionManager();
     private _configData: PostgreSQLProviderConfigData | null = null;
     private _schemaName: string = '__mj';
     private _transaction: pg.PoolClient | null = null;
+    /** Detected PostgreSQL server_version_num (e.g., 150008, 160004), or null when unprobed or detection failed. */
+    private _pgServerVersionNum: number | null = null;
+
+    /** Raw PostgreSQL `server_version_num` detected from the live pool, or `null` if unprobed/unavailable. */
+    public get ServerVersionNum(): number | null {
+        return this._pgServerVersionNum;
+    }
+
+    /**
+     * Detected PostgreSQL major version (e.g. 15, 16, 17), or `null` when unprobed or detection failed.
+     * Unknown is NEVER coerced to a default version number (Finding 170).
+     */
+    public get ServerMajorVersion(): number | null {
+        return this._pgServerVersionNum !== null
+            ? Math.floor(this._pgServerVersionNum / PostgreSQLDataProvider.PG_VERSION_MAJOR_DIVISOR)
+            : null;
+    }
 
     // ─── Platform Identity ───────────────────────────────────────────
 
@@ -136,9 +226,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const unionParts = childEntities
             .filter(child => child.PrimaryKeys.length > 0)
             .map(child => {
-                const schema = child.SchemaName || '__mj';
+                const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
                 const sourceRef = pgDialect.QuoteSchema(schema, child.BaseView);
-                const pkRef = pgDialect.QuoteIdentifier(child.PrimaryKeys[0].Name);
+                const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
                 const nameLit = pgDialect.QuoteStringLiteral(child.Name);
                 return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${pkValueLit}`;
             });
@@ -146,36 +236,91 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return unionParts.join(' UNION ALL ');
     }
 
-    protected override BuildHardLinkDependencySQL(entityDependencies: EntityDependency[], compositeKey: CompositeKey): string {
+    protected override BuildChildDiscoveryBatchSQL(childEntities: EntityInfo[], recordPKValues: string[]): string {
+        if (recordPKValues.length === 0) return '';
+        const inList = recordPKValues.map(v => pgDialect.QuoteStringLiteral(v)).join(', ');
+        const aliasEntityName = pgDialect.QuoteColumnAlias('EntityName');
+        const aliasRecordPK = pgDialect.QuoteColumnAlias('RecordPK');
+        const aliasPriority = pgDialect.QuoteColumnAlias('Priority');
+        const unionParts = childEntities
+            .filter(child => child.PrimaryKeys.length > 0)
+            .map((child, idx) => {
+                const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+                const sourceRef = pgDialect.QuoteSchema(schema, child.BaseView);
+                const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A shared key
+                const nameLit = pgDialect.QuoteStringLiteral(child.Name);
+                return `SELECT ${nameLit} AS ${aliasEntityName}, CAST(${pkRef} AS TEXT) AS ${aliasRecordPK}, ${idx + 1} AS ${aliasPriority} FROM ${sourceRef} WHERE ${pkRef} IN (${inList})`;
+            });
+        if (unionParts.length === 0) return '';
+        return unionParts.join(' UNION ALL ');
+    }
+
+    protected override BuildHardLinkDependencySQL(
+        entityDependenciesOrName: EntityDependency[] | string,
+        compositeKey: CompositeKey,
+        options?: GetRecordDependenciesOptions,
+        contextUser?: UserInfo,
+    ): string {
+        const entityDependencies = this.resolveEntityDependencies(entityDependenciesOrName);
         let sSQL = '';
         for (const dep of entityDependencies) {
             const entityInfo = this.Entities.find(e => e.Name.trim().toLowerCase() === dep.EntityName?.trim().toLowerCase());
             const relatedEntityInfo = this.Entities.find(e => e.Name.trim().toLowerCase() === dep.RelatedEntityName?.trim().toLowerCase());
             if (!entityInfo || !relatedEntityInfo) continue;
+            if (!this.shouldIncludeDependencyEntity(relatedEntityInfo, options, contextUser)) continue;
 
-            const quotes = entityInfo.FirstPrimaryKey.NeedsQuotes ? "'" : '';
+            const fkField = relatedEntityInfo.Fields.find(f => f.Name.trim().toLowerCase() === dep.FieldName?.trim().toLowerCase());
+            if (fkField?.EntityIDFieldName && fkField.EntityIDFieldName.trim().length > 0) continue;
+
+            const pksToProject = relatedEntityInfo.PrimaryKeys?.length ? relatedEntityInfo.PrimaryKeys : entityInfo.PrimaryKeys;
             const pkParts: string[] = [];
-            for (const pk of entityInfo.PrimaryKeys) {
+            for (const pk of pksToProject) {
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
             }
             const primaryKeySelectString = pkParts.join(" || '" + CompositeKey.DefaultFieldDelimiter + "' || ");
+            const sourceObject = this.resolveDependencySourceObject(relatedEntityInfo, [dep.FieldName]);
+            const pkLiteral = this.RenderPrimaryKeyLiteral(entityInfo.FirstPrimaryKey, compositeKey.GetValueByIndex(0), entityInfo.Name); // first-pk-ok: a foreign key targets a single column; quoting follows that FK target's type
 
             if (sSQL.length > 0) sSQL += ' UNION ALL ';
             sSQL += 'SELECT '
                 + "'" + dep.EntityName + '\' AS "EntityName", '
                 + "'" + dep.RelatedEntityName + '\' AS "RelatedEntityName", '
                 + primaryKeySelectString + ' AS "PrimaryKeyValue", '
-                + "'" + dep.FieldName + '\' AS "FieldName" '
-                + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, relatedEntityInfo.BaseView) + ' '
-                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                + "'" + dep.FieldName + '\' AS "FieldName", '
+                + 'false AS "IsSoftLink", '
+                + 'NULL AS "EntityIDFieldName" '
+                + 'FROM ' + pgDialect.QuoteSchema(relatedEntityInfo.SchemaName, sourceObject) + ' '
+                + 'WHERE ' + pgDialect.QuoteIdentifier(dep.FieldName) + ' = ' + pkLiteral;
         }
         return sSQL;
     }
 
-    protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
+    protected override BuildSoftLinkDependencySQL(
+        entityName: string,
+        compositeKey: CompositeKey,
+        options?: GetRecordDependenciesOptions,
+        contextUser?: UserInfo,
+    ): string {
+        // The entity we are finding dependents OF is `entityName` - the target. Every WHERE clause below
+        // filters on THAT entity's ID and THAT record's key; `entity` in the loop is the *holder* of the
+        // link, which is a different thing entirely.
+        const targetEntity = this.EntityByName(entityName);
+        if (!targetEntity) {
+            throw new Error(`Entity ${entityName} not found in metadata`);
+        }
+        // Single-primary-key records referenced by polymorphic tables may store either the canonical
+        // `ID|<guid>` encoding (`CompositeKey.ToRecordID()`) OR the bare primary key value (`<guid>`).
+        const targetRecordID = compositeKey.ToRecordID().replace(/'/g, "''");
+        const bareValue =
+            compositeKey.KeyValuePairs.length === 1
+                ? String(compositeKey.KeyValuePairs[0].Value ?? '').replace(/'/g, "''")
+                : '';
+
         let sSQL = '';
         this.Entities.forEach(entity => {
-            const quotes = entity.FirstPrimaryKey.NeedsQuotes ? "'" : '';
+            if (!this.shouldIncludeDependencyEntity(entity, options, contextUser)) {
+                return;
+            }
             const pkParts: string[] = [];
             for (const pk of entity.PrimaryKeys) {
                 pkParts.push("'" + pk.Name + "' || '|' || CAST(" + pgDialect.QuoteIdentifier(pk.Name) + " AS TEXT)");
@@ -184,14 +329,24 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
             entity.Fields.filter(f => f.EntityIDFieldName && f.EntityIDFieldName.length > 0).forEach(f => {
                 if (sSQL.length > 0) sSQL += ' UNION ALL ';
+                const sourceObject = this.resolveDependencySourceObject(entity, [f.Name, f.EntityIDFieldName]);
+                const recordIDPredicate =
+                    bareValue && bareValue !== targetRecordID
+                        ? pgDialect.QuoteIdentifier(f.Name) + " IN ('" + targetRecordID + "', '" + bareValue + "')"
+                        : pgDialect.QuoteIdentifier(f.Name) + " = '" + targetRecordID + "'";
+                // Both literals are always quoted regardless of any primary key type: the discriminator
+                // column is a uuid FK to __mj.Entity and the payload column is text. Deriving quoting from
+                // the holder's primary key type emitted unquoted literals for an integer-keyed holder.
                 sSQL += 'SELECT '
                     + "'" + entityName + '\' AS "EntityName", '
                     + "'" + entity.Name + '\' AS "RelatedEntityName", '
                     + primaryKeySelectString + ' AS "PrimaryKeyValue", '
-                    + "'" + f.Name + '\' AS "FieldName" '
-                    + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, entity.BaseView) + ' '
-                    + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + ' = ' + quotes + entity.ID + quotes
-                    + ' AND ' + pgDialect.QuoteIdentifier(f.Name) + ' = ' + quotes + compositeKey.GetValueByIndex(0) + quotes;
+                    + "'" + f.Name + '\' AS "FieldName", '
+                    + 'true AS "IsSoftLink", '
+                    + "'" + f.EntityIDFieldName + '\' AS "EntityIDFieldName" '
+                    + 'FROM ' + pgDialect.QuoteSchema(entity.SchemaName, sourceObject) + ' '
+                    + 'WHERE ' + pgDialect.QuoteIdentifier(f.EntityIDFieldName) + " = '" + targetEntity.ID + "'"
+                    + ' AND ' + recordIDPredicate;
             });
         });
         return sSQL;
@@ -217,6 +372,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     get DatabaseConnection(): pg.Pool {
         return this._connectionManager.Pool;
+    }
+
+    /** Reads the live counts from the pg pool, or `null` before the pool is initialized. */
+    public override GetPoolStats(): DatabasePoolStats | null {
+        if (!this._connectionManager.IsConnected) {
+            return null;
+        }
+        const pool = this._connectionManager.Pool;
+        return {
+            TotalConnections: pool.totalCount,
+            ActiveConnections: pool.totalCount - pool.idleCount,
+            IdleConnections: pool.idleCount,
+            WaitingRequests: pool.waitingCount,
+        };
     }
 
     get InstanceConnectionString(): string {
@@ -255,12 +424,95 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             parent.ExcludeSchemas,
             false,
         );
+        cfg.ConcurrencyCheck = this.ConcurrencyCheck;
+        cfg.DeltaUpdates = this.DeltaUpdates;
+        cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
+        child._pgServerVersionNum = this._pgServerVersionNum;
         await child.ConfigWithSharedPool(cfg, this.DatabaseConnection);
         return child;
     }
 
     protected get Metadata(): IMetadataProvider {
         return this as unknown as IMetadataProvider;
+    }
+
+    private static serverVersionTargetKey(config: PGConnectionConfig | null | undefined): string | null {
+        const host = config?.Host?.trim().toLowerCase();
+        const database = config?.Database?.trim();
+        if (!host || !database) {
+            return null;
+        }
+        const port = config?.Port ?? PostgreSQLDataProvider.DEFAULT_PG_PORT;
+        return `${host}:${port}:${database}`;
+    }
+
+    /**
+     * Probes `SHOW server_version_num` on the active pool at most once per pool/connection target
+     * so callers (e.g. Canon graph building) can detect PostgreSQL < 16 cleanly. Memoizes both
+     * successful versions and attempted-but-failed (`null`) results so repeated `Config()` refreshes
+     * and per-request providers never re-probe or spam `LogError` (Findings 170 & 180).
+     */
+    private async detectServerVersion(): Promise<void> {
+        const pool = this._connectionManager.Pool;
+        const targetKey = PostgreSQLDataProvider.serverVersionTargetKey(
+            this._configData?.ConnectionConfig ?? this._connectionManager.Config,
+        );
+
+        const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(pool);
+        if (cachedByPool !== undefined) {
+            this._pgServerVersionNum = cachedByPool.VersionNum;
+            return;
+        }
+        if (targetKey !== null) {
+            const cachedByTarget = PostgreSQLDataProvider._serverVersionByTarget.get(targetKey);
+            if (cachedByTarget !== undefined) {
+                this._pgServerVersionNum = cachedByTarget.VersionNum;
+                PostgreSQLDataProvider._serverVersionByPool.set(pool, cachedByTarget);
+                return;
+            }
+        }
+
+        const inFlight = PostgreSQLDataProvider._inFlightServerVersionByPool.get(pool);
+        if (inFlight) {
+            this._pgServerVersionNum = await inFlight;
+            return;
+        }
+
+        const probePromise = (async (): Promise<number | null> => {
+            let detectedVersionNum: number | null = null;
+            try {
+                const res = await pool.query<{ server_version_num?: string | number }>(
+                    'SHOW server_version_num',
+                );
+                const raw = res?.rows?.[0]?.server_version_num;
+                const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    detectedVersionNum = parsed;
+                } else {
+                    LogError(
+                        `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                    );
+                }
+            } catch (err) {
+                LogError(
+                    `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
+                );
+            }
+
+            const entry = { VersionNum: detectedVersionNum };
+            PostgreSQLDataProvider._serverVersionByPool.set(pool, entry);
+            if (targetKey !== null) {
+                PostgreSQLDataProvider._serverVersionByTarget.set(targetKey, entry);
+            }
+            return detectedVersionNum;
+        })();
+
+        PostgreSQLDataProvider._inFlightServerVersionByPool.set(pool, probePromise);
+        try {
+            this._pgServerVersionNum = await probePromise;
+        } finally {
+            PostgreSQLDataProvider._inFlightServerVersionByPool.delete(pool);
+        }
     }
 
     async Config(configData: PostgreSQLProviderConfigData): Promise<boolean> {
@@ -281,6 +533,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const sameConn = cm.IsConnected && this.connectionConfigsEqual(cm.Config, configData.ConnectionConfig);
             if (!sameConn) {
                 await cm.Initialize(configData.ConnectionConfig);
+                this._pgServerVersionNum = null;
+            }
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
             }
 
             // Set the platform so RunQuerySQLFilterManager produces PG-appropriate
@@ -306,6 +562,45 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Returns `true` when global metadata and `LocalCacheManager` are warm in memory and `pool`
+     * is non-null so {@link ConfigureFromGlobalSync} can configure a per-request provider without I/O.
+     */
+    public static CanConfigureFromGlobalSync(pool: pg.Pool | null | undefined): boolean {
+        if (!pool || !Metadata.Provider || !LocalCacheManager.Instance.IsInitialized) { // global-provider-ok: fast-path readiness check for global metadata
+            return false;
+        }
+        return (Metadata.Provider.AllMetadata?.AllEntities?.length ?? 0) > 0; // global-provider-ok: verifies global metadata entities are warm
+    }
+
+    /**
+     * Synchronously configures a per-request `PostgreSQLDataProvider` sharing `existingPool` when
+     * global metadata and `LocalCacheManager` are already warm in memory. Returns `false` if any
+     * dependency is not yet warm, allowing callers to fall back to async {@link ConfigWithSharedPool}.
+     */
+    public ConfigureFromGlobalSync(configData: PostgreSQLProviderConfigData, existingPool: pg.Pool): boolean {
+        if (!existingPool) {
+            return false;
+        }
+        if (!this.ConfigureFromGlobalMetadataSync(configData)) {
+            return false;
+        }
+        this._configData = configData;
+        this._schemaName = configData.MJCoreSchemaName || '__mj';
+        this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+        const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones from global provider metadata without extra I/O
+        if (globalProvider instanceof PostgreSQLDataProvider) {
+            this._pgServerVersionNum = globalProvider._pgServerVersionNum;
+        } else {
+            const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(existingPool);
+            if (cachedByPool !== undefined) {
+                this._pgServerVersionNum = cachedByPool.VersionNum;
+            }
+        }
+        RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
+        return true;
+    }
+
+    /**
      * Configures this provider to share an existing pool from another PostgreSQLDataProvider.
      * Used for per-request providers that should reuse the primary provider's connection pool.
      */
@@ -314,6 +609,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
             this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
+            }
+            RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
             return await super.Config(configData);
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -331,11 +630,77 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     // ─── SQL Execution ───────────────────────────────────────────────
 
+    /**
+     * Executes a query on the given PostgreSQL queryable source while notifying
+     * registered `ISqlObserver` listeners and active SQL logging sessions.
+     */
+    public async ExecuteObservedQuery<T = Record<string, unknown>>(
+        source: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }> },
+        sqlText: string,
+        params?: unknown[],
+        options?: ExecuteSQLOptions,
+        contextUser?: UserInfo,
+    ): Promise<Array<T>> {
+        const startTime = performance.now();
+        try {
+            const result = await source.query(sqlText, params);
+            const durationMs = performance.now() - startTime;
+            const rows = (result?.rows ?? []) as Array<T>;
+            const rowCount = Array.isArray(result?.rows)
+                ? result.rows.length
+                : typeof result?.rowCount === 'number'
+                  ? result.rowCount
+                  : 0;
+            if (!options?.ignoreLogging && !IsDiagnosticCaptureSuppressed() && GenericDatabaseProvider.HasSqlObservers()) {
+                GenericDatabaseProvider.NotifySqlObservers({
+                    ts: Date.now(),
+                    sql: sqlText,
+                    parameterSummaries: SummarizeSqlParameters(params, !(options?.isMutation ?? false)),
+                    durationMs,
+                    rowCount,
+                    isMutation: options?.isMutation ?? false,
+                    description: options?.description,
+                    diagnosticContext: GetDiagnosticContext(),
+                    ignoreLogging: options?.ignoreLogging,
+                });
+            }
+            if (!options?.ignoreLogging && this.HasActiveSqlLoggingSessions) {
+                await this._logSqlStatement(
+                    sqlText,
+                    params,
+                    options?.description,
+                    options?.ignoreLogging ?? false,
+                    options?.isMutation ?? false,
+                    undefined,
+                    contextUser,
+                );
+            }
+            return rows;
+        } catch (err) {
+            const durationMs = performance.now() - startTime;
+            if (!options?.ignoreLogging && !IsDiagnosticCaptureSuppressed() && GenericDatabaseProvider.HasSqlObservers()) {
+                GenericDatabaseProvider.NotifySqlObservers({
+                    ts: Date.now(),
+                    sql: sqlText,
+                    parameterSummaries: SummarizeSqlParameters(params, false),
+                    durationMs,
+                    rowCount: 0,
+                    isMutation: options?.isMutation ?? false,
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                    description: options?.description,
+                    diagnosticContext: GetDiagnosticContext(),
+                    ignoreLogging: options?.ignoreLogging,
+                });
+            }
+            throw err;
+        }
+    }
+
     async ExecuteSQL<T>(
         query: string,
         parameters?: unknown[],
         options?: ExecuteSQLOptions,
-        _contextUser?: UserInfo
+        contextUser?: UserInfo
     ): Promise<Array<T>> {
         const processedParams = PGQueryParameterProcessor.ProcessParameters(parameters);
         // Auto-quote PascalCase identifiers in raw SQL. MJ has lots of hand-written
@@ -346,23 +711,446 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // identifiers to lowercase and the actual columns/views are mixed-case.
         // Tokenizer-based quoting matches what PostgreSQLCodeGenProvider already
         // does for codegen-time SQL — runtime gets the same treatment.
-        const quotedQuery = this.autoQuoteIdentifiers(query);
+        const quotedQuery = this.AutoQuoteIdentifiers(query);
         try {
             if (options?.connectionSource) {
                 const bypass = options.connectionSource as {
-                    query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+                    query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
                 };
-                const bypassResult = await bypass.query(quotedQuery, processedParams);
-                return bypassResult.rows as T[];
+                return await this.ExecuteObservedQuery<T>(bypass, quotedQuery, processedParams, options, contextUser);
             }
-            this.AssertAmbientTransactionUsable();
-            const source = this._transaction ?? this._connectionManager.Pool;
-            const result = await source.query(quotedQuery, processedParams);
-            return result.rows as T[];
+            const timeoutMs = this.effectiveTimeoutMs(options?.timeoutMs);
+            // Both protections are skipped only for a statement that will run inside the caller's own
+            // transaction — the same membership resolveQuerySource routes on. Asking "is any transaction
+            // open on this instance?" instead would strip them from an unrelated caller, whose
+            // statement then runs on the pool with neither (#4786).
+            const joinsCallerTransaction = !options?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
+            const readOnly = !!options?.readOnlyTransaction && !joinsCallerTransaction;
+            const timed = timeoutMs !== undefined && !joinsCallerTransaction;
+            if (readOnly || timed) {
+                return await this.executeOnOwnConnection<T>(quotedQuery, processedParams, readOnly, timeoutMs, options, contextUser);
+            }
+            if (options?.ignoreAmbientTransaction) {
+                // A read that does not join the ambient transaction: straight to the pool (#4514).
+                return await this.ExecuteObservedQuery<T>(this._connectionManager.Pool, quotedQuery, processedParams, options, contextUser);
+            }
+            const source = this.resolveQuerySource();
+            return await this.ExecuteObservedQuery<T>(source, quotedQuery, processedParams, options, contextUser);
         } catch (err) {
             const desc = options?.description ? ` [${options.description}]` : '';
-            LogError(`PostgreSQLDataProvider.ExecuteSQL failed${desc}: ${err instanceof Error ? err.message : String(err)}`);
+            const paramSummary = processedParams && processedParams.length > 0
+                ? ` (Parameters: ${FormatSqlParameterTypesForError(processedParams)})`
+                : '';
+            LogError(`PostgreSQLDataProvider.ExecuteSQL failed${desc}${paramSummary}: ${err instanceof Error ? err.message : String(err)}`);
             throw err;
+        }
+    }
+
+    /**
+     * The statement limit for a call that asked for `requested` milliseconds: never longer than
+     * the pool's own `statement_timeout`, so a caller can shorten the limit but not lift it.
+     * `undefined` when the call asked for none.
+     */
+    private effectiveTimeoutMs(requested: number | undefined): number | undefined {
+        if (!requested || requested <= 0) return undefined;
+        const poolLimit = this._connectionManager.Config?.StatementTimeoutMs;
+        const ms = Math.floor(requested);
+        return poolLimit && poolLimit > 0 ? Math.min(ms, poolLimit) : ms;
+    }
+
+    /**
+     * Returns a connection used by {@link executeOnOwnConnection} to the pool after releasing any
+     * advisory lock the statement took: a session-level advisory lock survives the transaction's
+     * end, so it would otherwise stay on the pooled connection. A connection that cannot be cleaned
+     * is discarded instead.
+     */
+    private async releaseOwnConnection(client: pg.PoolClient): Promise<void> {
+        try {
+            await client.query('SELECT pg_advisory_unlock_all()');
+            client.release();
+        } catch (err) {
+            client.release(err instanceof Error ? err : new Error(String(err)));
+        }
+    }
+
+    /**
+     * Runs one statement on its own pooled connection inside a transaction of its own.
+     *
+     * - `readOnly`: `BEGIN READ ONLY … ROLLBACK`. Writes fail, and the rollback undoes any session
+     *   setting the statement made, so the connection goes back to the pool unchanged.
+     * - `timeoutMs`: `SET LOCAL statement_timeout` for this statement only; PostgreSQL cancels it
+     *   when the limit passes. Without `readOnly` the transaction commits, so writes still land.
+     *
+     * Advisory locks the statement took are released before the connection goes back to the pool.
+     */
+    private async executeOnOwnConnection<T>(
+        sql: string,
+        params: unknown[] | undefined,
+        readOnly: boolean,
+        timeoutMs: number | undefined,
+        options?: ExecuteSQLOptions,
+        contextUser?: UserInfo,
+    ): Promise<Array<T>> {
+        const client = await this._connectionManager.AcquireClient();
+        try {
+            await client.query(readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
+            try {
+                if (timeoutMs !== undefined) {
+                    await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
+                }
+                const rows = await this.ExecuteObservedQuery<T>(client, sql, params, options, contextUser);
+                await client.query(readOnly ? 'ROLLBACK' : 'COMMIT');
+                return rows;
+            } catch (err) {
+                await client.query('ROLLBACK').catch(() => undefined);
+                throw err;
+            }
+        } finally {
+            await this.releaseOwnConnection(client);
+        }
+    }
+
+    /**
+     * Executes multiple SQL queries on a single connection and returns an array of result arrays,
+     * one per query. Overrides GenericDatabaseProvider.ExecuteSQLBatch to avoid checking out multiple
+     * connections from the pool in parallel.
+     *
+     * - Empty `queries`: returns `[]` immediately without checking out any connection.
+     * - Single query: delegates to `ExecuteSQL` and wraps in a single-element array.
+     * - Multiple queries without parameters: joins statements with `\n;\n` to prevent trailing `--`
+     *   comments from swallowing subsequent tokens, executing in a single network round-trip on one
+     *   connection.
+     * - Multiple queries with parameters: executes sequentially on the same checked-out connection.
+     * - Always releases checked-out connections in a `finally` block to prevent pool starvation.
+     */
+    public override async ExecuteSQLBatch(
+        queries: string[],
+        parameters?: unknown[][] | ExecuteSQLBatchOptions,
+        options?: ExecuteSQLBatchOptions | UserInfo,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>[][]> {
+        if (!queries || queries.length === 0) {
+            return [];
+        }
+
+        let actualParams: unknown[][] | undefined;
+        let actualOptions: ExecuteSQLBatchOptions | undefined;
+        let actualUser: UserInfo | undefined;
+
+        if (Array.isArray(parameters)) {
+            actualParams = parameters;
+            actualOptions = options as ExecuteSQLBatchOptions | undefined;
+            actualUser = contextUser;
+        } else if (parameters && typeof parameters === 'object' && !('length' in parameters)) {
+            actualParams = undefined;
+            actualOptions = parameters as ExecuteSQLBatchOptions;
+            actualUser = options as UserInfo | undefined;
+        } else {
+            actualParams = undefined;
+            actualOptions = options as ExecuteSQLBatchOptions | undefined;
+            actualUser = contextUser;
+        }
+
+        if (queries.length === 1) {
+            const execOptions: ExecuteSQLOptions | undefined = actualOptions ? {
+                description: actualOptions.description,
+                ignoreLogging: actualOptions.ignoreLogging,
+                isMutation: actualOptions.isMutation,
+                ignoreAmbientTransaction: actualOptions.ignoreAmbientTransaction,
+            } : undefined;
+            const singleParam = actualParams?.[0];
+            const singleResult = await this.ExecuteSQL<Record<string, unknown>>(
+                queries[0],
+                singleParam,
+                execOptions,
+                actualUser,
+            );
+            return [singleResult];
+        }
+
+        const optionsConnectionSource = (actualOptions as ExecuteSQLOptions | undefined)?.connectionSource as {
+            query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>;
+        } | undefined;
+
+        const joinsAmbient = !actualOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
+        if (joinsAmbient) {
+            this.AssertAmbientTransactionUsable();
+        }
+
+        let client: pg.PoolClient | { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }> } | null = null;
+        const shouldRelease = !joinsAmbient && !optionsConnectionSource;
+
+        try {
+            if (optionsConnectionSource) {
+                client = optionsConnectionSource;
+            } else if (joinsAmbient) {
+                client = this._transaction!;
+            } else {
+                client = await this._connectionManager.AcquireClient();
+            }
+
+            const hasParams = actualParams !== undefined && actualParams.some((p) => p && p.length > 0);
+            if (hasParams) {
+                return await this.executeSequentialBatchOnClient(client, queries, actualParams, actualOptions, actualUser);
+            }
+
+            return await this.executeMultiStatementBatchOnClient(client, queries, actualOptions, actualUser);
+        } finally {
+            if (shouldRelease && client) {
+                await this.releaseOwnConnection(client as pg.PoolClient);
+            }
+        }
+    }
+
+    private async executeSequentialBatchOnClient(
+        client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }> },
+        queries: string[],
+        parameters: unknown[][] | undefined,
+        options: ExecuteSQLBatchOptions | undefined,
+        contextUser: UserInfo | undefined,
+    ): Promise<Record<string, unknown>[][]> {
+        const results: Record<string, unknown>[][] = [];
+        for (let i = 0; i < queries.length; i++) {
+            const q = queries[i];
+            const p = parameters?.[i];
+            const quotedQuery = this.AutoQuoteIdentifiers(q);
+            const processedParams = PGQueryParameterProcessor.ProcessParameters(p);
+            const execOptions: ExecuteSQLOptions | undefined = options ? {
+                description: options.description ? `${options.description} [${i + 1}/${queries.length}]` : undefined,
+                ignoreLogging: options.ignoreLogging,
+                isMutation: options.isMutation,
+                ignoreAmbientTransaction: options.ignoreAmbientTransaction,
+            } : undefined;
+            const rows = await this.ExecuteObservedQuery<Record<string, unknown>>(
+                client,
+                quotedQuery,
+                processedParams,
+                execOptions,
+                contextUser,
+            );
+            results.push(rows);
+        }
+        return results;
+    }
+
+    private async executeMultiStatementBatchOnClient(
+        client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+        queries: string[],
+        options: ExecuteSQLBatchOptions | undefined,
+        contextUser: UserInfo | undefined,
+    ): Promise<Record<string, unknown>[][]> {
+        const quotedQueries = queries.map((q) => this.AutoQuoteIdentifiers(q));
+        const formattedQueries = quotedQueries.map((q) => {
+            const trimmed = q.trim();
+            return trimmed.endsWith(';') ? `${trimmed}\n` : `${trimmed}\n;\n`;
+        });
+        const combinedSql = formattedQueries.join('');
+        const startTime = performance.now();
+        try {
+            const rawResult = await client.query(combinedSql);
+            const durationMs = performance.now() - startTime;
+            const resultSets: Array<{ rows?: unknown[]; rowCount?: number | null }> = Array.isArray(rawResult)
+                ? (rawResult as Array<{ rows?: unknown[]; rowCount?: number | null }>)
+                : [rawResult as { rows?: unknown[]; rowCount?: number | null }];
+
+            const totalRowCount = resultSets.reduce(
+                (sum, r) => sum + (Array.isArray(r?.rows) ? r.rows.length : (typeof r?.rowCount === 'number' ? r.rowCount : 0)),
+                0,
+            );
+
+            if (!options?.ignoreLogging && !IsDiagnosticCaptureSuppressed() && GenericDatabaseProvider.HasSqlObservers()) {
+                GenericDatabaseProvider.NotifySqlObservers({
+                    ts: Date.now(),
+                    sql: combinedSql,
+                    parameterSummaries: [],
+                    durationMs,
+                    rowCount: totalRowCount,
+                    isMutation: options?.isMutation ?? false,
+                    description: options?.description ?? 'ExecuteSQLBatch',
+                    diagnosticContext: GetDiagnosticContext(),
+                    ignoreLogging: options?.ignoreLogging,
+                });
+            }
+
+            if (!options?.ignoreLogging && this.HasActiveSqlLoggingSessions) {
+                await this._logSqlStatement(
+                    combinedSql,
+                    undefined,
+                    options?.description ?? 'ExecuteSQLBatch',
+                    options?.ignoreLogging ?? false,
+                    options?.isMutation ?? false,
+                    undefined,
+                    contextUser,
+                );
+            }
+
+            if (Array.isArray(rawResult)) {
+                return resultSets.map((r) => ((r?.rows ?? []) as Record<string, unknown>[]));
+            }
+
+            return queries.map(() => ((resultSets[0]?.rows ?? []) as Record<string, unknown>[]));
+        } catch (err) {
+            const durationMs = performance.now() - startTime;
+            if (!options?.ignoreLogging && !IsDiagnosticCaptureSuppressed() && GenericDatabaseProvider.HasSqlObservers()) {
+                GenericDatabaseProvider.NotifySqlObservers({
+                    ts: Date.now(),
+                    sql: combinedSql,
+                    parameterSummaries: [],
+                    durationMs,
+                    rowCount: 0,
+                    isMutation: options?.isMutation ?? false,
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                    description: options?.description ?? 'ExecuteSQLBatch',
+                    diagnosticContext: GetDiagnosticContext(),
+                    ignoreLogging: options?.ignoreLogging,
+                });
+            }
+            const desc = options?.description ? ` [${options.description}]` : '';
+            LogError(`PostgreSQLDataProvider.ExecuteSQLBatch failed${desc}: ${err instanceof Error ? err.message : String(err)}`);
+            throw err;
+        }
+    }
+
+    /**
+     * Executes server cache status checks for multiple views in a single UNION ALL query
+     * over 1 network round-trip instead of K separate pool connections.
+     * If any query has bound parameters or the UNION ALL query fails, falls back to the
+     * base class per-item execution.
+     */
+    protected override async getBatchedServerCacheStatus(
+        items: Array<{
+            index: number;
+            item: RunViewWithCacheCheckParams;
+            entityInfo: EntityInfo;
+            whereSQL: string;
+            queryParameters?: NamedQueryParameter[];
+        }>,
+        contextUser?: UserInfo,
+    ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
+        const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
+        if (!items || items.length === 0) {
+            return results;
+        }
+
+        // Parameterized cache status queries fall back to individual execution
+        if (items.some((it) => it.queryParameters && it.queryParameters.length > 0)) {
+            return await super.getBatchedServerCacheStatus(items, contextUser);
+        }
+
+        const validItems: Array<{
+            index: number;
+            entityInfo: EntityInfo;
+            effectiveTarget: { viewName: string; schemaName: string };
+            whereSQL: string;
+        }> = [];
+
+        for (const entry of items) {
+            const { index, item, entityInfo, whereSQL } = entry;
+            try {
+                const effectiveTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, item.params, contextUser);
+                validItems.push({
+                    index,
+                    entityInfo,
+                    effectiveTarget,
+                    whereSQL,
+                });
+            } catch (err) {
+                results.set(index, {
+                    success: false,
+                    errorMessage: err instanceof Error ? err.message : String(err),
+                });
+            }
+        }
+
+        if (validItems.length === 0) {
+            return results;
+        }
+
+        const branches = validItems.map(({ index, entityInfo, effectiveTarget, whereSQL }) => {
+            const schema = effectiveTarget.schemaName || entityInfo.SchemaName || this._schemaName;
+            const view = effectiveTarget.viewName;
+            const from = `FROM ${this.QuoteSchemaAndView(schema, view)}${whereSQL ? ' WHERE ' + whereSQL : ''}`;
+            const hasUpdatedAt = entityInfo.Fields?.some((f) => f.IsUpdatedAtField);
+            const maxUpdatedCol = hasUpdatedAt
+                ? `MAX(${this.QuoteIdentifier('__mj_UpdatedAt')})::timestamptz`
+                : 'CAST(NULL AS timestamptz)';
+            return `SELECT ${index} AS "ItemIndex", COUNT(*) AS "TotalRows", ${maxUpdatedCol} AS "MaxUpdatedAt" ${from}`;
+        });
+
+        const unionSql = branches.map((b) => `(${b})`).join('\nUNION ALL\n');
+
+        try {
+            const rows = await this.ExecuteSQL<Record<string, unknown>>(
+                unionSql,
+                undefined,
+                { description: 'Batched server cache status check', ignoreLogging: true },
+                contextUser,
+            );
+
+            const rowMap = new Map<number, Record<string, unknown>>();
+            for (const row of rows) {
+                const idx = Number(row['ItemIndex']);
+                rowMap.set(idx, row);
+            }
+
+            for (const { index } of validItems) {
+                const row = rowMap.get(index);
+                if (row) {
+                    const totalRows = Number(row['TotalRows'] ?? 0);
+                    const rawUpdatedAt = row['MaxUpdatedAt'];
+                    const maxUpdatedAt = rawUpdatedAt
+                        ? new Date(rawUpdatedAt as Date | string).toISOString()
+                        : undefined;
+                    results.set(index, {
+                        success: true,
+                        rowCount: totalRows,
+                        maxUpdatedAt,
+                    });
+                } else {
+                    results.set(index, { success: true, rowCount: 0, maxUpdatedAt: undefined });
+                }
+            }
+        } catch {
+            // One bad view or error fails the UNION ALL batch.
+            // Fall back to super (individual queries) so a single bad entity doesn't break the entire sweep.
+            return await super.getBatchedServerCacheStatus(items, contextUser);
+        }
+
+        return results;
+    }
+
+    /**
+     * Describes the result set of `sqlText`: it runs as `SELECT * FROM (<sql>) _q LIMIT 0` on a
+     * connection of its own, inside a read-only transaction that is always rolled back, with JIT
+     * off and a statement timeout, so no row is read and nothing it does persists. The sources
+     * come from the row description's table and column numbers. The SQL is auto-quoted as
+     * {@link ExecuteSQL} would quote it, so the description is of the statement that would run.
+     */
+    public override async DescribeStatement(sqlText: string, _contextUser?: UserInfo): Promise<DescribeStatementResult> {
+        let client: pg.PoolClient | null = null;
+        try {
+            client = await this._connectionManager.AcquireClient();
+            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)));
+        } catch (e) {
+            return DescribeStatementFailure(e instanceof Error ? e.message : String(e));
+        } finally {
+            if (client) await this.releaseOwnConnection(client);
+        }
+    }
+
+    /** Runs the describe wrapper and its catalog lookup in a read-only transaction that is rolled back. */
+    private async describeInReadOnlyTransaction(client: pg.PoolClient, wrapper: string): Promise<DescribeStatementResult> {
+        await client.query('BEGIN READ ONLY');
+        try {
+            await client.query('SET LOCAL jit = off');
+            await client.query(`SET LOCAL statement_timeout = ${this.effectiveTimeoutMs(POSTGRESQL_DESCRIBE_TIMEOUT_MS) ?? POSTGRESQL_DESCRIBE_TIMEOUT_MS}`);
+            const fields = (await client.query(wrapper)).fields.map(FieldDescriptionOf);
+            const catalog = fields.length === 0
+                ? { rows: [] as PostgreSQLDescribeCatalogRow[] }
+                : await client.query<PostgreSQLDescribeCatalogRow>(POSTGRESQL_DESCRIBE_CATALOG_SQL, DescribeCatalogParameters(fields));
+            return MapPostgreSQLDescribeFields(fields, catalog.rows);
+        } finally {
+            await client.query('ROLLBACK').catch(() => undefined);
         }
     }
 
@@ -381,16 +1169,35 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
     /**
      * Execute a parameterized statement for a colocated vector provider against this
-     * connection. Uses the active transaction client when one is open (so vector writes
-     * commit/rollback with the entity write), otherwise the shared pool. Placeholders use
-     * PG's native `$1..$n`. Deliberately bypasses {@link ExecuteSQL}'s PascalCase
-     * auto-quoting — the vector provider emits its own correctly-quoted SQL.
+     * connection. Uses the transaction client when the caller is part of the open transaction
+     * (so vector writes commit/rollback with the entity write), otherwise the shared pool — an
+     * unrelated caller on a shared instance must not join it (#4786). Placeholders use PG's
+     * native `$1..$n`. Deliberately bypasses {@link ExecuteSQL}'s PascalCase auto-quoting — the
+     * vector provider emits its own correctly-quoted SQL.
      */
     public async RunColocatedSQL<T = Record<string, unknown>>(sql: string, params?: ReadonlyArray<unknown>): Promise<T[]> {
+        const source = this.resolveQuerySource();
+        return await this.ExecuteObservedQuery<T>(
+            source,
+            sql,
+            params ? [...params] : undefined,
+            { description: 'RunColocatedSQL' },
+        );
+    }
+
+    /**
+     * Where a statement runs: the transaction client when the caller is part of the open transaction,
+     * otherwise the pool — an unrelated caller on a shared instance must not join it (#4786). Checks
+     * membership before {@link AssertAmbientTransactionUsable} so a member of a doomed transaction still
+     * fails loudly even after the handle has been nulled (e.g. by a failed savepoint rollback) — an
+     * unrelated caller falling through to the pool must never depend on that ordering.
+     */
+    private resolveQuerySource(): pg.PoolClient | pg.Pool {
+        if (!this.IsCallerInAmbientTransaction()) {
+            return this._connectionManager.Pool;
+        }
         this.AssertAmbientTransactionUsable();
-        const source = this._transaction ?? this._connectionManager.Pool;
-        const result = await source.query(sql, params ? [...params] : undefined);
-        return result.rows as T[];
+        return this._transaction ?? this._connectionManager.Pool;
     }
 
     // ─── Transaction Management ──────────────────────────────────────
@@ -430,9 +1237,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         }
         const client = this._transaction;
         // On COMMIT failure leave the client published so AbandonPhysicalTransaction can ROLLBACK then release.
-        await client.query('COMMIT');
+        const result = await client.query('COMMIT');
         this._transaction = null;
         client.release();
+        // COMMIT on a transaction an earlier statement aborted does not fail: PostgreSQL rolls it back
+        // and answers ROLLBACK. Reporting that as a commit would tell the caller its writes persisted.
+        if (result?.command === 'ROLLBACK') {
+            throw new DoomedTransactionError(
+                'PostgreSQL rolled the transaction back instead of committing it: an earlier statement in it failed, so none of its writes persisted',
+            );
+        }
     }
 
     protected override async RollbackPhysicalTransaction(): Promise<void> {
@@ -481,8 +1295,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         } catch { /* swallow — surfacing the primary error */ }
     }
 
+    /**
+     * Returns the currently active `pg.PoolClient` transaction handle managed by this provider,
+     * or `null` when no physical transaction is open.
+     */
+    public get ActiveTransactionClient(): pg.PoolClient | null {
+        return this._transaction;
+    }
+
     async CreateTransactionGroup(): Promise<TransactionGroupBase> {
-        return new PostgreSQLTransactionGroup();
+        return new PostgreSQLTransactionGroup(this);
     }
 
     protected override BuildPaginationSQL(maxRows: number, startRow: number): string {
@@ -500,6 +1322,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * keyword, producing `syntax error at or near "ESCAPE"`). PostgreSQL's default
      * backslash-escape behavior in LIKE makes the explicit ESCAPE clause unnecessary,
      * so we emit plain quoted literals with no `N` prefix and no `ESCAPE`.
+     *
+     * Matching is case-insensitive (`ILIKE`), as it is on SQL Server under its default
+     * case-insensitive collation: a user searching for "acme" must find "Acme Corp" on both
+     * platforms. `Exact` uses `ILIKE` without wildcards for the same reason, with the term's
+     * LIKE metacharacters escaped so they match literally.
      */
     protected override buildPerFieldSearchPredicate(field: EntityFieldInfo, escapedTerm: string, rawSafeTerm: string): string {
         if (field.UserSearchParamFormatAPI && field.UserSearchParamFormatAPI.length > 0) {
@@ -511,14 +1338,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const pred = (field.UserSearchPredicateAPI ?? 'Contains').trim();
         switch (pred) {
             case 'Exact':
-                return ` = '${rawSafeTerm}'`;
+                return ` ILIKE '${escapedTerm}'`;
             case 'BeginsWith':
-                return ` LIKE '${escapedTerm}%'`;
+                return ` ILIKE '${escapedTerm}%'`;
             case 'EndsWith':
-                return ` LIKE '%${escapedTerm}'`;
+                return ` ILIKE '%${escapedTerm}'`;
             case 'Contains':
             default:
-                return ` LIKE '%${escapedTerm}%'`;
+                return ` ILIKE '%${escapedTerm}%'`;
         }
     }
 
@@ -536,37 +1363,217 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const quoted = this.quoteIdentifiersInSQL(clause, entityInfo);
         // Translate SQL Server date/time functions AFTER identifier quoting so the
         // injected PG idioms (`AT TIME ZONE`, `INTERVAL`) are not re-quoted.
-        const dialectFns = this.translateTSQLDateFunctions(quoted);
+        const dialectFns = this.TranslateTSQLDateFunctions(quoted);
         return this.coerceBooleanLiteralsInSQL(dialectFns, entityInfo);
     }
 
     /**
-     * Translates the SQL Server date/time functions that show up in hand-written
+     * Translates the SQL Server scalar functions that show up in hand-written
      * `ExtraFilter` / `OrderBy` clauses across the codebase into their PostgreSQL
-     * equivalents. PG has no `GETUTCDATE`/`GETDATE`/`DATEADD` and there is no shim
-     * function, so an untranslated clause errors with
-     * `function getutcdate() does not exist`. This is the framework backstop —
-     * app-layer call sites should prefer dialect-neutral literals, but any clause
-     * that still carries these forms is rewritten here. Covers the forms actually
-     * used in MJ filters:
-     *   - `GETUTCDATE()`           -> `(NOW() AT TIME ZONE 'UTC')`
-     *   - `SYSDATETIMEOFFSET()`    -> `NOW()`
-     *   - `GETDATE()`              -> `CURRENT_TIMESTAMP`
-     *   - `DATEADD(unit, n, expr)` -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
+     * equivalents. PG 14–16 has no `GETUTCDATE`/`GETDATE`/`DATEADD`/`ISJSON`/`JSON_VALUE`
+     * or SQL Server `CONVERT(..., 126|127)` and there is no shim function, so an
+     * untranslated clause errors on PG. This is the framework backstop — app-layer
+     * call sites should prefer dialect-neutral literals, but any clause that still
+     * carries these forms is rewritten here:
+     *   - `GETUTCDATE()`                      -> `(NOW() AT TIME ZONE 'UTC')`
+     *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
+     *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
+     *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> scalar-only JSONB extraction casting `(CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END)::jsonb` so both columns and malformed literals (`'{oops'`) never fail at plan time (Findings 170, 182 & 187)
+     *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
+     *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+     *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
-     * Public so it can be unit-tested directly (same convention as
-     * `autoQuoteIdentifiers`).
+     * Public so it can be unit-tested directly (same convention as `AutoQuoteIdentifiers`).
      */
-    public translateTSQLDateFunctions(sql: string): string {
+    public TranslateTSQLDateFunctions(sql: string): string {
         if (!sql || sql.length === 0) return sql;
         let out = sql;
-        // Zero-arg "now" variants first, so a DATEADD's inner expression is
-        // already PG-native before the DATEADD rewrite walks it.
-        out = out.replace(/\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
-        out = out.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-        out = out.replace(/\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        // Zero-arg "now" variants first, so inner expressions of CONVERT/DATEADD
+        // are already PG-native before outer rewrites walk them.
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        out = this.translateIsJson(out);
+        out = this.translateJsonValue(out);
+        out = this.translateConvertIsoUtc(out);
         out = this.translateDateAdd(out);
         return out;
+    }
+
+    /** @deprecated Use {@link TranslateTSQLDateFunctions}. */
+    public translateTSQLDateFunctions(sql: string): string {
+        return this.TranslateTSQLDateFunctions(sql);
+    }
+
+    /**
+     * Tracks single-quoted SQL string literal state (`'...'` with `''` escapes) in a single
+     * forward O(N) pass across monotonically increasing query positions. Replaces per-match
+     * rescans from index 0 so long filters with many function tokens stay strictly linear.
+     */
+    private createQuoteStateScanner(sql: string): (targetIndex: number) => boolean {
+        let pos = 0;
+        let inString = false;
+        return (targetIndex: number): boolean => {
+            while (pos < targetIndex) {
+                if (sql[pos] === "'") {
+                    if (inString && pos + 1 < sql.length && sql[pos + 1] === "'") {
+                        pos += 2; // escaped quote '' inside literal
+                        continue;
+                    }
+                    inString = !inString;
+                }
+                pos++;
+            }
+            return inString;
+        };
+    }
+
+    /**
+     * Replaces matches of a global `RegExp` only when the match falls outside single-quoted SQL
+     * string literals, scanning quote state once in O(N).
+     */
+    private replaceOutsideSingleQuotedLiterals(sql: string, pattern: RegExp, replacement: string): string {
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = pattern.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = m.index + m[0].length;
+        }
+        if (cursor === 0) {
+            return sql;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites single-argument SQL Server `ISJSON(expr)` in a single O(N) pass using PostgreSQL 16's
+     * built-in non-throwing `pg_input_is_valid((expr)::text, 'jsonb')` (matching `get-agent-run-tree.pg.sql`
+     * already shipped in core MJ), plus an object/array delimiter check matching SQL Server's `ISJSON`
+     * semantics (returns `NULL` for `NULL`, `1` for valid JSON objects/arrays, `0` for malformed strings
+     * or bare JSON scalars; Finding 170).
+     */
+    private translateIsJson(sql: string): string {
+        const re = /\bISJSON\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 1) {
+                continue;
+            }
+            const expr = this.translateIsJson(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const replacement = `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN 1 ELSE 0 END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a planner-safe,
+     * scalar-only PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns
+     * text for JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON
+     * `null`, missing paths, malformed text, bare JSON scalars, or SQL `NULL` input (never
+     * regex-based; Findings 170 & 182).
+     *
+     * Guarded internally by wrapping `(expr)::text` inside `CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END`
+     * BEFORE casting to `::jsonb`, so PostgreSQL can NEVER throw on malformed column values OR
+     * constant-folded malformed literals (e.g. `JSON_VALUE('{oops', '$.a')`), even if the planner
+     * reorders outer `AND` predicates or skips CTE materialization (Findings 182 & 187).
+     *
+     * Complex JSON paths outside simple dot-separated object keys are left verbatim.
+     */
+    private translateJsonValue(sql: string): string {
+        const re = /\bJSON_VALUE\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 2) {
+                continue;
+            }
+            const pathMatch = /^N?'\$\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'$/i.exec(parsed.args[1].trim());
+            if (!pathMatch) {
+                continue;
+            }
+            const expr = this.translateJsonValue(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
+            const safeJsonb = `(CASE WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN (${expr})::text ELSE NULL END)::jsonb`;
+            const replacement = `(CASE WHEN jsonb_typeof((${safeJsonb} #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE (${safeJsonb} #>> ARRAY[${arrayElements}]) END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites SQL Server ISO-8601 `CONVERT(VARCHAR(n), expr, 126|127)` into PostgreSQL `to_char(...)`
+     * (compatible with PostgreSQL 14, 15, and 16+). Other `CONVERT` forms are left verbatim.
+     */
+    private translateConvertIsoUtc(sql: string): string {
+        const re = /\bCONVERT\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 3) {
+                continue;
+            }
+            const targetType = parsed.args[0].trim().replace(/^"|"$/g, '');
+            if (!/^N?VARCHAR(?:\s*\(\s*\d+\s*\))?$/i.test(targetType)) {
+                continue;
+            }
+            const style = parsed.args[2].trim();
+            if (style !== '126' && style !== '127') {
+                continue;
+            }
+            const expr = this.translateConvertIsoUtc(parsed.args[1].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const formatMask = style === '127' ? `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'` : `'YYYY-MM-DD"T"HH24:MI:SS'`;
+            const replacement = `to_char((${expr}), ${formatMask})`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
     }
 
     /**
@@ -577,10 +1584,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      */
     private translateDateAdd(sql: string): string {
         const re = /\bDATEADD\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
             const openParen = m.index + m[0].length - 1; // index of '('
             const parsed = this.splitBalancedArgs(sql, openParen);
             if (!parsed || parsed.args.length !== 3) {
@@ -700,9 +1711,13 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     /**
      * Public wrapper for GenerateSaveSQL used by PostgreSQLTransactionGroup
      * when transaction variables require regenerating the SQL instruction.
+     *
+     * @param client - The client whose transaction the save will run in, when one is already
+     *   open. A read the save's Record Change snapshot needs runs on it, so it sees that
+     *   transaction's earlier writes.
      */
-    public async GetSaveSQL(entity: BaseEntity, isNew: boolean, user: UserInfo): Promise<SaveSQLResult> {
-        return this.GenerateSaveSQL(entity, isNew, user);
+    public async GetSaveSQL(entity: BaseEntity, isNew: boolean, user: UserInfo, client?: pg.PoolClient): Promise<SaveSQLResult> {
+        return this.GenerateSaveSQLReadingOn(entity, isNew, user, client);
     }
 
     // GenerateSaveSQL is now inherited from GenericDatabaseProvider — the
@@ -757,11 +1772,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         if (this.UseJsonArgShape(entity.EntityInfo, isUpdate ? 'update' : 'create')) {
             const payload: Record<string, unknown> = {};
             for (const [field, value] of fieldValues) {
-                const processed = PGQueryParameterProcessor.ProcessParameterValue(value);
-                if (this.isBinaryField(field) && processed !== null && processed !== undefined) {
-                    payload[field.Name] = this.encodeBinaryToBase64(processed);
+                if (this.isBinaryField(field) && value !== null && value !== undefined) {
+                    // The JSON-arg sprocs decode with decode(p_data->>'Field', 'base64').
+                    payload[field.Name] = BytesToBase64(this.toBinaryBytes(field, value));
                 } else {
-                    payload[field.Name] = processed;
+                    payload[field.Name] = PGQueryParameterProcessor.ProcessParameterValue(value);
                 }
             }
             // UPDATE: orchestrator skips PK fields (see GenericDatabaseProvider.GenerateSaveSQL),
@@ -783,7 +1798,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const placeholders: string[] = [];
         let paramIndex = 0;
         for (const [field, value] of fieldValues) {
-            values.push(PGQueryParameterProcessor.ProcessParameterValue(value));
+            // A binary field's value is a base64 string; bound as text to a bytea parameter, PG
+            // would store the ASCII of the base64 itself. Bind the decoded bytes instead.
+            const isBinaryValue = this.isBinaryField(field) && value !== null && value !== undefined;
+            values.push(isBinaryValue ? this.toBinaryBytes(field, value) : PGQueryParameterProcessor.ProcessParameterValue(value));
             // Param name via the canonical builder (ParameterRef → `p_<lowercased CodeName>`,
             // no inner separator) so it EXACTLY matches the CRUD function's declared signature,
             // which is emitted by PostgreSQLCodeGenProvider using the same ParameterRef. Using
@@ -816,15 +1834,44 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Reads the target record's physical columns from `"schema"."BaseTable" WHERE ... FOR UPDATE`
+     * inside the save transaction so concurrent writers serialize on the row lock before `spUpdate*`
+     * executes. Queries `BaseTable` directly because PostgreSQL does not allow `FOR UPDATE` on views
+     * containing `LEFT JOIN`s.
+     */
+    protected override RenderLockedRowReadSQL(
+        entityInfo: EntityInfo,
+        pkWhereClause: string,
+        columns: string[],
+    ): string | null {
+        if (columns.length === 0 || !pkWhereClause || !entityInfo.BaseTable) {
+            return null;
+        }
+        const selectCols = columns.map((c) => this.QuoteIdentifier(c)).join(', ');
+        const tableRef = this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseTable);
+        return `SELECT ${selectCols} FROM ${tableRef} WHERE ${pkWhereClause} FOR UPDATE`;
+    }
+
+    /**
      * Wraps a PG binding with the bare `SELECT * FROM schema.fn(...)`
      * result-capture pattern. PG returns the row directly; no
      * @ResultTable equivalent.
+     *
+     * When `returnContext.needsDatestampProjection` is true (either passed by
+     * `GenericDatabaseProvider.GenerateSaveSQL` or resolved from `options`),
+     * delegates to {@link ProjectSaveCallToDatestamps}.
      */
     protected override WrapSaveCallForResult(
         binding: SaveCallBinding,
         entity: BaseEntity,
         spName: string,
+        options?: EntitySaveOptions,
+        returnContext?: SaveReturnContext,
     ): SaveSQLFragment {
+        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+        if (resolvedReturn.needsDatestampProjection) {
+            return this.ProjectSaveCallToDatestamps(binding, entity, spName, resolvedReturn);
+        }
         if (binding.kind !== 'pg-positional' && binding.kind !== 'pg-json-arg') {
             throw new Error(`PostgreSQLDataProvider.WrapSaveCallForResult: unexpected binding kind '${binding.kind}'`);
         }
@@ -836,47 +1883,127 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Projects a PG save function call down to `returnContext.datestampSelectColumnsSQL`
+     * (`SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM schema."fn"(...)`) when
+     * `options.SaveReturnMode === 'datestamps_only'` is passed at runtime on an entity
+     * whose compiled function returns the full view.
+     */
+    protected override ProjectSaveCallToDatestamps(
+        binding: SaveCallBinding,
+        entity: BaseEntity,
+        spName: string,
+        returnContext: SaveReturnContext,
+    ): SaveSQLFragment {
+        if (binding.kind !== 'pg-positional' && binding.kind !== 'pg-json-arg') {
+            throw new Error(`PostgreSQLDataProvider.ProjectSaveCallToDatestamps: unexpected binding kind '${binding.kind}'`);
+        }
+        const sql = `SELECT ${returnContext.datestampSelectColumnsSQL} FROM ${pgDialect.QuoteSchema(entity.EntityInfo.SchemaName, spName)}(${binding.callArgsSQL})`;
+        return { sql, parameters: [...binding.values] };
+    }
+
+    /**
      * Wraps a PG save SQL with the record-change CTE chain. The
      * `save_result` CTE captures the inserted/updated row; `record_change`
      * inserts the audit row with the SQL-side `RecordID` expression
-     * derived from `save_result`'s PK column(s).
+     * derived from `save_result`'s PK column(s), and the outer `SELECT`
+     * returns `returnContext.finalSelectColumnsSQL` from `save_result`.
      */
     protected override WrapSaveCallWithRecordChange(
         saveSQL: SaveSQLFragment,
         binding: SaveCallBinding,
         payload: RecordChangePayload,
         entity: BaseEntity,
+        options?: EntitySaveOptions,
+        returnContext?: SaveReturnContext,
     ): SaveSQLFragment {
         if (binding.kind !== 'pg-positional' && binding.kind !== 'pg-json-arg') {
             throw new Error(`PostgreSQLDataProvider.WrapSaveCallWithRecordChange: unexpected binding kind '${binding.kind}'`);
         }
-        const baseValues = saveSQL.parameters ?? [];
+        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+        const parameters: unknown[] = [...(saveSQL.parameters ?? [])];
+        const bind = (value: unknown, cast: string): string => {
+            parameters.push(value);
+            return `$${parameters.length}::${cast}`;
+        };
         const recordIDExpr = this.buildRecordIDFromCTE(entity.EntityInfo, 'save_result');
-        const s = baseValues.length + 1;
+        const entityIDSQL = bind(payload.entityID, 'uuid');
+        const userIDSQL = bind(payload.userID, 'uuid');
+        const typeSQL = bind(payload.type, 'varchar');
+        const sourceSQL = bind(payload.source, 'varchar');
+        const changesJSONSQL = bind(payload.changesJSON, 'text');
+        const changesDescriptionSQL = bind(payload.changesDescription, 'text');
+        // The snapshot is the row the function returned, when save_result holds the whole row;
+        // otherwise the payload's in-memory snapshot.
+        const fullRecordJSONSQL = this.BuildsFullRecordJSONFromResultRow(entity, resolvedReturn)
+            ? this.renderResultRowSnapshotSQL(entity.EntityInfo, 'save_result')
+            : bind(payload.fullRecordJSON, 'text');
+        const restoredFromIDSQL = bind(payload.restoredFromID, 'uuid');
+        const restoreReasonSQL = bind(payload.restoreReason, 'text');
+        const cc = changeContextSQL(payload.changeContext, parameters.length + 1, payload.integrationID);
+        parameters.push(...cc.parameters);
         const fullSQL = `WITH save_result AS (
     ${saveSQL.sql}
 ),
 record_change AS (
     INSERT INTO ${this._schemaName}."RecordChange"
-        ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason")
-    SELECT $${s}::uuid, ${recordIDExpr}, $${s + 1}::uuid, $${s + 2}::varchar, $${s + 3}::varchar, $${s + 4}::text, $${s + 5}::text, $${s + 6}::text, 'Complete', $${s + 7}::uuid, $${s + 8}::text
+        ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason"${cc.column})
+    SELECT ${entityIDSQL}, ${recordIDExpr}, ${userIDSQL}, ${typeSQL}, ${sourceSQL}, ${changesJSONSQL}, ${changesDescriptionSQL}, ${fullRecordJSONSQL}, 'Complete', ${restoredFromIDSQL}, ${restoreReasonSQL}${cc.value}
     FROM save_result
     RETURNING "ID"
 )
-SELECT * FROM save_result`;
-        const parameters = [
-            ...baseValues,
-            payload.entityID,
-            payload.userID,
-            payload.type,
-            payload.source,
-            payload.changesJSON,
-            payload.changesDescription,
-            payload.fullRecordJSON,
-            payload.restoredFromID,
-            payload.restoreReason,
-        ];
+SELECT ${resolvedReturn.finalSelectColumnsSQL} FROM save_result`;
         return { sql: fullSQL, parameters };
+    }
+
+    /**
+     * True when a save's Record Change snapshot can be built from the row its function returned:
+     * `save_result` holds the whole row, because neither the compiled function nor this call
+     * returns datestamps only.
+     *
+     * Built from the returned row, the snapshot holds what the database stored: values another writer
+     * committed to columns this save did not change, server-set timestamps and defaults, current
+     * joined display values, and encrypted columns as their ciphertext.
+     */
+    protected override BuildsFullRecordJSONFromResultRow(_entity: BaseEntity, returnContext: SaveReturnContext): boolean {
+        return !returnContext.spReturnsDatestampsOnly && !returnContext.needsDatestampProjection;
+    }
+
+    /**
+     * A scalar subquery rendering the current `rowAlias` row as the snapshot's JSON text, one key per
+     * entity field, each column rendered as {@link renderResultRowSnapshotColumn} describes.
+     */
+    private renderResultRowSnapshotSQL(entityInfo: EntityInfo, rowAlias: string): string {
+        const columns = entityInfo.Fields.map(
+            (f) => `${this.renderResultRowSnapshotColumn(f, `${rowAlias}.${this.QuoteIdentifier(f.Name)}`)} AS ${this.QuoteIdentifier(f.Name)}`,
+        );
+        return `(SELECT row_to_json(snapshot_row)::text FROM (SELECT ${columns.join(', ')}) snapshot_row)`;
+    }
+
+    /**
+     * One returned column as the snapshot writes it, matching how a loaded entity serializes the same
+     * value: date-times as UTC ISO-8601 with milliseconds and `Z` (MJ's date-time columns are
+     * `timestamptz`), `bigint` as a string, `bytea` as base64 rather than `row_to_json`'s `\x` hex,
+     * and `json`/`jsonb` and unrecognized types as text rather than nested JSON.
+     */
+    private renderResultRowSnapshotColumn(field: EntityFieldInfo, col: string): string {
+        switch (RecordChangeSnapshotColumnKindOf(field.Type, 'postgresql')) {
+            case 'utc-datetime':
+            case 'offset-datetime':
+                return `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+            case 'date':
+                return `to_char(${col}, 'YYYY-MM-DD') || 'T00:00:00.000Z'`;
+            case 'time':
+                return `'1970-01-01T' || to_char(${col}, 'HH24:MI:SS.MS') || 'Z'`;
+            case 'binary':
+                return `translate(encode(${col}, 'base64'), E'\\n', '')`;
+            case 'bigint':
+            case 'json':
+            case 'clr':
+            case 'text':
+                return `(${col})::text`;
+            default:
+                return col;
+        }
     }
 
     /**
@@ -896,7 +2023,7 @@ SELECT * FROM save_result`;
         const simpleSQL = `SELECT * FROM ${pgDialect.QuoteSchema(entityInfo.SchemaName, fnName)}(${paramPlaceholders})`;
 
         if (this.ShouldTrackRecordChanges(entityInfo) && options?.SkipRecordChanges !== true) {
-            const oldData = entity.GetAll(false);
+            const oldData = this.RecordChangeDeleteSnapshot(entity, entity.GetAll(true)); // the OLD values, full width
             const recordID = this.buildRecordIDFromEntity(entity);
             // Delete: newData is null so the payload renders Source/lineage from
             // the entity's RestoreContext (usually NULL — supported for symmetry).
@@ -909,9 +2036,13 @@ SELECT * FROM save_result`;
                 user,
                 entity.RestoreContext,
                 "'",
+                entity.CloneContext,
+                false,
+                entity.SyncContext,
             );
             if (payload) {
                 const s = paramValues.length + 1;
+                const cc = changeContextSQL(payload.changeContext, s + 7, payload.integrationID);
                 paramValues.push(
                     payload.entityID,
                     payload.recordID,
@@ -920,14 +2051,15 @@ SELECT * FROM save_result`;
                     payload.fullRecordJSON,
                     payload.restoredFromID,
                     payload.restoreReason,
+                    ...cc.parameters,
                 );
                 const fullSQL = `WITH delete_result AS (
     ${simpleSQL}
 ),
 record_change AS (
     INSERT INTO ${this._schemaName}."RecordChange"
-        ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason")
-    SELECT $${s}::uuid, $${s+1}::varchar, $${s+2}::uuid, 'Delete', $${s+3}::varchar, '', 'Record Deleted', $${s+4}::text, 'Complete', $${s+5}::uuid, $${s+6}::text
+        ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason"${cc.column})
+    SELECT $${s}::uuid, $${s+1}::varchar, $${s+2}::uuid, 'Delete', $${s+3}::varchar, '', 'Record Deleted', $${s+4}::text, 'Complete', $${s+5}::uuid, $${s+6}::text${cc.value}
     FROM delete_result
     WHERE EXISTS (SELECT 1 FROM delete_result)
     RETURNING "ID"
@@ -979,7 +2111,7 @@ SELECT * FROM delete_result`;
         // Single PK: accept either the PK-named column (current codegen) or `_result_id`
         // (legacy baseline sproc). A null value in either means the sproc reported zero
         // rows affected — record was already gone.
-        const pk = entity.PrimaryKeys[0];
+        const pk = entity.FirstPrimaryKey; // first-pk-ok: the PrimaryKeys.length > 1 branch above already returned; this is the single-key path
         const pkValue = deletedRecord[pk.Name];
         const legacyValue = deletedRecord['_result_id'];
         if (pkValue === pk.Value || legacyValue === pk.Value) {
@@ -1101,12 +2233,16 @@ SELECT * FROM delete_result`;
             // Negative lookahead: don't quote words followed by ( — those are function calls
             // (e.g., LENGTH(...), LEFT(...)), not column references. Without this, a field
             // named "Length" causes LENGTH() to be quoted as "Length"() which PG can't resolve.
+            // Negative lookbehind (?<!\$): don't quote $1 parameter tokens whose identifier
+            // part might match a numeric/field pattern (BindExtraFilterParameters rewrites
+            // @paramName to $1 before TransformExternalSQLClause runs; on PostgreSQL, @ is the
+            // unary absolute-value operator, so @FieldName must still quote "FieldName").
             // `fieldName` is escaped before interpolation: PostgreSQL identifiers may
             // legally contain regex metacharacters (`$`, `(`, `.`), and injecting one
             // raw built a pattern that either matched nothing — a `$` became an
             // end-anchor, so `a$$b` was never quoted at all — or matched the wrong
             // text. Discovered alongside issue #3171.
-            const re = new RegExp(`\\b${escapeRegExp(fieldName)}\\b(?!\\s*\\()`, 'gi');
+            const re = new RegExp(`(?<!\\$)\\b${escapeRegExp(fieldName)}\\b(?!\\s*\\()`, 'gi');
             // Function replacement, for the same reason on the other side: a quoted
             // identifier containing `$` would be expanded by a string replacement.
             const quoted = pgDialect.QuoteIdentifier(fieldName);
@@ -1196,16 +2332,27 @@ SELECT * FROM delete_result`;
     /** Field-type predicate for BYTEA / varbinary / image columns. Used by JSON-arg payload. */
     private isBinaryField(field: EntityFieldInfo): boolean {
         const t = (field.Type || '').toLowerCase().trim();
-        return t === 'bytea' || t.startsWith('varbinary') || t.startsWith('image');
+        // Same set as EntityFieldInfo.IsBinaryFieldType — a type both reads and binds as binary or neither.
+        return t === 'bytea' || t.startsWith('varbinary') || t.startsWith('binary') || t.startsWith('image');
     }
 
-    private encodeBinaryToBase64(value: unknown): string {
-        if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-        if (Buffer.isBuffer(value)) return value.toString('base64');
-        if (typeof value === 'string') return value; // already encoded
-        // Fallback — coerce via Buffer.from; throws on incompatible types,
-        // surfacing the encoding failure at save time rather than silent corruption.
-        return Buffer.from(value as ArrayBufferLike).toString('base64');
+    /**
+     * Converts a binary field's save value to bytes for a `bytea` parameter.
+     *
+     * A binary field's value in a `BaseEntity` is a base64 string; server code may also hand over
+     * a byte array (e.g. a Buffer). Anything else, including a string that is not valid base64,
+     * throws, so a corrupt value fails the save instead of being stored as garbage.
+     *
+     * @param field - The binary field being written; named in the error message.
+     * @param value - Base64 string or byte array (non-null).
+     * @returns The bytes, as a Node Buffer so the pg driver binds them as `bytea`.
+     */
+    private toBinaryBytes(field: EntityFieldInfo, value: unknown): Buffer {
+        const bytes = IsByteArray(value) ? value : TryBase64ToBytes(typeof value === 'string' ? value : null);
+        if (!bytes) {
+            throw new Error(`Field "${field.Name}" is binary (${field.Type}); its value must be a base64 string, but it is not valid base64`);
+        }
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     }
 
     // resolveFieldValue moved to CoerceSaveFieldValue (above).
@@ -1236,6 +2383,8 @@ SELECT * FROM delete_result`;
         type: 'Create' | 'Update' | 'Delete',
         user: UserInfo,
         restoreContext?: RestoreContext | null,
+        cloneContext?: CloneContext | null,
+        syncContext?: SyncContext | null,
     ): { sql: string; parameters?: unknown[] } | null {
         const payload = this.BuildRecordChangePayload(
             newData,
@@ -1246,12 +2395,16 @@ SELECT * FROM delete_result`;
             user,
             restoreContext,
             "'",
+            cloneContext,
+            false,
+            syncContext,
         );
         if (!payload) return null;
 
+        const cc = changeContextSQL(payload.changeContext, 11, payload.integrationID);
         const sql = `INSERT INTO ${this._schemaName}."RecordChange"
-            ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason")
-            VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::text, $7::text, $8::text, 'Complete', $9::uuid, $10::text)
+            ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason"${cc.column})
+            VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::text, $7::text, $8::text, 'Complete', $9::uuid, $10::text${cc.value})
             RETURNING "ID"`;
 
         const parameters: unknown[] = [
@@ -1265,6 +2418,7 @@ SELECT * FROM delete_result`;
             payload.fullRecordJSON,
             payload.restoredFromID,
             payload.restoreReason,
+            ...cc.parameters,
         ];
 
         return { sql, parameters };
@@ -1281,28 +2435,39 @@ SELECT * FROM delete_result`;
         safeChangesDesc: string,
         safePKValue: string,
         safeUserId: string,
+        source?: RecordChangeSource,
+        changeContext?: string | null,
+        integrationID?: string | null,
     ): string {
         const schema = entityInfo.SchemaName || '__mj';
         const view = entityInfo.BaseView;
-        const pkName = entityInfo.PrimaryKeys[0]?.Name ?? 'ID';
+        const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: IS-A sibling shares the parent's single-column key; safePKValue is that one value
         const safeEntityName = entityInfo.Name.replace(/'/g, "''");
 
         const recordID = entityInfo.PrimaryKeys
             .map(pk => `${pk.CodeName}|${safePKValue}`)
             .join('||');
 
+        const sourceVal = source ?? 'Internal';
+        // Named only when set, like the other sites: see changeContextSQL.
+        const changeContextColumn = `${changeContext ? ', "ChangeContext"' : ''}${integrationID ? ', "IntegrationID"' : ''}`;
+        const changeContextValue =
+            `${changeContext ? `,\n    '${EscapeSQLString(changeContext)}'::text` : ''}` +
+            `${integrationID ? `,\n    '${EscapeSQLString(integrationID)}'::uuid` : ''}`;
+
         return `
 INSERT INTO ${this._schemaName}."RecordChange"
-    ("EntityID", "RecordID", "UserID", "Type", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status")
+    ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status"${changeContextColumn})
 SELECT
     '${entityInfo.ID}'::uuid,
     '${recordID}',
     '${safeUserId}'::uuid,
     'Update',
+    '${sourceVal}',
     '${safeChangesJSON}',
     '${safeChangesDesc}',
     row_to_json(r)::text,
-    'Complete'
+    'Complete'${changeContextValue}
 FROM ${pgDialect.QuoteSchema(schema, view)} r
 WHERE ${pgDialect.QuoteIdentifier(pkName)} = '${safePKValue}';`;
     }
@@ -1325,8 +2490,13 @@ WHERE ${pgDialect.QuoteIdentifier(pkName)} = '${safePKValue}';`;
      *
      * Public so it can be unit-tested directly.
      */
-    public autoQuoteIdentifiers(sql: string): string {
+    public AutoQuoteIdentifiers(sql: string): string {
         return AutoQuotePostgreSQLIdentifiers(sql);
+    }
+
+    /** @deprecated Use {@link AutoQuoteIdentifiers}. */
+    public autoQuoteIdentifiers(sql: string): string {
+        return this.AutoQuoteIdentifiers(sql);
     }
 
 }

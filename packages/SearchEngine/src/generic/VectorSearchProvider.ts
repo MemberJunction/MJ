@@ -9,13 +9,15 @@
  * @module @memberjunction/search-engine
  */
 
-import { EntityInfo, LogError, LogStatus, Metadata, RunView, UserInfo, CompositeKey } from '@memberjunction/core';
-import { MJVectorIndexEntity, MJVectorDatabaseEntity, MJContentSourceEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { BaseEntity, BaseEntityEvent, EntityInfo, LogError, LogStatus, Metadata, RunView, UserInfo, CompositeKey } from '@memberjunction/core';
+import { MJVectorIndexEntity, MJVectorDatabaseEntity, MJContentSourceEntity, MJEntityDocumentEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
-import { BaseEmbeddings, GetAIAPIKey } from '@memberjunction/ai';
-import { VectorDBBase, BaseResponse } from '@memberjunction/ai-vectordb';
-import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { GetAIAPIKey } from '@memberjunction/ai';
+import { AIEmbeddingRunner, EmbeddingCarrierPrompts } from '@memberjunction/ai-prompts';
+import { VectorDBBase, BaseResponse, QueryByVectorValues } from '@memberjunction/ai-vectordb';
+import { EscapeSQLString, MJEventType, MJGlobal, NormalizeUUID, RegisterClass, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import { BaseSearchProvider } from './ISearchProvider';
+import type { LaneKind } from './ScopeExplanation';
 import { SearchSource, SearchFilters, SearchResultItem, SearchResultType, ScopeConstraints, ScopeExternalIndexConstraint } from './search.types';
 import { CheckScopeJsonFilter, ScopeFilterCheck } from './ScopeFilterGuard';
 
@@ -29,16 +31,130 @@ interface EmbeddingCacheEntry {
     timestamp: number;
 }
 
+/** Shape of a short-TTL metadata cache entry */
+interface TimedMetadataCacheEntry<T> {
+    data: T;
+    expiresAt: number;
+}
+
+/** A match as a vector database's `QueryIndex` returns it. */
+interface VectorMatch {
+    id: string;
+    score?: number;
+    metadata?: Record<string, unknown>;
+}
+
+/**
+ * A query's filters before they are merged into one native metadata filter. A provider keyed by
+ * Entity Document ignores the native filter, so it works from these parts instead.
+ */
+interface UnmergedFilters {
+    /** The caller's search filters. */
+    Search: SearchFilters | undefined;
+    /** Whether the scope sets a MetadataFilter on this index. */
+    ScopeHasMetadataFilter: boolean;
+}
+
 @RegisterClass(BaseSearchProvider, 'VectorSearchProvider')
 export class VectorSearchProvider extends BaseSearchProvider {
     public readonly SourceType: SearchSource = 'vector';
 
+    /** Reads the scope's `Vector` external-index rows (see `BaseSearchProvider.ConsumesLaneKinds`). */
+    public override readonly ConsumesLaneKinds: readonly LaneKind[] = ['ExternalIndex'];
+
     private available = false;
 
-    /** LRU cache for query embeddings. Key = `${modelDriverClass}::${query}`, Value = embedding vector */
-    private static EmbeddingCache = new Map<string, EmbeddingCacheEntry>();
+    /**
+     * LRU cache for query embeddings. Key = `${modelID}::${dimensions}::${query}` (see
+     * {@link queryEmbeddingCacheKey}), Value = embedding vector.
+     */
+    private static embeddingCache = new Map<string, EmbeddingCacheEntry>();
     private static readonly CACHE_MAX_SIZE = 200;
     private static readonly CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+    /**
+     * Bounded short-TTL user-scoped LRU caches for vector index and database metadata, plus a pool
+     * of non-colocated VectorDBBase driver instances keyed by `(ClassKey, apiKey)`.
+     */
+    private static readonly METADATA_CACHE_TTL_MS = 30 * 1000; // 30 seconds
+    private static readonly METADATA_CACHE_MAX_SIZE = 100;
+    private static vectorIndexCache = new Map<string, TimedMetadataCacheEntry<MJVectorIndexEntity[]>>();
+    private static vectorDatabaseCache = new Map<string, TimedMetadataCacheEntry<MJVectorDatabaseEntity | null>>();
+    private static vectorClientPool = new Map<string, VectorDBBase>();
+
+    /** Read from a bounded TTL LRU cache, promoting live entries and evicting expired ones. */
+    private static getTimedCacheEntry<T>(
+        cache: Map<string, TimedMetadataCacheEntry<T>>,
+        key: string,
+        now: number
+    ): { hit: true; data: T } | { hit: false } {
+        const entry = cache.get(key);
+        if (!entry) return { hit: false };
+        if (entry.expiresAt > now) {
+            cache.delete(key);
+            cache.set(key, entry);
+            return { hit: true, data: entry.data };
+        }
+        cache.delete(key);
+        return { hit: false };
+    }
+
+    /** Write to a bounded TTL LRU cache, sweeping expired entries and evicting oldest past cap. */
+    private static setTimedCacheEntry<T>(
+        cache: Map<string, TimedMetadataCacheEntry<T>>,
+        key: string,
+        data: T,
+        now: number
+    ): void {
+        if (cache.has(key)) {
+            cache.delete(key);
+        } else if (cache.size >= VectorSearchProvider.METADATA_CACHE_MAX_SIZE) {
+            for (const [k, v] of Array.from(cache.entries())) {
+                if (v.expiresAt <= now) {
+                    cache.delete(k);
+                }
+            }
+            while (cache.size >= VectorSearchProvider.METADATA_CACHE_MAX_SIZE) {
+                const oldestKey = cache.keys().next().value;
+                if (oldestKey === undefined) break;
+                cache.delete(oldestKey);
+            }
+        }
+        cache.set(key, { data, expiresAt: now + VectorSearchProvider.METADATA_CACHE_TTL_MS });
+    }
+    private static invalidationListenerRegistered = false;
+    private static readonly invalidatingEntities: ReadonlySet<string> = new Set([
+        'mj: vector indexes',
+        'mj: vector databases',
+    ]);
+
+    /** Clear cached vector index/database metadata and pooled vector DB clients. */
+    public static ClearCaches(): void {
+        VectorSearchProvider.vectorIndexCache.clear();
+        VectorSearchProvider.vectorDatabaseCache.clear();
+        VectorSearchProvider.vectorClientPool.clear();
+    }
+
+    /** Subscribe once to MJ entity mutation events so metadata changes invalidate immediately. */
+    private static ensureInvalidationListener(): void {
+        if (VectorSearchProvider.invalidationListenerRegistered) return;
+        VectorSearchProvider.invalidationListenerRegistered = true;
+        try {
+            MJGlobal.Instance.GetEventListener(false).subscribe((event) => {
+                if (event.event === MJEventType.ComponentEvent && event.eventCode === BaseEntity.BaseEventCode) {
+                    const entityEvent = event.args as BaseEntityEvent;
+                    if (entityEvent?.type === 'save' || entityEvent?.type === 'delete' || entityEvent?.type === 'remote-invalidate') {
+                        const entityName = (entityEvent.baseEntity?.EntityInfo?.Name ?? entityEvent.entityName)?.toLowerCase().trim();
+                        if (entityName && VectorSearchProvider.invalidatingEntities.has(entityName)) {
+                            VectorSearchProvider.ClearCaches();
+                        }
+                    }
+                }
+            });
+        } catch {
+            // Non-fatal: TTL still bounds staleness if event bus is unavailable
+        }
+    }
 
     /**
      * Check and cache availability. Requires at least one vector index to be
@@ -51,6 +167,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
                 EntityName: 'MJ: Vector Indexes',
                 Fields: ['ID'],
                 MaxRows: 1,
+                SkipTotalRowCount: true,
                 ResultType: 'simple'
             }, contextUser);
             this.available = result.Success && result.Results.length > 0;
@@ -75,11 +192,6 @@ export class VectorSearchProvider extends BaseSearchProvider {
         scopeConstraints?: ScopeConstraints
     ): Promise<SearchResultItem[]> {
         try {
-            await AIEngine.Instance.Config(false, contextUser);
-
-            // Honor per-provider query transform
-            const effectiveQuery = scopeConstraints?.QueryTransforms?.[this.SourceType] ?? query;
-
             // Determine the scoped vector-index subset. When scopeConstraints.ExternalIndexes
             // is provided, filter to rows where IndexType='Vector' (3rd-party rows are for
             // other providers) and match the listed VectorIndexIDs. When absent, fall back
@@ -87,19 +199,23 @@ export class VectorSearchProvider extends BaseSearchProvider {
             const scopedVectorRows = scopeConstraints?.ExternalIndexes
                 ? scopeConstraints.ExternalIndexes.filter(r => r.IndexType === 'Vector' && r.VectorIndexID)
                 : undefined;
+            if (scopedVectorRows?.length === 0) {
+                // The scope names no vector index: nothing for this provider, and nothing to query.
+                return [];
+            }
 
-            const rv = new RunView();
-            const indexResult = await rv.RunView<MJVectorIndexEntity>({
-                EntityName: 'MJ: Vector Indexes',
-                ResultType: 'entity_object'
-            }, contextUser);
+            await AIEngine.Instance.Config(false, contextUser);
 
-            if (!indexResult.Success || indexResult.Results.length === 0) {
+            // Honor per-provider query transform
+            const effectiveQuery = scopeConstraints?.QueryTransforms?.[this.SourceType] ?? query;
+
+            const indexes = await this.loadVectorIndexes(contextUser);
+            if (!indexes || indexes.length === 0) {
                 LogStatus('VectorSearchProvider: No vector indexes configured');
                 return [];
             }
 
-            let activeIndexes = indexResult.Results;
+            let activeIndexes = indexes;
             if (scopedVectorRows !== undefined) {
                 const allowedIDs = new Set(scopedVectorRows.map(r => r.VectorIndexID!.toLowerCase()));
                 activeIndexes = activeIndexes.filter(idx => allowedIDs.has(idx.ID.toLowerCase()));
@@ -111,10 +227,9 @@ export class VectorSearchProvider extends BaseSearchProvider {
             }
 
             const indexesByModel = this.groupIndexesByModel(activeIndexes);
-            const baseFilter = this.buildMetadataFilter(filters);
 
             // For each model group: embed + query all indexes in parallel, optionally merging
-            // the scope's per-index MetadataFilter into the baseFilter.
+            // the scope's per-index MetadataFilter into the filter built from `filters`.
             const modelGroupPromises = Array.from(indexesByModel.entries()).map(
                 ([embeddingModelID, indexes]) =>
                     this.embedAndQueryGroup(
@@ -122,14 +237,23 @@ export class VectorSearchProvider extends BaseSearchProvider {
                         embeddingModelID,
                         indexes,
                         topK,
-                        baseFilter,
+                        filters,
                         scopedVectorRows,
                         contextUser
                     )
             );
 
             const groupResults = await Promise.all(modelGroupPromises);
-            return groupResults.flat();
+            // Each embedding model is its own ranked list. Scores are comparable within a model
+            // (so sort by them there, across that model's indexes) but not between models, so
+            // tag each result with its model's FusionLane and let RRF merge the models by rank.
+            const modelIDs = Array.from(indexesByModel.keys());
+            return groupResults.flatMap((results, i) => {
+                const lane = `vector:${modelIDs[i]}`;
+                return [...results]
+                    .sort((a, b) => b.Score - a.Score)
+                    .map(r => ({ ...r, FusionLane: lane }));
+            });
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`VectorSearchProvider: Search failed: ${msg}`);
@@ -143,26 +267,35 @@ export class VectorSearchProvider extends BaseSearchProvider {
 
     /** Retrieve a cached embedding if present and not expired, promoting it for LRU */
     private getCachedEmbedding(key: string): number[] | null {
-        const entry = VectorSearchProvider.EmbeddingCache.get(key);
+        const entry = VectorSearchProvider.embeddingCache.get(key);
         if (entry && (Date.now() - entry.timestamp) < VectorSearchProvider.CACHE_TTL_MS) {
             // Promote to most-recently-used by re-inserting
-            VectorSearchProvider.EmbeddingCache.delete(key);
-            VectorSearchProvider.EmbeddingCache.set(key, entry);
+            VectorSearchProvider.embeddingCache.delete(key);
+            VectorSearchProvider.embeddingCache.set(key, entry);
             return entry.vector;
         }
         // Expired or not found — clean up stale entry if present
-        if (entry) VectorSearchProvider.EmbeddingCache.delete(key);
+        if (entry) VectorSearchProvider.embeddingCache.delete(key);
         return null;
+    }
+
+    /**
+     * Cache key for a query embedding. It names the model and the dimension, not the driver: two
+     * models on one driver (two local Xenova models, or two OpenAI embedding models) produce vectors
+     * that are not interchangeable, and neither are one model's vectors at two dimensions.
+     */
+    private queryEmbeddingCacheKey(modelID: string, dimensions: number | undefined, query: string): string {
+        return `${NormalizeUUID(modelID)}::${dimensions ?? 'native'}::${query}`;
     }
 
     /** Store an embedding in the cache, evicting the oldest entry if at capacity */
     private setCachedEmbedding(key: string, vector: number[]): void {
         // Evict least-recently-used (first key in insertion order) if at capacity
-        if (VectorSearchProvider.EmbeddingCache.size >= VectorSearchProvider.CACHE_MAX_SIZE) {
-            const oldestKey = VectorSearchProvider.EmbeddingCache.keys().next().value;
-            if (oldestKey !== undefined) VectorSearchProvider.EmbeddingCache.delete(oldestKey);
+        if (VectorSearchProvider.embeddingCache.size >= VectorSearchProvider.CACHE_MAX_SIZE) {
+            const oldestKey = VectorSearchProvider.embeddingCache.keys().next().value;
+            if (oldestKey !== undefined) VectorSearchProvider.embeddingCache.delete(oldestKey);
         }
-        VectorSearchProvider.EmbeddingCache.set(key, { vector, timestamp: Date.now() });
+        VectorSearchProvider.embeddingCache.set(key, { vector, timestamp: Date.now() });
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -192,50 +325,45 @@ export class VectorSearchProvider extends BaseSearchProvider {
         embeddingModelID: string,
         indexes: MJVectorIndexEntity[],
         topK: number,
-        filter: object | undefined,
+        filters: SearchFilters | undefined,
         scopedRows: ScopeExternalIndexConstraint[] | undefined,
         contextUser: UserInfo
     ): Promise<SearchResultItem[]> {
         try {
+            const baseFilter = this.buildMetadataFilter(filters);
             const model = AIEngine.Instance.Models.find(m => UUIDsEqual(m.ID, embeddingModelID));
             if (!model) {
                 LogError(`VectorSearchProvider: Embedding model ${embeddingModelID} not found`);
                 return [];
             }
 
-            const apiKey = GetAIAPIKey(model.DriverClass);
             // All indexes in this model group share the same embedding model; they should also
             // share the same dimension config. Take the first non-null Dimensions value —
             // undefined means "use the model's native default".
             const dimensions = indexes.find(idx => idx.Dimensions != null)?.Dimensions ?? undefined;
             // Check embedding cache before calling the model
-            const cacheKey = `${model.DriverClass}::${query}`;
+            const cacheKey = this.queryEmbeddingCacheKey(model.ID, dimensions, query);
             let queryVector = this.getCachedEmbedding(cacheKey);
 
             if (queryVector) {
                 LogStatus(`VectorSearchProvider: Embedding cache hit for model ${model.Name}`);
             } else {
-                const embeddingInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
-                    BaseEmbeddings, model.DriverClass, apiKey
-                );
-                if (!embeddingInstance) {
-                    LogError(`VectorSearchProvider: Failed to create embedding for ${model.DriverClass}`);
+                const embeddingRunner = new AIEmbeddingRunner();
+                const embedResult = await embeddingRunner.RunEmbedding({
+                    Texts: [query],
+                    PromptName: EmbeddingCarrierPrompts.VectorSearch,
+                    ModelID: model.ID,
+                    Dimensions: dimensions,
+                    InputType: 'query',
+                    ContextUser: contextUser,
+                    Description: `Vector search query embedding for model ${model.Name}`,
+                });
+                if (!embedResult?.Success || !embedResult?.Vectors || !embedResult.Vectors[0]?.length) {
+                    LogError(`VectorSearchProvider: Failed to embed with ${model.Name}: ${embedResult?.ErrorMessage ?? 'No vector returned'}`);
                     return [];
                 }
 
-                // Some embedding drivers (e.g. LocalEmbedding via Xenova/transformers)
-                // require the model identifier to load the correct pipeline.
-                // Prefer APIName (the canonical identifier the driver expects)
-                // and fall back to Name when APIName isn't set or is empty.
-                // `||` (not `??`) so an empty-string `APIName` also falls back.
-                const modelName = model.APIName || model.Name;
-                const embedResult = await embeddingInstance.EmbedText({ text: query, model: modelName, dimensions });
-                if (!embedResult?.vector?.length) {
-                    LogError(`VectorSearchProvider: Failed to embed with ${model.Name}`);
-                    return [];
-                }
-
-                queryVector = embedResult.vector;
+                queryVector = embedResult.Vectors[0];
                 this.setCachedEmbedding(cacheKey, queryVector);
             }
 
@@ -244,7 +372,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
                 const perIndexRow = scopedRows?.find(
                     r => r.VectorIndexID && UUIDsEqual(r.VectorIndexID, vectorIndex.ID)
                 );
-                const merge = this.mergeMetadataFilters(filter, perIndexRow?.MetadataFilter);
+                const merge = this.mergeMetadataFilters(baseFilter, perIndexRow?.MetadataFilter);
                 if (merge.Status === 'unusable') {
                     // FAIL CLOSED. A filter was authored for this index but cannot be applied,
                     // so querying would silently drop the scope's restriction — including the
@@ -256,8 +384,12 @@ export class VectorSearchProvider extends BaseSearchProvider {
                     return Promise.resolve([] as SearchResultItem[]);
                 }
                 const mergedFilter = merge.Status === 'usable' ? merge.Value : undefined;
+                const unmerged: UnmergedFilters = {
+                    Search: filters,
+                    ScopeHasMetadataFilter: CheckScopeJsonFilter(perIndexRow?.MetadataFilter).Status === 'usable',
+                };
                 const providerConfig = perIndexRow?.ExternalIndexConfig as Record<string, unknown> | undefined;
-                return this.queryOneIndex(vectorIndex, queryVector!, query, topK, mergedFilter, providerConfig, contextUser)
+                return this.queryOneIndex(vectorIndex, queryVector!, query, topK, mergedFilter, providerConfig, contextUser, unmerged)
                     .catch(error => {
                         LogError(`VectorSearchProvider: Error querying index "${vectorIndex.Name}": ${error}`);
                         return [] as SearchResultItem[];
@@ -284,7 +416,86 @@ export class VectorSearchProvider extends BaseSearchProvider {
      * @param providerConfig - Optional opaque config blob passed through to the vector DB
      *   driver. Each driver reads the keys it understands (e.g. Pinecone reads `namespace`).
      *   Sourced from the scope's rendered `ExternalIndexConfig`. Ignored by the colocated path.
+     * @param unmerged - The parts `filter` was merged from. Used only when the provider is keyed by
+     *   Entity Document, since such a provider ignores `filter`.
      */
+    private async loadVectorIndexes(contextUser: UserInfo): Promise<MJVectorIndexEntity[] | null> {
+        VectorSearchProvider.ensureInvalidationListener();
+        const cacheKey = UserScopedCacheKey(contextUser?.ID, 'vector-indexes');
+        const now = Date.now();
+        if (cacheKey !== null) {
+            const cached = VectorSearchProvider.getTimedCacheEntry(VectorSearchProvider.vectorIndexCache, cacheKey, now);
+            if (cached.hit) {
+                return cached.data;
+            }
+        }
+
+        const rv = new RunView();
+        const indexResult = await rv.RunView<MJVectorIndexEntity>({
+            EntityName: 'MJ: Vector Indexes',
+            ResultType: 'entity_object'
+        }, contextUser);
+
+        if (!indexResult.Success) {
+            return null;
+        }
+        if (cacheKey !== null) {
+            VectorSearchProvider.setTimedCacheEntry(VectorSearchProvider.vectorIndexCache, cacheKey, indexResult.Results, now);
+        }
+        return indexResult.Results;
+    }
+
+    private async loadVectorDatabase(vectorDatabaseID: string, contextUser: UserInfo): Promise<MJVectorDatabaseEntity | null> {
+        VectorSearchProvider.ensureInvalidationListener();
+        const cacheKey = UserScopedCacheKey(contextUser?.ID, 'vector-db', NormalizeUUID(vectorDatabaseID));
+        const now = Date.now();
+        if (cacheKey !== null) {
+            const cached = VectorSearchProvider.getTimedCacheEntry(VectorSearchProvider.vectorDatabaseCache, cacheKey, now);
+            if (cached.hit) {
+                return cached.data;
+            }
+        }
+
+        const rv = new RunView();
+        const dbResult = await rv.RunView<MJVectorDatabaseEntity>({
+            EntityName: 'MJ: Vector Databases',
+            ExtraFilter: `ID='${EscapeSQLString(vectorDatabaseID)}'`,
+            ResultType: 'entity_object'
+        }, contextUser);
+
+        if (!dbResult.Success) {
+            return null;
+        }
+        const vectorDB = dbResult.Results[0] ?? null;
+        if (cacheKey !== null) {
+            VectorSearchProvider.setTimedCacheEntry(VectorSearchProvider.vectorDatabaseCache, cacheKey, vectorDB, now);
+        }
+        return vectorDB;
+    }
+
+    private getOrCreateVectorDBClient(vectorDB: MJVectorDatabaseEntity, apiKey: string | undefined): VectorDBBase | null {
+        const poolKey = `${vectorDB.ClassKey}::${apiKey ?? ''}`;
+        const pooled = VectorSearchProvider.vectorClientPool.get(poolKey);
+        if (pooled) {
+            return pooled;
+        }
+
+        const instance = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(
+            VectorDBBase, vectorDB.ClassKey, apiKey
+        );
+        if (!instance) {
+            return null;
+        }
+
+        // Colocated drivers bind per-request metadata/data provider connections via
+        // TryWireColocatedHost, so only external (non-colocated) drivers are safe to pool.
+        instance.TryWireColocatedHost(this.Provider);
+        if (!instance.SupportsColocatedQuery) {
+            VectorSearchProvider.vectorClientPool.set(poolKey, instance);
+        }
+        return instance;
+    }
+
     private async queryOneIndex(
         vectorIndex: MJVectorIndexEntity,
         queryVector: number[],
@@ -292,43 +503,39 @@ export class VectorSearchProvider extends BaseSearchProvider {
         topK: number,
         filter: object | undefined,
         providerConfig: Record<string, unknown> | undefined,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        unmerged: UnmergedFilters
     ): Promise<SearchResultItem[]> {
-        const rv = new RunView();
-        const dbResult = await rv.RunView<MJVectorDatabaseEntity>({
-            EntityName: 'MJ: Vector Databases',
-            ExtraFilter: `ID='${vectorIndex.VectorDatabaseID}'`,
-            ResultType: 'entity_object'
-        }, contextUser);
-
-        if (!dbResult.Success || dbResult.Results.length === 0) {
+        const vectorDB = await this.loadVectorDatabase(vectorIndex.VectorDatabaseID, contextUser);
+        if (!vectorDB) {
             LogError(`VectorSearchProvider: VectorDatabase not found for index "${vectorIndex.Name}"`);
             return [];
         }
 
-        const vectorDB = dbResult.Results[0];
         const apiKey = GetAIAPIKey(vectorDB.ClassKey);
-        const vectorDBInstance = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(
-            VectorDBBase, vectorDB.ClassKey, apiKey
-        );
+        const vectorDBInstance = this.getOrCreateVectorDBClient(vectorDB, apiKey);
 
         if (!vectorDBInstance) {
             LogError(`VectorSearchProvider: Failed to create VectorDB instance for "${vectorDB.ClassKey}"`);
             return [];
         }
 
-        // Colocated path: wire in the active data-provider connection and run a hybrid
-        // (vector + keyword) query in the same database as the entity rows. TryWireColocatedHost
-        // is a no-op for non-colocated providers, so this is safe to attempt unconditionally.
-        vectorDBInstance.TryWireColocatedHost(this.Provider);
+        // Colocated path: wire in the active data-provider connection and run the query in the
+        // same database as the entity rows. TryWireColocatedHost is called inside
+        // getOrCreateVectorDBClient for freshly created instances; colocated drivers are never pooled.
+        //
+        // VECTOR-ONLY on purpose. This is the semantic lane: MJ's own keyword and full-text lanes do
+        // the text matching, and MJ's RRF fuses every lane. Asking the store for its own
+        // vector+keyword RRF here would count text matches twice (in this lane and in MJ's
+        // keyword lane), and its score would be an RRF value (<= 2/61) where MinScore's semantic
+        // floor expects a similarity. Vector-only returns a true similarity, like SQL Server's.
         if (vectorDBInstance.SupportsColocatedQuery) {
             const colocated = await vectorDBInstance.ColocatedQuery({
-                indexName: vectorIndex.Name,
+                indexName: AIEngine.Instance.GetProviderIndexName(vectorIndex),
                 vector: queryVector,
-                keyword: queryText,
                 topK,
                 filter,
-                fusion: 'rrf',
+                fusion: 'vector-only',
                 includeMetadata: true,
             }, contextUser);
             const [fallbackEntity, entityByContentSourceID] = await Promise.all([
@@ -338,29 +545,128 @@ export class VectorSearchProvider extends BaseSearchProvider {
             return this.convertMatches(colocated.matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID);
         }
 
-        // contextUser is passed as the 2nd arg per VectorDBBase.QueryIndex's
-        // contract. Remote drivers (Pinecone/Qdrant) ignore it and authenticate
-        // via their own API key; in-process drivers (e.g. SimpleVectorDatabase)
-        // use it to honor server-side row-level security when loading vectors
-        // via RunView.
-        const response: BaseResponse = await vectorDBInstance.QueryIndex({
-            id: vectorIndex.Name,
-            vector: queryVector,
-            topK,
-            includeMetadata: true,
-            filter,
-            providerConfig,
-        }, contextUser);
-
-        if (!response.success || !response.data?.matches) {
+        const options: QueryByVectorValues = { vector: queryVector, topK, includeMetadata: true, filter, providerConfig };
+        const matches = vectorDBInstance.QueryKeyIsEntityDocumentID
+            ? await this.queryEntityDocumentPools(vectorDBInstance, vectorIndex, options, unmerged, contextUser)
+            : await this.queryIndexByName(vectorDBInstance, vectorIndex, options, contextUser);
+        if (matches.length === 0) {
             return [];
         }
 
         const [fallbackEntity, entityByContentSourceID] = await Promise.all([
-            this.getFallbackEntityName(response.data.matches, vectorIndex, contextUser),
-            this.resolveContentSourceEntities(response.data.matches, contextUser),
+            this.getFallbackEntityName(matches, vectorIndex, contextUser),
+            this.resolveContentSourceEntities(matches, contextUser),
         ]);
-        return this.convertMatches(response.data.matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID);
+        return this.convertMatches(matches, vectorIndex.Name, fallbackEntity, entityByContentSourceID);
+    }
+
+    /**
+     * Query an index keyed by its provider-side name: `ExternalID`, else the MJ `Name`.
+     *
+     * contextUser is passed as the 2nd arg per VectorDBBase.QueryIndex's contract. Remote drivers
+     * (Pinecone/Qdrant) ignore it and authenticate via their own API key; in-process drivers use it
+     * to honor server-side row-level security when loading vectors via RunView.
+     */
+    private async queryIndexByName(
+        vectorDB: VectorDBBase,
+        vectorIndex: MJVectorIndexEntity,
+        options: QueryByVectorValues,
+        contextUser: UserInfo
+    ): Promise<VectorMatch[]> {
+        const response: BaseResponse = await vectorDB.QueryIndex({ ...options, id: AIEngine.Instance.GetProviderIndexName(vectorIndex) }, contextUser);
+        return this.matchesOf(response);
+    }
+
+    /**
+     * Query an index whose provider keys vectors by **Entity Document** rather than by index name
+     * ({@link VectorDBBase.QueryKeyIsEntityDocumentID} — the in-process Simple Vector Service is one).
+     *
+     * Each Active Entity Document that points at the index is its own pool, and one index usually
+     * serves several: the shipped default SVS index holds all six standard Search documents. So every
+     * pool is queried and the best `topK` across them is kept. These providers return only a
+     * `RecordID`, so each match is stamped with its document's entity — the index alone cannot name
+     * it once it spans more than one entity, and an unattributed match is dropped by the permission
+     * filter.
+     *
+     * The same providers ignore `options.filter`, and nothing downstream re-applies it. Each pool is
+     * one entity, so `EntityNames` is applied exactly by querying only the pools it names. Any other
+     * filter cannot be applied, so the index is skipped rather than returning what the filter excludes.
+     */
+    private async queryEntityDocumentPools(
+        vectorDB: VectorDBBase,
+        vectorIndex: MJVectorIndexEntity,
+        options: QueryByVectorValues,
+        unmerged: UnmergedFilters,
+        contextUser: UserInfo
+    ): Promise<VectorMatch[]> {
+        const cannotApply = this.filtersEntityDocumentPoolsCannotApply(unmerged);
+        if (cannotApply.length > 0) {
+            // FAIL CLOSED, as for a scope MetadataFilter that cannot be applied (see embedAndQueryGroup).
+            LogError(
+                `VectorSearchProvider: skipping index "${vectorIndex.Name}" because it cannot apply ${cannotApply.join(' or ')}. ` +
+                `Its vector database keys vectors by Entity Document and returns matches with only a RecordID, so querying it would return results those filters exclude.`
+            );
+            return [];
+        }
+        const documents = this.documentsInEntities(await this.entityDocumentsForIndex(vectorIndex, contextUser), unmerged.Search?.EntityNames);
+        const perDocument = await Promise.all(documents.map(async doc => {
+            const response: BaseResponse = await vectorDB.QueryIndex({ ...options, id: doc.ID }, contextUser);
+            return this.matchesOf(response).map(match => this.withDocumentEntity(match, doc.Entity));
+        }));
+        return perDocument.flat()
+            .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+            .slice(0, options.topK);
+    }
+
+    /**
+     * The Active Entity Documents that point at a vector index, read from the knowledge-hub metadata
+     * cache rather than a per-query RunView (`Config()` is a no-op once loaded).
+     *
+     * Throws when there are none. Falling back to the index name would only move the failure into the
+     * driver, which then tries to parse a name as a uniqueidentifier (#4911).
+     */
+    private async entityDocumentsForIndex(vectorIndex: MJVectorIndexEntity, contextUser: UserInfo): Promise<MJEntityDocumentEntity[]> {
+        const engine = KnowledgeHubMetadataEngine.Instance;
+        await engine.Config(false, contextUser, this.Provider);
+        const documents = engine.GetActiveEntityDocuments().filter(d => UUIDsEqual(d.VectorIndexID, vectorIndex.ID));
+        if (documents.length === 0) {
+            const hint = engine.IsPermissionConstrained
+                ? ' The knowledge-hub metadata cache is permission-constrained, so they may be hidden from this user.'
+                : '';
+            throw new Error(
+                `Vector index "${vectorIndex.Name}" is keyed by Entity Document, but no Active Entity Document points at it.${hint}`
+            );
+        }
+        return documents;
+    }
+
+    /**
+     * The filters an index keyed by Entity Document cannot apply, named for the log. `EntityNames` is
+     * not one of them: it narrows the pools instead.
+     */
+    private filtersEntityDocumentPoolsCannotApply(unmerged: UnmergedFilters): string[] {
+        const names: string[] = [];
+        if (unmerged.ScopeHasMetadataFilter) names.push(`the scope's MetadataFilter`);
+        if (unmerged.Search?.Tags?.length) names.push('Tags');
+        if (unmerged.Search?.SourceTypes?.length) names.push('SourceTypes');
+        return names;
+    }
+
+    /** The documents whose entity is in `entityNames`, compared case-insensitively as the other lanes do; all of them when none are named. */
+    private documentsInEntities(documents: MJEntityDocumentEntity[], entityNames: string[] | undefined): MJEntityDocumentEntity[] {
+        if (!entityNames?.length) return documents;
+        const allowed = new Set(entityNames.map(n => n.toLowerCase()));
+        return documents.filter(d => allowed.has(d.Entity.toLowerCase()));
+    }
+
+    /** A match's own `Entity` metadata wins; otherwise it takes the entity its Entity Document vectorizes. */
+    private withDocumentEntity(match: VectorMatch, entityName: string): VectorMatch {
+        return match.metadata?.['Entity'] ? match : { ...match, metadata: { ...match.metadata, Entity: entityName } };
+    }
+
+    /** The matches of a successful `QueryIndex` response, or none. */
+    private matchesOf(response: BaseResponse): VectorMatch[] {
+        return response.success && response.data?.matches ? response.data.matches : [];
     }
 
     /**
@@ -508,7 +814,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
      * Entities a content source is allowed to declare its vectors to be: the content-item entities
      * themselves, or anything that IS-A one of them.
      */
-    private static readonly AttributionRoots: readonly string[] = ['MJ: Content Items', 'MJ: Content Item Chunks'];
+    private static readonly attributionRoots: readonly string[] = ['MJ: Content Items', 'MJ: Content Item Chunks'];
 
     /**
      * Validate a declared attribution before it is trusted, and return the entity's CANONICAL name.
@@ -542,7 +848,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
             LogError(
                 `VectorSearchProvider: content source ${contentSourceID} declares vector entity ` +
                 `"${entity.Name}", which is not a content-item entity — ignoring it. A source may only ` +
-                `declare ${VectorSearchProvider.AttributionRoots.join(' / ')} or a subtype of one.`
+                `declare ${VectorSearchProvider.attributionRoots.join(' / ')} or a subtype of one.`
             );
             return null;
         }
@@ -560,7 +866,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
      * refused. Fail-closed, but wrong, and invisible until someone runs multi-provider.
      */
     private isContentItemEntity(entity: EntityInfo): boolean {
-        const roots = VectorSearchProvider.AttributionRoots;
+        const roots = VectorSearchProvider.attributionRoots;
         const provider = this.Provider;
         const visited = new Set<string>();
         let current: EntityInfo | undefined = entity;
@@ -657,9 +963,13 @@ export class VectorSearchProvider extends BaseSearchProvider {
 
             const rawScore = match.score ?? 0;
 
+            const entityInfo = this.Provider.EntityByName(entityName);
+            const entityDisplayName = entityInfo?.DisplayName || entityName;
+
             return {
                 ID: recordID,
                 EntityName: entityName,
+                EntityDisplayName: entityDisplayName,
                 RecordID: recordID,
                 SourceType: 'vector',
                 ResultType: 'entity-record' as SearchResultType,
@@ -679,7 +989,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
     }
 
     /** How many vector ids to name in the unattributed-match warning. */
-    private static readonly UnattributedSampleSize = 3;
+    private static readonly unattributedSampleSize = 3;
 
     /**
      * Report matches that no attribution step could name, because they are about to disappear.
@@ -697,7 +1007,7 @@ export class VectorSearchProvider extends BaseSearchProvider {
         if (vectorIDs.length === 0) {
             return;
         }
-        const sample = vectorIDs.slice(0, VectorSearchProvider.UnattributedSampleSize).join(', ');
+        const sample = vectorIDs.slice(0, VectorSearchProvider.unattributedSampleSize).join(', ');
         LogError(
             `VectorSearchProvider: ${vectorIDs.length} match(es) from index "${indexName}" carry no ` +
             `resolvable entity and will be dropped by the permission filter rather than returned. Give ` +

@@ -1,3 +1,5 @@
+import { DetachString } from './DetachString.js';
+
 /**
  * Name of the per-record custom-overflow column. Written on every integration table
  * alongside the other `__mj_integration_*` columns when present. Holds a JSON object of
@@ -59,7 +61,7 @@ export const CUSTOM_OVERFLOW_COLUMN = '__mj_integration_CustomOverflow';
  * @param mappedSourceFieldNames - SourceFieldName of every active field map
  * @returns the extra keys + values, or an empty object when everything was mapped
  */
-export function computeUnmappedFields(
+export function ComputeUnmappedFields(
     externalFields: Record<string, unknown>,
     mappedSourceFieldNames: ReadonlySet<string>
 ): Record<string, unknown> {
@@ -72,12 +74,25 @@ export function computeUnmappedFields(
     return unmapped;
 }
 
+/** @deprecated Use {@link ComputeUnmappedFields}. */
+export function computeUnmappedFields(
+    externalFields: Record<string, unknown>,
+    mappedSourceFieldNames: ReadonlySet<string>
+): Record<string, unknown> {
+    return ComputeUnmappedFields(externalFields, mappedSourceFieldNames);
+}
+
 /**
  * Whether a computed unmapped-field object carries anything worth persisting. Used by
  * both the per-record write gate and (later) the post-sync RSU trigger gate.
  */
-export function hasUnmappedFields(unmapped: Record<string, unknown> | undefined | null): boolean {
+export function HasUnmappedFields(unmapped: Record<string, unknown> | undefined | null): boolean {
     return unmapped != null && Object.keys(unmapped).length > 0;
+}
+
+/** @deprecated Use {@link HasUnmappedFields}. */
+export function hasUnmappedFields(unmapped: Record<string, unknown> | undefined | null): boolean {
+    return HasUnmappedFields(unmapped);
 }
 
 /** Mutable per-key accumulator used by {@link foldCustomKeyStats}. */
@@ -99,7 +114,7 @@ export const CUSTOM_KEY_SAMPLE_CAP = 20;
  * the TRUE longest observed serialized value across every record — the generous-width input
  * for the eventual promoted column.
  */
-export function foldCustomKeyStats(
+export function FoldCustomKeyStats(
     unmappedBatch: Array<Record<string, unknown> | undefined | null>,
     agg: Map<string, CustomKeyAccumulator>,
 ): void {
@@ -117,9 +132,34 @@ export function foldCustomKeyStats(
                 ? value
                 : typeof value === 'object' ? JSON.stringify(value) : String(value);
             if (serialized.length > entry.maxLength) entry.maxLength = serialized.length;
-            if (entry.samples.length < CUSTOM_KEY_SAMPLE_CAP) entry.samples.push(value);
+            if (entry.samples.length < CUSTOM_KEY_SAMPLE_CAP) entry.samples.push(detachSample(value, serialized));
         }
     }
+}
+
+/**
+ * A copy of a sample that shares no memory with the response text it was parsed from. A string is
+ * copied with {@link DetachString}, and a plain object or array is parsed back from its JSON, which
+ * is new text. Any other value is kept as is, so column-type inference sees the same type.
+ */
+function detachSample(value: unknown, serialized: string): unknown {
+    if (typeof value === 'string') return DetachString(value);
+    if (Array.isArray(value) || isPlainObject(value)) return JSON.parse(serialized);
+    return value;
+}
+
+function isPlainObject(value: unknown): boolean {
+    if (typeof value !== 'object' || value === null) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
+/** @deprecated Use {@link FoldCustomKeyStats}. */
+export function foldCustomKeyStats(
+    unmappedBatch: Array<Record<string, unknown> | undefined | null>,
+    agg: Map<string, CustomKeyAccumulator>,
+): void {
+    return FoldCustomKeyStats(unmappedBatch, agg);
 }
 
 /**
@@ -132,8 +172,15 @@ export function foldCustomKeyStats(
  * Byte-identical-safe: a customs-free row's overflow is already `null`, so writing `null` is a no-op
  * under MJ's dirty tracking — only a row that USED to carry overflow and no longer does becomes dirty.
  */
+export function ReconcileOverflowValue(
+    unmapped: Record<string, unknown> | undefined | null,
+): string | null {
+    return HasUnmappedFields(unmapped) ? JSON.stringify(unmapped) : null;
+}
+
+/** @deprecated Use {@link ReconcileOverflowValue}. */
 export function reconcileOverflowValue(
     unmapped: Record<string, unknown> | undefined | null,
 ): string | null {
-    return hasUnmappedFields(unmapped) ? JSON.stringify(unmapped) : null;
+    return ReconcileOverflowValue(unmapped);
 }

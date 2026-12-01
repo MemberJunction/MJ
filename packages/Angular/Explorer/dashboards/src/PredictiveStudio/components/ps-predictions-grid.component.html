@@ -1,0 +1,484 @@
+<div class="ps-pred-grid-host" [style.height]="Height">
+  <!-- ───────── TOOLBAR ───────── -->
+  <div class="pg-toolbar">
+    <div class="pg-toolbar-left">
+      <div class="pg-search-box">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <input
+          type="text"
+          class="pg-search-input"
+          placeholder="Filter records, outcome, factors..."
+          [value]="SearchText"
+          (input)="OnSearchInput($event)" />
+        @if (SearchText) {
+          <button type="button" class="pg-search-clear" (click)="ClearSearch()" title="Clear filter">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        }
+      </div>
+
+      <div class="pg-tier-filters">
+        <button
+          type="button"
+          class="pg-tier-btn"
+          [class.active]="SelectedTier === 'all'"
+          (click)="SetTier('all')">
+          All <span class="pg-count-pill">({{ AllRows.length | number }})</span>
+        </button>
+        @for (b of VisibleBands; track b.key) {
+          <button
+            type="button"
+            class="pg-tier-btn"
+            [class.active]="SelectedTier === b.key"
+            (click)="SetTier(b.key)">
+            {{ b.label }} <span class="pg-count-pill">({{ b.count | number }})</span>
+          </button>
+        }
+
+        @if (SelectedDecileIndex !== null) {
+          <div class="pg-decile-pill">
+            <i class="fa-solid fa-filter"></i>
+            <span>Decile {{ SelectedDecileLabel }}</span>
+            <button type="button" (click)="ClearDecileFilter()" title="Clear decile filter"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+        }
+      </div>
+    </div>
+
+    <div class="pg-toolbar-right">
+      <mj-view-toggle
+        [Options]="ViewOptions"
+        [ActiveKey]="ActiveView"
+        (KeyChange)="OnViewToggle($event)">
+      </mj-view-toggle>
+
+      <button
+        mjButton
+        variant="secondary"
+        size="sm"
+        [disabled]="AllRows.length === 0"
+        (click)="ExportCSV()">
+        <i class="fa-solid fa-file-export"></i> Export
+      </button>
+      @if (!ReadOnly) {
+        <button
+          mjButton
+          variant="secondary"
+          size="sm"
+          data-testid="ps-predictions-save-list"
+          [disabled]="!CanSaveAsList"
+          [title]="FilteredRows.length > ListSelectionLimit ? 'Narrow the selection to at most ' + ListSelectionLimit + ' records' : 'Save the shown records as a new list'"
+          (click)="SaveSelectionAsList()">
+          <i class="fa-solid" [class.fa-list-check]="!SavingList" [class.fa-spinner]="SavingList" [class.fa-spin]="SavingList"></i> Save as list
+        </button>
+      }
+    </div>
+  </div>
+
+  @if (ListMessage) {
+    <div class="ps-small ps-muted" data-testid="ps-predictions-list-message">{{ ListMessage }}</div>
+  }
+
+  @if (SemanticsProblem) {
+    <div class="ps-load-error" role="alert" data-testid="ps-semantics-problem">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <div class="ps-load-error-text">
+        <strong>This model's output semantics could not be read, so its risk direction is not assumed</strong>
+        <span class="ps-load-error-detail">{{ SemanticsProblem }}</span>
+      </div>
+    </div>
+  }
+
+  <!-- ───────── MAIN VIEW CONTAINER ───────── -->
+  <div class="pg-view-container">
+    @if (IsLoading) {
+      <mj-loading text="Loading predictions..." size="medium"></mj-loading>
+    } @else if (LoadError) {
+      <div class="ps-load-error" role="alert">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div class="ps-load-error-text">
+          <strong>Couldn't load predictions</strong>
+          <span class="ps-load-error-detail">{{ LoadError }}</span>
+        </div>
+        <button mjButton variant="secondary" size="sm" (click)="Reload()"><i class="fa-solid fa-rotate-right"></i> Try again</button>
+      </div>
+    } @else if (AllRows.length === 0) {
+      <div class="ps-empty" style="padding: 32px">
+        <span class="ps-empty-ico"><i class="fa-solid fa-chart-line"></i></span>
+        <h3>No predictions available</h3>
+        <p>Run this model from Models in Production or wait for the scheduled job to produce predictions.</p>
+      </div>
+    } @else {
+      <!-- GRID VIEW -->
+      @if (ActiveView === 'grid') {
+        <ag-grid-angular
+          class="pg-grid"
+          [theme]="Theme"
+          [columnDefs]="ColumnDefs"
+          [defaultColDef]="DefaultColDef"
+          [gridOptions]="GridOptions"
+          [rowData]="FilteredRows"
+          (gridReady)="OnGridReady($event)"
+          (rowClicked)="OnRowClicked($event)"
+          (cellClicked)="OnCellClicked($event)">
+        </ag-grid-angular>
+
+        <div class="pg-footer">
+          <span>Showing <strong>{{ FilteredRows.length }}</strong> of {{ AllRows.length }} predictions</span>
+          @if (SelectedTier !== 'all' || SearchText) {
+            <span class="ps-muted">Filtered by {{ SelectedTierLabel }}{{ SearchText ? ' query "' + SearchText + '"' : '' }}</span>
+          }
+          @if (DetailRowsCapped) {
+            <span class="ps-muted" data-testid="ps-predictions-capped">Showing the first {{ MaxRunDetailRowsLabel }} predictions</span>
+          }
+          <span class="ps-muted">Click any row to inspect details & score history</span>
+        </div>
+      }
+
+      <!-- CHART VIEW -->
+      @if (ActiveView === 'chart') {
+        <div class="pg-chart-container">
+          <!-- KPI Summary Cards -->
+          <div class="pg-chart-cards">
+            <div class="pg-chart-card total">
+              <span class="pg-chart-card-lbl"><i class="fa-solid fa-users ps-muted"></i> Scored Cohort</span>
+              <span class="pg-chart-card-val">{{ AllRows.length | number }}</span>
+              <span class="pg-chart-card-sub">Total records</span>
+            </div>
+            @for (b of VisibleBands; track b.key) {
+              <div class="pg-chart-card" [class]="'tier-' + b.key" (click)="SetTierAndGrid(b.key)">
+                <span class="pg-chart-card-lbl">
+                  @if (b.icon) {
+                    <i class="fa-solid {{ b.icon }}" [style.color]="GetBadgeColorVar(b.badgeColor)"></i>
+                  }
+                  {{ b.label }}
+                </span>
+                <span class="pg-chart-card-val" [style.color]="GetBadgeColorVar(b.badgeColor)">
+                  {{ b.count | number }}
+                </span>
+                <span class="pg-chart-card-sub">{{ b.pct }}% of cohort (avg {{ b.avgScoreFormatted }} {{ OutcomeConfig.ScoreLabel }})</span>
+              </div>
+            }
+          </div>
+
+          <!-- Score Distribution Histogram -->
+          <div class="pg-chart-section">
+            <div class="pg-chart-section-title">
+              <div style="display:flex;align-items:center;gap:8px">
+                <i class="fa-solid fa-chart-simple ps-muted"></i>
+                <span>{{ OutcomeConfig.ScoreLabel }} Distribution (10 Bins)</span>
+              </div>
+              <div class="pg-chart-meta">
+                <span class="ps-small ps-muted">Cohort Mean: <strong>{{ MeanScoreFormatted }}</strong></span>
+                @if (SelectedDecileIndex !== null) {
+                  <button type="button" class="pg-clear-decile-btn" (click)="ClearDecileFilter()">
+                    <i class="fa-solid fa-xmark"></i> Clear Decile Filter
+                  </button>
+                }
+              </div>
+            </div>
+
+            <!-- Modern Interactive Flex Histogram -->
+            <div class="pg-histogram">
+              <div class="pg-h-columns">
+                @for (b of HistogramBins; track b.label) {
+                  <div
+                    class="pg-h-col"
+                    [class.active]="SelectedDecileIndex === b.idx"
+                    [class.empty]="b.count === 0"
+                    (click)="SelectDecile(b.idx)">
+
+                    <!-- Count label above bar -->
+                    <span class="pg-h-count" [title]="b.count + ' records'">
+                      {{ b.count > 0 ? (b.count | number) : '0' }}
+                    </span>
+
+                    <!-- Bar track & fill -->
+                    <div class="pg-h-bar-track">
+                      <div
+                        class="pg-h-bar"
+                        [style.height.px]="b.height"
+                        [style.background]="b.color">
+                      </div>
+                    </div>
+
+                    <!-- Footer labels -->
+                    <div class="pg-h-footer">
+                      <span class="pg-h-range">{{ b.shortLabel }}</span>
+                      <span class="pg-h-pct">{{ b.pctFormatted }}</span>
+                    </div>
+
+                    <!-- Tooltip card -->
+                    <div class="pg-h-tooltip">
+                      <div class="pg-h-tt-head">{{ b.label }} {{ OutcomeConfig.ScoreLabel }}</div>
+                      <div class="pg-h-tt-row">
+                        <span class="pg-h-tt-val">{{ b.count | number }} records</span>
+                        <span class="pg-h-tt-pct">({{ b.pctFormatted }} of cohort)</span>
+                      </div>
+                      <div class="pg-h-tt-badge" [style.color]="b.color">{{ b.riskLabel }}</div>
+                      <div class="pg-h-tt-hint">{{ SelectedDecileIndex === b.idx ? 'Click to clear filter' : 'Click to filter grid' }}</div>
+                    </div>
+                  </div>
+                }
+              </div>
+            </div>
+          </div>
+
+          <!-- Predicted Class Breakdown (for Classification) -->
+          @if (ClassBreakdown.length > 0) {
+            <div class="pg-chart-section">
+              <div class="pg-chart-section-title">
+                <span><i class="fa-solid fa-layer-group ps-muted"></i> Predicted Outcome Classes</span>
+              </div>
+              <div style="display:flex;height:24px;border-radius:var(--mj-radius-full);overflow:hidden;background:var(--mj-bg-surface-sunken);margin-bottom:8px">
+                @for (c of ClassBreakdown; track c.name) {
+                  <div
+                    [style.width.%]="c.pct"
+                    [style.background]="c.color"
+                    [title]="c.name + ': ' + c.count + ' (' + c.pct + '%)'">
+                  </div>
+                }
+              </div>
+              <div style="display:flex;gap:16px;flex-wrap:wrap">
+                @for (c of ClassBreakdown; track c.name) {
+                  <div style="display:flex;align-items:center;gap:6px;font-size:var(--mj-text-xs)">
+                    <span [style.background]="c.color" style="width:10px;height:10px;border-radius:2px;display:inline-block"></span>
+                    <strong>{{ c.name }}</strong>
+                    <span class="ps-muted">{{ c.count }} ({{ c.pct }}%)</span>
+                  </div>
+                }
+              </div>
+            </div>
+          }
+
+          <!-- Segment Drilldown Grid Section — Only shown when a decile segment is selected -->
+          @if (SelectedDecileIndex !== null) {
+            <div id="pg-drilldown-anchor" class="pg-chart-section pg-chart-drilldown-section">
+              <div class="pg-chart-section-title">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <i class="fa-solid fa-table-list ps-muted"></i>
+                  <span>
+                    Decile Drill-Down:
+                    <strong style="color:var(--mj-brand-primary)">{{ SelectedDecileLabel }}</strong>
+                    {{ OutcomeConfig.ScoreLabel }}
+                    @if (HistogramBins[SelectedDecileIndex]) {
+                      <span class="ps-badge" [style.color]="HistogramBins[SelectedDecileIndex].color" style="margin-left:6px">
+                        {{ HistogramBins[SelectedDecileIndex].riskLabel }}
+                      </span>
+                    }
+                  </span>
+                </div>
+                <div class="pg-chart-meta">
+                  <span class="ps-small ps-muted">
+                    Showing <strong>{{ FilteredRows.length | number }}</strong> of {{ AllRows.length | number }} records
+                  </span>
+                  <button type="button" class="pg-clear-decile-btn" (click)="ClearDecileFilter()">
+                    <i class="fa-solid fa-xmark"></i> Show All Deciles
+                  </button>
+                </div>
+              </div>
+
+              <!-- Drill-Down AG Grid -->
+              <div class="pg-chart-grid-host">
+                <ag-grid-angular
+                  class="pg-grid pg-chart-ag-grid"
+                  [theme]="Theme"
+                  [columnDefs]="ColumnDefs"
+                  [defaultColDef]="DefaultColDef"
+                  [gridOptions]="ChartGridOptions"
+                  [rowData]="FilteredRows"
+                  (gridReady)="OnChartGridReady($event)"
+                  (rowClicked)="OnRowClicked($event)"
+                  (cellClicked)="OnCellClicked($event)">
+                </ag-grid-angular>
+              </div>
+
+              <div class="pg-drilldown-footer">
+                <span class="ps-muted">Click any row to inspect explainability drivers and score history in the slide-in drawer</span>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    }
+  </div>
+
+  <!-- ───────── SLIDE-IN DETAIL PANEL ───────── -->
+  @if (DetailOpen && SelectedRow) {
+    <mj-slide-panel
+      Mode="slide"
+      Title="Record Prediction & Score History"
+      [Resizable]="true"
+      [WidthPx]="DrawerWidthPx"
+      (WidthChanged)="OnDrawerWidthChanged($event)"
+      (Closed)="CloseDetail()">
+
+      <div class="pg-detail-body">
+        <!-- Record header -->
+        <div class="pg-detail-record-head">
+          <div class="pg-detail-record-info">
+            <h3>{{ SelectedRow.recordName || SelectedRow.recordId }}</h3>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="ps-badge blue">{{ EntityDisplayName || 'Entity Record' }}</span>
+              <span class="ps-mono ps-small ps-muted">{{ SelectedRow.recordId }}</span>
+            </div>
+          </div>
+          <div class="pg-detail-record-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button
+              mjButton
+              variant="primary"
+              size="sm"
+              (click)="DrillThrough(SelectedRow)"
+              title="Open record in Explorer">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i> Open {{ EntityDisplayName || 'Record' }}
+            </button>
+            @if (SubjectEntityName && SubjectRecordId) {
+              <button
+                mjButton
+                variant="secondary"
+                size="sm"
+                (click)="OpenSubjectRecord()"
+                title="Open subject record (e.g. Person, Account) in Explorer">
+                <i class="fa-solid fa-user"></i> Open {{ SubjectEntityName.replace('MJ_BizApps_Common: ', '').replace('MJ_BizApps_', '') }} ({{ SubjectRecordName || 'Profile' }})
+              </button>
+            }
+          </div>
+        </div>
+
+        <!-- Prediction Summary Card -->
+        <div class="pg-detail-pred-card">
+          <div class="pg-detail-score-circle" [class]="'badge-' + (SelectedRow.badgeColor || 'gray')">
+            {{ SelectedRow.scoreFormatted }}
+          </div>
+          <div class="pg-detail-meta">
+            <div class="pg-detail-meta-line">
+              <strong>{{ OutcomeConfig.StatusLabel }}:</strong>
+              <span class="ps-badge" [class]="SelectedRow.badgeColor || 'gray'" style="margin-left:6px">
+                @if (SelectedRow.icon) {
+                  <i class="fa-solid {{ SelectedRow.icon }}"></i>
+                }
+                {{ SelectedRow.status || SelectedRow.band }}
+              </span>
+            </div>
+            @if (SelectedRow.class) {
+              <div class="pg-detail-meta-line">
+                <strong>Predicted Outcome:</strong>
+                <span class="ps-badge" [class]="GetOutcomeBadgeClass(SelectedRow.class)">
+                  {{ SelectedRow.class }}
+                </span>
+              </div>
+            }
+            <div class="pg-detail-meta-line">
+              <strong>{{ OutcomeConfig.ScoreLabel }}:</strong>
+              <span style="font-weight:700;color:var(--mj-text-primary)">{{ SelectedRow.scoreFormatted }}</span>
+            </div>
+            <div class="pg-detail-meta-sub">
+              Scored: {{ SelectedRow.scoredAtDate ? (SelectedRow.scoredAtDate | date:'medium') : '—' }}
+            </div>
+          </div>
+        </div>
+
+        <!-- Explainability: Local Feature Drivers -->
+        <div class="pg-detail-drivers-wrap">
+          <div class="ps-section-title">
+            <i class="fa-solid fa-lightbulb" style="color:var(--mj-status-warning)"></i> Factors behind this score (associations, not causes)
+          </div>
+          <ps-row-drivers [Drivers]="SelectedRow.drivers" [Binding]="WhyBadgeBinding"></ps-row-drivers>
+        </div>
+
+        <!-- Historical Trendline across Runs -->
+        <div class="pg-trendline-wrap">
+          <div class="ps-section-title" style="display:flex;align-items:center;justify-content:space-between">
+            <span><i class="fa-solid fa-clock-rotate-left ps-muted"></i> Historical Score Trendline</span>
+            <span class="ps-small ps-muted">{{ HistoryPoints.length }} run{{ HistoryPoints.length === 1 ? '' : 's' }} recorded</span>
+          </div>
+
+          @if (HistoryLoading) {
+            <mj-loading text="Loading score history..." size="small"></mj-loading>
+          } @else if (HistoryPoints.length > 1) {
+            <!-- Interactive SVG Trendline -->
+            <svg class="pg-trendline-svg" viewBox="0 0 540 160" preserveAspectRatio="none">
+              <!-- Background grid lines -->
+              <line x1="40" y1="20" x2="520" y2="20" stroke="var(--mj-border-subtle)" stroke-dasharray="3,3" />
+              <line x1="40" y1="75" x2="520" y2="75" stroke="var(--mj-border-subtle)" stroke-dasharray="3,3" />
+              <line x1="40" y1="130" x2="520" y2="130" stroke="var(--mj-border-default)" />
+
+              <!-- Y-axis labels -->
+              <text x="32" y="24" font-size="10" text-anchor="end" fill="var(--mj-text-muted)">100%</text>
+              <text x="32" y="79" font-size="10" text-anchor="end" fill="var(--mj-text-muted)">50%</text>
+              <text x="32" y="134" font-size="10" text-anchor="end" fill="var(--mj-text-muted)">0%</text>
+
+              <!-- Filled area under curve -->
+              <polygon [attr.points]="TrendlineAreaPoints" fill="color-mix(in srgb, var(--mj-brand-primary) 12%, transparent)" />
+
+              <!-- Trend line path -->
+              <polyline [attr.points]="TrendlineLinePoints" fill="none" stroke="var(--mj-brand-primary)" stroke-width="2.5" />
+
+              <!-- Data points -->
+              @for (p of TrendlinePlotPoints; track p.runId) {
+                <circle
+                  [attr.cx]="p.x"
+                  [attr.cy]="p.y"
+                  r="5"
+                  [attr.fill]="p.color"
+                  stroke="var(--mj-bg-surface)"
+                  stroke-width="2">
+                  <title>{{ p.dateStr }}: {{ p.scoreFormatted }} ({{ p.class || 'No class' }})</title>
+                </circle>
+                <text
+                  [attr.cx]="p.x"
+                  [attr.cy]="p.y - 9"
+                  font-size="10"
+                  font-weight="700"
+                  text-anchor="middle"
+                  fill="var(--mj-text-primary)">
+                  {{ p.scoreFormatted }}
+                </text>
+              }
+            </svg>
+
+            <!-- Runs Table -->
+            <table class="pg-history-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Status</th>
+                  <th>Score</th>
+                  <th>Change</th>
+                  <th>Class</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (pt of HistoryPoints; track pt.runId) {
+                  <tr>
+                    <td>{{ pt.RunDate | date:'short' }}</td>
+                    <td><span class="ps-badge" [class]="pt.status === 'Succeeded' ? 'green' : 'gray'">{{ pt.status }}</span></td>
+                    <td><strong class="ps-mono">{{ pt.ScoreFormatted }}</strong></td>
+                    <td>
+                      @if (pt.Delta == null) {
+                        <span class="pg-delta-pill neutral">Baseline</span>
+                      } @else if (pt.Delta > 0.005) {
+                        <span class="pg-delta-pill up"><i class="fa-solid fa-arrow-up"></i> +{{ (pt.Delta * 100).toFixed(1) }}%</span>
+                      } @else if (pt.Delta < -0.005) {
+                        <span class="pg-delta-pill down"><i class="fa-solid fa-arrow-down"></i> {{ (pt.Delta * 100).toFixed(1) }}%</span>
+                      } @else {
+                        <span class="pg-delta-pill neutral">0%</span>
+                      }
+                    </td>
+                    <td>{{ pt.class || '—' }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          } @else if (HistoryPoints.length === 1) {
+            <div class="ps-small ps-muted">
+              This record has been scored once so far ({{ HistoryPoints[0].RunDate | date:'medium' }}). As more runs occur over time, the score trendline will track changes here.
+            </div>
+          } @else {
+            <div class="ps-small ps-muted">No historical runs found for this record.</div>
+          }
+        </div>
+      </div>
+    </mj-slide-panel>
+  }
+</div>

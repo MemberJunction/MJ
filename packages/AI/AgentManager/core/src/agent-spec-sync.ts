@@ -16,9 +16,12 @@ import {
     AgentSpec,
     AgentActionSpec,
     AgentStep,
+    AgentStepPath,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
-import { UUIDsEqual } from '@memberjunction/global';
+import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { IsLoopStep, StepConfigurationText } from './flow-step-validation';
 
 /**
  * Represents a single database mutation performed by AgentSpecSync
@@ -34,6 +37,36 @@ export interface AgentSpecSyncMutation {
     Description: string;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isPersistedUUID(id: string | null | undefined): id is string {
+    return typeof id === 'string' && UUID_REGEX.test(id.trim());
+}
+
+/** The seeded "Chat" AI Prompt Type that inline step prompts are created under. */
+const CHAT_PROMPT_TYPE_ID = 'a6da423e-f36b-1410-8dac-00021f8b792e';
+
+/** A Sub-Agent step, or a loop step whose body is a sub-agent. */
+function stepRunsSubAgent(step: AgentStep): boolean {
+    return step.StepType === 'Sub-Agent' || (IsLoopStep(step) && step.LoopBodyType === 'Sub-Agent');
+}
+
+/** A Prompt step, or a loop step whose body is a prompt. */
+function stepRunsPrompt(step: AgentStep): boolean {
+    return step.StepType === 'Prompt' || (IsLoopStep(step) && step.LoopBodyType === 'Prompt');
+}
+
+/** Names compare the way SQL Server's default collation does: trimmed, case-insensitive. */
+function sameName(a: string | null | undefined, b: string | null | undefined): boolean {
+    return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+}
+
+/**
+ * Where a step with an empty `SubAgentID` gets its sub-agent: one of this spec's own sub-agents
+ * (whose ID exists only after `saveSubAgents`), or an existing active agent.
+ */
+type StepSubAgentLink = { Source: 'spec'; SubAgent: SubAgentSpec } | { Source: 'existing'; AgentID: string };
+
 /**
  * Result of SaveToDatabase operation including all mutations performed
  */
@@ -42,6 +75,8 @@ export interface AgentSpecSyncResult {
     agentId: string;
     /** Whether the operation succeeded */
     success: boolean;
+    /** Error message when success is false */
+    errorMessage?: string;
     /** Array of all database mutations performed */
     mutations: AgentSpecSyncMutation[];
 }
@@ -128,7 +163,16 @@ export class AgentSpecSync {
     /**
      * The raw specification data structure containing all agent configuration
      */
-    public spec: AgentSpec;
+    public Spec: AgentSpec;
+
+    /** @deprecated Use {@link Spec}. */
+    public get spec(): AgentSpec {
+        return this.Spec;
+    }
+    /** @deprecated Use {@link Spec}. */
+    public set spec(value: AgentSpec) {
+        this.Spec = value;
+    }
 
     /**
      * Tracks whether this spec has been loaded from the database
@@ -171,6 +215,20 @@ export class AgentSpecSync {
     private _mutations: AgentSpecSyncMutation[] = [];
 
     /**
+     * Maps synthetic/pre-save step correlation IDs (e.g. 'wf-node-1') and step names to
+     * their persisted database UUIDs so saveStepPaths can resolve OriginStepID and DestinationStepID.
+     * @private
+     */
+    private _stepIdMap = new Map<string, string>();
+
+    /**
+     * Sub-agent links for steps saved with an empty `SubAgentID`, keyed by the step spec. Resolved
+     * before anything is written, so a step that names no sub-agent, or several, refuses the save.
+     * @private
+     */
+    private _stepSubAgentLinks = new Map<AgentStep, StepSubAgentLink>();
+
+    /**
      * Create a new AgentSpecSync instance.
      *
      * Note: This constructor is typically not called directly. Instead, use the static factory methods:
@@ -183,11 +241,11 @@ export class AgentSpecSync {
      */
     constructor(spec?: Partial<AgentSpec>, contextUser?: UserInfo, provider?: IMetadataProvider) {
         if (spec) {
-            this.spec = this.initializeSpec(spec);
+            this.Spec = this.initializeSpec(spec);
             this._isDirty = true;
         } else {
             // Create minimal empty spec
-            this.spec = {
+            this.Spec = {
                 ID: '', // Will be set on save if empty
                 Name: '',
                 StartingPayloadValidationMode: 'Fail',
@@ -223,15 +281,25 @@ export class AgentSpecSync {
      * Get all mutations tracked during the last save operation
      * @returns Array of mutations
      */
-    public getMutations(): AgentSpecSyncMutation[] {
+    public GetMutations(): AgentSpecSyncMutation[] {
         return [...this._mutations];
+    }
+
+    /** @deprecated Use {@link GetMutations}. */
+    public getMutations(): AgentSpecSyncMutation[] {
+        return this.GetMutations();
     }
 
     /**
      * Clear all tracked mutations
      */
-    public clearMutations(): void {
+    public ClearMutations(): void {
         this._mutations = [];
+    }
+
+    /** @deprecated Use {@link ClearMutations}. */
+    public clearMutations(): void {
+        return this.ClearMutations();
     }
 
     // ===== STATIC FACTORY METHODS =====
@@ -475,7 +543,7 @@ export class AgentSpecSync {
         }
 
         // Step 3: Map entities to raw spec format
-        this.spec = this.mapEntitiesToRawSpec(
+        this.Spec = this.mapEntitiesToRawSpec(
             agentEntity,
             actionsResult.Results || [],
             childAgentsResult.Results || [],
@@ -487,9 +555,9 @@ export class AgentSpecSync {
         );
 
         // Step 4: Recursively load sub-agents if requested
-        if (includeSubAgents && this.spec.SubAgents && this.spec.SubAgents.length > 0) {
+        if (includeSubAgents && this.Spec.SubAgents && this.Spec.SubAgents.length > 0) {
             // Recursively load complete specs for all sub-agents
-            for (const subAgentSpec of this.spec.SubAgents) {
+            for (const subAgentSpec of this.Spec.SubAgents) {
                 if (subAgentSpec.SubAgent && subAgentSpec.SubAgent.ID) {
                     try {
                         // Load the complete sub-agent spec recursively
@@ -589,6 +657,8 @@ export class AgentSpecSync {
             // Other config
             DefaultPromptEffortLevel: agent.DefaultPromptEffortLevel || undefined,
             ChatHandlingOption: agent.ChatHandlingOption || undefined,
+            MaxSubAgentConsultRounds: agent.MaxSubAgentConsultRounds ?? undefined,
+            Isolation: agent.Isolation ?? 'InProcess',
             DefaultArtifactTypeID: agent.DefaultArtifactTypeID || undefined,
             OwnerUserID: agent.OwnerUserID || undefined,
             InvocationMode: agent.InvocationMode,
@@ -676,7 +746,9 @@ export class AgentSpecSync {
             AgentRelationshipID: relationship.ID,
             SubAgentInputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentInputMapping),
             SubAgentOutputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentOutputMapping),
-            SubAgentContextPaths: this.parseJsonField<Record<string, string>>(relationship.SubAgentContextPaths)
+            SubAgentContextPaths: this.parseJsonField<Record<string, string>>(relationship.SubAgentContextPaths),
+            ChatHandlingOption: relationship.ChatHandlingOption || undefined,
+            ConfigurationPresetID: relationship.ConfigurationPresetID || undefined
         };
     }
 
@@ -713,7 +785,9 @@ export class AgentSpecSync {
     }
 
     /**
-     * Map MJAIAgentStepEntity to AgentStep format.
+     * Map MJAIAgentStepEntity to AgentStep format, preserving execution policy
+     * (`TimeoutSeconds`, `RetryCount`, `OnErrorBehavior`) and canvas geometry
+     * (`PositionX`, `PositionY`, `Width`, `Height`) across save/load round trips.
      *
      * @private
      * @param step - The agent step entity
@@ -729,31 +803,40 @@ export class AgentSpecSync {
             ActionID: step.ActionID || undefined,
             SubAgentID: step.SubAgentID || undefined,
             PromptID: step.PromptID || undefined,
-            // Loop steps round-trip their body type and bounds; without these, reading a flow agent
-            // that contains a loop and writing it back would silently turn the loop into an
-            // unconfigured step that iterates over nothing.
+            // Loop & Decision steps round-trip their configuration and bounds; without these, reading
+            // a flow agent that contains a decision or loop and writing it back would silently strip
+            // the step's logic or bounds.
             LoopBodyType: step.LoopBodyType || undefined,
             Configuration: step.Configuration || undefined,
             ActionInputMapping: this.parseJsonField<Record<string, unknown>>(step.ActionInputMapping),
-            ActionOutputMapping: this.parseJsonField<Record<string, unknown>>(step.ActionOutputMapping)
+            ActionOutputMapping: this.parseJsonField<Record<string, unknown>>(step.ActionOutputMapping),
+            TimeoutSeconds: step.TimeoutSeconds ?? undefined,
+            RetryCount: step.RetryCount ?? undefined,
+            OnErrorBehavior: step.OnErrorBehavior || undefined,
+            PositionX: step.PositionX ?? undefined,
+            PositionY: step.PositionY ?? undefined,
+            Width: step.Width ?? undefined,
+            Height: step.Height ?? undefined
         };
     }
 
     /**
-     * Map MJAIAgentStepPathEntity to AgentStepPath format.
+     * Map MJAIAgentStepPathEntity to AgentStepPath format, preserving canvas routing
+     * (`PathPoints`) across save/load round trips.
      *
      * @private
      * @param path - The agent step path entity
      * @returns Mapped path spec
      */
-    private mapPathEntityToSpec(path: MJAIAgentStepPathEntity): any {
+    private mapPathEntityToSpec(path: MJAIAgentStepPathEntity): AgentStepPath {
         return {
             ID: path.ID,
             OriginStepID: path.OriginStepID,
             DestinationStepID: path.DestinationStepID,
             Condition: path.Condition || undefined,
             Description: path.Description || undefined,
-            Priority: path.Priority
+            Priority: path.Priority,
+            PathPoints: path.PathPoints || undefined
         };
     }
 
@@ -786,25 +869,29 @@ export class AgentSpecSync {
      */
     async SaveToDatabase(validate: boolean = true): Promise<AgentSpecSyncResult> {
         // Clear previous mutations
-        this.clearMutations();
+        this.ClearMutations();
 
         if (!this._isDirty && this._isLoaded) {
             // No changes to save
             return {
-                agentId: this.spec.ID,
+                agentId: this.Spec.ID,
                 success: true,
                 mutations: []
             };
         }
 
         try {
+            // Resolve name-linked sub-agent steps first, so a step naming no sub-agent (or several)
+            // refuses the save before any record is written.
+            await this.resolveStepSubAgentLinks();
+
             // Step 0: Delete orphaned records (if this is an update)
-            if (this._isLoaded && this.spec.ID) {
-                console.log(`🗑️ SaveToDatabase: Loading current database state for agent ${this.spec.ID}...`);
-                const dbState = await this.loadCurrentDatabaseState(this.spec.ID);
+            if (this._isLoaded && this.Spec.ID) {
+                console.log(`🗑️ SaveToDatabase: Loading current database state for agent ${this.Spec.ID}...`);
+                const dbState = await this.loadCurrentDatabaseState(this.Spec.ID);
 
                 console.log(`🔍 SaveToDatabase: Identifying orphaned records...`);
-                const orphans = this.identifyOrphans(dbState, this.spec);
+                const orphans = this.identifyOrphans(dbState, this.Spec);
 
                 console.log(`🗑️ SaveToDatabase: Deleting ${orphans.paths.length} paths, ${orphans.actions.length} actions, ${orphans.steps.length} steps, ${orphans.prompts.length} prompts, ${orphans.relationships.length} relationships, orphaning ${orphans.childAgents.length} child agents...`);
                 await this.deleteOrphans(orphans);
@@ -836,14 +923,17 @@ export class AgentSpecSync {
             return {
                 agentId,
                 success: true,
-                mutations: this.getMutations()
+                mutations: this.GetMutations()
             };
         } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            LogError(`AgentSpecSync.SaveToDatabase failed: ${errorMessage}`);
             // Return failure with whatever mutations were completed before error
             return {
-                agentId: this.spec.ID || '',
+                agentId: this.Spec.ID || '',
                 success: false,
-                mutations: this.getMutations()
+                errorMessage,
+                mutations: this.GetMutations()
             };
         }
     }
@@ -863,86 +953,93 @@ export class AgentSpecSync {
             this._contextUser
         );
 
-        // Track if this is an update or create
-        const isUpdate = !!this.spec.ID;
-
-        // If ID exists, load existing record
-        if (this.spec.ID) {
-            const loaded = await agentEntity.Load(this.spec.ID);
+        // Only treat Spec.ID as an existing database record when it is a real UUID.
+        // Callers such as WorkflowAgentWriter pass a correlation ID (e.g. 'workflow-...')
+        // on a brand-new spec; calling Load() with a non-UUID fails SQL uniqueidentifier conversion.
+        let isUpdate = false;
+        if (isPersistedUUID(this.Spec.ID)) {
+            const loaded = await agentEntity.Load(this.Spec.ID);
             if (!loaded) {
-                throw new Error(`Cannot update non-existent agent with ID ${this.spec.ID}`);
+                throw new Error(`Cannot update non-existent agent with ID ${this.Spec.ID}`);
             }
+            isUpdate = true;
+        } else {
+            agentEntity.NewRecord?.();
         }
 
         // Map spec to entity fields
-        agentEntity.Name = this.spec.Name;
-        agentEntity.Description = this.spec.Description || null;
-        agentEntity.IconClass = this.spec.IconClass || null;
-        agentEntity.LogoURL = this.spec.LogoURL || null;
-        agentEntity.ParentID = this.spec.ParentID || null;
-        agentEntity.DriverClass = this.spec.DriverClass || null;
-        agentEntity.ModelSelectionMode = this.spec.ModelSelectionMode || 'Agent Type';
+        agentEntity.Name = this.Spec.Name;
+        agentEntity.Description = this.Spec.Description || null;
+        agentEntity.IconClass = this.Spec.IconClass || null;
+        agentEntity.LogoURL = this.Spec.LogoURL || null;
+        agentEntity.ParentID = this.Spec.ParentID || null;
+        agentEntity.DriverClass = this.Spec.DriverClass || null;
+        agentEntity.ModelSelectionMode = this.Spec.ModelSelectionMode || 'Agent Type';
 
         // Handle TypeID - supports lookup references or direct GUID
-        if ((this.spec as any).TypeID) {
-            agentEntity.TypeID = (this.spec as any).TypeID;
+        if ((this.Spec as any).TypeID) {
+            agentEntity.TypeID = (this.Spec as any).TypeID;
         }
 
         // Handle Status - defaults to Active if not specified. Typed rather than cast: the cast is
         // what let `'Inactive'` — a value the CHECK constraint rejects — reach the entity unchallenged.
-        agentEntity.Status = this.spec.Status ?? 'Active';
+        agentEntity.Status = this.Spec.Status ?? 'Active';
 
         // Serialize JSON fields
         agentEntity.PayloadDownstreamPaths = JSON.stringify(
-            this.spec.PayloadDownstreamPaths || ['*']
+            this.Spec.PayloadDownstreamPaths || ['*']
         );
         agentEntity.PayloadUpstreamPaths = JSON.stringify(
-            this.spec.PayloadUpstreamPaths || ['*']
+            this.Spec.PayloadUpstreamPaths || ['*']
         );
-        agentEntity.PayloadSelfReadPaths = this.spec.PayloadSelfReadPaths
-            ? JSON.stringify(this.spec.PayloadSelfReadPaths)
+        agentEntity.PayloadSelfReadPaths = this.Spec.PayloadSelfReadPaths
+            ? JSON.stringify(this.Spec.PayloadSelfReadPaths)
             : null;
-        agentEntity.PayloadSelfWritePaths = this.spec.PayloadSelfWritePaths
-            ? JSON.stringify(this.spec.PayloadSelfWritePaths)
+        agentEntity.PayloadSelfWritePaths = this.Spec.PayloadSelfWritePaths
+            ? JSON.stringify(this.Spec.PayloadSelfWritePaths)
             : null;
-        agentEntity.PayloadScope = this.spec.PayloadScope || null;
+        agentEntity.PayloadScope = this.Spec.PayloadScope || null;
 
         // Validation fields
-        agentEntity.FinalPayloadValidation = this.spec.FinalPayloadValidation || null;
-        agentEntity.FinalPayloadValidationMode = this.spec.FinalPayloadValidationMode || 'Retry';
-        agentEntity.FinalPayloadValidationMaxRetries = this.spec.FinalPayloadValidationMaxRetries || 3;
+        agentEntity.FinalPayloadValidation = this.Spec.FinalPayloadValidation || null;
+        agentEntity.FinalPayloadValidationMode = this.Spec.FinalPayloadValidationMode || 'Retry';
+        agentEntity.FinalPayloadValidationMaxRetries = this.Spec.FinalPayloadValidationMaxRetries || 3;
 
-        agentEntity.StartingPayloadValidation = this.spec.StartingPayloadValidation || null;
-        agentEntity.StartingPayloadValidationMode = this.spec.StartingPayloadValidationMode || 'Fail';
+        agentEntity.StartingPayloadValidation = this.Spec.StartingPayloadValidation || null;
+        agentEntity.StartingPayloadValidationMode = this.Spec.StartingPayloadValidationMode || 'Fail';
 
         // Resource limits
-        agentEntity.MaxCostPerRun = this.spec.MaxCostPerRun || null;
-        agentEntity.MaxTokensPerRun = this.spec.MaxTokensPerRun || null;
-        agentEntity.MaxIterationsPerRun = this.spec.MaxIterationsPerRun || null;
-        agentEntity.MaxTimePerRun = this.spec.MaxTimePerRun || null;
+        agentEntity.MaxCostPerRun = this.Spec.MaxCostPerRun || null;
+        agentEntity.MaxTokensPerRun = this.Spec.MaxTokensPerRun || null;
+        agentEntity.MaxIterationsPerRun = this.Spec.MaxIterationsPerRun || null;
+        agentEntity.MaxTimePerRun = this.Spec.MaxTimePerRun || null;
 
         // Execution frequency
-        agentEntity.MinExecutionsPerRun = this.spec.MinExecutionsPerRun || null;
-        agentEntity.MaxExecutionsPerRun = this.spec.MaxExecutionsPerRun || null;
+        agentEntity.MinExecutionsPerRun = this.Spec.MinExecutionsPerRun || null;
+        agentEntity.MaxExecutionsPerRun = this.Spec.MaxExecutionsPerRun || null;
 
         // Other config
-        agentEntity.DefaultPromptEffortLevel = this.spec.DefaultPromptEffortLevel || null;
-        agentEntity.ChatHandlingOption = this.spec.ChatHandlingOption || null;
-        agentEntity.DefaultArtifactTypeID = this.spec.DefaultArtifactTypeID || null;
+        agentEntity.DefaultPromptEffortLevel = this.Spec.DefaultPromptEffortLevel || null;
+        agentEntity.ChatHandlingOption = this.Spec.ChatHandlingOption || null;
+        agentEntity.MaxSubAgentConsultRounds = this.Spec.MaxSubAgentConsultRounds ?? null;
+        if (this.Spec.Isolation !== undefined) {
+            agentEntity.Isolation = this.Spec.Isolation;
+        }
+        agentEntity.DefaultArtifactTypeID = this.Spec.DefaultArtifactTypeID || null;
 
         // Set OwnerUserID - always use contextUser if available (user creating/modifying the agent)
         if (this._contextUser) {
             agentEntity.OwnerUserID = this._contextUser.ID;
-        } else if (this.spec.OwnerUserID) {
+        } else if (this.Spec.OwnerUserID) {
             // Fallback to spec value if no contextUser provided
-            agentEntity.OwnerUserID = this.spec.OwnerUserID;
+            agentEntity.OwnerUserID = this.Spec.OwnerUserID;
         }
 
-        agentEntity.InvocationMode = this.spec.InvocationMode || 'Any';
+        agentEntity.InvocationMode = this.Spec.InvocationMode || 'Any';
 
         // Requirements and design documentation
-        agentEntity.FunctionalRequirements = this.spec.FunctionalRequirements || null;
-        agentEntity.TechnicalDesign = this.spec.TechnicalDesign || null;
+        agentEntity.FunctionalRequirements = this.Spec.FunctionalRequirements || null;
+        agentEntity.TechnicalDesign = this.Spec.TechnicalDesign || null;
 
         // Validate if requested
         if (validate) {
@@ -960,14 +1057,14 @@ export class AgentSpecSync {
         }
 
         // Update spec with saved ID
-        this.spec.ID = agentEntity.ID;
+        this.Spec.ID = agentEntity.ID;
 
         // Track the mutation
         this.trackMutation(
             'MJ: AI Agents',
             isUpdate ? 'Update' : 'Create',
             agentEntity.ID,
-            `${isUpdate ? 'Updated' : 'Created'} agent: ${this.spec.Name}`
+            `${isUpdate ? 'Updated' : 'Created'} agent: ${this.Spec.Name}`
         );
 
         return agentEntity.ID;
@@ -985,13 +1082,13 @@ export class AgentSpecSync {
      * @throws {Error} If any action save fails
      */
     private async saveActions(agentId: string): Promise<void> {
-        if (!this.spec.Actions || this.spec.Actions.length === 0) {
+        if (!this.Spec.Actions || this.Spec.Actions.length === 0) {
             return;
         }
 
         const md = this.providerToUse;
 
-        for (const actionSpec of this.spec.Actions) {
+        for (const actionSpec of this.Spec.Actions) {
             const actionEntity = await md.GetEntityObject<MJAIAgentActionEntity>(
                 'MJ: AI Agent Actions',
                 this._contextUser
@@ -1046,11 +1143,11 @@ export class AgentSpecSync {
      * @throws {Error} If any sub-agent save fails
      */
     private async saveSubAgents(agentId: string): Promise<void> {
-        if (!this.spec.SubAgents || this.spec.SubAgents.length === 0) {
+        if (!this.Spec.SubAgents || this.Spec.SubAgents.length === 0) {
             return;
         }
 
-        for (const SubAgentSpec of this.spec.SubAgents) {
+        for (const SubAgentSpec of this.Spec.SubAgents) {
             if (SubAgentSpec.Type === 'child') {
                 await this.saveChildSubAgent(agentId, SubAgentSpec);
             } else {
@@ -1145,6 +1242,8 @@ export class AgentSpecSync {
         relationshipEntity.AgentID = agentId;
         relationshipEntity.SubAgentID = SubAgentSpec.SubAgent.ID;
         relationshipEntity.Status = 'Active';
+        relationshipEntity.ChatHandlingOption = SubAgentSpec.ChatHandlingOption ?? null;
+        relationshipEntity.ConfigurationPresetID = SubAgentSpec.ConfigurationPresetID ?? null;
 
         // Serialize mapping fields
         if (SubAgentSpec.SubAgentInputMapping) {
@@ -1194,20 +1293,20 @@ export class AgentSpecSync {
      * @throws {Error} If any prompt save fails
      */
     private async savePrompts(agentId: string): Promise<void> {
-        console.log(`💬 savePrompts: Called with agentId=${agentId}, Prompts=${this.spec.Prompts ? this.spec.Prompts.length : 'undefined'}`);
+        console.log(`💬 savePrompts: Called with agentId=${agentId}, Prompts=${this.Spec.Prompts ? this.Spec.Prompts.length : 'undefined'}`);
 
-        if (!this.spec.Prompts || this.spec.Prompts.length === 0) {
+        if (!this.Spec.Prompts || this.Spec.Prompts.length === 0) {
             console.log('💬 savePrompts: No prompts to save, returning early');
             return;
         }
 
-        console.log(`💬 savePrompts: Processing ${this.spec.Prompts.length} prompt(s)...`);
+        console.log(`💬 savePrompts: Processing ${this.Spec.Prompts.length} prompt(s)...`);
         const md = this.providerToUse;
         const rv = RunView.FromMetadataProvider(this._provider);
 
         // Step 1: Create or update AIPrompt records
-        for (let i = 0; i < this.spec.Prompts.length; i++) {
-            const promptSpec = this.spec.Prompts[i];
+        for (let i = 0; i < this.Spec.Prompts.length; i++) {
+            const promptSpec = this.Spec.Prompts[i];
 
             // Check if this is an update (has PromptID) or create (no PromptID)
             let promptEntity = await md.GetEntityObject<any>(
@@ -1228,8 +1327,8 @@ export class AgentSpecSync {
             }
 
             // Set all required fields (both create and update)
-            promptEntity.Name = `${this.spec.Name} - Prompt ${i + 1}`;
-            promptEntity.Description = `Agent prompt ${i + 1} for ${this.spec.Name}`;
+            promptEntity.Name = `${this.Spec.Name} - Prompt ${i + 1}`;
+            promptEntity.Description = `Agent prompt ${i + 1} for ${this.Spec.Name}`;
             promptEntity.TypeID = 'a6da423e-f36b-1410-8dac-00021f8b792e'; // Chat type
             promptEntity.Status = 'Active';
             promptEntity.ResponseFormat = 'JSON';
@@ -1257,7 +1356,7 @@ export class AgentSpecSync {
 
             const saved = await promptEntity.Save();
             if (!saved) {
-                throw new Error(`Failed to save prompt ${i + 1} for agent ${this.spec.Name}`);
+                throw new Error(`Failed to save prompt ${i + 1} for agent ${this.Spec.Name}`);
             }
 
             // Track mutation
@@ -1320,7 +1419,162 @@ export class AgentSpecSync {
             console.log(`✅ savePrompts: ${isJunctionUpdate ? 'Updated' : 'Created'} AIAgentPrompt junction with ID: ${agentPromptEntity.ID}`);
         }
 
-        console.log(`✅ savePrompts: Successfully saved all ${this.spec.Prompts.length} prompt(s)`);
+        console.log(`✅ savePrompts: Successfully saved all ${this.Spec.Prompts.length} prompt(s)`);
+    }
+
+    /**
+     * Resolve the sub-agent of every step that runs one (a Sub-Agent step, or a loop whose body is a
+     * sub-agent) and leaves `SubAgentID` empty. The step's Name links it: first to this spec's own
+     * sub-agents, then to active agents in the database. Zero or several matches refuse the save
+     * rather than leave the step unlinked or pick one arbitrarily.
+     *
+     * @private
+     * @throws {Error} Listing every step that names no sub-agent, or several
+     */
+    private async resolveStepSubAgentLinks(): Promise<void> {
+        this._stepSubAgentLinks.clear();
+        const unlinked = (this.Spec.Steps ?? []).filter(step => stepRunsSubAgent(step) && !step.SubAgentID);
+        if (unlinked.length === 0) {
+            return;
+        }
+
+        const errors: string[] = [];
+        for (const step of unlinked) {
+            const link = await this.findStepSubAgent(step, errors);
+            if (link) {
+                this._stepSubAgentLinks.set(step, link);
+            }
+        }
+        if (errors.length > 0) {
+            throw new Error(`Cannot link sub-agent steps: ${errors.join('; ')}`);
+        }
+    }
+
+    /**
+     * Find the one sub-agent a step's Name links to, or record why there is none.
+     * @private
+     */
+    private async findStepSubAgent(step: AgentStep, errors: string[]): Promise<StepSubAgentLink | null> {
+        const specMatches = this.distinctSubAgents(
+            (this.Spec.SubAgents ?? []).filter(sub => sameName(sub.SubAgent?.Name, step.Name))
+        );
+        if (specMatches.length === 1) {
+            return { Source: 'spec', SubAgent: specMatches[0] };
+        }
+        if (specMatches.length > 1) {
+            errors.push(`step "${step.Name}" matches ${specMatches.length} sub-agents in the spec; set its SubAgentID`);
+            return null;
+        }
+
+        const existingIds = await this.findActiveAgentIdsByName(step.Name);
+        if (existingIds.length === 1) {
+            return { Source: 'existing', AgentID: existingIds[0] };
+        }
+        errors.push(existingIds.length === 0
+            ? `step "${step.Name}" has no SubAgentID and no sub-agent in the spec or active agent has that name`
+            : `step "${step.Name}" matches ${existingIds.length} active agents; set its SubAgentID`);
+        return null;
+    }
+
+    /**
+     * The spec sub-agents with duplicates removed: entries naming the same saved agent count once.
+     * Entries not yet saved (empty ID) are each a separate agent to create.
+     * @private
+     */
+    private distinctSubAgents(subAgents: SubAgentSpec[]): SubAgentSpec[] {
+        const distinct: SubAgentSpec[] = [];
+        const seen = new UUIDSet();
+        for (const sub of subAgents) {
+            const id = sub.SubAgent?.ID;
+            if (id) {
+                if (seen.Has(id)) continue;
+                seen.Add(id);
+            }
+            distinct.push(sub);
+        }
+        return distinct;
+    }
+
+    /**
+     * IDs of the active agents with this name, other than the agent being saved.
+     * @private
+     */
+    private async findActiveAgentIdsByName(name: string): Promise<string[]> {
+        const rv = RunView.FromMetadataProvider(this.providerToUse);
+        const result = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: AI Agents',
+            ExtraFilter: `Name='${name.trim().replace(/'/g, "''")}' AND Status='Active'`,
+            Fields: ['ID'],
+            ResultType: 'simple'
+        }, this._contextUser);
+        if (!result.Success) {
+            throw new Error(`Failed to look up agent "${name}": ${result.ErrorMessage}`);
+        }
+        const ids: string[] = [];
+        const seen = new UUIDSet();
+        for (const row of result.Results ?? []) {
+            if (this.Spec.ID && UUIDsEqual(row.ID, this.Spec.ID)) continue;
+            if (seen.Has(row.ID)) continue;
+            seen.Add(row.ID);
+            ids.push(row.ID);
+        }
+        return ids;
+    }
+
+    /**
+     * The SubAgentID to save on a step: its own, or the one its Name resolved to.
+     * @private
+     */
+    private stepSubAgentID(stepSpec: AgentStep): string | null {
+        if (stepSpec.SubAgentID) {
+            return stepSpec.SubAgentID;
+        }
+        const link = this._stepSubAgentLinks.get(stepSpec);
+        if (!link) {
+            return null;
+        }
+        const id = link.Source === 'spec' ? link.SubAgent.SubAgent?.ID : link.AgentID;
+        if (!id) {
+            throw new Error(`Sub-agent "${stepSpec.Name}" has no ID after saving sub-agents`);
+        }
+        stepSpec.SubAgentID = id; // Update spec too
+        return id;
+    }
+
+    /**
+     * Create the AIPrompt for a step whose prompt is written inline as PromptText.
+     *
+     * @private
+     * @returns The new prompt's ID
+     * @throws {Error} If the prompt save fails
+     */
+    private async createInlineStepPrompt(stepSpec: AgentStep): Promise<string> {
+        console.log(`🔷 saveSteps: Creating inline prompt for step "${stepSpec.Name}"`);
+        const promptEntity = await this.providerToUse.GetEntityObject<MJAIPromptEntityExtended>(
+            'MJ: AI Prompts',
+            this._contextUser
+        );
+
+        promptEntity.Name = stepSpec.PromptName || `${stepSpec.Name} Prompt`;
+        promptEntity.Description = stepSpec.PromptDescription || `Prompt for step: ${stepSpec.Name}`;
+        promptEntity.TypeID = CHAT_PROMPT_TYPE_ID;
+        promptEntity.Status = 'Active';
+        promptEntity.ResponseFormat = 'JSON';
+        promptEntity.TemplateText = stepSpec.PromptText ?? '';
+
+        const promptSaved = await promptEntity.Save();
+        if (!promptSaved) {
+            throw new Error(`Failed to save inline prompt for step "${stepSpec.Name}"`);
+        }
+
+        this.trackMutation(
+            'MJ: AI Prompts',
+            'Create',
+            promptEntity.ID,
+            `Created inline prompt: ${promptEntity.Name}`
+        );
+        console.log(`✅ saveSteps: Created inline AIPrompt with ID: ${promptEntity.ID}`);
+        return promptEntity.ID;
     }
 
     /**
@@ -1334,26 +1588,32 @@ export class AgentSpecSync {
      * @throws {Error} If any step save fails
      */
     private async saveSteps(agentId: string): Promise<void> {
-        console.log(`🔷 saveSteps: Called with agentId=${agentId}, Steps=${this.spec.Steps ? this.spec.Steps.length : 'undefined'}`);
+        console.log(`🔷 saveSteps: Called with agentId=${agentId}, Steps=${this.Spec.Steps ? this.Spec.Steps.length : 'undefined'}`);
+        this._stepIdMap.clear();
 
-        if (!this.spec.Steps || this.spec.Steps.length === 0) {
+        if (!this.Spec.Steps || this.Spec.Steps.length === 0) {
             console.log('🔷 saveSteps: No steps to save, returning early');
             return;
         }
 
-        console.log(`🔷 saveSteps: Processing ${this.spec.Steps.length} step(s)...`);
+        console.log(`🔷 saveSteps: Processing ${this.Spec.Steps.length} step(s)...`);
         const md = this.providerToUse;
 
-        for (const stepSpec of this.spec.Steps) {
+        for (const stepSpec of this.Spec.Steps) {
+            const originalStepId = stepSpec.ID;
             const stepEntity = await md.GetEntityObject<MJAIAgentStepEntity>(
                 'MJ: AI Agent Steps',
                 this._contextUser
             );
 
-            // Load existing if ID provided
-            const isUpdate = !!(stepSpec.ID && stepSpec.ID !== '');
-            if (isUpdate) {
-                await stepEntity.Load(stepSpec.ID);
+            // Only load from DB when stepSpec.ID is a real persisted UUID; synthetic IDs
+            // (such as 'wf-node-1' from ConvertTaskGraphToAgentSpec) are new step records.
+            let isUpdate = false;
+            if (isPersistedUUID(stepSpec.ID)) {
+                isUpdate = await stepEntity.Load(stepSpec.ID);
+            }
+            if (!isUpdate) {
+                stepEntity.NewRecord?.();
             }
 
             // Map fields
@@ -1363,54 +1623,48 @@ export class AgentSpecSync {
             stepEntity.StepType = stepSpec.StepType;
             stepEntity.StartingStep = stepSpec.StartingStep;
             stepEntity.ActionID = stepSpec.ActionID || null;
-            stepEntity.SubAgentID = stepSpec.SubAgentID || null;
+            stepEntity.SubAgentID = this.stepSubAgentID(stepSpec);
             stepEntity.Status = 'Active'; // Default to Active
             // Loop steps: the body type says which of Action/Prompt/Sub-Agent runs each pass, and
             // Configuration carries the bounds. Written for every step because a step that STOPS
             // being a loop must have these cleared, not left behind from its previous shape.
             stepEntity.LoopBodyType = stepSpec.LoopBodyType || null;
-            stepEntity.Configuration = stepSpec.Configuration || null;
+            // Stored as JSON text even when the model wrote an object, with a Decision step's aliases
+            // normalized: the text the Architect's validator compiled.
+            stepEntity.Configuration = StepConfigurationText(stepSpec);
 
-            // Handle inline prompt creation for Prompt-type steps
-            // If StepType is Prompt and PromptID is empty, create a new AIPrompt record
-            if (stepSpec.StepType === 'Prompt' && (!stepSpec.PromptID || stepSpec.PromptID === '')) {
+            // Map execution policy and canvas geometry when provided on the spec
+            if (stepSpec.TimeoutSeconds !== undefined) {
+                stepEntity.TimeoutSeconds = stepSpec.TimeoutSeconds ?? null;
+            }
+            if (stepSpec.RetryCount !== undefined) {
+                stepEntity.RetryCount = stepSpec.RetryCount ?? null;
+            }
+            if (stepSpec.OnErrorBehavior !== undefined) {
+                stepEntity.OnErrorBehavior = stepSpec.OnErrorBehavior ?? 'fail';
+            }
+            if (stepSpec.PositionX !== undefined) {
+                stepEntity.PositionX = Math.round(stepSpec.PositionX);
+            }
+            if (stepSpec.PositionY !== undefined) {
+                stepEntity.PositionY = Math.round(stepSpec.PositionY);
+            }
+            if (stepSpec.Width !== undefined) {
+                stepEntity.Width = Math.round(stepSpec.Width);
+            }
+            if (stepSpec.Height !== undefined) {
+                stepEntity.Height = Math.round(stepSpec.Height);
+            }
+
+            // A Prompt step, or a loop whose body is a prompt, with an empty PromptID and inline
+            // PromptText gets a new AIPrompt created and linked.
+            if (stepRunsPrompt(stepSpec) && !stepSpec.PromptID) {
                 if (stepSpec.PromptText) {
-                    console.log(`🔷 saveSteps: Creating inline prompt for step "${stepSpec.Name}"`);
-
-                    // Create AIPrompt entity (using any type for TemplateText dynamic property)
-                    const promptEntity = await md.GetEntityObject<any>(
-                        'MJ: AI Prompts',
-                        this._contextUser
-                    );
-
-                    // Set prompt fields
-                    promptEntity.Name = stepSpec.PromptName || `${stepSpec.Name} Prompt`;
-                    promptEntity.Description = stepSpec.PromptDescription || `Prompt for step: ${stepSpec.Name}`;
-                    promptEntity.TypeID = 'a6da423e-f36b-1410-8dac-00021f8b792e'; // Chat type
-                    promptEntity.Status = 'Active';
-                    promptEntity.ResponseFormat = 'JSON';
-                    promptEntity.TemplateText = stepSpec.PromptText; // TemplateText is a dynamic property
-
-                    const promptSaved = await promptEntity.Save();
-                    if (!promptSaved) {
-                        throw new Error(`Failed to save inline prompt for step "${stepSpec.Name}"`);
-                    }
-
-                    // Track mutation
-                    this.trackMutation(
-                        'MJ: AI Prompts',
-                        'Create',
-                        promptEntity.ID,
-                        `Created inline prompt: ${promptEntity.Name}`
-                    );
-
-                    console.log(`✅ saveSteps: Created inline AIPrompt with ID: ${promptEntity.ID}`);
-
-                    // Link the created prompt to this step
-                    stepEntity.PromptID = promptEntity.ID;
-                    stepSpec.PromptID = promptEntity.ID; // Update spec too
+                    const promptId = await this.createInlineStepPrompt(stepSpec);
+                    stepEntity.PromptID = promptId;
+                    stepSpec.PromptID = promptId; // Update spec too
                 } else {
-                    console.warn(`⚠️ saveSteps: Step "${stepSpec.Name}" is Prompt type with empty PromptID but no PromptText provided`);
+                    console.warn(`⚠️ saveSteps: Step "${stepSpec.Name}" runs a prompt with empty PromptID but no PromptText provided`);
                     stepEntity.PromptID = null;
                 }
             } else {
@@ -1438,7 +1692,7 @@ export class AgentSpecSync {
 
             const saved = await stepEntity.Save();
             if (!saved) {
-                throw new Error(`Failed to save step "${stepSpec.Name}" for agent ${this.spec.Name}`);
+                throw new Error(`Failed to save step "${stepSpec.Name}" for agent ${this.Spec.Name}`);
             }
 
             // Track mutation
@@ -1449,13 +1703,23 @@ export class AgentSpecSync {
                 `${isUpdate ? 'Updated' : 'Created'} step: ${stepSpec.Name}`
             );
 
+            // Record both the pre-save correlation ID (e.g. 'wf-node-1') and the step Name
+            // so saveStepPaths can resolve OriginStepID and DestinationStepID to the persisted UUID.
+            if (originalStepId) {
+                this._stepIdMap.set(originalStepId, stepEntity.ID);
+            }
+            if (stepSpec.Name) {
+                this._stepIdMap.set(stepSpec.Name, stepEntity.ID);
+            }
+            this._stepIdMap.set(stepEntity.ID, stepEntity.ID);
+
             // Update the spec with the saved ID so paths can reference it
             stepSpec.ID = stepEntity.ID;
 
             console.log(`✅ saveSteps: Created AIAgentStep with ID: ${stepEntity.ID}`);
         }
 
-        console.log(`✅ saveSteps: Successfully saved all ${this.spec.Steps.length} step(s)`);
+        console.log(`✅ saveSteps: Successfully saved all ${this.Spec.Steps.length} step(s)`);
     }
 
     /**
@@ -1469,51 +1733,47 @@ export class AgentSpecSync {
      * @throws {Error} If any path save fails
      */
     private async saveStepPaths(agentId: string): Promise<void> {
-        console.log(`🔶 saveStepPaths: Called with agentId=${agentId}, Paths=${this.spec.Paths ? this.spec.Paths.length : 'undefined'}`);
+        console.log(`🔶 saveStepPaths: Called with agentId=${agentId}, Paths=${this.Spec.Paths ? this.Spec.Paths.length : 'undefined'}`);
 
-        if (!this.spec.Paths || this.spec.Paths.length === 0) {
+        if (!this.Spec.Paths || this.Spec.Paths.length === 0) {
             console.log('🔶 saveStepPaths: No paths to save, returning early');
             return;
         }
 
-        console.log(`🔶 saveStepPaths: Processing ${this.spec.Paths.length} path(s)...`);
+        console.log(`🔶 saveStepPaths: Processing ${this.Spec.Paths.length} path(s)...`);
         const md = this.providerToUse;
 
-        // Create a map of step names to IDs for easy lookup
-        const stepNameToId = new Map<string, string>();
-        if (this.spec.Steps) {
-            for (const step of this.spec.Steps) {
+        // Combine _stepIdMap (populated during saveSteps, including synthetic IDs like 'wf-node-1')
+        // with stepNameToId for any steps not saved in this pass.
+        const stepRefToId = new Map<string, string>(this._stepIdMap);
+        if (this.Spec.Steps) {
+            for (const step of this.Spec.Steps) {
                 if (step.ID) {
-                    stepNameToId.set(step.Name, step.ID);
+                    stepRefToId.set(step.Name, step.ID);
+                    stepRefToId.set(step.ID, step.ID);
                 }
             }
         }
 
-        for (const pathSpec of this.spec.Paths) {
+        for (const pathSpec of this.Spec.Paths) {
             const pathEntity = await md.GetEntityObject<MJAIAgentStepPathEntity>(
                 'MJ: AI Agent Step Paths',
                 this._contextUser
             );
 
-            // Load existing if ID provided
-            const isUpdate = !!(pathSpec.ID && pathSpec.ID !== '');
-            if (isUpdate) {
-                await pathEntity.Load(pathSpec.ID);
+            // Only load from DB when pathSpec.ID is a real persisted UUID; synthetic IDs
+            // (such as 'wf-node-3') are new path records.
+            let isUpdate = false;
+            if (isPersistedUUID(pathSpec.ID)) {
+                isUpdate = await pathEntity.Load(pathSpec.ID);
+            }
+            if (!isUpdate) {
+                pathEntity.NewRecord?.();
             }
 
-            // Resolve step IDs from step names
-            // OriginStepID and DestinationStepID can be either step IDs or step names
-            // If they're names, look them up in our map
-            let originStepId = pathSpec.OriginStepID;
-            let destinationStepId = pathSpec.DestinationStepID;
-
-            // Try to resolve as step names first
-            if (stepNameToId.has(pathSpec.OriginStepID)) {
-                originStepId = stepNameToId.get(pathSpec.OriginStepID)!;
-            }
-            if (stepNameToId.has(pathSpec.DestinationStepID)) {
-                destinationStepId = stepNameToId.get(pathSpec.DestinationStepID)!;
-            }
+            // Resolve step IDs from synthetic step IDs or step names
+            const originStepId = stepRefToId.get(pathSpec.OriginStepID) ?? pathSpec.OriginStepID;
+            const destinationStepId = stepRefToId.get(pathSpec.DestinationStepID) ?? pathSpec.DestinationStepID;
 
             // Map fields
             pathEntity.OriginStepID = originStepId;
@@ -1521,6 +1781,9 @@ export class AgentSpecSync {
             pathEntity.Condition = pathSpec.Condition || null;
             pathEntity.Description = pathSpec.Description || null;
             pathEntity.Priority = pathSpec.Priority;
+            if (pathSpec.PathPoints !== undefined) {
+                pathEntity.PathPoints = pathSpec.PathPoints || null;
+            }
 
             const saved = await pathEntity.Save();
             if (!saved) {
@@ -1535,13 +1798,15 @@ export class AgentSpecSync {
                 `${isUpdate ? 'Updated' : 'Created'} path from "${pathSpec.OriginStepID}" to "${pathSpec.DestinationStepID}"`
             );
 
-            // Update the spec with the saved ID
+            // Update the spec with the saved IDs
             pathSpec.ID = pathEntity.ID;
+            pathSpec.OriginStepID = originStepId;
+            pathSpec.DestinationStepID = destinationStepId;
 
             console.log(`✅ saveStepPaths: Created AIAgentStepPath with ID: ${pathEntity.ID}`);
         }
 
-        console.log(`✅ saveStepPaths: Successfully saved all ${this.spec.Paths.length} path(s)`);
+        console.log(`✅ saveStepPaths: Successfully saved all ${this.Spec.Paths.length} path(s)`);
     }
 
     // ===== UTILITY METHODS =====
@@ -1609,6 +1874,8 @@ export class AgentSpecSync {
             StartingPayloadValidationMode: partial.StartingPayloadValidationMode || 'Fail',
             DefaultPromptEffortLevel: partial.DefaultPromptEffortLevel,
             ChatHandlingOption: partial.ChatHandlingOption,
+            MaxSubAgentConsultRounds: partial.MaxSubAgentConsultRounds,
+            Isolation: partial.Isolation,
             DefaultArtifactTypeID: partial.DefaultArtifactTypeID,
             OwnerUserID: partial.OwnerUserID,
             InvocationMode: partial.InvocationMode || 'Any',
@@ -1641,7 +1908,7 @@ export class AgentSpecSync {
      * ```
      */
     public toJSON(): AgentSpec {
-        return { ...this.spec };
+        return { ...this.Spec };
     }
 
     /**
@@ -1649,8 +1916,13 @@ export class AgentSpecSync {
      *
      * @returns True if there are unsaved changes, false otherwise
      */
-    public get isDirty(): boolean {
+    public get IsDirty(): boolean {
         return this._isDirty;
+    }
+
+    /** @deprecated Use {@link IsDirty}. */
+    public get isDirty(): boolean {
+        return this.IsDirty;
     }
 
     /**
@@ -1658,8 +1930,13 @@ export class AgentSpecSync {
      *
      * @returns True if loaded from database, false if created in memory
      */
-    public get isLoaded(): boolean {
+    public get IsLoaded(): boolean {
         return this._isLoaded;
+    }
+
+    /** @deprecated Use {@link IsLoaded}. */
+    public get isLoaded(): boolean {
+        return this.IsLoaded;
     }
 
     /**
@@ -1677,8 +1954,13 @@ export class AgentSpecSync {
      * await spec.SaveToDatabase();
      * ```
      */
-    public markDirty(): void {
+    public MarkDirty(): void {
         this._isDirty = true;
+    }
+
+    /** @deprecated Use {@link MarkDirty}. */
+    public markDirty(): void {
+        return this.MarkDirty();
     }
 
     /**
@@ -1698,8 +1980,13 @@ export class AgentSpecSync {
      * await childSync.SaveToDatabase();
      * ```
      */
-    public markLoaded(): void {
+    public MarkLoaded(): void {
         this._isLoaded = true;
+    }
+
+    /** @deprecated Use {@link MarkLoaded}. */
+    public markLoaded(): void {
+        return this.MarkLoaded();
     }
 
     // ===== DELETE/ORPHAN METHODS =====

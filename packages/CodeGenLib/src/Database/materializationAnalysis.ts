@@ -1,10 +1,7 @@
 import { MaterializedColumnSpec } from './codeGenDatabaseProvider';
-import { SQLParser, type SQLSelectColumn } from '@memberjunction/sql-parser';
-import type { SQLParserDialect } from '@memberjunction/sql-dialect';
-import {
-    isObject, nodeType, qualifiedColumn, identifiersEqual, isSetOperationRoot, soleStatement,
-    type AstNode, type AstObject,
-} from './materializationSqlAst';
+import { SQLParser, SqlDocument, type FromSource, type SQLSelectColumn, type SelectCore, type SqlExpression } from '@memberjunction/sql-parser';
+import type { SQLDialect, SQLParserDialect } from '@memberjunction/sql-dialect';
+import { IdentifiersEqual, ParseSoleSelect, PathColumn, PathQualifier, type SoleSelect } from './materializationSqlAst';
 
 /**
  * Result-shape + key analysis for query materialization (CodeGen materialization phase,
@@ -33,13 +30,13 @@ export interface QueryFieldShape {
 /** The outcome of analyzing a query for materialization. */
 export interface MaterializationAnalysis {
     /** True only if the query can be materialized in v1. */
-    qualifies: boolean;
+    qualifies: boolean;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** When `qualifies` is false, a human-readable reason (logged, never guessed-past). */
-    reason?: string;
+    reason?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     /** Physical column spec for the materialized table (surrogate PK first, then the query's output columns). */
-    columns: MaterializedColumnSpec[];
+    Columns: MaterializedColumnSpec[];
     /** Name of the synthetic surrogate primary-key column. */
-    surrogateColumnName: string;
+    SurrogateColumnName: string;
 }
 
 /**
@@ -63,7 +60,7 @@ export const DEFAULT_SURROGATE_SQL_TYPE = 'int IDENTITY(1,1)';
  * On success, returns the column spec with a synthetic surrogate PK prepended; the query's
  * own output columns are emitted as nullable snapshot columns (a snapshot may contain NULLs).
  */
-export function analyzeQueryForMaterialization(opts: {
+export function AnalyzeQueryForMaterialization(opts: {
     queryName: string;
     isParameterized: boolean;
     fields: QueryFieldShape[];
@@ -72,7 +69,7 @@ export function analyzeQueryForMaterialization(opts: {
 }): MaterializationAnalysis {
     const surrogateColumnName = MATERIALIZATION_SURROGATE_COLUMN;
     const surrogateSQLType = opts.surrogateSQLType ?? DEFAULT_SURROGATE_SQL_TYPE;
-    const fail = (reason: string): MaterializationAnalysis => ({ qualifies: false, reason, columns: [], surrogateColumnName });
+    const fail = (reason: string): MaterializationAnalysis => ({ qualifies: false, reason, Columns: [], SurrogateColumnName: surrogateColumnName });
 
     if (opts.isParameterized) {
         return fail(`query "${opts.queryName}" is parameterized — not materializable in v1 (deferred to Phase 2)`);
@@ -98,7 +95,18 @@ export function analyzeQueryForMaterialization(opts: {
         IsPrimaryKey: false,
     }));
 
-    return { qualifies: true, columns: [surrogate, ...dataColumns], surrogateColumnName };
+    return { qualifies: true, Columns: [surrogate, ...dataColumns], SurrogateColumnName: surrogateColumnName };
+}
+
+/** @deprecated Use {@link AnalyzeQueryForMaterialization}. */
+export function analyzeQueryForMaterialization(opts: {
+    queryName: string;
+    isParameterized: boolean;
+    fields: QueryFieldShape[];
+    /** Engine-specific surrogate column type; defaults to SQL Server's identity. */
+    surrogateSQLType?: string;
+}): MaterializationAnalysis {
+    return AnalyzeQueryForMaterialization(opts);
 }
 
 // ─── Phase 2: parameterization qualifying (§9 buckets + §10 refuse-under-uncertainty) ─────────
@@ -132,46 +140,46 @@ export const SAFE_READ_FILTER_OPERATORS: ReadonlySet<string> = new Set<string>([
  */
 export interface ReadFilterSpecEntry {
     /** The materialized output column to filter (proven present in the output at qualify time). */
-    column: string;
+    column: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** The normalized `column <op> value` operator — always one of {@link SAFE_READ_FILTER_OPERATORS}. */
-    operator: string;
+    operator: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** The `MJ: Query Parameter` name whose incoming value binds into this predicate. */
-    paramName: string;
+    paramName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** `scalar` → single bound value; `list` → `IN (@p0,@p1,…)` bound element-wise. */
-    kind: 'scalar' | 'list';
+    kind: 'scalar' | 'list';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /** One parameter's verified classification (input to {@link qualifyParameterizedQuery}). */
 export interface ParamClassification {
     /** Parameter name (the Nunjucks variable). */
-    name: string;
+    name: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** Verified role. `RowFilter` requires `filterColumn`; `Structural` may carry a bounded domain. */
-    role: ParamRole;
+    role: ParamRole;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** Bucket 1: the output column the param filters on (must be present in the materialized output). */
-    filterColumn?: string;
+    filterColumn?: string;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** Bucket 1: the normalized `column <op> value` operator (Phase 2 — required to reconstruct the predicate). */
-    filterOperator?: string;
+    filterOperator?: string;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** Bucket 1: scalar vs. list (`IN`/`NOT IN`) value shape. */
-    filterKind?: 'scalar' | 'list';
+    filterKind?: 'scalar' | 'list';  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
     /** Bucket 2: the verifier-bounded value domain (advisory — the runtime guard still recomputes on a miss). */
-    boundedDomain?: string[];
+    boundedDomain?: string[];  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
 }
 
 /** The parameterization-qualification decision for a query. */
 export interface ParamQualification {
     /** True only if the query's params are all safely materializable. */
-    qualifies: boolean;
+    qualifies: boolean;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** When `qualifies` is false, a human-readable reason (logged, never guessed past). */
-    reason?: string;
+    reason?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
     /** Resolved mode. `None` for an unparameterized query. */
-    paramMode: ParamMode;
+    paramMode: ParamMode;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** RowFilterBroad: the columns to apply as read-time predicates against the broad materialized table (§6.4). */
-    rowFilterColumns: string[];
+    rowFilterColumns: string[];  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /**
      * RowFilterBroad: the structured, self-sufficient predicate spec the runtime provider injects at read time
      * (Phase 2). Empty for every other mode. Persisted as JSON on `MJ: Materialized Results . ReadFilterSpec`.
      */
-    readFilterSpec: ReadFilterSpecEntry[];
+    readFilterSpec: ReadFilterSpecEntry[];  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 }
 
 /**
@@ -189,7 +197,7 @@ export interface ParamQualification {
  *    the domain; otherwise refuse (recompute live). Open decision §17 — defaults OFF.
  *  - a mix of row-filter and structural params is not modeled in v1 → refuse.
  */
-export function qualifyParameterizedQuery(opts: {
+export function QualifyParameterizedQuery(opts: {
     queryName: string;
     params: ParamClassification[];
     /** The query's materialized output column names (for the Bucket-1 column-presence check). */
@@ -262,7 +270,7 @@ export function qualifyParameterizedQuery(opts: {
             return refuse(`query "${queryName}" param "${p.name}" filters on "${p.filterColumn}" with operator "${op ?? '(unresolved)'}", which is not in the read-time-safe operator set {${[...SAFE_READ_FILTER_OPERATORS].join(', ')}} — deferred; the query stays live-only`);
         }
         // Operator/value-shape consistency: IN/NOT IN must carry a list value; every other op a scalar.
-        // A mismatch means our AST reading is inconsistent → refuse under uncertainty rather than guess.
+        // A mismatch means our reading is inconsistent → refuse under uncertainty rather than guess.
         const isListOp = op === 'IN' || op === 'NOT IN';
         const expectedKind = isListOp ? 'list' : 'scalar';
         if (p.filterKind !== expectedKind) {
@@ -275,7 +283,7 @@ export function qualifyParameterizedQuery(opts: {
         if (!opts.sql || !opts.dialect) {
             return refuse(`query "${queryName}" param "${p.name}" filters on "${p.filterColumn}" but no rendered SQL was supplied to prove that predicate binds to the materialized output column of the same name — refusing under uncertainty (the query stays live-only)`);
         }
-        const binding = proveFilterColumnBinding({ sql: opts.sql, dialect: opts.dialect, filterColumn: p.filterColumn });
+        const binding = ProveFilterColumnBinding({ sql: opts.sql, dialect: opts.dialect, filterColumn: p.filterColumn });
         if (!binding.provable) {
             return refuse(`query "${queryName}" param "${p.name}" filters on "${p.filterColumn}" but that predicate cannot be proven to bind to the materialized output column of the same name: ${binding.reason} — a materialized read would filter a different column than the live query. Refusing (the query stays live-only).`);
         }
@@ -297,46 +305,101 @@ export function qualifyParameterizedQuery(opts: {
     return { qualifies: true, paramMode: 'RowFilterBroad', rowFilterColumns, readFilterSpec };
 }
 
-// AST-walking primitives are shared with the param verifier + broad-render via ./materializationSqlAst
-// (single source of truth — see that module's header). extractGroupByTerms is GROUP-BY-specific and stays here.
+/** @deprecated Use {@link QualifyParameterizedQuery}. */
+export function qualifyParameterizedQuery(opts: {
+    queryName: string;
+    params: ParamClassification[];
+    /** The query's materialized output column names (for the Bucket-1 column-presence check). */
+    outputColumns: string[];
+    /** Whether Bucket-2 per-value cache is supported in this build (default false → structural recomputes). */
+    allowPerValueCache?: boolean;
+    /**
+     * Whether Bucket-1 row-filter broad materialization is enabled in this build (default false).
+     * Phase 2 is not shipped: the read-time row-filter predicate is NOT auto-injected by the provider,
+     * so a caller reading a RowFilterBroad materialization must supply the filter themselves (via
+     * ExtraFilter) or they get the broad/unfiltered set. To avoid that footgun, parameterized row-filter
+     * queries are refused (stay live-only) unless a build explicitly opts in. Flipping this to true is the
+     * Phase-2 enablement switch (finalize the read-time predicate injection first).
+     */
+    allowRowFilterBroad?: boolean;
+    /**
+     * The query's **rendered** SQL (a concrete instance — parameters already substituted). REQUIRED to
+     * qualify a `RowFilter` param: the verifier reports `filterColumn` as a BARE column name, and matching
+     * that name against the output-column list alone cannot tell `o.Status` (the predicate) apart from
+     * `c.Status` (the projected output) in a join, nor `BillRegion` (an alias over `ShipRegion`) apart from
+     * a real `BillRegion` column. Both mis-matches produce a materialized read that filters on a DIFFERENT
+     * column than the live query, with no error and no count-guard signal. See
+     * {@link proveFilterColumnBinding}. When omitted, RowFilter params are REFUSED (fail closed, §10) —
+     * the query stays live-only, which is always correct.
+     */
+    sql?: string;
+    /** Dialect used to parse {@link sql}. Required alongside it; RowFilter params refuse without both. */
+    dialect?: SQLParserDialect;
+}): ParamQualification {
+    return QualifyParameterizedQuery(opts);
+}
+
+/** A GROUP BY term that is a plain column reference, split into its qualifier and column. */
+interface GroupingColumn {
+    /** Table alias / table name qualifying the reference (`o` in `o.Region`); null when unqualified. */
+    Qualifier: string | null;
+    /** Bare column name (`Region` in `o.Region`). */
+    Column: string;
+}
+
+/** GROUP BY forms whose grouping sets are not the plain list of terms (rollups, cubes, grouping sets, ALL/DISTINCT). */
+const NON_PLAIN_GROUPING = /\b(ROLLUP|CUBE|GROUPING\s+SETS)\b|^\s*GROUP\s+BY\s+(ALL|DISTINCT)\b/i;
+
+/** The column an expression consists of exactly, or null when it is anything else (a function, an operator, a literal). */
+function plainGroupingColumn(term: SqlExpression): GroupingColumn | null {
+    const paths = term.Identifiers();
+    if (paths.length !== 1 || term.FunctionCalls().length > 0) return null;
+    const path = paths[0];
+    if (path.Span.Start !== term.Span.Start || path.Span.End !== term.Span.End) return null;
+    return { Qualifier: PathQualifier(path), Column: PathColumn(path) };
+}
+
 /**
- * Extracts the top-level GROUP BY term nodes, normalizing node-sql-parser's dialect-varying shapes.
- * Returns `[]` (→ no key → full rebuild) for anything it cannot read as a single plain SELECT's GROUP BY.
+ * Reads a SELECT block's GROUP BY terms as plain column references. Returns `[]` (→ no key → full rebuild)
+ * when there is no GROUP BY or its form is not a plain list, and null when any term is an expression
+ * (`YEAR(date)`, `a + b`, an ordinal) that cannot be reconstructed from the materialized output columns.
  *
- * **Set-operation refusal (soundness-critical).** A `UNION` / `UNION ALL` / `EXCEPT` / `INTERSECT` parses to
- * a SINGLE `select` root carrying `set_op`/`_next`, whose `groupby` and `columns` describe **only the first
- * branch** (see {@link isSetOperationRoot}). Reading that root would report the first branch's grouping
- * columns as the key of the WHOLE query — but the combined result legitimately contains one row per
- * (branch × group), so those "key" columns are NOT unique across the result. The caller would then hash the
- * key into the surrogate PK and pick the MERGE-upsert Incremental path, where the branches collide on the
- * same hash and one silently overwrites the other — permanently wrong aggregates with no error. Refuse.
+ * **Set-operation refusal (soundness-critical)** happens before this is reached, in {@link ParseSoleSelect}:
+ * a `UNION` / `EXCEPT` / `INTERSECT` has no single block whose GROUP BY describes the combined result,
+ * which legitimately contains one row per (branch × group). Keying the first branch's grouping columns
+ * would let the branches collide on the same surrogate hash under the MERGE-upsert Incremental path, and
+ * one would silently overwrite the other.
  */
-function extractGroupByTerms(stmt: AstObject): AstNode[] {
-    const gb = stmt.groupby;
-    if (isObject(gb) && Array.isArray(gb.columns)) return gb.columns; // observed shape: { columns: [...] }
-    if (Array.isArray(gb)) return gb; // some dialects emit a bare array
-    if (isObject(gb) && Array.isArray(gb.value)) return gb.value; // …or { value: [...] }
-    return [];
+function groupingColumns(sole: SoleSelect): GroupingColumn[] | null {
+    const groupBy = sole.Select.GroupBy;
+    if (groupBy === null || NON_PLAIN_GROUPING.test(sole.Document.Text(groupBy))) return [];
+    const columns: GroupingColumn[] = [];
+    for (const term of groupBy.Items) {
+        const column = plainGroupingColumn(term);
+        if (column === null) return null;
+        columns.push(column);
+    }
+    return columns;
 }
 
-/**
- * Parses `sql` and returns its sole plain-SELECT statement root, or null when that is not what it is —
- * unparseable, multi-statement, a non-SELECT, or a SET OPERATION (see {@link isSetOperationRoot}, whose
- * first-branch-only view every analyzer here must refuse). Every analyzer in this module goes through
- * this one gate so no future reader can reintroduce a bare `ast[0]` set-op blind spot.
- */
-function parseSoleSelectRoot(sql: string, dialect: SQLParserDialect): AstObject | null {
-    const parsed = SQLParser.Astify(sql, dialect);
-    if (!parsed.astParsed || parsed.ast == null) return null;
-    const stmt = soleStatement(parsed.ast);
-    if (!isObject(stmt) || nodeType(stmt) !== 'select') return null;
-    if (isSetOperationRoot(stmt)) return null;
-    return stmt;
+/** Number of relations a FROM source reads: each table, derived table or function of a join tree counts. */
+function sourceRelationCount(source: FromSource): number {
+    switch (source.Kind) {
+        case 'Join':
+        case 'Apply':
+            return sourceRelationCount(source.Left) + sourceRelationCount(source.Right);
+        case 'ParenthesizedSource':
+            return sourceRelationCount(source.Inner);
+        case 'Pivot':
+            return sourceRelationCount(source.Source);
+        default:
+            return 1;
+    }
 }
 
-/** Number of relations in a SELECT's FROM clause (each JOIN / comma source counts). 0 when unreadable. */
-function fromSourceCount(stmt: AstObject): number {
-    return Array.isArray(stmt.from) ? stmt.from.length : 0;
+/** Number of relations in a SELECT's FROM clause (each JOIN / comma source counts). 0 when there is no FROM. */
+function fromSourceCount(select: SelectCore): number {
+    return select.From === null ? 0 : select.From.Sources.reduce((sum, source) => sum + sourceRelationCount(source), 0);
 }
 
 /**
@@ -350,35 +413,29 @@ function fromSourceCount(stmt: AstObject): number {
  */
 function sourceRefsMatch(selectQualifier: string | null, refQualifier: string | null, singleSource: boolean): boolean {
     if (singleSource) return true;
-    return identifiersEqual(selectQualifier, refQualifier);
+    return IdentifiersEqual(selectQualifier, refQualifier);
 }
 
 /** Verdict of {@link proveFilterColumnBinding}: provable, or refused with the precise reason. */
 export interface FilterColumnBindingProof {
     /** True ONLY when the predicate column is proven to be the same source column the output column carries. */
-    provable: boolean;
+    provable: boolean;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     /** When not provable, the precise reason (logged; never guessed past). */
-    reason?: string;
+    reason?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /**
- * Collects the table qualifiers of every reference to `column` inside an AST subtree, in encounter order.
- * A `null` entry means an unqualified reference. Used to read the WHERE clause's view of a filter column.
+ * The table qualifiers of every reference to `column` inside the block's WHERE clause (subqueries in it
+ * included), in text order. A `null` entry means an unqualified reference. Used to read the WHERE
+ * clause's view of a filter column.
  */
-function collectColumnQualifiers(node: AstNode, column: string, found: (string | null)[]): void {
-    if (Array.isArray(node)) {
-        for (const child of node) collectColumnQualifiers(child, column, found);
-        return;
-    }
-    if (!isObject(node)) return;
-    const qc = qualifiedColumn(node);
-    if (qc != null) {
-        if (identifiersEqual(qc.column, column)) found.push(qc.qualifier);
-        return; // a column_ref has no further column_ref descendants
-    }
-    for (const [k, v] of Object.entries(node)) {
-        if (k !== 'loc') collectColumnQualifiers(v, column, found);
-    }
+function whereColumnQualifiers(sole: SoleSelect, column: string): (string | null)[] {
+    const where = sole.Select.Where;
+    if (where === null) return [];
+    return sole.Document.ColumnReferences().Value
+        .filter((ref) => ref.Span.Start >= where.Span.Start && ref.Span.End <= where.Span.End && IdentifiersEqual(ref.Column.Value, column))
+        .sort((x, y) => x.Span.Start - y.Span.Start)
+        .map((ref) => (ref.Qualifier.length > 0 ? ref.Qualifier[ref.Qualifier.length - 1].Value : null));
 }
 
 /**
@@ -397,8 +454,8 @@ function collectColumnQualifiers(node: AstNode, column: string, found: (string |
  *    read filters `ShipRegion = 'East'` while live filters `BillRegion = 'East'`.
  *
  * Refuses (never guesses) unless ALL of the following hold — falling back to the live query, always correct:
- *  1. `sql` parses to a single plain SELECT (not multi-statement, not a set operation — a `UNION` root
- *     exposes only its first branch, so nothing about the whole result can be proven from it);
+ *  1. `sql` parses to a single plain SELECT (not multi-statement, not a set operation — no single branch
+ *     of a `UNION` describes the whole result, so nothing about it can be proven from one branch);
  *  2. the SELECT list is readable and not a wildcard (`SELECT *` hides the real output↔source mapping);
  *  3. exactly ONE output column is named `filterColumn` (two would make the read-time predicate ambiguous);
  *  4. that output column is a plain column reference, not a computed expression;
@@ -409,7 +466,7 @@ function collectColumnQualifiers(node: AstNode, column: string, found: (string |
  *
  * Pure — no DB/IO.
  */
-export function proveFilterColumnBinding(opts: {
+export function ProveFilterColumnBinding(opts: {
     /** The query's RENDERED SQL (parameters substituted), still carrying the row-filter predicate. */
     sql: string;
     /** Dialect to parse with. */
@@ -421,23 +478,16 @@ export function proveFilterColumnBinding(opts: {
     const refuse = (reason: string): FilterColumnBindingProof => ({ provable: false, reason });
     if (!sql || sql.trim().length === 0) return refuse('no rendered SQL to analyze');
 
-    let root: AstObject | null;
-    let selectCols: SQLSelectColumn[];
-    try {
-        root = parseSoleSelectRoot(sql, dialect);
-        selectCols = SQLParser.ExtractSelectColumns(sql, dialect);
-    } catch {
-        return refuse('the rendered SQL could not be parsed');
-    }
+    const root = ParseSoleSelect(sql, dialect);
     if (root == null) {
         return refuse('the rendered SQL is not a single plain SELECT (multi-statement, non-SELECT, or a UNION/EXCEPT/INTERSECT whose branches are not all visible)');
     }
+    const selectCols = SQLParser.ExtractSelectColumnsChecked(sql, dialect).Columns;
     const outputCheck = resolveProvableOutputColumn(selectCols, filterColumn);
     if (!outputCheck.provable) return refuse(outputCheck.reason);
     const output = outputCheck.column;
 
-    const qualifiers: (string | null)[] = [];
-    collectColumnQualifiers(root.where, filterColumn, qualifiers);
+    const qualifiers = whereColumnQualifiers(root, filterColumn);
     if (qualifiers.length === 0) {
         return refuse(`the WHERE clause of the rendered SQL has no reference to a column named "${filterColumn}"`);
     }
@@ -447,14 +497,26 @@ export function proveFilterColumnBinding(opts: {
     }
     const predicateQualifier = qualifiers[0];
 
-    const singleSource = fromSourceCount(root) === 1;
+    const singleSource = fromSourceCount(root.Select) === 1;
     if (!singleSource && (predicateQualifier == null || output.TableQualifier == null)) {
-        return refuse(`the query reads ${fromSourceCount(root)} relations and the ${predicateQualifier == null ? 'WHERE predicate on' : 'SELECT-list projection of'} "${filterColumn}" is unqualified, so the name cannot be attributed to a single source`);
+        return refuse(`the query reads ${fromSourceCount(root.Select)} relations and the ${predicateQualifier == null ? 'WHERE predicate on' : 'SELECT-list projection of'} "${filterColumn}" is unqualified, so the name cannot be attributed to a single source`);
     }
     if (!sourceRefsMatch(output.TableQualifier, predicateQualifier, singleSource)) {
         return refuse(`the WHERE predicate filters "${predicateQualifier}.${filterColumn}" but the output column "${filterColumn}" projects "${output.TableQualifier}.${filterColumn}" — a different source column`);
     }
     return { provable: true };
+}
+
+/** @deprecated Use {@link ProveFilterColumnBinding}. */
+export function proveFilterColumnBinding(opts: {
+    /** The query's RENDERED SQL (parameters substituted), still carrying the row-filter predicate. */
+    sql: string;
+    /** Dialect to parse with. */
+    dialect: SQLParserDialect;
+    /** The verifier-reported bare filter column name. */
+    filterColumn: string;
+}): FilterColumnBindingProof {
+    return ProveFilterColumnBinding(opts);
 }
 
 /** Either the proven output column, or the reason the projection could not be proven. */
@@ -475,7 +537,7 @@ function resolveProvableOutputColumn(selectCols: SQLSelectColumn[], filterColumn
     if (selectCols.some((c) => c.OutputName === '*')) {
         return no('the query projects a wildcard (SELECT *), so the output-to-source column mapping is unknown');
     }
-    const matches = selectCols.filter((c) => identifiersEqual(c.OutputName, filterColumn));
+    const matches = selectCols.filter((c) => IdentifiersEqual(c.OutputName, filterColumn));
     if (matches.length === 0) {
         return no(`no SELECT-list output column is named "${filterColumn}"`);
     }
@@ -486,7 +548,7 @@ function resolveProvableOutputColumn(selectCols: SQLSelectColumn[], filterColumn
     if (output.IsExpression) {
         return no(`the output column "${filterColumn}" is a computed expression, not a plain projection of a source column`);
     }
-    if (!identifiersEqual(output.SourceColumn, filterColumn)) {
+    if (!IdentifiersEqual(output.SourceColumn, filterColumn)) {
         return no(`the output column "${filterColumn}" is an ALIAS over source column "${output.SourceColumn}", so filtering the materialized "${filterColumn}" is not the same predicate as the live "${filterColumn}"`);
     }
     return { provable: true, column: output };
@@ -498,10 +560,10 @@ function resolveProvableOutputColumn(selectCols: SQLSelectColumn[], filterColumn
  * aggregation whose key is expressible in the materialized output; ANY ambiguity → null, and the caller
  * then uses the synthetic surrogate + full rebuild (always correct, just not incrementally optimizable —
  * the §10 "refuse under uncertainty" bias applied to keying). See the inline comment for the exact rules;
- * the key is built from the AST GROUP BY terms (not a SELECT-list split), so grouping expressions and
+ * the key is built from the parsed GROUP BY terms (not a SELECT-list split), so grouping expressions and
  * grouped-but-unprojected columns both refuse rather than silently producing a too-narrow key.
  */
-export function detectAggregationKeyColumns(opts: {
+export function DetectAggregationKeyColumns(opts: {
     sql: string;
     dialect: SQLParserDialect;
     fields: QueryFieldShape[];
@@ -509,7 +571,7 @@ export function detectAggregationKeyColumns(opts: {
     const { sql, dialect, fields } = opts;
     if (!/\bgroup\s+by\b/i.test(sql)) return null; // no GROUP BY → not an aggregation key
 
-    // AST-level GROUP BY extraction (the "hardening follow-up" the heuristic promised) — robust vs. splitting
+    // Structural GROUP BY reading — robust vs. splitting
     // the SELECT list, which can't tell a grouping EXPRESSION apart from an aggregate measure. Rules, all
     // biased to refuse (null → synthetic surrogate + full rebuild, always correct; §10 "refuse under
     // uncertainty"): (1) every grouping term must be a bare column reference — an expression grouping term
@@ -517,34 +579,25 @@ export function detectAggregationKeyColumns(opts: {
     // be at least one aggregate measure; (3) every grouping column must map to exactly one PROJECTED output
     // column (so the key is expressible in the materialized table — a grouped-but-unprojected column would
     // make the surrogate key too narrow and collide).
-    let root: AstObject | null;
-    let selectCols: SQLSelectColumn[];
-    try {
-        root = parseSoleSelectRoot(sql, dialect);
-        selectCols = SQLParser.ExtractSelectColumns(sql, dialect);
-    } catch {
-        return null; // unparseable → not keyed (safe: synthetic surrogate + full rebuild)
-    }
-    if (root == null) return null; // multi-statement / non-SELECT / set operation → refuse
-    const groupByTerms = extractGroupByTerms(root);
-    if (groupByTerms.length === 0 || !selectCols || selectCols.length === 0) return null;
-    if (groupByTerms.some((t) => nodeType(t) !== 'column_ref')) return null; // expression grouping → bail
+    const root = ParseSoleSelect(sql, dialect);
+    if (root == null) return null; // unreadable / multi-statement / non-SELECT / set operation → refuse
+    const groupByTerms = groupingColumns(root); // null: an expression grouping term → bail
+    const selectCols = SQLParser.ExtractSelectColumnsChecked(sql, dialect).Columns;
+    if (groupByTerms === null || groupByTerms.length === 0 || selectCols.length === 0) return null;
     if (!selectCols.some((c) => c.IsExpression)) return null; // no aggregate measure → not an aggregation
 
     // (4) A grouping term is matched to a projected output column by SOURCE COLUMN NAME — which is ambiguous
     // across a join (`GROUP BY o.Region` vs. a projected `c.Region` are different columns). Require the table
     // qualifiers to agree whenever there is more than one FROM relation; see sourceRefsMatch.
-    const singleSource = fromSourceCount(root) === 1;
+    const singleSource = fromSourceCount(root.Select) === 1;
     const fieldByOutput = new Map(fields.map((f) => [f.Name.trim().toLowerCase(), f]));
     const key: { name: string; type: string }[] = [];
-    for (const term of groupByTerms) {
-        const gb = qualifiedColumn(term);
-        if (gb == null) return null;
+    for (const gb of groupByTerms) {
         // The projected (non-expression) SELECT column whose pre-alias source column IS this grouping column.
         const projected = selectCols.filter(
             (c) => !c.IsExpression
-                && identifiersEqual(c.SourceColumn, gb.column)
-                && sourceRefsMatch(c.TableQualifier, gb.qualifier, singleSource),
+                && IdentifiersEqual(c.SourceColumn, gb.Column)
+                && sourceRefsMatch(c.TableQualifier, gb.Qualifier, singleSource),
         );
         if (projected.length !== 1) return null; // unprojected (0) or ambiguous (>1) → bail
         const f = fieldByOutput.get(projected[0].OutputName.trim().toLowerCase());
@@ -552,6 +605,15 @@ export function detectAggregationKeyColumns(opts: {
         key.push({ name: f.Name, type: f.SQLFullType });
     }
     return key.length > 0 ? key : null;
+}
+
+/** @deprecated Use {@link DetectAggregationKeyColumns}. */
+export function detectAggregationKeyColumns(opts: {
+    sql: string;
+    dialect: SQLParserDialect;
+    fields: QueryFieldShape[];
+}): { name: string; type: string }[] | null {
+    return DetectAggregationKeyColumns(opts);
 }
 
 /**
@@ -564,7 +626,7 @@ export function detectAggregationKeyColumns(opts: {
  * then uses DirtyGroupRecompute, which is correct for all measure types). Regex-based because the SQL
  * parser doesn't expose per-measure expression text; the bias is toward the safe (non-additive) answer.
  */
-export function detectAdditiveMeasures(sql: string): boolean {
+export function DetectAdditiveMeasures(sql: string): boolean {
     if (!sql) return false;
     const s = sql.replace(/\s+/g, ' ');
     // Any non-additive aggregate present → not purely additive.
@@ -576,4 +638,49 @@ export function detectAdditiveMeasures(sql: string): boolean {
     if (/\b(SUM|COUNT)\s*\(\s*DISTINCT\b/i.test(s)) return false;
     // Require at least one genuinely additive aggregate.
     return /\b(SUM|COUNT)\s*\(/i.test(s);
+}
+
+/** @deprecated Use {@link DetectAdditiveMeasures}. */
+export function detectAdditiveMeasures(sql: string): boolean {
+    return DetectAdditiveMeasures(sql);
+}
+
+/** How a materialized query result is refreshed. */
+export type MaterializationRefreshStrategy = 'FullRebuild' | 'DirtyGroupRecompute' | 'Incremental';
+
+/**
+ * The refresh strategy CodeGen records for a materialized query. A keyed aggregation over exactly
+ * one source table can be refreshed in place (`Incremental` when its measures are purely additive,
+ * `DirtyGroupRecompute` otherwise); everything else is rebuilt in full. A query that starts with a
+ * WITH clause is always rebuilt in full: one watermark on the table its CTEs read cannot localize
+ * the groups the outer query builds from them.
+ */
+export function ChooseMaterializationRefreshStrategy(opts: {
+    sql: string;
+    dialect: SQLDialect;
+    isKeyed: boolean;
+}): MaterializationRefreshStrategy {
+    const { sql, dialect, isKeyed } = opts;
+    if (!isKeyed || !sql) return 'FullRebuild';
+    const document = SqlDocument.Parse(sql, dialect);
+    // Explicit rule: a CTE-headed query is always rebuilt in full, even over a single table.
+    const cteHeaded = document.CTEs().Value.some((cte) => cte.Leading);
+    if (cteHeaded || distinctTableCount(document, dialect) !== 1) return 'FullRebuild';
+    return DetectAdditiveMeasures(sql) ? 'Incremental' : 'DirtyGroupRecompute';
+}
+
+/**
+ * How many distinct tables or views a document reads, anywhere in it: CTE references and table-valued
+ * functions are not tables, and an unqualified name counts as the dialect's default schema (`dbo` when
+ * the dialect names none), so `Orders` and `dbo.Orders` are one table.
+ */
+function distinctTableCount(document: SqlDocument, dialect: SQLDialect): number {
+    const defaultSchema = (dialect.Grammar.DefaultSchema ?? 'dbo').toLowerCase();
+    const keys = new Set<string>();
+    for (const ref of document.TableReferences().Value) {
+        if (ref.Kind !== 'Table' || ref.Source.Kind !== 'Table') continue;
+        const table = ref.Name.Parts[ref.Name.Parts.length - 1].Value.toLowerCase();
+        keys.add(`${(ref.Schema ?? defaultSchema).toLowerCase()}.${table}`);
+    }
+    return keys.size;
 }

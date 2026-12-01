@@ -21,7 +21,108 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "HomePinnedShortcutsWidget",
+          "Namespace": "MJ/Home",
+          "Version": "1.0.0",
+          "Title": "Pinned",
+          "Description": "Pinned dashboards, views, queries, actions, and app shortcuts.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "HomePinnedShortcutsWidget",
+          "Icon": "fa-solid fa-thumbtack",
+          "Category": "Workspace",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "HomePinnedShortcutsWidget",
+            "namespace": "MJ/Home",
+            "version": "1.0.0",
+            "title": "Pinned",
+            "description": "Pinned dashboards, views, queries, actions, and app shortcuts.",
+            "type": "widget",
+            "driverClass": "HomePinnedShortcutsWidget",
+            "defaultColSpan": 12,
+            "supportedSurfaces": ["home", "dashboard"],
+            "selfHeaded": true
+          }
+        },
+        "primaryKey": {
+          "ID": "3314DC0D-C6E3-4AB2-9BD8-F3ADC95C7E46"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "HomeQuickAccessWidget",
+          "Namespace": "MJ/Home",
+          "Version": "1.0.0",
+          "Title": "Quick Access",
+          "Description": "Launch accessible applications and jump back to recently opened items.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "HomeQuickAccessWidget",
+          "Icon": "fa-solid fa-table-cells-large",
+          "Category": "Workspace",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "HomeQuickAccessWidget",
+            "namespace": "MJ/Home",
+            "version": "1.0.0",
+            "title": "Quick Access",
+            "description": "Launch accessible applications and jump back to recently opened items.",
+            "type": "widget",
+            "driverClass": "HomeQuickAccessWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": ["home", "dashboard"],
+            "selfHeaded": true
+          }
+        },
+        "primaryKey": {
+          "ID": "BE283F76-9F5F-409D-BC3D-653F7F14217A"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "HomeNotificationsSummaryWidget",
+          "Namespace": "MJ/Home",
+          "Version": "1.0.0",
+          "Title": "Notifications & Activity",
+          "Description": "Summary of unread notifications and recent workspace updates.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "HomeNotificationsSummaryWidget",
+          "Icon": "fa-solid fa-bell",
+          "Category": "Activity",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "HomeNotificationsSummaryWidget",
+            "namespace": "MJ/Home",
+            "version": "1.0.0",
+            "title": "Notifications & Activity",
+            "description": "Summary of unread notifications and recent workspace updates.",
+            "type": "widget",
+            "driverClass": "HomeNotificationsSummaryWidget",
+            "defaultColSpan": 12,
+            "supportedSurfaces": ["home", "dashboard"],
+            "selfHeaded": true
+          }
+        },
+        "primaryKey": {
+          "ID": "FD4EC248-451D-4D8D-8071-737D22850887"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "5D0419BD-21AE-44DD-BC87-DCE0819860F5"

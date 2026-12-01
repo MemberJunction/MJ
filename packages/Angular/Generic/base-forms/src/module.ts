@@ -7,11 +7,13 @@ import { MjFormFieldComponent } from './lib/field/form-field.component';
 import { MjCollapsiblePanelComponent } from './lib/panel/collapsible-panel.component';
 import { MjRecordFormContainerComponent } from './lib/container/record-form-container.component';
 import { MjSectionManagerComponent } from './lib/section-manager/section-manager.component';
+import { MjPanelManagerComponent } from './lib/panel-manager/panel-manager.component';
 import { SectionLoaderComponent } from './lib/section-loader-component';
 import { ExplorerEntityDataGridComponent } from './lib/explorer-entity-data-grid.component';
 import { MjIsaRelatedCardComponent } from './lib/isa-related-panel/isa-related-card.component';
 import { MjIsaRelatedPanelComponent } from './lib/isa-related-panel/isa-related-panel.component';
 import { FormPanelSlotComponent } from './lib/panel-slot/form-panel-slot.component';
+import { FormFieldPanelSlotComponent } from './lib/panel-slot/form-field-panel-slot.component';
 import { FormContributionsComponent } from './lib/panel-slot/form-contributions.component';
 import { RelatedEntityGridPanelComponent } from './lib/panel-slot/related-entity-grid-panel.component';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
@@ -24,9 +26,23 @@ import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { RichTextEditorComponent } from '@memberjunction/ng-rich-text-editor';
 import { MJSafeRichHtmlPipe, SharedGenericModule } from '@memberjunction/ng-shared-generic';
-import { MJEmptyStateComponent, MJAlertComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJViewToggleComponent, MjIconPickerComponent, MJBottomSheetComponent, MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 import { InteractiveFormComponent } from './lib/interactive-form/interactive-form.component';
+import { InteractiveFormPanelComponent } from './lib/interactive-form/interactive-form-panel.component';
 import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component';
+import { MjFormPlacementDialogComponent } from './lib/apply/form-placement-dialog.component';
+import { MjFormPlacementPreviewComponent } from './lib/apply/form-placement-preview.component';
+import { PlacementPreviewPanelComponent } from './lib/panel-slot/placement-preview-panel.component';
+import { RecordCloneSlideInComponent } from '@memberjunction/ng-record-clone';
+import { MjRecordLinksComponent } from './lib/links/record-links.component';
+import { MjRecordLinksDrawerComponent } from './lib/links/record-links-drawer.component';
+import { MjRecordLinkDirective } from './lib/links/record-link.directive';
+import { MjRecordLinkComponent } from './lib/links/record-link.component';
+import { MjRecordPreviewPopoverComponent } from './lib/preview-popover/record-preview-popover.component';
+import { MjRecordCommentsComponent } from './lib/comments/record-comments.component';
+import { MjCommentCardDriverHostComponent } from './lib/comments/comment-card-driver-host.component';
+import { FieldSuggestionCardComponent } from './lib/comments/field-suggestion-card.component';
+import { MjFoldedSubtypeSectionComponent } from './lib/subtype-ui-driver/folded-subtype-section.component';
 
 /**
  * BaseFormsModule - Form components and base classes for rendering and editing MemberJunction entity records.
@@ -54,21 +70,37 @@ import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component
     MjCollapsiblePanelComponent,
     MjRecordFormContainerComponent,
     MjSectionManagerComponent,
+    MjPanelManagerComponent,
     SectionLoaderComponent,
     ExplorerEntityDataGridComponent,
     MjIsaRelatedCardComponent,
     MjIsaRelatedPanelComponent,
     FormPanelSlotComponent,
+    FormFieldPanelSlotComponent,
     FormContributionsComponent,
     RelatedEntityGridPanelComponent,
     InteractiveFormComponent,
-    MjEntityFormHostComponent
+    InteractiveFormPanelComponent,
+    MjEntityFormHostComponent,
+    MjFormPlacementDialogComponent,
+    MjFormPlacementPreviewComponent,
+    PlacementPreviewPanelComponent,
+    MjRecordLinksComponent,
+    MjRecordLinksDrawerComponent,
+    MjRecordLinkDirective,
+    MjRecordLinkComponent,
+    MjRecordPreviewPopoverComponent,
+    MjRecordCommentsComponent,
+    MjCommentCardDriverHostComponent,
+    FieldSuggestionCardComponent,
+    MjFoldedSubtypeSectionComponent
   ],
   imports: [
     CommonModule,
     FormsModule,
     MJEmptyStateComponent,
     MJAlertComponent,
+    MJButtonDirective,
     MJViewToggleComponent,
     RecordChangesModule,
     ListManagementModule,
@@ -80,7 +112,12 @@ import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component
     CodeEditorModule,
     RichTextEditorComponent,
     MJSafeRichHtmlPipe,
-    SharedGenericModule
+    SharedGenericModule,
+    MJButtonDirective,
+    MjIconPickerComponent,
+    MJBottomSheetComponent,
+    MJConfirmDialogComponent,
+    RecordCloneSlideInComponent
   ],
   exports: [
     MjFormToolbarComponent,
@@ -88,15 +125,30 @@ import { MjEntityFormHostComponent } from './lib/host/entity-form-host.component
     MjCollapsiblePanelComponent,
     MjRecordFormContainerComponent,
     MjSectionManagerComponent,
+    MjPanelManagerComponent,
     SectionLoaderComponent,
     ExplorerEntityDataGridComponent,
     MjIsaRelatedCardComponent,
     MjIsaRelatedPanelComponent,
     FormPanelSlotComponent,
+    FormFieldPanelSlotComponent,
     FormContributionsComponent,
     RelatedEntityGridPanelComponent,
     InteractiveFormComponent,
-    MjEntityFormHostComponent
+    InteractiveFormPanelComponent,
+    MjEntityFormHostComponent,
+    MjFormPlacementDialogComponent,
+    MjFormPlacementPreviewComponent,
+    PlacementPreviewPanelComponent,
+    MjRecordLinksComponent,
+    MjRecordLinksDrawerComponent,
+    MjRecordLinkDirective,
+    MjRecordLinkComponent,
+    MjRecordPreviewPopoverComponent,
+    MjRecordCommentsComponent,
+    MjCommentCardDriverHostComponent,
+    FieldSuggestionCardComponent,
+    MjFoldedSubtypeSectionComponent
   ]
 })
 export class BaseFormsModule { }

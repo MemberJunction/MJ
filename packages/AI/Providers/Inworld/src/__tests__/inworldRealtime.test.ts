@@ -1,44 +1,37 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator.
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-}));
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+    };
+});
 
 // Mock @memberjunction/ai — provide BaseModel/BaseRealtimeModel base classes only. The realtime
 // type aliases (RealtimeSessionParams, etc.) are compile-time interfaces and need no runtime mock.
-vi.mock('@memberjunction/ai', () => {
-    class BaseModel {
-        private _apiKey: string;
-        protected get apiKey(): string {
-            return this._apiKey;
-        }
-        constructor(apiKey: string) {
-            this._apiKey = apiKey;
-        }
-    }
-    // Mirror the real BaseRealtimeModel's default client-direct surface so the driver — which does
-    // NOT override either member (Inworld is server-bridged only) — inherits the correct behavior:
-    // SupportsClientDirect defaults to false and CreateClientSession throws unless overridden.
-    class BaseRealtimeModel extends BaseModel {
-        public get SupportsClientDirect(): boolean {
-            return false;
-        }
-        public async CreateClientSession(): Promise<never> {
-            throw new Error(`${this.constructor.name} does not support client-direct realtime sessions`);
-        }
-    }
-    // A REPRESENTATIVE shared-key list, not the real one. Reaching for the real export here means
-    // `importOriginal`, which loads the whole @memberjunction/ai barrel — realtimeProxyRegistry then
-    // wants BaseSingleton off the mocked @memberjunction/global, and the mocks cascade. Which is why
-    // this mock exists in the first place.
-    //
-    // The split that keeps this honest: these tests pin the driver's MECHANISM (it consults the
-    // registry and skips every key in it), while membership of the registry — that `firstMessage` is
-    // in the shared vocabulary at all — is pinned in @memberjunction/ai's own suite. Neither test
-    // can drift without the other failing.
-    const REALTIME_SHARED_CONFIG_KEYS = ['voice', 'firstMessage', 'reasoningEffort', 'mcpTools'];
-    return { BaseModel, BaseRealtimeModel, REALTIME_SHARED_CONFIG_KEYS };
+vi.mock('@memberjunction/ai', async () => {
+    const { BaseModel } = await import('../../../../Core/src/generic/baseModel');
+    const baseRealtime = await import('../../../../Core/src/generic/baseRealtime');
+    const realtimeMemory = await import('../../../../Core/src/generic/realtimeConversationMemory');
+    const realtimeConnectionSetup = await import('../../../../Core/src/generic/realtimeConnectionSetup');
+    const REALTIME_SHARED_CONFIG_KEYS = ['voice', 'firstMessage', 'reasoningEffort', 'mcpTools', 'turnDetection'];
+    // The dropped-input reporter is dependency-free, so the REAL implementation loads from its own
+    // module without the barrel: the drop tests below assert against shipped behavior.
+    const { RealtimeDroppedInputReporter } = await import('../../../../Core/src/generic/realtimeDroppedInputReporter');
+    // The turn-detection reader is dependency-free too, so the mapping tests run against the real one.
+    const { ReadRealtimeTurnDetection, DescribeUnappliedTurnDetection } = await import('../../../../Core/src/generic/realtimeTurnDetection');
+    return {
+        BaseModel,
+        ...baseRealtime,
+        ...realtimeMemory,
+        ...realtimeConnectionSetup,
+        REALTIME_SHARED_CONFIG_KEYS,
+        RealtimeDroppedInputReporter,
+        ReadRealtimeTurnDetection,
+        DescribeUnappliedTurnDetection,
+    };
 });
 
 import {
@@ -47,6 +40,8 @@ import {
     INWORLD_REALTIME_WS_URL,
     INWORLD_DEFAULT_MODEL_ID,
     INWORLD_DEFAULT_VAD_EAGERNESS,
+    BuildInworldTurnDetection,
+    MapInworldEagerness,
     type InworldRealtimeSocket,
     type InworldConnectArgs,
     type InworldServerEvent,
@@ -219,6 +214,23 @@ describe('InworldRealtime', () => {
             expect(update.session?.['model']).toBe('anthropic/claude-opus-4-1');
         });
 
+        it('resolves the model id from Config.Reasoning.Remote.Ref when present', async () => {
+            await startReadySession(driver, {
+                Model: 'inworld-realtime',
+                Config: {
+                    Reasoning: {
+                        Plane: 'remote',
+                        Remote: {
+                            Kind: 'model',
+                            Ref: 'anthropic/claude-sonnet-4-6',
+                        },
+                    },
+                },
+            });
+            const update = driver.Fake.Find('session.update') as { session?: Record<string, unknown> };
+            expect(update.session?.['model']).toBe('anthropic/claude-sonnet-4-6');
+        });
+
         it('falls back to the default model id when params.Model is empty', async () => {
             await startReadySession(driver, { Model: '' });
             const update = driver.Fake.Find('session.update') as { session?: Record<string, unknown> };
@@ -241,6 +253,71 @@ describe('InworldRealtime', () => {
             await startReadySession(driver, { Config: { turn_detection: { type: 'server_vad', threshold: 0.6 } } });
             const update = driver.Fake.Find('session.update') as { session?: Record<string, JSONLike> };
             expect(update.session?.['turn_detection']).toEqual({ type: 'server_vad', threshold: 0.6 });
+        });
+
+        describe('normalized turnDetection', () => {
+            let warn: ReturnType<typeof vi.spyOn>;
+            beforeEach(() => {
+                warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            });
+            afterEach(() => {
+                warn.mockRestore();
+            });
+
+            it('maps Eagerness onto semantic-VAD eagerness, auto becoming medium', () => {
+                expect(MapInworldEagerness('low')).toBe('low');
+                expect(MapInworldEagerness('auto')).toBe('medium');
+                expect(MapInworldEagerness('high')).toBe('high');
+                expect(MapInworldEagerness(undefined)).toBeUndefined();
+                expect(BuildInworldTurnDetection({ turnDetection: { Eagerness: 'low' } })).toEqual({
+                    Block: { type: 'semantic_vad', eagerness: 'low' },
+                    Warning: undefined,
+                });
+            });
+
+            it('sends the normalized Eagerness on the session and does not forward turnDetection raw', async () => {
+                await startReadySession(driver, { Config: { turnDetection: { Eagerness: 'high' } } });
+                const update = driver.Fake.Find('session.update') as { session?: Record<string, JSONLike> };
+                expect(update.session?.['turn_detection']).toEqual({ type: 'semantic_vad', eagerness: 'high' });
+                expect(update.session?.['turnDetection']).toBeUndefined();
+                expect(warn).not.toHaveBeenCalled();
+            });
+
+            it('lets the flat eagerness shorthand win over the normalized Eagerness', () => {
+                expect(BuildInworldTurnDetection({ eagerness: 'high', turnDetection: { Eagerness: 'low' } }).Block).toEqual({ type: 'semantic_vad', eagerness: 'high' });
+            });
+
+            it("maps Mode 'serverVad' with Threshold and SilenceDurationMs onto server_vad", () => {
+                const result = BuildInworldTurnDetection({ turnDetection: { Mode: 'serverVad', Threshold: 0.55, SilenceDurationMs: 800 } });
+                expect(result.Block).toEqual({ type: 'server_vad', threshold: 0.55, silence_duration_ms: 800 });
+                expect(result.Warning).toBeUndefined();
+            });
+
+            it('warns at launch for Threshold and SilenceDurationMs outside server VAD', async () => {
+                await startReadySession(driver, { Config: { turnDetection: { Eagerness: 'low', Threshold: 0.6, SilenceDurationMs: 900 } } });
+                const update = driver.Fake.Find('session.update') as { session?: Record<string, JSONLike> };
+                expect(update.session?.['turn_detection']).toEqual({ type: 'semantic_vad', eagerness: 'low' });
+                expect(warn).toHaveBeenCalledTimes(1);
+                const line = String(warn.mock.calls[0][0]);
+                expect(line).toContain('[InworldRealtime]');
+                expect(line).toContain('Threshold=0.6');
+                expect(line).toContain('SilenceDurationMs=900');
+                expect(line).not.toContain('Eagerness=');
+            });
+
+            it('warns for Eagerness under server VAD, and for Coverage and Mode native', () => {
+                expect(BuildInworldTurnDetection({ turnDetection: { Mode: 'serverVad', Eagerness: 'low' } }).Warning).toContain('Eagerness="low"');
+                const native = BuildInworldTurnDetection({ turnDetection: { Mode: 'native', Coverage: 'audioActivityOnly' } });
+                expect(native.Block).toEqual({ type: 'semantic_vad', eagerness: INWORLD_DEFAULT_VAD_EAGERNESS });
+                expect(native.Warning).toContain('Mode="native"');
+                expect(native.Warning).toContain('Coverage="audioActivityOnly"');
+            });
+
+            it('sends a raw turn_detection block as given and warns that the normalized request was not applied', () => {
+                const result = BuildInworldTurnDetection({ turn_detection: { type: 'server_vad', threshold: 0.6 }, turnDetection: { Eagerness: 'low' } });
+                expect(result.Block).toEqual({ type: 'server_vad', threshold: 0.6 });
+                expect(result.Warning).toContain('raw `turn_detection`');
+            });
         });
 
         /**
@@ -357,10 +434,31 @@ describe('InworldRealtime', () => {
             const session = await startReadySession(driver);
             driver.Fake.Reset();
             const bytes = new Uint8Array([1, 2, 3, 4]);
-            session.SendInput(bytes.buffer);
+            session.SendInput({ Data: bytes.buffer, Kind: 'audio' });
             const append = driver.Fake.Find('input_audio.append') as { audio?: string };
             expect(append).toBeDefined();
             expect(append.audio).toBe(Buffer.from(bytes).toString('base64'));
+        });
+
+        it('SendInput drops a video frame instead of appending it as audio, reports it once, and still sends audio (#5091)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                const session = await startReadySession(driver);
+                driver.Fake.Reset();
+                const jpeg = new Uint8Array([0xff, 0xd8, 0xff]);
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+                session.SendInput({ Data: jpeg.buffer, Kind: 'video', MimeType: 'image/jpeg' });
+
+                expect(driver.Fake.Sent).toEqual([]);
+                const drops = warn.mock.calls.filter((call) => String(call[0]).startsWith('[InworldRealtime] Dropped video input of type image/jpeg'));
+                expect(drops).toHaveLength(1);
+
+                const audio = new Uint8Array([1, 2, 3, 4]);
+                session.SendInput({ Data: audio.buffer, Kind: 'audio' });
+                expect(driver.Fake.Sent).toEqual([{ type: 'input_audio.append', audio: Buffer.from(audio).toString('base64') }]);
+            } finally {
+                warn.mockRestore();
+            }
         });
 
         it('RegisterTools sends a mid-session session.update with mapped tools', async () => {
@@ -462,7 +560,7 @@ describe('InworldRealtime', () => {
         it('SendInput throws after the socket was released (Close)', async () => {
             const session = await startReadySession(driver);
             await session.Close();
-            expect(() => session.SendInput(new Uint8Array([1]).buffer)).toThrow(/not open/);
+            expect(() => session.SendInput({ Data: new Uint8Array([1]).buffer, Kind: 'audio' })).toThrow(/not open/);
         });
     });
 
@@ -720,6 +818,46 @@ describe('InworldRealtime', () => {
             };
             await expect(session.Close()).resolves.toBeUndefined();
             expect(driver.Fake.Closed).toBe(true);
+        });
+
+        it('reconnects in place with a fresh socket and seeds prior conversation turns (#21)', async () => {
+            const session = await startReadySession(driver, { SystemPrompt: 'Inworld base prompt.' });
+            const socket1 = driver.Fake;
+            driver.Fire({ type: 'input_audio_transcription.completed', text: 'Caller turn 1' });
+            driver.Fire({ type: 'output_audio_transcript.done', text: 'Agent turn 1' });
+
+            const socket2 = new FakeSocket();
+            driver.Fake = socket2;
+            const reconnectPromise = session.TriggerReconnect('duration-expiry');
+            await new Promise((r) => setTimeout(r, 0));
+            driver.Fire({ type: 'session.created' });
+            expect(await reconnectPromise).toBe(true);
+
+            expect(socket1.Closed).toBe(true);
+            const updateFrame = socket2.Find('session.update') as { session?: { instructions?: string } } | undefined;
+            expect(updateFrame?.session?.instructions).toContain('Inworld base prompt.');
+            expect(updateFrame?.session?.instructions).toContain('Caller turn 1');
+            expect(updateFrame?.session?.instructions).toContain('Agent turn 1');
+        });
+
+        it('sends a tool result that arrives while the new socket opens to that socket, once, as a late-result note', async () => {
+            const session = await startReadySession(driver, { SystemPrompt: 'Inworld base prompt.' });
+            const socket1 = driver.Fake;
+            driver.Fire({ type: 'tool.call', call_id: 'call_1', name: 'GetWeather', arguments: '{"city":"NYC"}' });
+
+            const socket2 = new FakeSocket();
+            driver.Fake = socket2;
+            const reconnectPromise = session.TriggerReconnect('duration-expiry');
+            await new Promise((r) => setTimeout(r, 0));
+            await session.SendToolResult('call_1', '{"status":"shipped"}');
+            driver.Fire({ type: 'session.created' });
+            expect(await reconnectPromise).toBe(true);
+
+            const carrying = (socket: FakeSocket) => socket.SentRaw.filter((raw) => raw.includes('shipped'));
+            expect(carrying(socket1)).toEqual([]);
+            expect(carrying(socket2)).toHaveLength(1);
+            expect(JSON.parse(carrying(socket2)[0]).type).toBe('session.update'); // the late-result note rides the instructions
+            await session.Close();
         });
     });
 });

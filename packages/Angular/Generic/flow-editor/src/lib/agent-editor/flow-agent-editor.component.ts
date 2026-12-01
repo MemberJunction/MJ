@@ -1,18 +1,44 @@
 import {
-  Component, Input, Output, EventEmitter, ViewChild, OnInit, OnChanges, OnDestroy,
-  SimpleChanges, ChangeDetectorRef, ViewEncapsulation, HostListener, HostBinding,
+  Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy,
+  ChangeDetectorRef, ViewEncapsulation, HostListener, HostBinding,
   ElementRef, Renderer2
 } from '@angular/core';
 import { RunView, CompositeKey, TransactionGroupBase } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { FlowNode, FlowConnection, FlowNodeAddedEvent, FlowConnectionCreatedEvent, FlowConnectionReassignedEvent, FlowNodeTypeConfig } from '../interfaces/flow-types';
+import { FlowNode, FlowConnection, FlowNodeAddedEvent, FlowConnectionCreatedEvent, FlowConnectionReassignedEvent, FlowNodeTypeConfig, FlowLayoutDirection, PromptOption } from '../interfaces/flow-types';
 import { FlowEditorComponent } from '../components/flow-editor.component';
 import { AgentFlowTransformerService, AGENT_STEP_TYPE_CONFIGS } from './agent-flow-transformer.service';
+import { DefaultWaitingStepConfiguration, IsWaitingStepType } from './waiting-step-config';
 import { UUIDsEqual } from '@memberjunction/global';
+import { ReadDecisionStepKey } from './decision-step-config';
+import { CheckFlowRun, type FlowRunProblem } from './flow-run-check';
 
-/** View mode for the agent editor */
-export type AgentEditorViewMode = 'diagram' | 'list';
+/** View mode for the agent editor: Canvas ('diagram'), synchronized Split Playbook ('split'), or Playbook ('list'). */
+export type AgentEditorViewMode = 'diagram' | 'split' | 'list';
+
+/**
+ * Generates a unique Decision step key among existing flow steps.
+ * Starts with 'decision', then 'decision_2', 'decision_3', etc.
+ */
+export function GenerateUniqueDecisionKey(steps: MJAIAgentStepEntity[]): string {
+  const existingKeys = new Set<string>();
+  for (const s of steps) {
+    const key = s.StepType === 'Decision' ? ReadDecisionStepKey(s.Configuration)?.trim() : undefined;
+    if (key) {
+      existingKeys.add(key);
+    }
+  }
+
+  if (!existingKeys.has('decision')) {
+    return 'decision';
+  }
+  let counter = 2;
+  while (existingKeys.has(`decision_${counter}`)) {
+    counter++;
+  }
+  return `decision_${counter}`;
+}
 
 /**
  * Flow Agent Editor — wraps the generic FlowEditorComponent with
@@ -26,14 +52,36 @@ export type AgentEditorViewMode = 'diagram' | 'list';
   encapsulation: ViewEncapsulation.None,
   providers: [AgentFlowTransformerService]
 })
-export class FlowAgentEditorComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+export class FlowAgentEditorComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   // ── Host Bindings ─────────────────────────────────────────────
   @HostBinding('class.mj-flow-agent-editor--fullscreen') get HostFullScreen(): boolean { return this.FullScreen; }
 
   // ── Inputs ──────────────────────────────────────────────────
-  @Input() AgentID: string | null = null;
+  private _agentID: string | null = null;
+  private isInitialized = false;
+
+  @Input()
+  public set AgentID(value: string | null) {
+    if (value !== this._agentID) {
+      this._agentID = value;
+      if (this.isInitialized && value) {
+        void this.loadAll();
+      }
+    }
+  }
+  public get AgentID(): string | null {
+    return this._agentID;
+  }
+
   @Input() EditMode = true;
   @Input() FullScreen = false;
+  /** Optional initial view lens ('diagram' | 'split' | 'list'). */
+  @Input()
+  public set DefaultViewMode(value: AgentEditorViewMode) {
+    if (!this.isInitialized) {
+      this.viewMode = value;
+    }
+  }
 
   /**
    * Whether this editor shows its own Save / Edit / Cancel controls.
@@ -95,8 +143,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   // Picker data (includes icon fields for node rendering)
   protected availableActions: Array<{ ID: string; Name: string; IconClass?: string | null }> = [];
-  protected availablePrompts: Array<{ ID: string; Name: string }> = [];
+  protected availablePrompts: PromptOption[] = [];
   protected availableAgents: Array<{ ID: string; Name: string; IconClass?: string | null; LogoURL?: string | null }> = [];
+  protected decisionModelTypeID: string | null = null;
 
   // Permission state — cached once on init
   protected userCanUpdate = false;
@@ -105,6 +154,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   protected prefShowGrid = true;
   protected prefShowMinimap = true;
   protected prefShowLegend = true;
+  protected prefLayoutDirection: FlowLayoutDirection = 'horizontal';
 
   private static readonly PREF_KEY = 'flow-editor/view-prefs';
 
@@ -129,15 +179,10 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   // ── Lifecycle ───────────────────────────────────────────────
 
   ngOnInit(): void {
+    this.isInitialized = true;
     this.loadViewPreferences();
     this.checkUpdatePermission();
     if (this.AgentID) {
-      this.loadAll();
-    }
-  }
-
-  ngOnChanges(changes: SimpleChanges): void {
-    if (changes['AgentID'] && !changes['AgentID'].firstChange && this.AgentID) {
       this.loadAll();
     }
   }
@@ -167,7 +212,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       this.cdr.detectChanges();
 
       // Flag that we need an initial zoom; it will fire when the host element
-      // first becomes visible (e.g. Kendo PanelBar expands)
+      // first becomes visible (e.g. a collapsed accordion panel expands)
       this.setupInitialZoomObserver();
     }
   }
@@ -184,7 +229,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       },
       {
         EntityName: 'MJ: AI Agent Step Paths',
-        ExtraFilter: `OriginStepID IN (SELECT ID FROM [__mj].[AIAgentStep] WHERE AgentID='${this.AgentID}')`,
+        ExtraFilter: `OriginStepID IN (SELECT ID FROM [__mj].[vwAIAgentSteps] WHERE AgentID='${this.AgentID}')`,
         OrderBy: 'Priority DESC',
         ResultType: 'entity_object'
       }
@@ -198,7 +243,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   private async loadPickerData(): Promise<void> {
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const [actionsResult, promptsResult, agentsResult] = await rv.RunViews([
+    const [actionsResult, promptsResult, agentsResult, decisionModelTypeResult] = await rv.RunViews([
       {
         EntityName: 'MJ: Actions',
         Fields: ['ID', 'Name', 'IconClass'],
@@ -208,7 +253,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       },
       {
         EntityName: 'MJ: AI Prompts',
-        Fields: ['ID', 'Name'],
+        Fields: ['ID', 'Name', 'AIModelType', 'AIModelTypeID'],
         ExtraFilter: '',
         OrderBy: 'Name ASC',
         ResultType: 'simple'
@@ -219,6 +264,12 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         ExtraFilter: this.AgentID ? `ID <> '${this.AgentID}'` : '',
         OrderBy: 'Name ASC',
         ResultType: 'simple'
+      },
+      {
+        EntityName: 'MJ: AI Model Types',
+        ExtraFilter: "Name='Decision'",
+        Fields: ['ID'],
+        ResultType: 'simple'
       }
     ]);
 
@@ -226,21 +277,88 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       ? (actionsResult.Results as Array<{ ID: string; Name: string; IconClass?: string | null }>)
       : [];
     this.availablePrompts = promptsResult.Success
-      ? (promptsResult.Results as Array<{ ID: string; Name: string }>)
+      ? (promptsResult.Results as PromptOption[])
       : [];
     this.availableAgents = agentsResult.Success
       ? (agentsResult.Results as Array<{ ID: string; Name: string; IconClass?: string | null; LogoURL?: string | null }>)
       : [];
+    this.decisionModelTypeID = decisionModelTypeResult.Success && decisionModelTypeResult.Results && decisionModelTypeResult.Results.length > 0
+      ? (decisionModelTypeResult.Results[0] as { ID: string }).ID
+      : null;
   }
 
   private rebuildFlowModel(): void {
-    this.nodes = this.transformer.StepsToNodes(this.steps, this.availableActions, this.availableAgents);
-    this.connections = this.transformer.PathsToConnections(this.paths);
+    this.refreshRunCheck();
+    this.nodes = this.transformer.StepsToNodes(this.steps, this.availableActions, this.availableAgents, this.runProblems);
+    this.connections = this.transformer.PathsToConnections(this.paths, this.runProblems);
+    this.drawnPathProblems = this.pathProblemSignature();
+  }
+
+  // ── Run check ───────────────────────────────────────────────
+
+  /**
+   * Why the flow would not run as it stands — the runtime compiler's and validator's refusals, placed on
+   * the steps and paths they are about (see {@link CheckFlowRun}). Rechecked on every change and before
+   * a save. A save is not blocked by it: an unfinished flow is still worth saving, and the dispatcher
+   * refuses a flow that cannot run before any of it does.
+   */
+  public get RunProblems(): readonly FlowRunProblem[] {
+    return this.runProblems;
+  }
+
+  /** The heading of the run-check banner. */
+  public get RunProblemsTitle(): string {
+    const count = this.runProblems.length;
+    return `${count} ${count === 1 ? 'problem' : 'problems'} would stop this flow from running`;
+  }
+
+  private runProblems: FlowRunProblem[] = [];
+
+  /** The path problems the canvas last drew, so connections are rebuilt only when they change. */
+  private drawnPathProblems = '';
+
+  private refreshRunCheck(): void {
+    this.runProblems = CheckFlowRun(this.steps, this.paths);
+  }
+
+  /** Rechecks the flow and re-marks the canvas with the result. */
+  private applyRunCheck(): void {
+    this.refreshRunCheck();
+    this.markRunProblems();
+  }
+
+  /**
+   * Re-marks every node and path with the last run check. A change to one step — a renamed question, a
+   * removed option — can break a path or a fork elsewhere in the flow. Only nodes whose warning changed
+   * are pushed to the canvas, and connections are rebuilt only when a path's problems changed.
+   */
+  private markRunProblems(): void {
+    for (const node of this.nodes) {
+      const step = this.steps.find(s => UUIDsEqual(s.ID, node.ID));
+      if (!step) continue;
+      const message = this.transformer.BuildNodeWarning(step, this.runProblems) ?? undefined;
+      const status = message ? 'warning' : this.transformer.MapStepStatus(step.Status);
+      if (status === node.Status && message === node.StatusMessage) continue;
+      node.Status = status;
+      node.StatusMessage = message;
+      this.flowEditor?.UpdateNode(node.ID, { Status: status, StatusMessage: message });
+    }
+
+    const pathProblems = this.pathProblemSignature();
+    if (pathProblems !== this.drawnPathProblems) {
+      this.drawnPathProblems = pathProblems;
+      this.connections = this.transformer.PathsToConnections(this.paths, this.runProblems);
+    }
+  }
+
+  /** The path problems of the last run check, as one comparable string. */
+  private pathProblemSignature(): string {
+    return JSON.stringify(this.runProblems.filter(p => p.PathID).map(p => [p.PathID, p.Message]));
   }
 
   /**
    * Observe the host element's size. When it transitions from zero to non-zero height
-   * (i.e. the collapsed Kendo panel expands), trigger the initial auto-arrange or zoom-to-fit.
+   * (i.e. the collapsed panel expands), trigger the initial auto-arrange or zoom-to-fit.
    */
   private setupInitialZoomObserver(): void {
     if (this.nodes.length === 0) return;
@@ -333,6 +451,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     // Positions live on the canvas until asked for, so pull them onto the entities first — otherwise
     // a drag made just before saving is the one change that does not persist.
     this.syncPositionsFromCanvas();
+    // What is saved is what the run check last judged, so the banner never describes an older flow.
+    this.applyRunCheck();
 
     await this.queueRemovedEntitiesForDelete(tg);
 
@@ -396,15 +516,23 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   // ── Flow Editor Event Handlers ──────────────────────────────
 
+  /**
+   * A new, empty step entity from the editor's provider. The one place a step is created, so a host or
+   * a spec can supply its own.
+   */
+  protected async CreateStepEntity(): Promise<MJAIAgentStepEntity> {
+    const p = this.ProviderToUse;
+    return p.GetEntityObject<MJAIAgentStepEntity>('MJ: AI Agent Steps', p.CurrentUser);
+  }
+
   protected async onNodeAdded(event: FlowNodeAddedEvent): Promise<void> {
     if (!this.AgentID) return;
 
-    const p = this.ProviderToUse;
-    const step = await p.GetEntityObject<MJAIAgentStepEntity>('MJ: AI Agent Steps', p.CurrentUser);
+    const step = await this.CreateStepEntity();
     step.NewRecord(); // This generates a UUID immediately - available before Save()
     step.AgentID = this.AgentID;
     step.Name = event.Node.Label;
-    step.StepType = event.Node.Type as 'Action' | 'Prompt' | 'Sub-Agent' | 'ForEach' | 'While';
+    step.StepType = event.Node.Type as MJAIAgentStepEntity['StepType'];
     step.Status = 'Active';
     step.StartingStep = this.steps.length === 0; // First step is starting step
     step.PositionX = Math.round(event.DropPosition.X);
@@ -413,13 +541,25 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     step.RetryCount = 0;
     step.TimeoutSeconds = 600;
 
+    if (step.StepType === 'Decision') {
+      step.PromptID = null;
+      const key = GenerateUniqueDecisionKey(this.steps);
+      step.Configuration = JSON.stringify({ key, state: 'payload', questions: {} }, null, 2);
+    }
+    if (IsWaitingStepType(step.StepType)) {
+      // Each starts with a shape the runtime accepts, so a just-dropped step is not already red.
+      step.Configuration = DefaultWaitingStepConfiguration(step.StepType);
+    }
+
     // Add the unsaved step to the array - it already has a UUID from NewRecord()
     // This allows connections to be drawn immediately without waiting for a database save
     this.steps.push(step);
+    this.refreshRunCheck();
 
     // Build a FlowNode using the entity's pre-generated ID so Foblex can track it
-    const newNode = this.transformer.StepToNode(step, this.availableActions, this.availableAgents);
+    const newNode = this.transformer.StepToNode(step, this.availableActions, this.availableAgents, this.runProblems);
     this.nodes.push(newNode);
+    this.markRunProblems();
     this.markDirty();
 
     // Select the new node
@@ -508,6 +648,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
       this.paths = this.paths.filter(
         p => !UUIDsEqual(p.OriginStepID, node.ID) && !UUIDsEqual(p.DestinationStepID, node.ID)
       );
+      this.applyRunCheck();
       this.markDirty();
     }
   }
@@ -519,6 +660,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         this.deletedPathIDs.push(path.ID);
       }
       this.paths = this.paths.filter(p => !UUIDsEqual(p.ID, conn.ID));
+      this.applyRunCheck();
       this.markDirty();
     }
   }
@@ -554,13 +696,14 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   // ── Properties Panel Events ─────────────────────────────────
 
   protected onStepChanged(step: MJAIAgentStepEntity): void {
+    this.refreshRunCheck();
     // Update the corresponding flow node in-place and push to generic editor
     const node = this.nodes.find(n => UUIDsEqual(n.ID, step.ID));
     if (node) {
       const newLabel = step.Name;
       const newSubtitle = this.transformer.BuildStepSubtitle(step);
       const baseStatus = this.transformer.MapStepStatus(step.Status);
-      const warningMessage = (baseStatus !== 'disabled') ? this.transformer.BuildConfigWarningMessage(step) : null;
+      const warningMessage = this.transformer.BuildNodeWarning(step, this.runProblems);
       const newStatus = warningMessage ? 'warning' : baseStatus;
       const newIsStart = step.StartingStep === true;
 
@@ -599,6 +742,7 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         Data: node.Data
       });
     }
+    this.markRunProblems();
     this.markDirty();
     this.cdr.detectChanges();
   }
@@ -690,8 +834,13 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   /** Whether editing is currently allowed — combines parent EditMode + fullscreen self-contained edit */
-  get isEditingActive(): boolean {
+  get IsEditingActive(): boolean {
     return this.EditMode || this.fullscreenEditMode;
+  }
+
+  /** @deprecated Use {@link IsEditingActive}. */
+  get isEditingActive(): boolean {
+    return this.IsEditingActive;
   }
 
   protected toggleFullscreenEditMode(): void {
@@ -794,8 +943,51 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.selectedConnection = null;
     this.selectedPathEntity = null;
     this.showPropertiesPanel = true;
+    if (this.viewMode === 'split') {
+      this.flowEditor?.SelectNode(step.ID);
+      this.flowEditor?.CenterOnNode(step.ID);
+    }
     this.StepSelected.emit(step);
     this.cdr.detectChanges();
+  }
+
+  /** Clicking `+` on a node's output port adds a connected Action step immediately downstream. */
+  protected async onNodeQuickAddClicked(sourceNode: FlowNode): Promise<void> {
+    if (!this.AgentID || !this.IsEditingActive) return;
+    const offsetX = this.prefLayoutDirection === 'horizontal' ? 280 : 0;
+    const offsetY = this.prefLayoutDirection === 'horizontal' ? 0 : 160;
+    const pos = { X: Math.round(sourceNode.Position.X + offsetX), Y: Math.round(sourceNode.Position.Y + offsetY) };
+    const step = await this.CreateStepEntity();
+    step.NewRecord();
+    step.AgentID = this.AgentID;
+    step.Name = `Step ${this.steps.length + 1}`;
+    step.StepType = 'Action';
+    step.Status = 'Active';
+    step.StartingStep = this.steps.length === 0;
+    step.PositionX = pos.X;
+    step.PositionY = pos.Y;
+    step.OnErrorBehavior = 'fail';
+    step.RetryCount = 0;
+    step.TimeoutSeconds = 600;
+    this.steps.push(step);
+
+    const p = this.ProviderToUse;
+    const path = await p.GetEntityObject<MJAIAgentStepPathEntity>('MJ: AI Agent Step Paths', p.CurrentUser);
+    path.NewRecord();
+    path.OriginStepID = sourceNode.ID;
+    path.DestinationStepID = step.ID;
+    path.Priority = 0;
+    this.paths.push(path);
+
+    this.rebuildFlowModel();
+    this.markDirty();
+    this.selectedStep = step;
+    this.selectedConnection = null;
+    this.selectedPathEntity = null;
+    this.showPropertiesPanel = true;
+    this.StepSelected.emit(step);
+    this.cdr.detectChanges();
+    setTimeout(() => this.flowEditor?.SelectNode(step.ID), 80);
   }
 
   // ── Keyboard Shortcuts ─────────────────────────────────────
@@ -826,10 +1018,13 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     const raw = UserInfoEngine.Instance.GetSetting(FlowAgentEditorComponent.PREF_KEY);
     if (raw) {
       try {
-        const prefs = JSON.parse(raw) as { grid?: boolean; minimap?: boolean; legend?: boolean };
+        const prefs = JSON.parse(raw) as { grid?: boolean; minimap?: boolean; legend?: boolean; layoutDirection?: FlowLayoutDirection };
         if (prefs.grid != null) this.prefShowGrid = prefs.grid;
         if (prefs.minimap != null) this.prefShowMinimap = prefs.minimap;
         if (prefs.legend != null) this.prefShowLegend = prefs.legend;
+        if (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical') {
+          this.prefLayoutDirection = prefs.layoutDirection;
+        }
       } catch {
         // Ignore malformed preference data
       }
@@ -840,10 +1035,16 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     const prefs = JSON.stringify({
       grid: this.prefShowGrid,
       minimap: this.prefShowMinimap,
-      legend: this.prefShowLegend
+      legend: this.prefShowLegend,
+      layoutDirection: this.prefLayoutDirection
     });
     // Fire-and-forget — preference save errors are non-critical
-    UserInfoEngine.Instance.SetSetting(FlowAgentEditorComponent.PREF_KEY, prefs);
+    UserInfoEngine.Instance.SetSettingDebounced(FlowAgentEditorComponent.PREF_KEY, prefs);
+  }
+
+  protected onLayoutDirectionPrefChanged(direction: FlowLayoutDirection): void {
+    this.prefLayoutDirection = direction;
+    this.saveViewPreferences();
   }
 
   protected onGridPrefChanged(show: boolean): void {

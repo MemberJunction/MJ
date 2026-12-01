@@ -554,6 +554,23 @@ describe('PostgreSQLCodeGenProvider', () => {
             expect(indexes[0]).toContain('"__mj"."TestEntity"');
         });
 
+        it('wraps the index in a DO block that skips it when another non-partial index leads with the column (#6466)', () => {
+            const entity = createMockEntity({}, [
+                { ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '', RelatedEntityID: null },
+                { ID: 'f2', Name: 'CategoryID', IsPrimaryKey: false, Type: 'uniqueidentifier', Length: 16, AllowsNull: true, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '', RelatedEntityID: 'category-entity-id' },
+            ]);
+
+            const sql = provider.generateForeignKeyIndexes(entity)[0];
+            expect(sql).toContain('DO $$');
+            expect(sql).toContain('FROM pg_index ix');
+            expect(sql).toContain("n.nspname = '__mj'");
+            expect(sql).toContain("t.relname = 'TestEntity'");
+            expect(sql).toContain('ix.indpred IS NULL');
+            expect(sql).toContain("ix.indkey[0] = (SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attname = 'CategoryID')");
+            expect(sql).toContain('CREATE INDEX IF NOT EXISTS');
+            expect(sql.trim().endsWith('$$;')).toBe(true);
+        });
+
         it('should not create index for PK fields', () => {
             const entity = createMockEntity({}, [
                 { ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', Length: 16, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '', RelatedEntityID: 'some-id' },
@@ -1075,3 +1092,158 @@ describe('PostgreSQLCodeGenProvider.quoteSQLForExecution', () => {
         });
     });
 });
+
+describe('PostgreSQLCodeGenProvider — composite primary keys are never truncated to the first column', () => {
+    const provider = new PostgreSQLCodeGenProvider();
+    const pkField = (name: string, type: string, extra: Record<string, unknown> = {}) => ({
+        ID: `pk-${name}`, Name: name, CodeName: name, Type: type, Length: type === 'int' ? 4 : 16,
+        IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: '', ...extra,
+    });
+    const dataField = (name: string, allowsNull: boolean) => ({
+        ID: `f-${name}`, Name: name, CodeName: name, Type: 'nvarchar', Length: 100,
+        IsPrimaryKey: false, AllowsNull: allowsNull, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+    });
+    const tenantOrders = { ID: 'parent-composite', Name: 'Tenant Orders', BaseTable: 'TenantOrder', BaseTableCodeName: 'TenantOrder', BaseView: 'vwTenantOrders' };
+
+    describe('generateCRUDCreate (JSON-arg shape)', () => {
+        const wideFields = (pks: Record<string, unknown>[]) => {
+            const fields = [...pks];
+            for (let i = 0; i < 10; i++) fields.push(dataField(`RequiredCol${i}`, false));
+            for (let i = 0; i < 50; i++) fields.push(dataField(`OptionalCol${i}`, true));
+            return fields;
+        };
+
+        it('inserts and returns by EVERY key column of a composite key', () => {
+            const entity = createMockEntity(tenantOrders, wideFields([pkField('TenantID', 'uniqueidentifier'), pkField('OrderNo', 'int')]));
+            const sql = provider.generateCRUDCreate(entity);
+            expect(sql).toContain('JSON-arg shape');
+            // one plpgsql variable per key column, each required in the payload
+            expect(sql).toMatch(/^\s+v_id_TenantID UUID;$/m);
+            expect(sql).toMatch(/^\s+v_id_OrderNo \w+;$/m);
+            expect(sql).toContain(`RAISE EXCEPTION 'spCreateTenantOrder: p_data must include "TenantID"'`);
+            expect(sql).toContain(`RAISE EXCEPTION 'spCreateTenantOrder: p_data must include "OrderNo"'`);
+            // both key columns land in the dynamic INSERT ...
+            expect(sql).toContain(`v_col_list := quote_ident('TenantID') || ', ' || quote_ident('OrderNo');`);
+            expect(sql).toMatch(/v_val_list := quote_literal\(v_id_TenantID\) \|\| '::UUID' \|\| ', ' \|\| quote_literal\(v_id_OrderNo\) \|\| '::\w+';/);
+            // ... and the returning SELECT binds all of them, not just the first
+            expect(sql).toContain('WHERE "TenantID" = v_id_TenantID AND "OrderNo" = v_id_OrderNo;');
+            expect(sql).not.toMatch(/\bv_id\b/);
+        });
+
+        it('keeps the historical single-key v_id shape for a single-column key', () => {
+            const entity = createMockEntity(
+                { BaseTable: 'WideEntity', BaseTableCodeName: 'WideEntity', BaseView: 'vwWideEntities' },
+                wideFields([pkField('ID', 'uniqueidentifier', { AllowUpdateAPI: true, DefaultValue: 'newsequentialid()' })])
+            );
+            const sql = provider.generateCRUDCreate(entity);
+            expect(sql).toContain('JSON-arg shape');
+            expect(sql).toMatch(/^\s+v_id UUID;$/m);
+            expect(sql).toContain(`v_col_list := quote_ident('ID');`);
+            expect(sql).toContain(`v_val_list := quote_literal(v_id) || '::UUID';`);
+            expect(sql).toContain('WHERE "ID" = v_id;');
+        });
+    });
+
+    describe('generateCRUDCreate (typed-arg shape) with an identity column inside a composite key', () => {
+        it('inserts the caller-supplied key columns and looks the row up by every key column', () => {
+            const entity = createMockEntity(tenantOrders, [
+                pkField('TenantID', 'uniqueidentifier'),
+                pkField('OrderNo', 'int', { AutoIncrement: true }),
+                dataField('Status', true),
+            ]);
+            const sql = provider.generateCRUDCreate(entity);
+            // v_new_id is typed for the generated column, which is NOT the first key column
+            expect(sql).toMatch(/v_new_id (INTEGER|INT|BIGINT|SERIAL);/i);
+            expect(sql).toContain('RETURNING "OrderNo" INTO v_new_id');
+            expect(sql).toContain('WHERE "OrderNo" = v_new_id AND "TenantID" = p_tenantid');
+            const colList = sql.match(/INSERT INTO[\s\S]*?\(([\s\S]*?)\)\s*VALUES/i)![1];
+            expect((colList.match(/"TenantID"/g) || []).length).toBe(1);
+            expect(colList).not.toContain('"OrderNo"');
+            const valList = sql.match(/VALUES\s*\(([\s\S]*?)\)\s*RETURNING/i)![1];
+            expect(valList).toContain('p_tenantid');
+        });
+    });
+
+    describe('generateSingleCascadeOperation on a composite-key parent', () => {
+        const parent = createMockEntity(tenantOrders, [pkField('TenantID', 'uniqueidentifier'), pkField('OrderNo', 'int'), dataField('Status', true)]);
+        const related = createMockEntity({ ID: 'entity-lines', Name: 'Order Lines', BaseTable: 'OrderLine', BaseTableCodeName: 'OrderLine', BaseView: 'vwOrderLines' });
+
+        it('binds the FK to the parent key column it references — not the first key column', () => {
+            const fk = new EntityFieldInfo({ Name: 'OrderNo', CodeName: 'OrderNo', AllowsNull: false, RelatedEntityID: 'parent-composite', RelatedEntityFieldName: 'OrderNo', Type: 'int', Length: 4 });
+            const sql = provider.generateSingleCascadeOperation({ parentEntity: parent, relatedEntity: related, fkField: fk, operation: 'delete' });
+            expect(sql).toContain('FOR v_rec IN');
+            expect(sql).toContain('WHERE "OrderNo" = p_orderno');
+            expect(sql).not.toContain('p_tenantid');
+        });
+
+        it('emits a warning instead of guessing when the FK does not resolve to a parent key column', () => {
+            const unresolved = new EntityFieldInfo({ Name: 'OrderRef', CodeName: 'OrderRef', AllowsNull: true, RelatedEntityID: 'parent-composite', Type: 'int', Length: 4 });
+            const sql = provider.generateSingleCascadeOperation({ parentEntity: parent, relatedEntity: related, fkField: unresolved, operation: 'update' });
+            expect(sql).toContain('-- WARNING: Cannot cascade to Order Lines.OrderRef');
+            expect(sql).not.toContain('FOR v_rec IN');
+            expect(sql).not.toContain('p_tenantid');
+        });
+
+        it('still binds the sole key column on a single-key parent (RelatedEntityFieldName not required)', () => {
+            const singleParent = createMockEntity();
+            const fk = new EntityFieldInfo({ Name: 'ParentID', CodeName: 'ParentID', AllowsNull: false, RelatedEntityID: 'entity-1', Type: 'uniqueidentifier', Length: 16 });
+            const sql = provider.generateSingleCascadeOperation({ parentEntity: singleParent, relatedEntity: related, fkField: fk, operation: 'delete' });
+            expect(sql).toContain('WHERE "ParentID" = p_id');
+        });
+    });
+
+    describe("SaveReturnMode ('datestamps_only' vs 'full')", () => {
+        const datestampFields: Record<string, unknown>[] = [
+            {
+                ID: 'pk-field-1', Name: 'ID', CodeName: 'ID', Type: 'uniqueidentifier', Length: 16,
+                IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'newsequentialid()',
+            },
+            {
+                ID: 'name-field-1', Name: 'Name', CodeName: 'Name', Type: 'nvarchar', Length: 510,
+                IsPrimaryKey: false, AllowsNull: false, AllowUpdateAPI: true, IsVirtual: false, AutoIncrement: false, DefaultValue: '',
+            },
+            {
+                ID: 'created-field', Name: '__mj_CreatedAt', CodeName: '__mj_CreatedAt', Type: 'datetimeoffset', Length: 10,
+                IsPrimaryKey: false, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'getutcdate()',
+            },
+            {
+                ID: 'updated-field', Name: '__mj_UpdatedAt', CodeName: '__mj_UpdatedAt', Type: 'datetimeoffset', Length: 10,
+                IsPrimaryKey: false, AllowsNull: false, AllowUpdateAPI: false, IsVirtual: false, AutoIncrement: false, DefaultValue: 'getutcdate()',
+            },
+        ];
+
+        it('emits RETURNS TABLE and SELECT from BaseTable with #variable_conflict use_column when SaveReturnMode is datestamps_only', () => {
+            const entity = createMockEntity(
+                { Configuration: JSON.stringify({ SaveReturnMode: 'datestamps_only' }) },
+                datestampFields,
+            );
+            const createSQL = provider.generateCRUDCreate(entity);
+            const updateSQL = provider.generateCRUDUpdate(entity);
+
+            expect(createSQL).toContain('RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ)');
+            expect(createSQL).toContain('#variable_conflict use_column');
+            expect(createSQL).toContain('SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM "__mj"."TestEntity"');
+            expect(createSQL).not.toContain('vwTestEntities');
+
+            expect(updateSQL).toContain('RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ)');
+            expect(updateSQL).toContain('#variable_conflict use_column');
+            expect(updateSQL).toContain('SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM "__mj"."TestEntity"');
+            expect(updateSQL).not.toContain('vwTestEntities');
+        });
+
+        it('keeps RETURNS SETOF BaseView and SELECT * FROM BaseView when SaveReturnMode is full (default)', () => {
+            const entity = createMockEntity({}, datestampFields);
+            const createSQL = provider.generateCRUDCreate(entity);
+            const updateSQL = provider.generateCRUDUpdate(entity);
+
+            expect(createSQL).toContain('RETURNS SETOF "__mj"."vwTestEntities"');
+            expect(createSQL).toContain('SELECT * FROM "__mj"."vwTestEntities"');
+            expect(createSQL).not.toContain('#variable_conflict use_column');
+
+            expect(updateSQL).toContain('RETURNS SETOF "__mj"."vwTestEntities"');
+            expect(updateSQL).toContain('SELECT * FROM "__mj"."vwTestEntities"');
+            expect(updateSQL).not.toContain('#variable_conflict use_column');
+        });
+    });
+});
+

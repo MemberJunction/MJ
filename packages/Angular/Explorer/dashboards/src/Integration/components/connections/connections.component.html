@@ -468,6 +468,12 @@
 
             @if (IsLoadingCreateTablesObjects) {
               <mj-loading text="Loading source objects..." size="small"></mj-loading>
+            } @else if (CreateTablesObjectsError) {
+              <mj-empty-state class="create-tables-error" Icon="fa-solid fa-triangle-exclamation"
+                Title="Could not list source objects"
+                [Message]="CreateTablesObjectsError"
+                ActionText="Retry" ActionIcon="fa-solid fa-rotate-right"
+                (Action)="RetryCreateTablesObjects()" />
             } @else if (CreateTablesObjects.length === 0) {
               <div class="auto-map-result auto-map-success">
                 <i class="fa-solid fa-circle-info"></i>
@@ -650,8 +656,13 @@
                   <span class="detail-config-badge" [title]="'Conflict: ' + em.ConflictResolution">
                     <i class="fa-solid fa-arrows-rotate"></i>
                   </span>
+                  <!-- No click handler: the click bubbles to the row's (click). -->
                   <span class="map-edit-hint">
-                    <i class="fa-solid fa-chevron-right"></i>
+                    <button type="button" mjButton Variant="icon" Size="sm"
+                            [attr.data-entity-map-id]="em.ID"
+                            [AriaLabel]="'Open field mapping for ' + (em.ExternalObjectLabel ?? em.ExternalObjectName) + ' to ' + em.Entity">
+                      <i class="fa-solid fa-chevron-right"></i>
+                    </button>
                   </span>
                 </span>
               </div>

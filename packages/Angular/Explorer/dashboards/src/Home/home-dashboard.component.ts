@@ -1,18 +1,152 @@
-import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, inject } from '@angular/core';
+import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ViewChild, ChangeDetectionStrategy, ElementRef, HostListener, Input, inject } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration } from '@memberjunction/ng-shared';
-import { RegisterClass } from '@memberjunction/global';
-import { Metadata, CompositeKey, EntityRecordNameInput, RunView, PermissionConstrainedError } from '@memberjunction/core';
-import { ResourceData, MJUserFavoriteEntity, MJUserNotificationEntity, UserInfoEngine, DashboardEngine, UserViewEngine, QueryEngine } from '@memberjunction/core-entities';
+import { BaseResourceComponent, NavigationService, RecentAccessService, RecentAccessItem, HomeAppPinService, HomeAppPinnedItem, HomeAppPinInput, ActionPinConfiguration, SafeDetectChanges, BuildDashboardPinInput } from '@memberjunction/ng-shared';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { Metadata, CompositeKey, EntityRecordNameInput, RunView, PermissionConstrainedError, LogError } from '@memberjunction/core';
+import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine, UserViewEngine, QueryEngine } from '@memberjunction/core-entities';
+import type { MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings';
+import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DEFAULT_CARD_GRID_LAYOUT_WIDTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
+import type {
+  CardGridLayoutConfig,
+  CardGridLayoutWidth,
+  CardGridPlacementConfig,
+  CardGridUserOverrides,
+  CardGridValidationResult,
+  CardGridWidgetDescriptor,
+  CardGridWidgetRef,
+  DashboardNavRequestEvent,
+  DashboardPanel,
+  DashboardPartDialogMode,
+  DashboardPartDialogResult,
+  DashboardPropertiesDialogResult,
+  DashboardProperty,
+  DashboardViewerComponent,
+  DashboardWire,
+  PanelConfig,
+  PanelInteractionEvent,
+  ResolvedCardGridLayout,
+  WidgetDiscoveryMetadata,
+} from '@memberjunction/ng-dashboard-viewer';
+import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
+import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
+import {
+  ComputeOverrideBreakdown,
+  EMPTY_OVERRIDE_BREAKDOWN,
+  ResolveWinningRoleName,
+} from '../DashboardEditor/dashboard-layer-state';
+import type {
+  DashboardLayerPlacementItem,
+  DashboardOverrideBreakdown,
+} from '../DashboardEditor/dashboard-layer-state';
+import {
+  AppendLayoutVersion,
+  ApplyStartNewRowOverridesToUserOverrides,
+  BuildDefaultSnapshotName,
+  CloneCardGridOverrides,
+  FindLayoutVersion,
+  FormatVersionChangeSummary,
+  RemoveLayoutVersion,
+} from '../DashboardEditor/dashboard-user-state-storage';
+import type { DashboardLayoutVersion } from '../DashboardEditor/dashboard-user-state-storage';
+import {
+  BuildBuiltInDataViewGalleryItems,
+  BuildPartGalleryAppPills,
+  HasRequiredPropsWithoutDefaults,
+  MatchesDataViewGalleryFilters,
+  PART_GALLERY_APP_ALL,
+  PartGalleryAppPill,
+  PartGalleryBuiltInPartItem,
+} from '../shared/part-gallery-helpers';
 import { ActionPinConfigResult } from './action-pin-config-dialog.component';
 import { ActionPinRunResult } from './action-pin-runner-dialog.component';
-import { buildHomeAgentContext, buildHomeNotFoundError, resolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
-import { AgentToolResult, validateStringParam } from '../shared/agent-tool-validation';
+import { BuildHomeAgentContext, BuildHomeNotFoundError, ResolveNamedRecord, NamedRecord, RecentItemSummary } from './home-agent-context';
+import {
+  AddHomeCardGridPart,
+  AddHomeCardGridWidget,
+  ApplyHomeCardGridOverride,
+  ApplyHomeCardGridReorderOrder,
+  BuildDefaultHomeCardGridConfig,
+  BuildDefaultHomeDashboardConfig,
+  BuildHomeWidgetCatalogItems,
+  BuildVirtualHomeDashboardEntity,
+  CORE_HOME_DASHBOARD_SCOPE_ID,
+  FilterHomeWidgetCatalog,
+  HOME_CARD_GRID_ENABLED_SETTING,
+  HOME_CUSTOMIZE_COL_SPAN_PRESETS,
+  HasHomeCardGridOverrides,
+  HomeCustomizablePlacement,
+  HomeWidgetCatalogFilterKind,
+  HomeWidgetCatalogItem,
+  IsHomeCardGridSettingEnabled,
+  ListHomeCustomizablePlacements,
+  ReadCachedHomeCardGridUserState,
+  RemoveHomeCardGridUserWidget,
+  ReorderHomeCardGridPlacement,
+  ResetHomeCardGridToDefault,
+  ResizeHomeCardGridPlacement,
+  ResolveHomeWidgetDescriptor,
+  ResolveValidatedHomeCardGridLayout,
+  SaveHomeCardGridUserOverlay,
+  SetHomeCardGridLayoutWidth,
+  ToggleHomeCardGridPlacementHidden,
+  UpdateHomeCardGridPlacementConfig,
+} from './home-layered-layout';
+import { LoadHomeNotificationsSummaryWidget } from './home-notifications-summary-widget.component';
+import { LoadHomePinnedShortcutsWidget } from './home-pinned-shortcuts-widget.component';
+import { LoadHomeQuickAccessWidget, IsApplicationAccessibleForUser } from './home-quick-access-widget.component';
+import { MenuAnchor, MenuAnchorOf, NextMenuFocusIndex, PlaceMenu } from './home-menus';
+import {
+  BuildPinDashboardNames,
+  BuildPinnedDashboards,
+  CanShowInHome,
+  DashboardIdOfPin,
+  FindDashboard,
+  HomeSwitcherDashboard,
+  ResolvePinnedDashboardReference,
+  ResolvePinResourceType,
+} from './home-pinned-dashboards';
+import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
+import { ObserveDashboardLibraryChanges } from '../shared/dashboard-library-changes';
+import { AutoInstallDashboardsApp, CreateBlankDashboard, DashboardNameMaxLength, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
+
+/** User setting for the Pinned section: 'true' when collapsed, 'false' when open. A missing setting means open. */
+const PINNED_COLLAPSED_SETTING = 'HomeApp.PinnedCollapsed';
+
+/** The query param that names the dashboard Home shows in place of its overview. */
+const DASHBOARD_QUERY_PARAM = 'dashboard';
+
+/** The dashboard view's title: the switcher button that names the open dashboard. */
+const DASHBOARD_TITLE_SELECTOR = '.dashboard-title .switcher-title';
+
+/** The notice when Home cannot show the dashboard the URL or the editor names. */
+const DASHBOARD_NOT_AVAILABLE = 'That dashboard is not available';
+
+/** The name the SwitchHomeDashboard agent tool takes for Home's overview (any letter case). */
+const HOME_OVERVIEW_NAME = 'Home';
+
+/** Width of the pin options menu, in pixels. */
+const PIN_MENU_WIDTH = 220;
+
+/** Process-wide counter for the ids that label each Home's pin menu groups. */
+let nextPinMenuUid = 0;
+
+/** One run of pins in the grid: the ungrouped pins (Group null), or the pins of one group. */
+interface HomePinSection {
+  Key: string;
+  Group: string | null;
+  Pins: HomeAppPinnedItem[];
+}
+
+/** A pin and the name it shows, for the agent's name resolver. */
+interface PinRecord extends NamedRecord {
+  Pin: HomeAppPinnedItem;
+}
 
 /**
  * Cached app data with pre-computed values for optimal rendering performance
@@ -47,38 +181,154 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   protected override destroy$ = new Subject<void>();
   private metadata = this.ProviderToUse;
   private pinService = inject(HomeAppPinService);
+  private confirmService = inject(MJConfirmService);
+  private hostElement = inject<ElementRef<HTMLElement>>(ElementRef);
 
-  @ViewChild('appConfigDialog') appConfigDialog!: UserAppConfigComponent;
+  @ViewChild('appConfigDialog') AppConfigDialog!: UserAppConfigComponent;
+  @ViewChild('pinMenu') private pinMenuEl?: ElementRef<HTMLElement>;
+  @ViewChild('dashboardEditor') private dashboardEditor?: DashboardEditorComponent;
+  @ViewChild('homeCardGridViewer') private homeCardGridViewer?: DashboardViewerComponent;
+  @ViewChild('homeLayerBar') private homeLayerBar?: DashboardLayerBarComponent;
+
+  private _useCardGridLayout = false;
+  private _cardGridLayoutConfig: CardGridLayoutConfig | null = null;
+  private _cardGridUserRoleIds: string[] | null = null;
+  private cardGridInitialized = false;
+
+  /**
+   * Opt-in input enabling Core Home's layered Card Grid dashboard rendered via `<mj-dashboard-viewer>`.
+   * Also activated automatically when `CardGridLayoutConfig` is provided, `HomeApp.CardGridEnabled === 'true'`,
+   * or `Data.Configuration['layoutMode'] === 'card-grid'`.
+   */
+  @Input()
+  set UseCardGridLayout(value: boolean) {
+    if (this._useCardGridLayout !== value) {
+      this._useCardGridLayout = value;
+      if (this.cardGridInitialized) {
+        this.RefreshHomeCardGridState();
+      }
+    }
+  }
+  get UseCardGridLayout(): boolean {
+    return this._useCardGridLayout;
+  }
+
+  /** Optional layered Card Grid layout configuration (roleLayouts + globalLayout) for Core Home. */
+  @Input()
+  set CardGridLayoutConfig(value: CardGridLayoutConfig | null) {
+    this._cardGridLayoutConfig = value;
+    if (this.cardGridInitialized) {
+      this.RefreshHomeCardGridState();
+    }
+  }
+  get CardGridLayoutConfig(): CardGridLayoutConfig | null {
+    return this._cardGridLayoutConfig;
+  }
+
+  /** Optional explicit role UUIDs for Core Home Card Grid layered resolution (defaults to CurrentUser roles). */
+  @Input()
+  set CardGridUserRoleIds(value: string[] | null) {
+    this._cardGridUserRoleIds = value;
+    if (this.cardGridInitialized) {
+      this.RefreshHomeCardGridState();
+    }
+  }
+  get CardGridUserRoleIds(): string[] | null {
+    return this._cardGridUserRoleIds;
+  }
+
+  /** Optional Gate G11 widget descriptor catalog for runtime TSX widgets in Core Home Card Grid configs. */
+  @Input() CardGridWidgetCatalog: ReadonlyMap<string, CardGridWidgetDescriptor> | null = null;
+
+  /** @deprecated Use {@link AppConfigDialog}. */
+  get appConfigDialog(): UserAppConfigComponent {
+    return this.AppConfigDialog;
+  }
+  /** @deprecated Use {@link AppConfigDialog}. */
+  set appConfigDialog(value: UserAppConfigComponent) {
+    this.AppConfigDialog = value;
+  }
 
   // State
+  /** True until Home's first load finishes; the page shows its loading view meanwhile. A later app-list reload does not set it. */
   public isLoading = true;
-  public apps: BaseApplication[] = [];
-  public appsDisplayData: AppDisplayData[] = []; // Pre-computed display data
-  public currentUser: { Name: string; Email: string } | null = null;
-  public showConfigDialog = false;
+  public Apps: BaseApplication[] = [];
 
-  // Favorites
-  public favorites: MJUserFavoriteEntity[] = [];
-  public favoritesLoading = true;
+  /** @deprecated Use {@link Apps}. */
+  public get apps(): BaseApplication[] {
+    return this.Apps;
+  }
+  /** @deprecated Use {@link Apps}. */
+  public set apps(value: BaseApplication[]) {
+    this.Apps = value;
+  }
+  public AppsDisplayData: AppDisplayData[] = [];
 
-  // Recents
-  public recentItems: RecentAccessItem[] = [];
-  public recentsLoading = true;
+  /** @deprecated Use {@link AppsDisplayData}. */
+  public get appsDisplayData(): AppDisplayData[] {
+    return this.AppsDisplayData;
+  }
+  /** @deprecated Use {@link AppsDisplayData}. */
+  public set appsDisplayData(value: AppDisplayData[]) {
+    this.AppsDisplayData = value;
+  } // Pre-computed display data
+  public CurrentUser: { Name: string; Email: string; FirstName?: string } | null = null;
 
-  // Notifications
-  public unreadNotifications: MJUserNotificationEntity[] = [];
-  public notificationsLoading = true;
+  /** @deprecated Use {@link CurrentUser}. */
+  public get currentUser(): { Name: string; Email: string; FirstName?: string } | null {
+    return this.CurrentUser;
+  }
+  /** @deprecated Use {@link CurrentUser}. */
+  public set currentUser(value: { Name: string; Email: string; FirstName?: string } | null) {
+    this.CurrentUser = value;
+  }
+  public ShowConfigDialog = false;
 
-  // Sidebar state - default closed on all screen sizes
-  public sidebarOpen = false;
+  /** @deprecated Use {@link ShowConfigDialog}. */
+  public get showConfigDialog() {
+    return this.ShowConfigDialog;
+  }
+  /** @deprecated Use {@link ShowConfigDialog}. */
+  public set showConfigDialog(value) {
+    this.ShowConfigDialog = value;
+  }
+
+  // Recents (used by agent context and OpenRecent tool)
+  public RecentItems: RecentAccessItem[] = [];
+
+  /** @deprecated Use {@link RecentItems}. */
+  public get recentItems(): RecentAccessItem[] {
+    return this.RecentItems;
+  }
+  /** @deprecated Use {@link RecentItems}. */
+  public set recentItems(value: RecentAccessItem[]) {
+    this.RecentItems = value;
+  }
+
+  // Notifications (used by agent context)
+  public UnreadNotifications: MJUserNotificationEntity[] = [];
+
+  /** @deprecated Use {@link UnreadNotifications}. */
+  public get unreadNotifications(): MJUserNotificationEntity[] {
+    return this.UnreadNotifications;
+  }
+  /** @deprecated Use {@link UnreadNotifications}. */
+  public set unreadNotifications(value: MJUserNotificationEntity[]) {
+    this.UnreadNotifications = value;
+  }
 
   // Pin empty-state dismissal preference (persisted in UserSettings via UserInfoEngine)
   public HidePinEmptyState = false;
+
+  /** Whether the Pinned section is open. Saved for each user in the HomeApp.PinnedCollapsed setting. */
+  public PinnedExpanded = true;
 
   // Pin state
   public PinnedItems: HomeAppPinnedItem[] = [];
   public UngroupedPins: HomeAppPinnedItem[] = [];
   public PinGroups: string[] = [];
+  /** The pin grid's runs: ungrouped pins first, then each group in group order. */
+  public PinSections: HomePinSection[] = [];
   public EditMode = false;
   public AddPanelOpen = false;
   public AddPanelSearchQuery = '';
@@ -111,45 +361,200 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   public PinMenuVisible = false;
   public PinMenuX = 0;
   public PinMenuY = 0;
+  /** The pin menu's max height in pixels: the room on its side of the button. Null while the menu is measured. */
+  public PinMenuMaxHeight: number | null = null;
   public PinMenuPin: HomeAppPinnedItem | null = null;
+  /** Id of the menu's "Move to Group" header, which names the group rows. */
+  public readonly PinMenuGroupLabelId = `home-pin-menu-groups-${nextPinMenuUid++}`;
+  /** The ellipsis button that opened the pin options menu. Escape and Tab put focus back on it. */
+  private pinMenuTrigger: HTMLElement | null = null;
 
-  // Whether Data Explorer app is available (if so, dashboards/queries/views are accessible via its nav items)
+  // Whether the Add Pin panel found the Data Explorer app. Query pins then open in its Queries nav item.
   public HasDataExplorerApp = false;
+
+  // Dashboard view: a pinned dashboard shown in place of the overview
+  /** The dashboard Home shows in place of its overview, or null on the overview. */
+  public CurrentDashboard: MJDashboardEntity | null = null;
+  /** ID of that dashboard, or null. */
+  public CurrentDashboardId: string | null = null;
+  /** True when the dashboard view opens in edit mode. The editor reads it once, then sets it back to false. */
+  public DashboardStartsInEditMode = false;
+  /** True while the dashboard Home shows is in edit mode. */
+  public IsDashboardEditing = false;
+  /** The pinned Config dashboards, in pin order, for the Dashboards switcher. */
+  public PinnedDashboards: HomeSwitcherDashboard[] = [];
+
+  /** Total dashboards accessible to the current user (used by Card Grid KPI strip). */
+  public ActiveDashboardsCount = 0;
+
+  /** Count of accessible applications (excluding Home) shown in Card Grid KPI strip. */
+  public get ConnectedAppsCount(): number {
+    return this.Apps.filter(app => IsApplicationAccessibleForUser(app.ID, this.ProviderToUse)).length;
+  }
+
+  /** Count of pinned shortcuts shown in Card Grid KPI strip. */
+  public get PinnedShortcutsCount(): number {
+    return this.PinnedItems.length;
+  }
+
+  /** Count of unread notifications shown in Card Grid KPI strip. */
+  public get UnreadNotificationsCount(): number {
+    return this.UnreadNotifications.length;
+  }
+  /** The names dashboard pins show, by pin id: their dashboards' names from the dashboard cache. */
+  private pinDashboardNames = new Map<string, string>();
+  /** True once the first load of the dashboard cache has finished, also when it failed. */
+  private dashboardCacheLoaded = false;
+  /** The dashboard the URL asks for; shown once the dashboard cache has loaded. */
+  private requestedDashboardId: string | null = null;
+  /**
+   * The dashboard Home shows because a URL change named it: back, forward or a deep link into the open tab. When the
+   * editor cannot show it, Home leaves the URL as it is. Home's first load does not set it, and any other change of the
+   * shown dashboard clears it.
+   */
+  private urlShownDashboardId: string | null = null;
+  /**
+   * The dashboard whose title gets focus when the editor has shown it: one the user picked in a switcher or opened from a
+   * pin, or one an agent showed after its switch removed the part of Home that had focus.
+   */
+  private focusTitleOnLoad: string | null = null;
+
+  // New dashboard: the name dialog
+  /** True while the New dashboard name dialog is open. */
+  public ShowNewDashboardDialog = false;
+  /** True while the named dashboard is being created. */
+  public IsCreatingDashboard = false;
+  /** The longest name the dialog accepts. */
+  public NewDashboardNameMaxLength = DASHBOARD_NAME_MAX_LENGTH;
 
   // Drag state
   public DraggingPinId: string | null = null;
   public DragOverPinId: string | null = null;
 
+  // Core Home layered Card Grid state
+  public IsCardGridActive = false;
+  public IsCardGridCustomizing = false;
+  public HomeCardGridOverrides: CardGridUserOverrides = { placements: {} };
+  public ResolvedHomeCardGrid: ResolvedCardGridLayout | null = null;
+  public HomeCardGridValidation: CardGridValidationResult | null = null;
+  public HomeCardGridUsedFallback = false;
+  public HomeCardGridDashboardEntity: MJDashboardEntity | null = null;
+  public CustomizableCardGridPlacements: HomeCustomizablePlacement[] = [];
+  public HomeLayerBaseScope: 'global' | 'role' = 'global';
+  public HomeLayerBaseRoleName: string | null = null;
+  public HomeLayerOverrideBreakdown: DashboardOverrideBreakdown = EMPTY_OVERRIDE_BREAKDOWN;
+  public HomeLayerPlacementItems: DashboardLayerPlacementItem[] = [];
+  public HomeSavedVersions: DashboardLayoutVersion[] = [];
+  public HomeActiveVersionId: string | null = null;
+  public readonly CardGridColSpanPresets: readonly number[] = HOME_CUSTOMIZE_COL_SPAN_PRESETS;
+  public readonly CoreHomeScopeId = CORE_HOME_DASHBOARD_SCOPE_ID;
+
+  // Core Home Part Gallery state
+  public WidgetCatalogOpen = false;
+  public WidgetCatalogLoading = false;
+  public WidgetCatalogFilter: HomeWidgetCatalogFilterKind = 'all';
+  public WidgetCatalogAppFilter: string = PART_GALLERY_APP_ALL;
+  public WidgetCatalogAppPills: PartGalleryAppPill[] = [];
+  public WidgetCatalogAdvancedOpen = false;
+  public WidgetCatalogSearchQuery = '';
+  public DiscoveredHomeWidgets: WidgetDiscoveryMetadata[] = [];
+  public WidgetCatalogItems: HomeWidgetCatalogItem[] = [];
+  public FilteredWidgetCatalogItems: HomeWidgetCatalogItem[] = [];
+  public HomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+  public FilteredHomeDataViewItems: PartGalleryBuiltInPartItem[] = [];
+
+  // Core Home unified Part Configuration & Properties/Wires dialog state
+  public HomePartDialogMode: DashboardPartDialogMode | null = null;
+  public HomeInitialPartTypeName: string | null = null;
+  public HomeEditPartPanel: DashboardPanel | null = null;
+  public HomePropertiesDialogOpen = false;
+  public HomePropertiesDialogPanels: DashboardPanel[] = [];
+  public HomeCardGridProperties: DashboardProperty[] = [];
+  public HomeCardGridWires: DashboardWire[] = [];
+
+  /** Part types available to Core Home's unified `<mj-dashboard-part-dialog>`. */
+  public get HomePartTypes(): MJDashboardPartTypeEntity[] {
+    const viewerTypes = typeof this.homeCardGridViewer?.GetPartTypes === 'function'
+      ? this.homeCardGridViewer.GetPartTypes()
+      : undefined;
+    if (viewerTypes && viewerTypes.length > 0) return viewerTypes;
+    try {
+      return DashboardEngine.Instance.DashboardPartTypes ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Total matching items (Data & Views + App/Custom parts) displayed in Home's Unified Part Gallery. */
+  public get TotalFilteredHomeGalleryCount(): number {
+    return this.FilteredHomeDataViewItems.length + this.FilteredWidgetCatalogItems.length;
+  }
+
   // Cached icon lookups to avoid repeated method calls
-  private favoriteIconCache = new Map<string, string>();
   private resourceIconCache = new Map<string, string>();
 
-  // Resolved display names for favorites (keyed by favorite ID)
-  public favoriteDisplayNames = new Map<string, string>();
-
-  /**
-   * Check if sidebar has any content to show
-   */
-  get hasSidebarContent(): boolean {
-    return this.unreadNotifications.length > 0 ||
-           this.favorites.length > 0 ||
-           this.recentItems.length > 0 ||
-           this.favoritesLoading ||
-           this.recentsLoading;
+  /** True when Home shows its classic overview: the greeting, Pinned and My applications. */
+  public get ShowOverview(): boolean {
+    return !this.isLoading && !this.CurrentDashboard && !this.IsCardGridActive;
   }
 
-  /**
-   * Toggle sidebar visibility
-   */
-  toggleSidebar(): void {
-    this.sidebarOpen = !this.sidebarOpen;
+  /** True when Home shows its layered Card Grid view via `<mj-dashboard-viewer>`. */
+  public get ShowCardGridView(): boolean {
+    return !this.isLoading && !this.CurrentDashboard && this.IsCardGridActive;
   }
 
-  /**
-   * Check if current device is mobile (width <= 768px)
-   */
-  private isMobileDevice(): boolean {
-    return typeof window !== 'undefined' && window.innerWidth <= 768;
+  /** True when per-user Card Grid overrides exist in `MJ: Dashboard User States`. */
+  public get HasCardGridUserOverrides(): boolean {
+    return HasHomeCardGridOverrides(this.HomeCardGridOverrides);
+  }
+
+  /** Effective horizontal container width for Core Home Card Grid (`'standard'` centered vs `'full'` edge-to-edge). */
+  public get HomeEffectiveLayoutWidth(): CardGridLayoutWidth {
+    return this.ResolvedHomeCardGrid?.LayoutWidth ?? DEFAULT_CARD_GRID_LAYOUT_WIDTH;
+  }
+
+  /** Tooltip and accessible label for Home's quiet View-mode Customize button. */
+  public get HomeCustomizeButtonTooltip(): string {
+    if (this.IsCardGridCustomizing) {
+      return 'Finish customizing Home';
+    }
+    if (this.HomeLayerOverrideBreakdown.HasCustomizations) {
+      const count = this.HomeLayerOverrideBreakdown.TotalCount;
+      return `Personal layout active · ${count} ${count === 1 ? 'customization' : 'customizations'}`;
+    }
+    if (this.HomeLayerBaseScope === 'role') {
+      return `Role layout active (${this.HomeLayerBaseRoleName || 'Assigned Role'}) — click to customize`;
+    }
+    return 'Customize Home layout';
+  }
+
+  /** Base placements currently hidden by the user so Widget Gallery can offer 1-click restore. */
+  public get HiddenCustomizablePlacements(): HomeCustomizablePlacement[] {
+    return this.CustomizableCardGridPlacements.filter(p => p.Hidden);
+  }
+
+  /** Effective role UUIDs used for single-winning-base Card Grid layout resolution. */
+  public get EffectiveUserRoleIds(): string[] {
+    if (this._cardGridUserRoleIds) {
+      return this._cardGridUserRoleIds;
+    }
+    const roles = this.ProviderToUse?.CurrentUser?.UserRoles ?? [];
+    return roles.map(ur => ur.RoleID).filter((id): id is string => Boolean(id));
+  }
+
+  /** True when Home shows a dashboard in place of its overview. */
+  public get ShowDashboardView(): boolean {
+    return !this.isLoading && this.CurrentDashboard !== null;
+  }
+
+  /** The name of the dashboard Home shows, from the dashboard cache; null on the overview. */
+  public get CurrentDashboardName(): string | null {
+    return this.CurrentDashboardId ? this.cachedDashboardName(this.CurrentDashboardId) : null;
+  }
+
+  /** True while the dashboard Home shows is in edit mode (see BaseResourceComponent.IsEditing). */
+  public override IsEditing(): boolean {
+    return this.IsDashboardEditing;
   }
 
   constructor(
@@ -158,6 +563,9 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     private cdr: ChangeDetectorRef
   ) {
     super();
+    LoadHomeQuickAccessWidget();
+    LoadHomePinnedShortcutsWidget();
+    LoadHomeNotificationsSummaryWidget();
   }
 
   async GetResourceDisplayName(data: ResourceData): Promise<string> {
@@ -170,32 +578,43 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   async ngAfterViewInit(): Promise<void> {
     // Get current user info
-    this.currentUser = {
+    this.CurrentUser = {
       Name: this.metadata.CurrentUser?.Name || 'User',
-      Email: this.metadata.CurrentUser?.Email || ''
+      Email: this.metadata.CurrentUser?.Email || '',
+      FirstName: this.metadata.CurrentUser?.FirstName || ''
     };
+    this.loadSectionStates();
+    this.cardGridInitialized = true;
+    this.RefreshHomeCardGridState();
 
-    // Subscribe to loading state from ApplicationManager
-    this.appManager.Loading
-      .pipe(takeUntil(this.destroy$))
-      .subscribe(loading => {
-        // Only update isLoading if manager is actively loading
-        // (we start with isLoading=true and only set to false when we have apps)
-        if (loading) {
-          this.isLoading = true;
-          this.cdr.markForCheck();
-        }
-      });
+    // The dashboard the tab's data names, for when the query-param stream has not delivered one
+    const initialDashboard = this.GetQueryParams()[DASHBOARD_QUERY_PARAM]?.trim();
+    if (initialDashboard && !this.requestedDashboardId) {
+      this.requestedDashboardId = initialDashboard;
+    }
 
-    // Subscribe to applications list, filtering out the Home app
+    // The Dashboards part of the first load: the automatic app install and the dashboard cache
+    const dashboardsLoad = this.loadDashboards();
+
+    // Subscribe to applications list, filtering out the Home app. The loading view shows during the first load
+    // only: a later reload of the list (an app install) keeps the page as it is, so an open dashboard and its edit
+    // stay, and the overview keeps its apps until the new list arrives.
     this.appManager.Applications
       .pipe(takeUntil(this.destroy$))
       .subscribe(async apps => {
         // Exclude the Home app from the list (users are already on Home)
-        this.apps = apps.filter(app => app.Name !== 'Home');
+        this.Apps = apps.filter(app => app.Name !== 'Home');
 
         // Pre-compute display data for all apps
         await this.computeAppsDisplayData();
+
+        // The page shows once the Dashboards part of the first load is done (see loadDashboards)
+        await dashboardsLoad;
+
+        // Re-hydrate Home Card Grid overrides & saved versions once DashboardEngine.DashboardUserStates is loaded
+        if (this.IsCardGridActive) {
+          this.RefreshHomeCardGridState();
+        }
 
         this.isLoading = false;
         this.NotifyLoadComplete();
@@ -206,12 +625,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         this.cdr.markForCheck();
       });
 
-    // Subscribe to unread notifications
+    // Subscribe to unread notifications (kept unsliced so agent context reflects true count)
     MJNotificationService.Notifications$
       .pipe(takeUntil(this.destroy$))
       .subscribe(notifications => {
-        this.unreadNotifications = notifications.filter(n => n.Unread).slice(0, 5);
-        this.notificationsLoading = false;
+        this.UnreadNotifications = notifications.filter(n => n.Unread);
         this.publishAgentContext();
         this.cdr.markForCheck();
       });
@@ -220,17 +638,19 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.recentAccessService.RecentItems
       .pipe(takeUntil(this.destroy$))
       .subscribe(items => {
-        this.recentItems = this.deduplicateRecents(items).slice(0, 5);
-        this.recentsLoading = false;
+        this.RecentItems = this.deduplicateRecents(items).slice(0, 5);
         this.publishAgentContext();
         this.cdr.markForCheck();
       });
 
-    // Favorites and recents load asynchronously in the sidebar
+    // The switcher, the dashboard pin names and the open dashboard follow changes to the dashboard cache
+    ObserveDashboardLibraryChanges()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(() => this.refreshPinnedDashboards());
+
     this.NotifyLoadComplete();
 
-    // Load favorites and recents asynchronously (don't block rendering)
-    this.loadFavorites();
+    // Load recents asynchronously for agent navigation context (don't block rendering)
     this.loadRecents();
 
     // Load pin empty-state dismissal preference
@@ -245,8 +665,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         this.PinnedItems = pins;
         this.UngroupedPins = this.pinService.GetUngroupedPins();
         this.PinGroups = this.pinService.GetGroups();
-        this.publishAgentContext();
-        this.cdr.markForCheck();
+        this.PinSections = [
+          { Key: 'ungrouped', Group: null, Pins: this.UngroupedPins },
+          ...this.PinGroups.map(group => ({ Key: `group:${group}`, Group: group, Pins: this.pinService.GetPinsInGroup(group) })),
+        ];
+        this.refreshPinnedDashboards();
       });
 
     // Resolve display names for record-type pins that have raw ID titles
@@ -277,11 +700,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   //
   // 🚨 SAFETY BOUNDARY: the Home dashboard exposes ONLY navigation / discovery /
   // panel-toggle operations to the agent. No pin create, no pin delete, no pin
-  // rename, no group mutation, no reordering — those are user-confirm-driven or
-  // destructive and stay in the UI. Every tool below maps to the exact same
-  // component method a user click would call (OpenApp→onAppClick, OpenPin→OnPinClick,
-  // search→AddPanel search field, panel/sidebar/edit-mode toggles). Handlers are
-  // tolerant: they never throw, returning { Success, Data?, ErrorMessage? }.
+  // rename, no group mutation, no reordering, and no dashboard create, rename,
+  // edit, save or delete — those are user-confirm-driven or destructive and stay
+  // in the UI. Home registers no dashboard edit tools for the dashboard it shows
+  // (those are on the dashboard tab). Every tool below maps to the exact same
+  // component method a user click would call (OpenApp→OnAppClick, OpenPin→openPin,
+  // which a pin click calls, SwitchHomeDashboard→OpenDashboardInHome / GoHome,
+  // which a switcher pick calls, search→AddPanel search field, panel/sidebar/
+  // edit-mode toggles). Leaving a dashboard with unsaved changes asks the user
+  // first, as it does for a click. Handlers are tolerant: they never throw,
+  // returning { Success, Data?, ErrorMessage? }.
 
   /**
    * Publish the current Home dashboard state to the AI agent via NavigationService.
@@ -289,29 +717,33 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    * unit-testable. Called on init and on every meaningful state change.
    */
   private publishAgentContext(): void {
-    const context = buildHomeAgentContext({
-      AppCount: this.apps.length,
-      VisibleAppCount: this.appsDisplayData.length,
-      AppNames: this.apps.map(a => a.Name),
+    const context = BuildHomeAgentContext({
+      AppCount: this.Apps.length,
+      VisibleAppCount: this.AppsDisplayData.length,
+      AppNames: this.Apps.map(a => a.Name),
       PinnedItemCount: this.PinnedItems.length,
       PinGroupCount: this.PinGroups.length,
       PinGroupNames: this.PinGroups,
-      PinNames: this.PinnedItems.map(p => p.DisplayName),
-      UnreadNotifications: this.unreadNotifications.length,
-      NotificationTitles: this.unreadNotifications.map(n => n.Title ?? '(untitled)'),
-      RecentItemsCount: this.recentItems.length,
+      PinNames: this.PinnedItems.map(p => this.PinName(p)),
+      UnreadNotifications: this.UnreadNotifications.length,
+      NotificationTitles: this.UnreadNotifications.map(n => n.Title ?? '(untitled)'),
+      RecentItemsCount: this.RecentItems.length,
       RecentItems: this.buildRecentItemSummaries(),
       EditMode: this.EditMode,
       AddPanelOpen: this.AddPanelOpen,
-      SidebarOpen: this.sidebarOpen,
       AddPanelSearchQuery: this.AddPanelSearchQuery,
+      PinnedCollapsed: !this.PinnedExpanded,
+      CurrentDashboardName: this.CurrentDashboardName,
+      CurrentDashboardID: this.CurrentDashboardId,
+      IsEditingDashboard: this.IsDashboardEditing,
+      PinnedDashboardNames: this.PinnedDashboards.map(d => d.Name),
     });
     this.navigationService.SetAgentContext(this, context);
   }
 
   /** Structured recent-item summaries (display name + resource type) for the agent context. */
   private buildRecentItemSummaries(): RecentItemSummary[] {
-    return this.recentItems.map(item => ({
+    return this.RecentItems.map(item => ({
       Name: item.recordName || item.entityName || item.recordId,
       ResourceType: item.resourceType,
     }));
@@ -325,14 +757,16 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    *
    * Tools:
    * - OpenApp: switch to an application by name (exact or partial match).
-   * - OpenPin: open a pinned item by its display name (exact or partial match).
+   * - OpenPin: open a pinned item by the name it shows (exact or partial match). A pinned dashboard opens inside Home.
    * - SearchPins: find pinned items by a name query (read-only — returns matches).
    * - OpenRecent: open a recently-accessed item by display name (read-only navigation).
    * - SearchAddPinPanel: open the Add Pin panel (if needed) and apply a search query.
    * - ClearAddPinPanelSearch: clear the Add Pin panel search query.
    * - OpenAddPinPanel / CloseAddPinPanel: toggle the Add Pin panel.
-   * - ToggleSidebar: toggle the notifications/favorites/recents sidebar.
-   * - TogglePinEditMode: toggle pin edit mode (reorder/rename UI affordances).
+   * - ToggleSidebar: toggle the notifications/favorites/recents sidebar (on the overview only).
+   * - TogglePinEditMode: toggle pin edit mode (reorder/rename UI affordances; on the overview only).
+   * - SwitchHomeDashboard: show a pinned dashboard inside Home by its name (exact or partial match) or id, or "Home"
+   *   for the overview.
    */
   private registerAgentClientTools(): void {
     this.navigationService.SetAgentClientTools(this, [
@@ -344,13 +778,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       },
       {
         Name: 'OpenPin',
-        Description: 'Open a pinned item on the Home screen by its display name (exact or partial match).',
+        Description: 'Open a pinned item on the Home screen by the name it shows (exact or partial match). A pinned dashboard opens inside Home; other pins open as before.',
         ParameterSchema: { type: 'object', properties: { pinName: { type: 'string' } }, required: ['pinName'] },
         Handler: async (params: Record<string, unknown>) => this.toolOpenPin(params),
       },
       {
         Name: 'SearchPins',
-        Description: 'Find pinned items on the Home screen whose display name matches a query (case-insensitive contains). Read-only — returns the matching pin names; does not open anything.',
+        Description: 'Find pinned items on the Home screen whose name, as the pin shows it, matches a query (case-insensitive contains). Read-only — returns the matching pin names; does not open anything.',
         ParameterSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
         Handler: async (params: Record<string, unknown>) => this.toolSearchPins(params),
       },
@@ -393,31 +827,23 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         },
       },
       {
-        Name: 'ToggleSidebar',
-        Description: 'Toggle the Home sidebar (unread notifications, favorites, and recent items).',
+        Name: 'TogglePinEditMode',
+        Description: `Toggle pin edit mode on the Home overview (lets the user rename/reorder pins). This only changes the UI mode — it does not modify any pins. Pin edit mode shows on the ${HOME_OVERVIEW_NAME} overview only: while Home shows a dashboard, use SwitchHomeDashboard with "${HOME_OVERVIEW_NAME}" first.`,
         ParameterSchema: { type: 'object', properties: {} },
-        Handler: async () => {
-          this.toggleSidebar();
-          this.publishAgentContext();
-          return { Success: true, Data: { SidebarOpen: this.sidebarOpen } };
-        },
+        Handler: async () => this.toolTogglePinEditMode(),
       },
       {
-        Name: 'TogglePinEditMode',
-        Description: 'Toggle pin edit mode on the Home screen (lets the user rename/reorder pins). This only changes the UI mode — it does not modify any pins.',
-        ParameterSchema: { type: 'object', properties: {} },
-        Handler: async () => {
-          this.ToggleEditMode();
-          this.publishAgentContext();
-          return { Success: true, Data: { EditMode: this.EditMode } };
-        },
+        Name: 'SwitchHomeDashboard',
+        Description: `Show a pinned dashboard inside Home by its name (exact or partial match) or id, or "${HOME_OVERVIEW_NAME}" to return to the Home overview. Navigation only — it does not pin, unpin, rename or edit dashboards. When the open dashboard has unsaved changes, the user is asked first.`,
+        ParameterSchema: { type: 'object', properties: { dashboard: { type: 'string' } }, required: ['dashboard'] },
+        Handler: async (params: Record<string, unknown>) => this.toolSwitchHomeDashboard(params),
       },
     ]);
   }
 
   /** Resolve an app by name (exact then partial, case-insensitive) and switch to it. */
   private async toolOpenApp(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-    const parsed = validateStringParam(params['appName'], 'appName');
+    const parsed = ValidateStringParam(params['appName'], 'appName');
     if (!parsed.ok) {
       return parsed.result;
     }
@@ -425,27 +851,30 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (!appName) {
       return { Success: false, ErrorMessage: 'appName is required.' };
     }
-    const candidates: NamedRecord[] = this.apps.map(a => ({ Name: a.Name }));
-    const match = resolveNamedRecord(appName, candidates);
+    const candidates: NamedRecord[] = this.Apps.map(a => ({ Name: a.Name }));
+    const match = ResolveNamedRecord(appName, candidates);
     if (!match) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(appName, 'app', candidates) };
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(appName, 'app', candidates) };
     }
-    const app = this.apps.find(a => a.Name === match.Name);
+    const app = this.Apps.find(a => a.Name === match.Name);
     if (!app) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(appName, 'app', candidates) };
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(appName, 'app', candidates) };
     }
-    await this.onAppClick(app);
+    await this.OnAppClick(app);
     return { Success: true, Data: { AppName: app.Name } };
   }
 
-  /** The pinned items narrowed to the resolver's structural shape (Name == DisplayName). */
-  private get pinNamedRecords(): NamedRecord[] {
-    return this.PinnedItems.map(p => ({ Name: p.DisplayName }));
+  /** The pinned items with the names they show, for the resolver. */
+  private get pinNamedRecords(): PinRecord[] {
+    return this.PinnedItems.map(pin => ({ Name: this.PinName(pin), Pin: pin }));
   }
 
-  /** Resolve a pinned item by display name (exact then partial, case-insensitive) and open it. */
-  private toolOpenPin(params: Record<string, unknown>): AgentToolResult & { Data?: Record<string, unknown> } {
-    const parsed = validateStringParam(params['pinName'], 'pinName');
+  /**
+   * Resolve a pinned item by the name it shows (exact then partial, case-insensitive) and open it. A pinned dashboard
+   * opens inside Home. Focus stays where it is unless the change removed it (see refocusIfRemoved).
+   */
+  private async toolOpenPin(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
+    const parsed = ValidateStringParam(params['pinName'], 'pinName');
     if (!parsed.ok) {
       return parsed.result;
     }
@@ -453,38 +882,42 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (!pinName) {
       return { Success: false, ErrorMessage: 'pinName is required.' };
     }
-    const match = resolveNamedRecord(pinName, this.pinNamedRecords);
+    const records = this.pinNamedRecords;
+    const match = ResolveNamedRecord(pinName, records);
     if (!match) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(pinName, 'pinned item', this.pinNamedRecords) };
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(pinName, 'pinned item', records) };
     }
-    const pin = this.PinnedItems.find(p => p.DisplayName === match.Name);
-    if (!pin) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(pinName, 'pinned item', this.pinNamedRecords) };
+    const opened = await this.switchViewForAgent(() => this.leaveEditModeAndOpenPin(match.Pin));
+    if (!opened) {
+      return { Success: false, ErrorMessage: `"${match.Name}" did not open. The pin may be broken, or the user kept editing the open dashboard.` };
     }
-    // OnPinClick is a no-op while in edit mode; clear edit mode so the open succeeds.
-    if (this.EditMode) {
-      this.EditMode = false;
-    }
-    this.OnPinClick(pin);
-    return { Success: true, Data: { PinName: pin.DisplayName } };
+    return { Success: true, Data: { PinName: match.Name } };
   }
 
-  /** Find pinned items whose display name matches a query (read-only — returns matches). */
+  /** Opens a pin for the agent. A pin does not open in edit mode: Home leaves it first, as Done does, and tells the agent. */
+  private leaveEditModeAndOpenPin(pin: HomeAppPinnedItem): Promise<boolean> {
+    if (this.EditMode) {
+      this.ToggleEditMode();
+      this.publishAgentContext();
+    }
+    return this.openPin(pin);
+  }
+
+  /** Find pinned items whose shown name matches a query (read-only — returns matches). */
   private toolSearchPins(params: Record<string, unknown>): AgentToolResult & { Data?: Record<string, unknown> } {
-    const parsed = validateStringParam(params['query'], 'query');
+    const parsed = ValidateStringParam(params['query'], 'query');
     if (!parsed.ok) {
       return parsed.result;
     }
     const query = parsed.value.trim().toLowerCase();
-    const matches = query
-      ? this.PinnedItems.filter(p => p.DisplayName.toLowerCase().includes(query))
-      : [...this.PinnedItems];
-    return { Success: true, Data: { Matches: matches.map(p => p.DisplayName), MatchCount: matches.length } };
+    const names = this.PinnedItems.map(p => this.PinName(p));
+    const matches = query ? names.filter(name => name.toLowerCase().includes(query)) : names;
+    return { Success: true, Data: { Matches: matches, MatchCount: matches.length } };
   }
 
   /** Resolve a recent item by display name (exact then partial) and navigate to it. */
   private toolOpenRecent(params: Record<string, unknown>): AgentToolResult & { Data?: Record<string, unknown> } {
-    const parsed = validateStringParam(params['name'], 'name');
+    const parsed = ValidateStringParam(params['name'], 'name');
     if (!parsed.ok) {
       return parsed.result;
     }
@@ -493,25 +926,72 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       return { Success: false, ErrorMessage: 'name is required.' };
     }
     // Build the same display name the context publishes, then resolve against it.
-    const named: NamedRecord[] = this.recentItems.map(item => ({
+    const named: NamedRecord[] = this.RecentItems.map(item => ({
       Name: item.recordName || item.entityName || item.recordId,
     }));
-    const match = resolveNamedRecord(name, named);
+    const match = ResolveNamedRecord(name, named);
     if (!match) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(name, 'recent item', named) };
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(name, 'recent item', named) };
     }
     const idx = named.findIndex(n => n.Name === match.Name);
-    const item = this.recentItems[idx];
+    const item = this.RecentItems[idx];
     if (!item) {
-      return { Success: false, ErrorMessage: buildHomeNotFoundError(name, 'recent item', named) };
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(name, 'recent item', named) };
     }
-    this.onRecentClick(item);
+    this.OnRecentClick(item);
     return { Success: true, Data: { Name: match.Name, ResourceType: item.resourceType } };
+  }
+
+  /**
+   * Shows a pinned dashboard in Home by id (any letter case) or name (exact, then partial), or the overview for
+   * "Home". It uses the methods a switcher pick uses, so the user is asked first about unsaved changes. Unlike a pick,
+   * it moves focus only when the switch removed it (see refocusIfRemoved).
+   */
+  private async toolSwitchHomeDashboard(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
+    const parsed = ValidateStringParam(params['dashboard'], 'dashboard');
+    if (!parsed.ok) {
+      return parsed.result;
+    }
+    const reference = parsed.value.trim();
+    if (!reference) {
+      return { Success: false, ErrorMessage: 'dashboard is required.' };
+    }
+    if (reference.toLowerCase() === HOME_OVERVIEW_NAME.toLowerCase()) {
+      return (await this.switchViewForAgent(() => this.GoHome()))
+        ? { Success: true, Data: { HomeView: 'Overview' } }
+        : { Success: false, ErrorMessage: `The ${HOME_OVERVIEW_NAME} overview did not open. The user kept editing the open dashboard.` };
+    }
+    const target = ResolvePinnedDashboardReference(reference, this.PinnedDashboards);
+    if (!target) {
+      const candidates: NamedRecord[] = [{ Name: HOME_OVERVIEW_NAME }, ...this.PinnedDashboards.map(d => ({ Name: d.Name }))];
+      return { Success: false, ErrorMessage: BuildHomeNotFoundError(reference, 'pinned dashboard', candidates) };
+    }
+    // The switcher's list can trail the dashboard cache by a moment
+    if (!this.findHomeDashboard(target.ID)) {
+      return { Success: false, ErrorMessage: `"${target.Name}" did not open. The dashboard is not available.` };
+    }
+    if (!(await this.switchViewForAgent(() => this.OpenDashboardInHome(target.ID)))) {
+      return { Success: false, ErrorMessage: `"${target.Name}" did not open. The user kept editing the open dashboard.` };
+    }
+    return { Success: true, Data: { CurrentDashboardName: target.Name } };
+  }
+
+  /**
+   * Turns pin edit mode on or off. While a dashboard shows, where the pins do not show, it changes nothing: it neither
+   * opens a collapsed Pinned section nor saves that.
+   */
+  private toolTogglePinEditMode(): AgentToolResult & { Data?: Record<string, unknown> } {
+    if (this.CurrentDashboardId) {
+      return { Success: false, ErrorMessage: overviewOnlyError('Pin edit mode') };
+    }
+    this.ToggleEditMode();
+    this.publishAgentContext();
+    return { Success: true, Data: { EditMode: this.EditMode } };
   }
 
   /** Open the Add Pin panel (if needed) and apply a search query. */
   private async toolSearchAddPinPanel(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-    const parsed = validateStringParam(params['query'], 'query');
+    const parsed = ValidateStringParam(params['query'], 'query');
     if (!parsed.ok) {
       return parsed.result;
     }
@@ -541,17 +1021,27 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /**
    * Get a greeting based on time of day
    */
-  get greeting(): string {
+  get Greeting(): string {
     const hour = new Date().getHours();
     if (hour < 12) return 'Good morning';
     if (hour < 17) return 'Good afternoon';
     return 'Good evening';
   }
 
+  /** @deprecated Use {@link Greeting}. */
+  get greeting(): string {
+    return this.Greeting;
+  }
+
+  /** The first name the greeting uses, or the user's display name. */
+  public get GreetingName(): string {
+    return this.CurrentUser?.FirstName || this.CurrentUser?.Name || 'User';
+  }
+
   /**
    * Get formatted date string
    */
-  get formattedDate(): string {
+  get FormattedDate(): string {
     return new Date().toLocaleDateString('en-US', {
       weekday: 'long',
       month: 'long',
@@ -559,38 +1049,58 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     });
   }
 
+  /** @deprecated Use {@link FormattedDate}. */
+  get formattedDate(): string {
+    return this.FormattedDate;
+  }
+
   /**
    * Navigate to an application
    */
-  async onAppClick(app: BaseApplication): Promise<void> {
+  async OnAppClick(app: BaseApplication): Promise<void> {
     // Use NavigationService to switch to the app (handles tab creation if needed)
     await this.navigationService.SwitchToApp(app.ID);
+  }
+
+  /** @deprecated Use {@link OnAppClick}. */
+  async onAppClick(app: BaseApplication): Promise<void> {
+    return this.OnAppClick(app);
   }
 
   /**
    * Open app configuration dialog
    */
-  openConfigDialog(): void {
-    this.showConfigDialog = true;
+  OpenConfigDialog(): void {
+    this.ShowConfigDialog = true;
     setTimeout(() => {
-      if (this.appConfigDialog) {
-        this.appConfigDialog.Open();
+      if (this.AppConfigDialog) {
+        this.AppConfigDialog.Open();
       }
     }, 0);
+  }
+
+  /** @deprecated Use {@link OpenConfigDialog}. */
+  openConfigDialog(): void {
+    return this.OpenConfigDialog();
   }
 
   /**
    * Handle when config is saved
    */
+  OnConfigSaved(): void {
+    this.ShowConfigDialog = false;
+  }
+
+  /** @deprecated Use {@link OnConfigSaved}. */
   onConfigSaved(): void {
-    this.showConfigDialog = false;
+    return this.OnConfigSaved();
   }
 
   /**
    * Pre-compute display data for all apps to avoid repeated calculations during change detection
    */
   private async computeAppsDisplayData(): Promise<void> {
-    this.appsDisplayData = await Promise.all(this.apps.map(async app => {
+    this.AppsDisplayData = await Promise.all(this.Apps.map(async app => {
       const navItems = await app.GetNavItems();
       const navItemsCount = navItems.length;
       const navItemsPreview = navItems.slice(0, 3).map(item => ({
@@ -600,7 +1110,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
       return {
         app,
-        color: app.GetColor() || '#1976d2',
+        color: app.GetColor() || 'var(--mj-brand-primary)',
         icon: app.Icon || 'fa-solid fa-cube',
         navItemsCount,
         navItemsPreview,
@@ -613,69 +1123,25 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /**
    * Track function for apps loop
    */
-  trackByApp(_index: number, item: AppDisplayData): string {
+  TrackByApp(_index: number, item: AppDisplayData): string {
     return item.app.ID;
+  }
+
+  /** @deprecated Use {@link TrackByApp}. */
+  trackByApp(_index: number, item: AppDisplayData): string {
+    return this.TrackByApp(_index, item);
   }
 
   /**
    * Track function for nav items preview
    */
-  trackByNavItem(_index: number, item: { Label: string; Icon: string }): string {
+  TrackByNavItem(_index: number, item: { Label: string; Icon: string }): string {
     return item.Label;
   }
 
-  /**
-   * Load user favorites from UserInfoEngine (cached) and resolve record display names
-   */
-  private async loadFavorites(): Promise<void> {
-    try {
-      this.favoritesLoading = true;
-
-      // Get first 10 favorites (already ordered by __mj_CreatedAt DESC in engine)
-      this.favorites = UserInfoEngine.Instance.UserFavorites.slice(0, 10);
-
-      // Batch-resolve record names for all favorites
-      await this.resolveFavoriteNames();
-    } catch (error) {
-      console.error('Error loading favorites:', error);
-    } finally {
-      this.favoritesLoading = false;
-      this.cdr.markForCheck();
-    }
-  }
-
-  /**
-   * Batch-resolve record display names for favorites using GetEntityRecordNames()
-   */
-  private async resolveFavoriteNames(): Promise<void> {
-    const nameInputs: EntityRecordNameInput[] = [];
-    const favoriteIdByKey = new Map<string, string>(); // map key -> favorite ID
-
-    for (const fav of this.favorites) {
-      if (!fav.Entity || !fav.RecordID) continue;
-      const compositeKey = this.buildCompositeKeyForRecord(fav.Entity, fav.RecordID);
-      if (!compositeKey) continue;
-
-      nameInputs.push({ EntityName: fav.Entity, CompositeKey: compositeKey });
-      favoriteIdByKey.set(`${fav.Entity}||${compositeKey.ToConcatenatedString()}`, fav.ID);
-    }
-
-    if (nameInputs.length === 0) return;
-
-    try {
-      const nameResults = await this.metadata.GetEntityRecordNames(nameInputs);
-      for (const result of nameResults) {
-        if (result.Success && result.RecordName) {
-          const key = `${result.EntityName}||${result.CompositeKey.ToConcatenatedString()}`;
-          const favId = favoriteIdByKey.get(key);
-          if (favId) {
-            this.favoriteDisplayNames.set(favId, result.RecordName);
-          }
-        }
-      }
-    } catch (error) {
-      console.warn('Failed to resolve favorite record names:', error);
-    }
+  /** @deprecated Use {@link TrackByNavItem}. */
+  trackByNavItem(_index: number, item: { Label: string; Icon: string }): string {
+    return this.TrackByNavItem(_index, item);
   }
 
   /**
@@ -685,35 +1151,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    */
   private buildCompositeKeyForRecord(entityName: string, recordId: string): CompositeKey | null {
     if (!recordId) return null;
-
-    // If recordId contains '|', it's in concatenated format
-    if (recordId.includes('|')) {
-      try {
-        const compositeKey = new CompositeKey();
-        compositeKey.LoadFromConcatenatedString(recordId);
-        if (compositeKey.KeyValuePairs.length > 0) return compositeKey;
-      } catch {
-        // Fall through to entity-based lookup
-      }
-    }
-
-    // Plain value — look up entity primary key field(s) to construct the key
     const entityInfo = this.metadata.Entities.find(e => e.Name === entityName);
-    if (!entityInfo) return null;
-
-    const pkField = entityInfo.FirstPrimaryKey;
-    if (!pkField) return null;
-
-    const compositeKey = new CompositeKey();
-    compositeKey.KeyValuePairs = [{ FieldName: pkField.Name, Value: recordId }];
-    return compositeKey;
-  }
-
-  /**
-   * Get the display name for a favorite (resolved name or entity name fallback)
-   */
-  getFavoriteDisplayName(favorite: MJUserFavoriteEntity): string {
-    return this.favoriteDisplayNames.get(favorite.ID) || favorite.Entity || favorite.RecordID;
+    // A plain value can only be resolved against the entity's real key column(s)
+    if (!entityInfo && !recordId.includes(CompositeKey.DefaultValueDelimiter)) return null;
+    const compositeKey = CompositeKey.FromURLSegment(entityInfo, recordId);
+    return compositeKey.KeyValuePairs.length > 0 ? compositeKey : null;
   }
 
   /**
@@ -721,44 +1163,18 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    */
   private async loadRecents(): Promise<void> {
     try {
-      this.recentsLoading = true;
-      this.cdr.markForCheck();
       await this.recentAccessService.loadRecentItems(10);
     } catch (error) {
       console.error('Error loading recents:', error);
     } finally {
-      this.recentsLoading = false;
       this.cdr.markForCheck();
-    }
-  }
-
-  /**
-   * Navigate to a favorite item using NavigationService
-   */
-  onFavoriteClick(favorite: MJUserFavoriteEntity): void {
-    // Navigate based on entity type using NavigationService
-    const entityName = favorite.Entity?.toLowerCase();
-    const recordId = favorite.RecordID;
-
-    if (entityName === 'dashboards') {
-      this.navigationService.OpenDashboard(recordId, 'Dashboard');
-    } else if (entityName === 'user views') {
-      this.navigationService.OpenView(recordId, 'View');
-    } else if (entityName?.includes('artifact')) {
-      this.navigationService.OpenArtifact(recordId, 'Artifact');
-    } else {
-      // Default: navigate to record
-      const compositeKey = this.buildCompositeKeyForRecord(favorite.Entity, recordId);
-      if (compositeKey) {
-        this.navigationService.OpenEntityRecord(favorite.Entity, compositeKey);
-      }
     }
   }
 
   /**
    * Navigate to a recent item using NavigationService
    */
-  onRecentClick(item: RecentAccessItem): void {
+  OnRecentClick(item: RecentAccessItem): void {
     // Use recordName if available, otherwise fall back to generic titles
     const name = item.recordName;
 
@@ -767,7 +1183,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         this.navigationService.OpenView(item.recordId, name || 'View');
         break;
       case 'dashboard':
-        this.navigationService.OpenDashboard(item.recordId, name || 'Dashboard');
+        this.openDashboard(item.recordId, name || 'Dashboard');
         break;
       case 'artifact':
         this.navigationService.OpenArtifact(item.recordId, name || 'Artifact');
@@ -782,18 +1198,15 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     }
   }
 
-  /**
-   * Navigate to a notification using NavigationService
-   */
-  onNotificationClick(notification: MJUserNotificationEntity): void {
-    // Navigate to the notifications view using NavigationService
-    this.navigationService.OpenDynamicView('MJ: User Notifications');
+  /** @deprecated Use {@link OnRecentClick}. */
+  onRecentClick(item: RecentAccessItem): void {
+    return this.OnRecentClick(item);
   }
 
   /**
    * Get icon for an entity by name, using entity metadata Icon field (cached)
    */
-  getEntityIconByName(entityName: string): string {
+  GetEntityIconByName(entityName: string): string {
     if (!entityName) return 'fa-solid fa-file';
 
     const cached = this.resourceIconCache.get(entityName);
@@ -804,6 +1217,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
     this.resourceIconCache.set(entityName, icon);
     return icon;
+  }
+
+  /** @deprecated Use {@link GetEntityIconByName}. */
+  getEntityIconByName(entityName: string): string {
+    return this.GetEntityIconByName(entityName);
   }
 
   /**
@@ -827,28 +1245,6 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
-   * Format a date for display (pure function, safe to call in template)
-   */
-  formatDate(date: Date): string {
-    if (!date) return '';
-    const now = new Date();
-    const diff = now.getTime() - new Date(date).getTime();
-    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
-
-    if (days === 0) return 'Today';
-    if (days === 1) return 'Yesterday';
-    if (days < 7) return `${days} days ago`;
-    return new Date(date).toLocaleDateString();
-  }
-
-  /**
-   * Track function for favorites
-   */
-  trackByFavorite(_index: number, item: MJUserFavoriteEntity): string {
-    return item.ID;
-  }
-
-  /**
    * Remove duplicate recent items (same entity + recordId). Keeps the first occurrence.
    */
   private deduplicateRecents(items: RecentAccessItem[]): RecentAccessItem[] {
@@ -863,18 +1259,1241 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     });
   }
 
+  // =============================================
+  // DASHBOARDS APP AND CACHE
+  // =============================================
+
   /**
-   * Track function for recent items
+   * The Dashboards part of Home's first load: the automatic Dashboards app install (at most once
+   * per user) and the dashboard cache. Home stays on its loading view until both finish, so the
+   * app-list reload that an install causes does not show a second loading view. Each install step
+   * gives up after DASHBOARDS_APP_INSTALL_STEP_TIMEOUT_MS. The cache load has no time limit: Home
+   * shows its loading view until the server answers or the load fails. Never rejects.
    */
-  trackByRecent(_index: number, item: RecentAccessItem): string {
-    return `${item.entityName}-${item.recordId}`;
+  private async loadDashboards(): Promise<void> {
+    await Promise.allSettled([AutoInstallDashboardsApp(this.appManager), this.loadDashboardCache()]);
   }
 
   /**
-   * Track function for notifications
+   * Loads the dashboard cache if it is not loaded yet, then reads the switcher's list and the dashboard pin names
+   * from it and shows the dashboard the URL asks for (one Home cannot show is removed from the URL). A failed load is
+   * only logged. Never rejects.
    */
-  trackByNotification(_index: number, item: MJUserNotificationEntity): string {
-    return item.ID;
+  private async loadDashboardCache(): Promise<void> {
+    try {
+      await DashboardEngine.Instance.Config(false, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+    } catch (error) {
+      LogError(`Home: could not load the dashboards: ${errorMessage(error)}`);
+    }
+    this.dashboardCacheLoaded = true;
+    this.refreshPinnedDashboards();
+    this.applyRequestedDashboard(true);
+  }
+
+  /** Reloads the dashboard cache, so a dashboard saved a moment ago is in it. A failure is only logged. */
+  private async reloadDashboardCache(): Promise<void> {
+    try {
+      await DashboardEngine.Instance.Config(true, this.ProviderToUse.CurrentUser, this.ProviderToUse);
+    } catch (error) {
+      LogError(`Home: could not reload the dashboards: ${errorMessage(error)}`);
+    }
+  }
+
+  /** The dashboards the user can open, from the dashboard cache; none when the user cannot read the cache. */
+  private accessibleDashboards(): MJDashboardEntity[] {
+    const engine = DashboardEngine.Instance;
+    return engine.IsPermissionConstrained ? [] : engine.GetAccessibleDashboards(this.ProviderToUse.CurrentUser.ID);
+  }
+
+  /** Re-reads the switcher's list and the names dashboard pins show, and keeps the open dashboard in step with the cache. */
+  private refreshPinnedDashboards(): void {
+    const dashboards = this.accessibleDashboards();
+    this.ActiveDashboardsCount = dashboards.length;
+    this.PinnedDashboards = BuildPinnedDashboards(this.PinnedItems, dashboards);
+    this.pinDashboardNames = BuildPinDashboardNames(this.PinnedItems, dashboards);
+    this.syncCurrentDashboard(dashboards);
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Opens a dashboard in place of the preview tab, which is usually the tab that shows Home, so Back
+   * returns to Home. A Shift-click opens it in a separate tab.
+   */
+  private openDashboard(dashboardId: string, dashboardName: string): void {
+    this.navigationService.OpenDashboard(dashboardId, dashboardName);
+  }
+
+  /**
+   * Follows a link from a panel of the dashboard Home shows: a record, a dashboard or a query, as the
+   * dashboard tab does. Other link types are only logged.
+   */
+  public OnDashboardNavigationRequested(event: DashboardNavRequestEvent): void {
+    const request = event.request;
+    switch (request.type) {
+      case 'OpenEntityRecord': {
+        const key = CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(request.entityName), request.recordId);
+        this.navigationService.OpenEntityRecord(request.entityName, key);
+        break;
+      }
+      case 'OpenDashboard':
+        this.openDashboard(request.dashboardId, this.cachedDashboardName(request.dashboardId));
+        break;
+      case 'OpenQuery':
+        this.navigationService.OpenQuery(request.queryId, 'Query');
+        break;
+      default:
+        console.warn(`[Home] A dashboard panel asked for a link type that Home does not open: ${request.type}`);
+    }
+  }
+
+  // =============================================
+  // CORE HOME LAYERED CARD GRID MODE
+  // =============================================
+
+  /**
+   * Toggles Core Home between classic Overview and layered Card Grid mode, persisting the
+   * preference under `HomeApp.CardGridEnabled` in `UserInfoEngine`.
+   */
+  public ToggleCardGridMode(enabled?: boolean): void {
+    const next = enabled !== undefined ? enabled : !this._useCardGridLayout;
+    this._useCardGridLayout = next;
+    UserInfoEngine.Instance.SetSettingDebounced(
+      HOME_CARD_GRID_ENABLED_SETTING,
+      next ? 'true' : 'false',
+      this.ProviderToUse.CurrentUser,
+    );
+    if (!next) {
+      this.IsCardGridCustomizing = false;
+    }
+    this.RefreshHomeCardGridState();
+  }
+
+  /** Monotonic sequence counter guarding async widget discovery against stale completions. */
+  private widgetCatalogRequestSeq = 0;
+
+  /** 8s upper bound on runtime `MJ: Components` widget discovery so slow backends never stall the modal spinner while compiled widgets are already shown. */
+  private static readonly WIDGET_DISCOVERY_TIMEOUT_MS = 8000;
+
+  @HostListener('document:keydown.escape')
+  public OnHomeEscapeKey(): void {
+    if (this.WidgetCatalogOpen) {
+      void this.ToggleWidgetCatalog(false);
+    }
+  }
+
+  /** Toggles Customize & Reorder mode on the Core Home Card Grid. */
+  public ToggleCardGridCustomize(): void {
+    this.IsCardGridCustomizing = !this.IsCardGridCustomizing;
+    if (!this.IsCardGridCustomizing) {
+      this.WidgetCatalogOpen = false;
+      this.CloseHomePartDialogs();
+    }
+    this.refreshCustomizablePlacements();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Opens or closes the Core Home Widget Gallery modal and discovers pluggable widgets when opened. */
+  public async ToggleWidgetCatalog(open?: boolean): Promise<void> {
+    const next = open !== undefined ? open : !this.WidgetCatalogOpen;
+    this.WidgetCatalogOpen = next;
+    const reqSeq = ++this.widgetCatalogRequestSeq;
+    if (!next) {
+      this.WidgetCatalogLoading = false;
+      SafeDetectChanges(this.cdr);
+      return;
+    }
+
+    // Immediately populate compiled Angular widgets synchronously so the gallery is never empty/0 available.
+    if (this.DiscoveredHomeWidgets.length === 0) {
+      const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
+        .filter(widget => widget.SupportedSurfaces.includes('home'));
+      if (compiled.length > 0) {
+        this.DiscoveredHomeWidgets = compiled;
+        this.refreshWidgetCatalogItems();
+      }
+    }
+
+    this.WidgetCatalogLoading = this.DiscoveredHomeWidgets.length === 0;
+    SafeDetectChanges(this.cdr);
+
+    try {
+      await this.LoadHomeWidgetCatalog();
+    } catch (err) {
+      LogError(`Home Widget Gallery discovery failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (reqSeq === this.widgetCatalogRequestSeq) {
+        this.WidgetCatalogLoading = false;
+        SafeDetectChanges(this.cdr);
+      }
+    }
+  }
+
+  /** Discovers compiled Angular and published+approved runtime ComponentSpec widgets for the Home surface. */
+  public async LoadHomeWidgetCatalog(): Promise<void> {
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const timeoutPromise = new Promise<null>(resolve => {
+        timeoutHandle = setTimeout(() => resolve(null), HomeDashboardComponent.WIDGET_DISCOVERY_TIMEOUT_MS);
+      });
+      const discovered = await Promise.race([
+        DiscoverPluggableWidgets(this.ProviderToUse, 'home'),
+        timeoutPromise,
+      ]);
+      if (discovered !== null) {
+        this.DiscoveredHomeWidgets = discovered;
+      } else if (this.DiscoveredHomeWidgets.length === 0) {
+        this.DiscoveredHomeWidgets = DiscoverCompiledWidgets(BaseDashboardPart)
+          .filter(widget => widget.SupportedSurfaces.includes('home'));
+      }
+      this.refreshWidgetCatalogItems();
+    } finally {
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    }
+  }
+
+  /** Switches the active owning-application filter pill in the Home Part Gallery. */
+  public SetWidgetCatalogAppFilter(appKey: string): void {
+    this.WidgetCatalogAppFilter = appKey;
+    this.applyHomeGalleryFilters();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Toggles the collapsed-by-default Advanced Filters row (All Types / Compiled / Runtime). */
+  public ToggleWidgetCatalogAdvanced(): void {
+    this.WidgetCatalogAdvancedOpen = !this.WidgetCatalogAdvancedOpen;
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Switches the active execution-type filter in the Home Part Gallery Advanced Filters row. */
+  public SetWidgetCatalogFilter(filter: HomeWidgetCatalogFilterKind): void {
+    this.WidgetCatalogFilter = filter;
+    this.applyHomeGalleryFilters();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Updates the live search query in the Home Part Gallery. */
+  public OnWidgetCatalogSearchChange(query: string): void {
+    this.WidgetCatalogSearchQuery = query;
+    this.applyHomeGalleryFilters();
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Routes a `Data & Views` card click (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`) into `<mj-dashboard-part-dialog Mode="add">`. */
+  public AddDataViewPartFromCatalog(item: PartGalleryBuiltInPartItem): void {
+    this.WidgetCatalogOpen = false;
+    this.HomeEditPartPanel = null;
+    this.HomeInitialPartTypeName = item.PartTypeName;
+    this.HomePartDialogMode = 'add';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Opens `<mj-dashboard-part-dialog Mode="edit">` for a Core Home Card Grid placement. */
+  public OpenHomeEditPartDialog(placementId: string): void {
+    const panel = this.homeCardGridViewer?.GetPanel(placementId) ?? null;
+    if (!panel) return;
+    if (!this.IsCardGridCustomizing) {
+      this.IsCardGridCustomizing = true;
+      this.refreshCustomizablePlacements();
+    }
+    this.WidgetCatalogOpen = false;
+    this.HomeInitialPartTypeName = null;
+    this.HomeEditPartPanel = panel;
+    this.HomePartDialogMode = 'edit';
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Saves a newly added or edited part from `<mj-dashboard-part-dialog>` to Core Home's personal layer in `MJ: Dashboard User States`. */
+  public OnHomePartDialogSaved(result: DashboardPartDialogResult): void {
+    const mode = this.HomePartDialogMode;
+    const panel = this.HomeEditPartPanel;
+    this.CloseHomePartDialogs();
+
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const placementConfig = JSON.parse(JSON.stringify(result.Config)) as CardGridPlacementConfig;
+
+    if (mode === 'add') {
+      const added = AddHomeCardGridPart(
+        activeConfig,
+        this.HomeCardGridOverrides,
+        {
+          PartTypeName: result.PartType.Name,
+          Title: result.Title,
+          Icon: result.Icon,
+          Config: placementConfig,
+        },
+        {
+          UserRoleIds: this.EffectiveUserRoleIds,
+          Provider: this.ProviderToUse,
+          Versions: this.HomeSavedVersions,
+        },
+      );
+      if (added.Applied) {
+        this.HomeCardGridOverrides = added.Overrides;
+        this.HomeActiveVersionId = null;
+        this.applyResolvedHomeCardGrid(activeConfig);
+        this.refreshWidgetCatalogItems();
+      }
+      SafeDetectChanges(this.cdr);
+      return;
+    }
+
+    if (mode === 'edit' && panel) {
+      const updated = UpdateHomeCardGridPlacementConfig(
+        activeConfig,
+        this.HomeCardGridOverrides,
+        panel.id,
+        {
+          Config: placementConfig,
+          Title: result.Title,
+          Icon: result.Icon,
+        },
+        {
+          UserRoleIds: this.EffectiveUserRoleIds,
+          Provider: this.ProviderToUse,
+          Versions: this.HomeSavedVersions,
+        },
+      );
+      if (updated.Applied) {
+        this.HomeCardGridOverrides = updated.Overrides;
+        this.HomeActiveVersionId = null;
+        this.applyResolvedHomeCardGrid(activeConfig);
+        this.refreshWidgetCatalogItems();
+      }
+      SafeDetectChanges(this.cdr);
+    }
+  }
+
+  /** Opens `<mj-dashboard-properties-dialog>` for Core Home's Card Grid dashboard. */
+  public OpenHomePropertiesDialog(): void {
+    if (!this.IsCardGridActive) return;
+    this.WidgetCatalogOpen = false;
+    this.HomePropertiesDialogPanels = this.homeCardGridViewer?.GetAllPanels() ?? [];
+    this.HomePropertiesDialogOpen = true;
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Persists Core Home Properties & Event Wires to `MJ: Dashboard User States` and updates the live viewer immediately. */
+  public async OnHomePropertiesDialogSaved(result: DashboardPropertiesDialogResult): Promise<void> {
+    this.CloseHomePartDialogs();
+    this.HomeCardGridProperties = result.Properties;
+    this.HomeCardGridWires = result.Wires;
+    if (this.homeCardGridViewer) {
+      await this.homeCardGridViewer.SetPropertiesAndWires(result.Properties, result.Wires);
+      this.homeCardGridViewer.HasUnsavedChanges = false;
+    }
+    await SaveHomeCardGridUserOverlay(this.HomeCardGridOverrides, this.ProviderToUse, {
+      Versions: this.HomeSavedVersions,
+      ActiveVersionId: this.HomeActiveVersionId,
+      Properties: this.HomeCardGridProperties,
+      Wires: this.HomeCardGridWires,
+    });
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Closes Core Home's Part Configuration and Properties/Wires dialogs. */
+  public CloseHomePartDialogs(): void {
+    this.HomePartDialogMode = null;
+    this.HomeInitialPartTypeName = null;
+    this.HomeEditPartPanel = null;
+    this.HomePropertiesDialogOpen = false;
+    this.HomePropertiesDialogPanels = [];
+    SafeDetectChanges(this.cdr);
+  }
+
+  /** Adds a discovered pluggable widget to Core Home's user overlay and persists to `MJ: Dashboard User States`. */
+  public AddWidgetFromCatalog(widget: WidgetDiscoveryMetadata): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = AddHomeCardGridWidget(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      widget,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.HomeActiveVersionId = null;
+      this.applyResolvedHomeCardGrid(activeConfig);
+      this.refreshWidgetCatalogItems();
+      this.cdr.markForCheck();
+      if (res.Placement && HasRequiredPropsWithoutDefaults(widget)) {
+        const createdId = res.Placement.placementId;
+        Promise.resolve().then(() => this.OpenHomeEditPartDialog(createdId));
+      }
+    }
+  }
+
+  /** Removes a user-added widget placement from Core Home's overlay and cleans up its per-placement state. */
+  public async RemoveUserAddedWidget(placementId: string): Promise<void> {
+    const res = await RemoveHomeCardGridUserWidget(
+      this.HomeCardGridOverrides,
+      placementId,
+      {
+        Provider: this.ProviderToUse,
+        DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    if (res.Removed) {
+      const activeConfig = this.HomeCardGridValidation?.Valid
+        ? this.resolveCandidateCardGridConfig()
+        : BuildDefaultHomeCardGridConfig();
+      this.HomeCardGridOverrides = res.Overrides;
+      this.HomeActiveVersionId = null;
+      this.applyResolvedHomeCardGrid(activeConfig);
+      this.refreshWidgetCatalogItems();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Removes a catalog widget's added placement directly from the Widget Catalog Picker. */
+  public async RemoveWidgetFromCatalog(item: HomeWidgetCatalogItem): Promise<void> {
+    const targetId = item.AddedPlacementIds[item.AddedPlacementIds.length - 1];
+    if (!targetId) return;
+    await this.RemoveUserAddedWidget(targetId);
+  }
+
+  /** Moves an unlocked Core Home Card Grid placement up or down and persists to `MJ: Dashboard User States`. */
+  public MoveCardGridPlacement(placementId: string, direction: 'up' | 'down'): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ReorderHomeCardGridPlacement(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      direction,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.HomeActiveVersionId = null;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Resizes an unlocked Core Home Card Grid placement's `colSpan`, optional `rowSpan`, and optional `heightPx` and persists to `MJ: Dashboard User States`. */
+  public ResizeCardGridPlacement(placementId: string, colSpan: number, rowSpan?: number, heightPx?: number | null): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ResizeHomeCardGridPlacement(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      colSpan,
+      rowSpan,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+        ...(heightPx !== undefined ? { HeightPx: heightPx } : {}),
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.HomeActiveVersionId = null;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Hides or shows an unlocked Core Home Card Grid placement and persists to `MJ: Dashboard User States`. */
+  public ToggleCardGridPlacementHidden(placementId: string): void {
+    const current = this.CustomizableCardGridPlacements.find(p => p.PlacementId === placementId);
+    if (!current || current.Locked) return;
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ToggleHomeCardGridPlacementHidden(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      placementId,
+      !current.Hidden,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    if (res.Applied) {
+      this.HomeCardGridOverrides = res.Overrides;
+      this.HomeActiveVersionId = null;
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Opens the Confirm Reset dialog when triggered from `<mj-dashboard-viewer>`'s floating bar. */
+  public OnHomeCardGridResetRequested(): void {
+    if (this.homeLayerBar) {
+      this.homeLayerBar.OpenResetDialog();
+      this.cdr.markForCheck();
+    } else {
+      void this.ResetHomeCardGrid({ SaveSnapshot: true, SnapshotName: '' });
+    }
+  }
+
+  /** Updates Core Home's personal horizontal container width (`'standard' | 'full'`) live and persists to `MJ: Dashboard User States`. */
+  public OnHomeLayoutWidthChange(layoutWidth: CardGridLayoutWidth): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = SetHomeCardGridLayoutWidth(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      layoutWidth,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    this.HomeCardGridOverrides = res.Overrides;
+    this.HomeActiveVersionId = null;
+
+    const catalog = this.CardGridWidgetCatalog ?? undefined;
+    const validated = ResolveValidatedHomeCardGridLayout(activeConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      UserOverrides: this.HomeCardGridOverrides,
+      ResolveWidget: (ref: CardGridWidgetRef) => ResolveHomeWidgetDescriptor(ref, catalog),
+    });
+    this.ResolvedHomeCardGrid = validated.ResolvedLayout;
+    this.HomeLayerOverrideBreakdown = ComputeOverrideBreakdown(
+      validated.EffectiveConfig,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+      'home',
+    );
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Restores Core Home's winning Role or Global base Card Grid layout in `MJ: Dashboard User States`,
+   * optionally saving a snapshot first, and cleans up unlocked per-placement widget settings.
+   */
+  public async ResetHomeCardGrid(event?: ConfirmResetOverridesEvent): Promise<void> {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const resetResult = await ResetHomeCardGridToDefault(activeConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      Provider: this.ProviderToUse,
+      DashboardScopeId: CORE_HOME_DASHBOARD_SCOPE_ID,
+      ExistingOverrides: this.HomeCardGridOverrides,
+      Versions: this.HomeSavedVersions,
+      SaveSnapshot: event?.SaveSnapshot === true,
+      SnapshotName: event?.SnapshotName,
+    });
+    this.HomeCardGridOverrides = resetResult.EmptyOverrides;
+    this.HomeSavedVersions = resetResult.Versions;
+    this.HomeActiveVersionId = null;
+    if (this.homeCardGridViewer) {
+      await this.homeCardGridViewer.ResetToDefault();
+    }
+    this.applyResolvedHomeCardGrid(activeConfig);
+    this.refreshWidgetCatalogItems();
+    this.WidgetCatalogOpen = false;
+    const baseLabel = this.HomeLayerBaseScope === 'role'
+      ? `Role Default (${this.HomeLayerBaseRoleName || 'Assigned Role'})`
+      : 'Org Default';
+    MJNotificationService.Instance.CreateSimpleNotification(
+      event?.SaveSnapshot ? `Saved snapshot & reset Home to ${baseLabel}.` : `Reset Home to ${baseLabel}.`,
+      'info',
+      3000,
+    );
+    this.cdr.markForCheck();
+  }
+
+  /** Saves a named snapshot of Core Home's current personal layout to `MJ: Dashboard User States`. */
+  public async OnHomeSaveVersionRequested(rawName: string): Promise<void> {
+    const name = rawName.trim() || BuildDefaultSnapshotName(false);
+    const summary = FormatVersionChangeSummary(this.HomeLayerOverrideBreakdown);
+    const nextVersions = AppendLayoutVersion(this.HomeSavedVersions, {
+      name,
+      autoSaved: false,
+      summary,
+      overlay: this.HomeCardGridOverrides,
+    });
+    this.HomeSavedVersions = nextVersions;
+    this.HomeActiveVersionId = nextVersions[0]?.id ?? null;
+
+    await SaveHomeCardGridUserOverlay(this.HomeCardGridOverrides, this.ProviderToUse, {
+      Versions: this.HomeSavedVersions,
+      ActiveVersionId: this.HomeActiveVersionId,
+    });
+    MJNotificationService.Instance.CreateSimpleNotification(`Saved Home layout snapshot "${name}".`, 'success', 2500);
+    this.cdr.markForCheck();
+  }
+
+  /** Restores a previously saved Core Home layout snapshot from `MJ: Dashboard User States`. */
+  public async OnHomeRestoreVersionRequested(versionId: string): Promise<void> {
+    const match = FindLayoutVersion(this.HomeSavedVersions, versionId);
+    if (!match) return;
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    this.HomeCardGridOverrides = CloneCardGridOverrides(match.overlay);
+    this.HomeActiveVersionId = match.id;
+
+    await SaveHomeCardGridUserOverlay(this.HomeCardGridOverrides, this.ProviderToUse, {
+      Versions: this.HomeSavedVersions,
+      ActiveVersionId: this.HomeActiveVersionId,
+    });
+    this.applyResolvedHomeCardGrid(activeConfig);
+    this.refreshWidgetCatalogItems();
+    MJNotificationService.Instance.CreateSimpleNotification(`Restored Home layout "${match.name}".`, 'success', 2500);
+    this.cdr.markForCheck();
+  }
+
+  /** Deletes a saved Core Home layout snapshot from `MJ: Dashboard User States`. */
+  public async OnHomeDeleteVersionRequested(versionId: string): Promise<void> {
+    this.HomeSavedVersions = RemoveLayoutVersion(this.HomeSavedVersions, versionId);
+    if (this.HomeActiveVersionId === versionId) {
+      this.HomeActiveVersionId = null;
+    }
+    await SaveHomeCardGridUserOverlay(this.HomeCardGridOverrides, this.ProviderToUse, {
+      Versions: this.HomeSavedVersions,
+      ActiveVersionId: this.HomeActiveVersionId,
+    });
+    this.cdr.markForCheck();
+  }
+
+  /** Handles upward navigation requests emitted by Core Home Card Grid widgets. */
+  public OnHomeCardGridNavigationRequested(event: DashboardNavRequestEvent): void {
+    const request = event.request;
+    switch (request.type) {
+      case 'OpenEntityRecord': {
+        const key = CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(request.entityName), request.recordId);
+        this.navigationService.OpenEntityRecord(request.entityName, key);
+        break;
+      }
+      case 'OpenDashboard': {
+        if (this.findHomeDashboard(request.dashboardId)) {
+          void this.OpenDashboardInHome(request.dashboardId);
+        } else {
+          this.openDashboard(request.dashboardId, this.cachedDashboardName(request.dashboardId));
+        }
+        break;
+      }
+      case 'OpenQuery':
+        this.navigationService.OpenQuery(request.queryId, 'Query');
+        break;
+      case 'OpenApplication':
+        void this.navigationService.SwitchToApp(request.applicationId, request.resourceName);
+        break;
+      case 'OpenNavItem': {
+        const app = request.appName
+          ? this.appManager.GetAllApps().find(a => a.Name === request.appName)
+          : undefined;
+        if (app) {
+          void this.navigationService.SwitchToApp(app.ID, request.navItemName, request.queryParams);
+        }
+        break;
+      }
+    }
+  }
+
+  /** Applies direct-manipulation drag-and-drop reorder (including optional 2D row breaks & rebalanced colSpans) from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementReordered(event: {
+    placementId: string;
+    targetIndex: number;
+    orderedIds: string[];
+    startNewRowOverrides?: Record<string, boolean>;
+    colSpanOverrides?: Record<string, number>;
+  }): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = ApplyHomeCardGridReorderOrder(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      event.orderedIds,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+        StartNewRowOverrides: event.startNewRowOverrides,
+        ColSpanOverrides: event.colSpanOverrides,
+      },
+    );
+    if (res.Applied || event.startNewRowOverrides || event.colSpanOverrides) {
+      const merged = ApplyStartNewRowOverridesToUserOverrides(
+        res.Applied ? res.Overrides : this.HomeCardGridOverrides,
+        event.startNewRowOverrides,
+      );
+      this.HomeCardGridOverrides = merged;
+      this.HomeActiveVersionId = null;
+      if (event.startNewRowOverrides || event.colSpanOverrides) {
+        void SaveHomeCardGridUserOverlay(merged, this.ProviderToUse, {
+          Versions: this.HomeSavedVersions,
+          ActiveVersionId: null,
+        });
+      }
+      this.applyResolvedHomeCardGrid(activeConfig);
+    }
+  }
+
+  /** Applies direct-manipulation 2D edge/corner drag resize (`colSpan`, optional `rowSpan`, and optional `heightPx`) from `<mj-dashboard-viewer>`. */
+  public OnCardGridPlacementResized(event: {
+    placementId: string;
+    colSpan: number;
+    rowSpan?: number;
+    heightPx?: number | null;
+  }): void {
+    this.ResizeCardGridPlacement(event.placementId, event.colSpan, event.rowSpan, event.heightPx);
+  }
+
+  /** Starts dragging a widget from the Widget Gallery onto the visual canvas. */
+  public OnCatalogWidgetDragStart(event: DragEvent, widget: WidgetDiscoveryMetadata): void {
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'copy';
+      event.dataTransfer.setData('application/x-mj-widget-id', widget.WidgetId);
+      event.dataTransfer.setData('text/plain', widget.Title);
+    }
+  }
+
+  /** Adds a widget dropped directly from the Widget Gallery onto the visual canvas. */
+  public OnCardGridWidgetDropped(event: { widgetId: string; targetIndex: number }): void {
+    const match = this.DiscoveredHomeWidgets.find(w => w.WidgetId === event.widgetId);
+    if (!match) return;
+    this.AddWidgetFromCatalog(match);
+  }
+
+  /** Handles panel remove/configure and custom widget actions bubbled from `<mj-dashboard-viewer>` in Card Grid mode. */
+  public OnHomeCardGridPanelInteraction(event: PanelInteractionEvent): void {
+    const action = event.payload?.['action'];
+    if (action === 'remove-part-requested' && event.panelId) {
+      const isUserAdded = this.CustomizableCardGridPlacements.some(
+        p => p.PlacementId === event.panelId && p.IsUserAdded,
+      );
+      if (isUserAdded) {
+        void this.RemoveUserAddedWidget(event.panelId);
+      } else {
+        this.ToggleCardGridPlacementHidden(event.panelId);
+      }
+      return;
+    }
+    if (action === 'configure-part-requested' && event.panelId) {
+      this.OpenHomeEditPartDialog(event.panelId);
+      return;
+    }
+    if (action === 'configure-part') {
+      if (event.panelId) {
+        this.OpenHomeEditPartDialog(event.panelId);
+      } else {
+        this.IsCardGridCustomizing = true;
+        this.refreshCustomizablePlacements();
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (action === 'AddPinRequested') {
+      void this.OpenAddPinPanel();
+      return;
+    }
+    if (action === 'OpenDashboardsRequested') {
+      if (this.PinnedDashboards.length > 0) {
+        this.OnSwitcherPick(this.PinnedDashboards[0].ID);
+      } else {
+        void EnsureDashboardsApp(this.appManager).then(app => {
+          if (app) {
+            void this.navigationService.SwitchToApp(app.ID);
+          }
+        });
+      }
+      return;
+    }
+    if (action === 'OpenPin') {
+      const values = event.payload?.['values'] as Record<string, string | number | boolean | null> | undefined;
+      const pinId = typeof values?.['pinId'] === 'string' ? values['pinId'] : null;
+      const pin = pinId ? this.PinnedItems.find(p => p.Id === pinId) : null;
+      if (pin) {
+        this.OnPinClick(pin);
+      }
+    }
+  }
+
+  /**
+   * Re-evaluates whether Core Home layered Card Grid mode is active, hydrates `HomeApp.CardGridUserOverlay`
+   * from `UserInfoEngine`, runs Gate G11 validation (falling back to compiled Angular defaults on invalid
+   * layouts), and builds the virtual `MJDashboardEntity` for `<mj-dashboard-viewer>`.
+   */
+  public RefreshHomeCardGridState(): void {
+    const dataConfig = this.Data?.Configuration;
+    const dataLayoutMode = typeof dataConfig?.['layoutMode'] === 'string' ? dataConfig['layoutMode'] : null;
+    const dataCardGrid = dataConfig?.['cardGrid'] as CardGridLayoutConfig | undefined;
+
+    this.IsCardGridActive = Boolean(
+      this._useCardGridLayout
+      || this._cardGridLayoutConfig
+      || dataCardGrid
+      || dataLayoutMode === 'card-grid'
+      || IsHomeCardGridSettingEnabled(this.ProviderToUse),
+    );
+
+    if (!this.IsCardGridActive) {
+      this.ResolvedHomeCardGrid = null;
+      this.HomeCardGridDashboardEntity = null;
+      this.CustomizableCardGridPlacements = [];
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const userState = ReadCachedHomeCardGridUserState(this.ProviderToUse);
+    this.HomeCardGridOverrides = userState.overlay;
+    this.HomeSavedVersions = userState.versions;
+    this.HomeActiveVersionId = userState.activeVersionId;
+    this.HomeCardGridProperties = userState.properties ?? [];
+    this.HomeCardGridWires = userState.wires ?? [];
+    const candidateConfig = this.resolveCandidateCardGridConfig();
+    this.applyResolvedHomeCardGrid(candidateConfig);
+  }
+
+  private resolveCandidateCardGridConfig(): CardGridLayoutConfig {
+    const dataCardGrid = this.Data?.Configuration?.['cardGrid'] as CardGridLayoutConfig | undefined;
+    return this._cardGridLayoutConfig ?? dataCardGrid ?? BuildDefaultHomeCardGridConfig();
+  }
+
+  private applyResolvedHomeCardGrid(candidateConfig: CardGridLayoutConfig): void {
+    const catalog = this.CardGridWidgetCatalog ?? undefined;
+    const result = ResolveValidatedHomeCardGridLayout(candidateConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      UserOverrides: this.HomeCardGridOverrides,
+      ResolveWidget: (ref: CardGridWidgetRef) => ResolveHomeWidgetDescriptor(ref, catalog),
+    });
+
+    this.ResolvedHomeCardGrid = result.ResolvedLayout;
+    this.HomeCardGridValidation = result.ValidationResult;
+    this.HomeCardGridUsedFallback = result.UsedFallback;
+    this.HomeCardGridDashboardEntity = BuildVirtualHomeDashboardEntity(
+      BuildDefaultHomeDashboardConfig(result.EffectiveConfig, this.HomeCardGridProperties, this.HomeCardGridWires),
+      this.ProviderToUse,
+      CORE_HOME_DASHBOARD_SCOPE_ID,
+    );
+    this.refreshCustomizablePlacements(result.EffectiveConfig);
+    this.HomeLayerBaseScope = result.ResolvedLayout.WinningScope;
+    const providerRoles = (this.ProviderToUse?.Roles ?? []).map(r => ({ ID: r.ID, Name: r.Name }));
+    this.HomeLayerBaseRoleName = ResolveWinningRoleName(
+      result.EffectiveConfig,
+      result.ResolvedLayout.WinningRoleId,
+      providerRoles,
+    );
+    this.HomeLayerOverrideBreakdown = ComputeOverrideBreakdown(
+      result.EffectiveConfig,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+      'home',
+    );
+    this.HomeLayerPlacementItems = this.CustomizableCardGridPlacements.map(p => ({
+      PlacementId: p.PlacementId,
+      Title: p.Title,
+      Icon: p.Icon,
+      ColSpan: p.ColSpan,
+      RowSpan: p.RowSpan,
+      Order: p.Order,
+      Locked: p.Locked,
+      Hidden: p.Hidden,
+      IsUserAdded: p.IsUserAdded,
+    }));
+    this.refreshWidgetCatalogItems();
+    this.cdr.markForCheck();
+  }
+
+  private refreshWidgetCatalogItems(): void {
+    this.HomeDataViewItems = BuildBuiltInDataViewGalleryItems(this.HomePartTypes);
+    this.WidgetCatalogAppPills = BuildPartGalleryAppPills(this.DiscoveredHomeWidgets, this.HomeDataViewItems.length);
+    if (
+      this.WidgetCatalogAppFilter !== PART_GALLERY_APP_ALL
+      && !this.WidgetCatalogAppPills.some(pill => pill.Key === this.WidgetCatalogAppFilter)
+    ) {
+      this.WidgetCatalogAppFilter = PART_GALLERY_APP_ALL;
+    }
+    this.WidgetCatalogItems = BuildHomeWidgetCatalogItems(
+      this.DiscoveredHomeWidgets,
+      this.HomeCardGridOverrides,
+    );
+    this.applyHomeGalleryFilters();
+  }
+
+  private applyHomeGalleryFilters(): void {
+    this.FilteredHomeDataViewItems = this.HomeDataViewItems.filter(item =>
+      MatchesDataViewGalleryFilters(item, this.WidgetCatalogAppFilter, this.WidgetCatalogFilter, this.WidgetCatalogSearchQuery),
+    );
+    this.FilteredWidgetCatalogItems = FilterHomeWidgetCatalog(
+      this.WidgetCatalogItems,
+      this.WidgetCatalogFilter,
+      this.WidgetCatalogSearchQuery,
+      this.WidgetCatalogAppFilter,
+    );
+  }
+
+  private refreshCustomizablePlacements(effectiveConfig?: CardGridLayoutConfig): void {
+    const cfg = effectiveConfig ?? (
+      this.HomeCardGridValidation?.Valid
+        ? this.resolveCandidateCardGridConfig()
+        : BuildDefaultHomeCardGridConfig()
+    );
+    this.CustomizableCardGridPlacements = ListHomeCustomizablePlacements(
+      cfg,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+    );
+  }
+
+  /** The dashboard's name from the dashboard cache, or 'Dashboard' when the cache does not have it. */
+  private cachedDashboardName(dashboardId: string): string {
+    const engine = DashboardEngine.Instance;
+    if (engine.IsPermissionConstrained) {
+      return 'Dashboard';
+    }
+    return engine.Dashboards.find(d => UUIDsEqual(d.ID, dashboardId))?.Name ?? 'Dashboard';
+  }
+
+  // =============================================
+  // DASHBOARD VIEW
+  // =============================================
+
+  /**
+   * Shows a dashboard inside Home in place of the overview and writes it to the URL (?dashboard=<id>). Only a Config
+   * dashboard the user can open shows in Home. Asks first when the open dashboard has unsaved changes. Returns false
+   * when the dashboard did not open.
+   */
+  public async OpenDashboardInHome(dashboardId: string, startInEditMode = false): Promise<boolean> {
+    const dashboard = this.findHomeDashboard(dashboardId);
+    if (!dashboard) return false;
+    if (UUIDsEqual(dashboard.ID, this.CurrentDashboardId)) return true;
+    if (!(await this.confirmLeaveDashboard())) return false;
+    // Another open of the same dashboard (a double click) finished meanwhile
+    if (UUIDsEqual(dashboard.ID, this.CurrentDashboardId)) return true;
+    this.requestedDashboardId = dashboard.ID;
+    this.setCurrentDashboard(dashboard, startInEditMode);
+    this.UpdateQueryParams({ [DASHBOARD_QUERY_PARAM]: dashboard.ID });
+    void this.recentAccessService.LogAccess('MJ: Dashboards', dashboard.ID, 'dashboard');
+    return true;
+  }
+
+  /**
+   * Returns to the overview (switcher Home, breadcrumb Home) and removes the dashboard from the URL. Asks first when
+   * the open dashboard has unsaved changes. Returns false when the user keeps editing.
+   */
+  public async GoHome(): Promise<boolean> {
+    if (!this.CurrentDashboardId) return true;
+    if (!(await this.confirmLeaveDashboard())) return false;
+    this.closeDashboardView();
+    return true;
+  }
+
+  /**
+   * A pick in a Dashboards switcher, or the breadcrumb's Home: null returns to the overview, an id opens that
+   * dashboard in Home. Focus then moves to what shows.
+   */
+  public OnSwitcherPick(dashboardId: string | null): void {
+    void this.followSwitcherPick(dashboardId);
+  }
+
+  /**
+   * Manage pins (switcher): the overview with the pins in edit mode, and focus on the Pinned header. When the user
+   * keeps editing the open dashboard, Home stays on it and focus goes to its title.
+   */
+  public async ManagePins(): Promise<void> {
+    const home = await this.GoHome();
+    if (home && !this.EditMode) {
+      this.ToggleEditMode();
+    }
+    this.focusShownView();
+  }
+
+  /** The switcher's New dashboard: asks to leave unsaved changes first, then asks for the name. */
+  public async OpenNewDashboardDialog(): Promise<void> {
+    if (!(await this.confirmLeaveDashboard())) return;
+    this.NewDashboardNameMaxLength = DashboardNameMaxLength(this.ProviderToUse);
+    this.ShowNewDashboardDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the name dialog; nothing is created. */
+  public OnNewDashboardCancelled(): void {
+    this.ShowNewDashboardDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Creates the named dashboard, pins it to Home and shows it in Home in edit mode. When the save fails, the
+   * dialog stays open with the name and the user is told. A second Create while one runs is ignored.
+   */
+  public async OnNewDashboardNamed(name: string): Promise<void> {
+    if (this.IsCreatingDashboard) return;
+    this.IsCreatingDashboard = true;
+    this.cdr.markForCheck();
+    try {
+      const dashboard = await CreateBlankDashboard(this.ProviderToUse, name);
+      if (!dashboard) {
+        MJNotificationService.Instance.CreateSimpleNotification('Could not create the dashboard', 'error', 3000);
+        return;
+      }
+      await this.reloadDashboardCache();
+      this.pinService.AddPin(BuildDashboardPinInput(dashboard));
+      this.ShowNewDashboardDialog = false;
+      if (!(await this.OpenDashboardInHome(dashboard.ID, true))) {
+        this.openDashboard(dashboard.ID, dashboard.Name);
+      }
+    } catch (error) {
+      LogError(`Home: could not open the new dashboard: ${errorMessage(error)}`);
+      MJNotificationService.Instance.CreateSimpleNotification('Could not open the new dashboard', 'error', 3000);
+    } finally {
+      this.IsCreatingDashboard = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Opens the dashboard in a tab of the Dashboards app, installing the app first when the user lacks it. */
+  public async OpenDashboardInDashboardsApp(dashboard: MJDashboardEntity): Promise<void> {
+    const app = await EnsureDashboardsApp(this.appManager);
+    this.navigationService.OpenDashboard(dashboard.ID, dashboard.Name, app ? { applicationId: app.ID } : undefined);
+  }
+
+  /**
+   * The editor entered or left edit mode. The editor can report leaving it while Home renders (it drops an edit when
+   * it gets another dashboard), so this sets no state the template reads, and tells the agent after the render.
+   */
+  public OnDashboardEditingChange(editing: boolean): void {
+    this.IsDashboardEditing = editing;
+    queueMicrotask(() => this.publishAgentContext());
+  }
+
+  /**
+   * The editor saved the dashboard, or its saved name changed: the switcher and the pin names read the new name from
+   * the cache.
+   */
+  public OnDashboardSaved(): void {
+    this.refreshPinnedDashboards();
+  }
+
+  /** The editor has shown a dashboard. Its title gets focus when Home asked for that (see focusTitleOnLoad). */
+  public OnDashboardViewLoaded(dashboard: MJDashboardEntity): void {
+    if (this.focusTitleOnLoad && UUIDsEqual(dashboard.ID, this.focusTitleOnLoad)) {
+      this.focusTitleOnLoad = null;
+      this.focusInHome(DASHBOARD_TITLE_SELECTOR);
+    }
+  }
+
+  /**
+   * The editor could not show the dashboard: Home returns to its overview and tells the user. A dashboard that a URL
+   * change named stays in the URL, since a write would add a history entry that every later Back lands on again. Any
+   * other dashboard is removed from the URL: one the user opened in Home, or the one Home opened with on its first load,
+   * so the tab does not keep it.
+   */
+  public OnDashboardViewLoadFailed(): void {
+    const namedByUrl = this.urlShownDashboardId !== null && UUIDsEqual(this.urlShownDashboardId, this.CurrentDashboardId);
+    this.closeDashboardView(DASHBOARD_NOT_AVAILABLE, !namedByUrl);
+  }
+
+  /** Applies the dashboard the URL names, for back and forward, deep links and pins of Home. */
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const requested = params[DASHBOARD_QUERY_PARAM]?.trim() || null;
+    if (UUIDsEqual(requested, this.requestedDashboardId)) return;
+    if (this.hasUnsavedDashboardChanges()) {
+      void this.followDashboardParamAfterConfirm(requested);
+      return;
+    }
+    this.requestedDashboardId = requested;
+    this.applyRequestedDashboard(false);
+  }
+
+  /**
+   * Asks before a URL change leaves unsaved changes. When the user keeps editing, writes the open dashboard back to the
+   * URL.
+   */
+  private async followDashboardParamAfterConfirm(requested: string | null): Promise<void> {
+    if (!(await this.confirmLeaveDashboard())) {
+      this.UpdateQueryParams({ [DASHBOARD_QUERY_PARAM]: this.CurrentDashboardId });
+      return;
+    }
+    this.requestedDashboardId = requested;
+    this.applyRequestedDashboard(false);
+  }
+
+  /**
+   * Shows the dashboard the URL asks for, once the dashboard cache has loaded: the dashboard view for a Config
+   * dashboard the user can open, else the overview. For a dashboard Home cannot show, the user is told, and
+   * `removeFromUrl` removes it from the URL. After a URL change (back, forward, a deep link into the open tab) the URL
+   * stays as it is: a write then would add a history entry that every later Back lands on again. After a URL change,
+   * Home also notes that the URL named the dashboard it shows (see OnDashboardViewLoadFailed).
+   */
+  private applyRequestedDashboard(removeFromUrl: boolean): void {
+    if (!this.dashboardCacheLoaded) return;
+    const requested = this.requestedDashboardId;
+    const dashboard = requested ? this.findHomeDashboard(requested) : null;
+    if (requested && !dashboard) {
+      this.closeDashboardView(DASHBOARD_NOT_AVAILABLE, removeFromUrl);
+      return;
+    }
+    this.setCurrentDashboard(dashboard, false);
+    this.urlShownDashboardId = removeFromUrl ? null : dashboard?.ID ?? null;
+  }
+
+  /**
+   * Keeps the open dashboard in step with the cache: one that is gone, or that the user can no longer open, returns
+   * Home to the overview.
+   */
+  private syncCurrentDashboard(dashboards: readonly MJDashboardEntity[]): void {
+    if (!this.dashboardCacheLoaded || !this.CurrentDashboardId || FindDashboard(dashboards, this.CurrentDashboardId)) return;
+    this.closeDashboardView('The dashboard is no longer available');
+  }
+
+  /**
+   * Returns Home to its overview and, with a notice, tells the user. `removeFromUrl` also removes the dashboard from
+   * the URL; that write runs after the current call stack, and only when no dashboard shows by then.
+   */
+  private closeDashboardView(notice?: string, removeFromUrl = true): void {
+    this.requestedDashboardId = null;
+    this.setCurrentDashboard(null, false);
+    if (removeFromUrl) {
+      queueMicrotask(() => {
+        if (!this.CurrentDashboardId) {
+          this.UpdateQueryParams({ [DASHBOARD_QUERY_PARAM]: null });
+        }
+      });
+    }
+    if (notice) {
+      MJNotificationService.Instance.CreateSimpleNotification(notice, 'warning', 3000);
+    }
+  }
+
+  /**
+   * Shows `dashboard` (or the overview for null). Home keeps the object it was given for the same dashboard: the
+   * editor follows the dashboard cache itself after a save, so a new copy of the same dashboard is not pushed to it.
+   */
+  private setCurrentDashboard(dashboard: MJDashboardEntity | null, startInEditMode: boolean): void {
+    if (UUIDsEqual(dashboard?.ID, this.CurrentDashboardId)) return;
+    this.CurrentDashboard = dashboard;
+    this.CurrentDashboardId = dashboard?.ID ?? null;
+    this.DashboardStartsInEditMode = dashboard !== null && startInEditMode;
+    this.IsDashboardEditing = false;
+    this.focusTitleOnLoad = null;
+    this.urlShownDashboardId = null;
+    this.EditingPinId = null;
+    this.HidePinMenu();
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /** A Config dashboard the user can open, by id (any letter case), or null. */
+  private findHomeDashboard(dashboardId: string): MJDashboardEntity | null {
+    const dashboard = FindDashboard(this.accessibleDashboards(), dashboardId);
+    return dashboard && CanShowInHome(dashboard) ? dashboard : null;
+  }
+
+  /** True while the open dashboard is in edit mode with changes the editor has not saved. */
+  private hasUnsavedDashboardChanges(): boolean {
+    return this.IsDashboardEditing && (this.dashboardEditor?.HasUnsavedChanges ?? false);
+  }
+
+  /**
+   * True when Home may leave the open dashboard: it is not being edited, its changes are saved, or the user chose to
+   * discard them (the editor then cancels its edit). False when the user keeps editing.
+   */
+  private async confirmLeaveDashboard(): Promise<boolean> {
+    const editor = this.dashboardEditor;
+    if (!editor || !this.IsDashboardEditing) return true;
+    if (editor.HasUnsavedChanges && !(await this.confirmDiscardDashboardChanges())) return false;
+    editor.CancelEdit();
+    return true;
+  }
+
+  /**
+   * Asks whether to discard the open dashboard's unsaved changes. Resolves true for Discard changes, false for Keep
+   * editing.
+   */
+  private confirmDiscardDashboardChanges(): Promise<boolean> {
+    return this.confirmService.Confirm({
+      title: 'Discard changes?',
+      message: `Leave "${this.CurrentDashboardName}" without saving?`,
+      detail: 'Your changes to this dashboard will be lost.',
+      type: 'warning',
+      confirmText: 'Discard changes',
+      cancelText: 'Keep editing',
+    });
+  }
+
+  /**
+   * Follows a switcher pick, then moves focus to what shows: a dashboard Home switched to gets focus on its title once
+   * the editor has shown it; otherwise focus goes to the open dashboard's title, or to the Pinned header.
+   */
+  private async followSwitcherPick(dashboardId: string | null): Promise<void> {
+    const switching = dashboardId !== null && !UUIDsEqual(dashboardId, this.CurrentDashboardId);
+    const moved = dashboardId ? await this.OpenDashboardInHome(dashboardId) : await this.GoHome();
+    if (moved && switching) {
+      this.focusTitleOnLoad = this.CurrentDashboardId;
+    } else {
+      this.focusShownView();
+    }
+  }
+
+  /** Runs an agent's change of Home's view, then moves focus when the change removed it (see refocusIfRemoved). */
+  private async switchViewForAgent(switchView: () => Promise<boolean>): Promise<boolean> {
+    const focused = this.focusedElementInHome();
+    const switched = await switchView();
+    this.refocusIfRemoved(focused);
+    return switched;
+  }
+
+  /** The element in Home that has focus, or null when focus is outside Home. */
+  private focusedElementInHome(): HTMLElement | null {
+    const focused = document.activeElement;
+    return focused instanceof HTMLElement && this.hostElement.nativeElement.contains(focused) ? focused : null;
+  }
+
+  /**
+   * After an agent changed Home's view: renders Home, and when `focused` is gone (the change removed the part of Home it
+   * was in), moves focus as a switcher pick does, to the title of the dashboard Home shows once the editor has shown it,
+   * or on the overview to the Pinned header. Focus that is still on the page stays where it is.
+   */
+  private refocusIfRemoved(focused: HTMLElement | null): void {
+    if (!focused) return;
+    SafeDetectChanges(this.cdr);
+    if (focused.isConnected) return;
+    if (this.CurrentDashboardId) {
+      this.focusTitleOnLoad = this.CurrentDashboardId;
+    } else {
+      this.focusShownView();
+    }
+  }
+
+  /**
+   * Moves focus to the open dashboard's title, or on the overview to the Pinned header: its Dashboards button, or Done
+   * while the pins are in edit mode.
+   */
+  private focusShownView(): void {
+    if (this.CurrentDashboardId) {
+      this.focusInHome(DASHBOARD_TITLE_SELECTOR);
+    } else {
+      this.focusInHome(this.EditMode ? '.pinned-actions > button' : '.pinned-actions .switcher-button');
+    }
+  }
+
+  /**
+   * Renders Home, then focuses the first element in it that matches `selector`, and returns that element. Returns null,
+   * and focuses nothing, when none shows.
+   */
+  private focusInHome<T extends HTMLElement = HTMLElement>(selector: string): T | null {
+    SafeDetectChanges(this.cdr);
+    const element = this.hostElement.nativeElement.querySelector<T>(selector);
+    element?.focus();
+    return element;
   }
 
   // =============================================
@@ -889,7 +2508,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     // Find pins that need name resolution: records with raw ID titles,
     // or any pin whose DisplayName contains "ID|" (raw composite key)
     const pinsNeedingNames = this.PinnedItems.filter(pin => {
-      const rt = this.resolveStoredResourceType(pin);
+      const rt = ResolvePinResourceType(pin);
       if (rt !== 'Records') return false;
       // Check if the name looks like a raw ID format
       return pin.DisplayName.includes('ID|') || pin.DisplayName.includes(' - ID');
@@ -935,7 +2554,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    */
   private async resolveCustomPinIcons(): Promise<void> {
     const pinsNeedingIcons = this.PinnedItems.filter(pin =>
-      this.resolveStoredResourceType(pin) === 'Custom' && !pin.Icon
+      ResolvePinResourceType(pin) === 'Custom' && !pin.Icon
     );
 
     if (pinsNeedingIcons.length === 0) return;
@@ -961,138 +2580,146 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   // =============================================
 
   /**
-   * Navigate to a pinned resource
+   * Opens a pinned resource. A click in edit mode does nothing. A dashboard the click shows in Home gets focus on its
+   * title once the editor has shown it.
    */
   OnPinClick(pin: HomeAppPinnedItem): void {
-    if (this.EditMode) return;
+    void this.openPinForUser(pin);
+  }
+
+  /** Opens a pin the user clicked. When it shows a dashboard in Home, that dashboard's title gets focus once the editor has shown it. */
+  private async openPinForUser(pin: HomeAppPinnedItem): Promise<void> {
+    const shown = this.CurrentDashboardId;
+    if ((await this.openPin(pin)) && this.CurrentDashboardId && !UUIDsEqual(this.CurrentDashboardId, shown)) {
+      this.focusTitleOnLoad = this.CurrentDashboardId;
+    }
+  }
+
+  /**
+   * Opens a pin: a dashboard pin as openDashboardPin describes, other pins as Home always has. Returns false when
+   * nothing opened: in edit mode, for a broken pin, or when the user kept editing the open dashboard.
+   */
+  private async openPin(pin: HomeAppPinnedItem): Promise<boolean> {
+    if (this.EditMode) return false;
+    const resourceType = ResolvePinResourceType(pin);
+    return resourceType === 'Dashboards' ? this.openDashboardPin(pin) : this.openResourcePin(pin, resourceType);
+  }
+
+  /**
+   * Opens a dashboard pin: a Config dashboard the user can open shows inside Home; a Code dashboard, or one the cache
+   * does not have, opens in a tab under the name the pin shows. Returns false when nothing opened.
+   */
+  private async openDashboardPin(pin: HomeAppPinnedItem): Promise<boolean> {
+    const dashboardId = DashboardIdOfPin(pin);
+    if (!dashboardId) {
+      console.warn('[Pin Click] Dashboards pin missing dashboardId and recordId', pin.Configuration);
+      return false;
+    }
+    if (this.findHomeDashboard(dashboardId)) {
+      return this.OpenDashboardInHome(dashboardId);
+    }
+    this.openDashboard(dashboardId, this.PinName(pin));
+    return true;
+  }
+
+  /**
+   * Opens a pin that is not a dashboard pin: a view, a query, a record, an app page or an action. Returns false when
+   * the pin is broken and nothing opened.
+   */
+  private openResourcePin(pin: HomeAppPinnedItem, resourceType: string): boolean {
     const config = pin.Configuration;
-    const rt = this.resolveStoredResourceType(pin);
-
-    // For Dashboards, Views, Queries — route through Data Explorer if available
-    const deApp = this.HasDataExplorerApp
-      ? this.appManager.GetAllApps().find(a => a.Name === 'Data Explorer')
-      : null;
-
-    switch (rt) {
-      case 'Dashboards': {
-        const dashboardId = config['dashboardId'] as string;
-        if (!dashboardId) break;
-        if (deApp) {
-          void this.navigationService.SwitchToApp(deApp.ID, 'Dashboards', { dashboard: dashboardId });
-        } else {
-          this.navigationService.OpenDashboard(dashboardId, pin.DisplayName);
+    switch (resourceType) {
+      case 'User Views': {
+        const viewId = typeof config['viewId'] === 'string' && config['viewId'].trim() ? config['viewId'].trim() : null;
+        if (!config['isDynamic'] && viewId) {
+          this.navigationService.OpenView(viewId, pin.DisplayName);
+          return true;
         }
-        break;
+        const entityName = (config['Entity'] || config['entity']) as string | undefined;
+        if (entityName) {
+          this.navigationService.OpenDynamicView(entityName, config['extraFilter'] as string | undefined);
+          return true;
+        }
+        console.warn(
+          config['isDynamic'] ? '[Pin Click] Dynamic view pin missing Entity' : '[Pin Click] View pin missing viewId and Entity',
+          config,
+        );
+        return false;
       }
-      case 'User Views':
-        if (config['isDynamic']) {
-          this.navigationService.OpenDynamicView(
-            (config['Entity'] || config['entity']) as string,
-            config['extraFilter'] as string | undefined
-          );
-        } else {
-          const viewId = config['viewId'] as string;
-          if (viewId) {
-            this.navigationService.OpenView(viewId, pin.DisplayName);
-          }
-        }
-        break;
       case 'Queries': {
         const queryId = config['queryId'] as string;
-        if (!queryId) break;
+        if (!queryId) return false;
+        // Opens in Data Explorer's Queries nav item once the Add Pin panel has found that app
+        const deApp = this.HasDataExplorerApp
+          ? this.appManager.GetAllApps().find(a => a.Name === 'Data Explorer')
+          : null;
         if (deApp) {
           void this.navigationService.SwitchToApp(deApp.ID, 'Queries', { queryId: queryId });
         } else {
           this.navigationService.OpenQuery(queryId, pin.DisplayName);
         }
-        break;
+        return true;
       }
       case 'Records': {
         const entityName = (config['Entity'] || config['entity']) as string;
         const recordId = config['recordId'] as string;
-        if (entityName && recordId) {
-          const compositeKey = this.buildCompositeKeyForRecord(entityName, recordId);
-          if (compositeKey) {
-            this.navigationService.OpenEntityRecord(entityName, compositeKey);
-          }
-        } else {
+        if (!entityName || !recordId) {
           console.warn('[Pin Click] Records pin missing Entity or recordId', config);
+          return false;
         }
-        break;
+        const compositeKey = this.buildCompositeKeyForRecord(entityName, recordId);
+        if (!compositeKey) return false;
+        this.navigationService.OpenEntityRecord(entityName, compositeKey);
+        return true;
       }
-      case 'Custom': {
-        // Custom resources are nav items within apps — always use app name, never ID
-        const navItemName = config['navItemName'] as string;
-        const appName = config['appName'] as string;
-        const queryParams = config['queryParams'] as Record<string, string> | undefined;
-        if (appName) {
-          const app = this.appManager.GetAllApps().find(a => a.Name === appName);
-          if (app) {
-            // Pass query params INTO SwitchToApp so they're applied synchronously when the
-            // target tab activates — before a cached resource component reattaches. The old
-            // post-hoc UpdateActiveTabQueryParams() in a .then() raced the cache reattach and
-            // lost: e.g. two conversation pins both landed on whatever chat was already open.
-            void this.navigationService.SwitchToApp(app.ID, navItemName, queryParams);
-          } else {
-            console.warn(`[Pin Click] Custom pin: app "${appName}" not found`, config);
-          }
-        } else {
-          console.warn('[Pin Click] Custom pin missing appName', config);
-        }
-        break;
-      }
+      case 'Custom':
+        return this.openAppPagePin(config);
       case 'Actions': {
         const actionId = config['actionId'] as string;
         if (!actionId) {
           console.warn('[Pin Click] Action pin missing actionId', config);
-          break;
+          return false;
         }
         this.ActionRunnerPin = pin;
         this.ActionRunnerDialogVisible = true;
         this.cdr.markForCheck();
-        break;
+        return true;
       }
       default:
-        console.warn('[Pin Click] Unrecognized resource type', rt, 'for pin', pin.DisplayName, config);
-        break;
+        console.warn('[Pin Click] Unrecognized resource type', resourceType, 'for pin', pin.DisplayName, config);
+        return false;
     }
   }
 
-  /**
-   * Resolve a pin's resource type from its stored ResourceType and config keys.
-   * Handles legacy pins that may have stored a UUID resourceTypeId or
-   * a raw config.resourceType string instead of the canonical type names.
-   */
-  private resolveStoredResourceType(pin: HomeAppPinnedItem): string {
-    const rt = pin.ResourceType;
-    const config = pin.Configuration;
-
-    // Already a known canonical type
-    const knownTypes = ['Dashboards', 'User Views', 'Queries', 'Reports', 'Records', 'Custom', 'Actions'];
-    if (knownTypes.includes(rt)) return rt;
-
-    // Check the config's own resourceType field
-    const configRt = config['resourceType'] as string;
-    if (configRt && knownTypes.includes(configRt)) return configRt;
-
-    // Fall back to detecting by config keys
-    if (config['dashboardId']) return 'Dashboards';
-    if (config['viewId']) return 'User Views';
-    if (config['queryId']) return 'Queries';
-    if (config['reportId']) return 'Reports';
-    if ((config['Entity'] || config['entity']) && config['recordId']) return 'Records';
-    if (config['actionId']) return 'Actions';
-    if (config['navItemName']) return 'Custom';
-
-    return rt; // Give up and return whatever was stored
+  /** Opens an app page pin (a Custom pin): a nav item of an app, found by the app's name. Returns false when the pin is broken. */
+  private openAppPagePin(config: Record<string, unknown>): boolean {
+    // Custom resources are nav items within apps — always use app name, never ID
+    const navItemName = config['navItemName'] as string;
+    const appName = config['appName'] as string;
+    const queryParams = config['queryParams'] as Record<string, string> | undefined;
+    if (!appName) {
+      console.warn('[Pin Click] Custom pin missing appName', config);
+      return false;
+    }
+    const app = this.appManager.GetAllApps().find(a => a.Name === appName);
+    if (!app) {
+      console.warn(`[Pin Click] Custom pin: app "${appName}" not found`, config);
+      return false;
+    }
+    // SwitchToApp gets the query params, so the target tab has them when it activates, before a cached resource
+    // component reattaches: the page opens on the state the pin names.
+    void this.navigationService.SwitchToApp(app.ID, navItemName, queryParams);
+    return true;
   }
 
   /**
-   * Toggle edit mode for pins
+   * Toggle edit mode for pins. Entering edit mode opens a collapsed Pinned section.
    */
   ToggleEditMode(): void {
     this.EditMode = !this.EditMode;
-    if (!this.EditMode) {
+    if (this.EditMode) {
+      this.openPinnedSection();
+    } else {
       this.EditingPinId = null;
       this.EditingGroupName = null;
     }
@@ -1109,6 +2736,31 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.cdr.markForCheck();
   }
 
+  /** Opens or collapses the Pinned section, saves the choice for the user and reports it to the agent. */
+  OnPinnedExpandedChange(expanded: boolean): void {
+    this.PinnedExpanded = expanded;
+    this.sectionStateChanged(PINNED_COLLAPSED_SETTING, expanded);
+  }
+
+  /** Reads whether the Pinned section is open. 'true' means collapsed; a missing setting means open. */
+  private loadSectionStates(): void {
+    this.PinnedExpanded = UserInfoEngine.Instance.GetSetting(PINNED_COLLAPSED_SETTING) !== 'true';
+  }
+
+  /** Saves a section's state for the user ('true' when collapsed), reports it to the agent and renders. */
+  private sectionStateChanged(settingKey: string, expanded: boolean): void {
+    UserInfoEngine.Instance.SetSettingDebounced(settingKey, expanded ? 'false' : 'true');
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /** Opens the Pinned section when it is collapsed, so edit mode or a new pin shows. */
+  private openPinnedSection(): void {
+    if (!this.PinnedExpanded) {
+      this.OnPinnedExpandedChange(true);
+    }
+  }
+
   /**
    * Remove a pin
    */
@@ -1117,23 +2769,101 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
-   * Start inline editing of a pin's display name
+   * Starts renaming a pin: shows its rename box, with focus in it and the name selected. A dashboard pin is renamed
+   * only by a user who can edit its dashboard; other users are told why not.
    */
   StartEditingPin(pinId: string, event: Event): void {
     event.stopPropagation();
+    const pin = this.PinnedItems.find(p => p.Id === pinId);
+    if (pin && !this.canRenamePin(pin)) {
+      this.notifyCannotRename(pin);
+      return;
+    }
     this.EditingPinId = pinId;
-    this.cdr.markForCheck();
+    this.focusPinNameInput();
   }
 
   /**
-   * Save edited pin name
+   * Saves the name typed in a pin's rename box and closes the box. A dashboard pin renames its dashboard, since it
+   * shows the dashboard's name; other pins rename only the pin. An empty or unchanged name changes nothing. A call
+   * after the rename has ended does nothing: the browser can blur the box as it goes away.
    */
   SavePinName(pinId: string, newName: string): void {
-    if (newName.trim()) {
-      this.pinService.UpdatePin(pinId, { DisplayName: newName.trim() });
-    }
+    if (this.EditingPinId !== pinId) return;
     this.EditingPinId = null;
     this.cdr.markForCheck();
+    const pin = this.PinnedItems.find(p => p.Id === pinId);
+    const name = newName.trim();
+    if (!pin || !name || name === this.PinName(pin)) return;
+    const dashboard = this.pinDashboard(pin);
+    if (dashboard) {
+      void this.renameDashboard(dashboard, pin, name);
+      return;
+    }
+    this.pinService.UpdatePin(pinId, { DisplayName: name });
+  }
+
+  /** Enter in a pin's rename box: saves the name, then moves focus to Done, since the box goes away. */
+  public OnPinNameEnter(pinId: string, event: Event): void {
+    this.SavePinName(pinId, this.GetInputValue(event));
+    this.focusShownView();
+  }
+
+  /** Renders Home, then puts focus in the open rename box and selects the name, so typing replaces it. */
+  private focusPinNameInput(): void {
+    this.focusInHome<HTMLInputElement>('.pin-card .pin-name-input')?.select();
+  }
+
+  /** The dashboard a dashboard pin shows, from the dashboard cache. Null for other pins, and when the cache lacks it. */
+  private pinDashboard(pin: HomeAppPinnedItem): MJDashboardEntity | null {
+    return FindDashboard(this.accessibleDashboards(), DashboardIdOfPin(pin));
+  }
+
+  /** True when the user may rename the pin: a pin that shows no cached dashboard, or a dashboard pin whose dashboard the user can edit. */
+  private canRenamePin(pin: HomeAppPinnedItem): boolean {
+    const dashboard = this.pinDashboard(pin);
+    return !dashboard || DashboardEngine.Instance.CanUserEditDashboard(dashboard.ID, this.ProviderToUse.CurrentUser.ID);
+  }
+
+  /** Tells the user that only people who can edit the pin's dashboard can rename the pin. */
+  private notifyCannotRename(pin: HomeAppPinnedItem): void {
+    MJNotificationService.Instance.CreateSimpleNotification(`Only people who can edit "${this.PinName(pin)}" can rename it`, 'info', 3000);
+  }
+
+  /**
+   * Renames the dashboard a pin shows, and keeps the pin's stored name in step: the name the pin shows when the cache
+   * lacks the dashboard. It renames the cache's own dashboard object, so the switcher, the pin names and an editor that
+   * shows the dashboard have the new name at once. While a save of that object runs (an editor's Save, for example),
+   * it renames nothing and tells the user: its own save would join the running one and write nothing. A failed save
+   * puts the old name back and tells the user.
+   */
+  private async renameDashboard(dashboard: MJDashboardEntity, pin: HomeAppPinnedItem, name: string): Promise<void> {
+    if (dashboard.IsSaving) {
+      MJNotificationService.Instance.CreateSimpleNotification(`"${dashboard.Name}" is being saved. Rename it again in a moment.`, 'info', 3000);
+      return;
+    }
+    const previous = dashboard.Name;
+    dashboard.Name = name;
+    this.refreshPinnedDashboards();
+    const failure = await this.saveRenamedDashboard(dashboard);
+    if (failure !== null) {
+      dashboard.Name = previous;
+      this.refreshPinnedDashboards();
+      LogError(`Home: could not rename the dashboard "${previous}": ${failure}`);
+      MJNotificationService.Instance.CreateSimpleNotification(`Could not rename "${previous}"`, 'error', 3000);
+      return;
+    }
+    this.pinService.UpdatePin(pin.Id, { DisplayName: name });
+    MJNotificationService.Instance.CreateSimpleNotification(`Renamed the dashboard to "${name}"`, 'success', 2000);
+  }
+
+  /** Saves a renamed dashboard. Returns null when it saved, else why not. Never throws. */
+  private async saveRenamedDashboard(dashboard: MJDashboardEntity): Promise<string | null> {
+    try {
+      return (await dashboard.Save()) ? null : dashboard.LatestResult?.CompleteMessage ?? 'unknown error';
+    } catch (error) {
+      return errorMessage(error);
+    }
   }
 
   /**
@@ -1182,6 +2912,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     return this.pinService.GetPinsInGroup(groupName);
   }
 
+  /** The name a pin shows: a dashboard pin shows its dashboard's name from the cache; other pins show their own. */
+  public PinName(pin: HomeAppPinnedItem): string {
+    return this.pinDashboardNames.get(pin.Id) ?? pin.DisplayName;
+  }
+
   /**
    * Get icon for a pin based on resource type and metadata
    */
@@ -1190,10 +2925,10 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     const entity = (pin.Configuration['Entity'] || pin.Configuration['entity'] || '') as string;
     switch (pin.ResourceType) {
       case 'Dashboards': return 'fa-solid fa-gauge-high';
-      case 'User Views': return entity ? this.getEntityIconByName(entity) : 'fa-solid fa-table-list';
+      case 'User Views': return entity ? this.GetEntityIconByName(entity) : 'fa-solid fa-table-list';
       case 'Queries': return 'fa-solid fa-database';
       case 'Reports': return 'fa-solid fa-chart-bar';
-      case 'Records': return entity ? this.getEntityIconByName(entity) : 'fa-solid fa-file';
+      case 'Records': return entity ? this.GetEntityIconByName(entity) : 'fa-solid fa-file';
       case 'Custom': return this.getNavItemIcon(pin) || this.getAppIcon(pin) || 'fa-solid fa-cube';
       case 'Actions': return 'fa-solid fa-bolt';
       default: return 'fa-solid fa-thumbtack';
@@ -1242,7 +2977,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     if (!appName || !navItemName) return undefined;
 
     // Check the pre-computed display data first (fast)
-    const appData = this.appsDisplayData.find(d => d.app.Name === appName);
+    const appData = this.AppsDisplayData.find(d => d.app.Name === appName);
     if (appData) {
       const navItem = appData.navItemsPreview.find(ni => ni.Label === navItemName);
       if (navItem) return navItem.Icon;
@@ -1263,33 +2998,93 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   // =============================================
 
   /**
-   * Show the pin context menu (triggered by ellipsis button)
+   * Opens the pin options menu under the pin's ellipsis button, right-aligned and inside the viewport, and moves
+   * focus to its first row. A click elsewhere, Escape or Tab closes it.
    */
   ShowPinMenu(event: MouseEvent, pin: HomeAppPinnedItem): void {
     event.stopPropagation();
     event.preventDefault();
+    const trigger = event.currentTarget;
+    if (!(trigger instanceof HTMLElement)) {
+      return;
+    }
+    const anchor = MenuAnchorOf(trigger);
+    this.pinMenuTrigger = trigger;
     this.PinMenuPin = pin;
-    this.PinMenuX = event.clientX;
-    this.PinMenuY = event.clientY;
     this.PinMenuVisible = true;
-    this.cdr.markForCheck();
+    this.placePinMenu(anchor, 0);
+    // Render the menu with no max height to measure its full height, then place it again with that height
+    this.PinMenuMaxHeight = null;
+    this.cdr.detectChanges();
+    this.placePinMenu(anchor, this.pinMenuEl?.nativeElement.offsetHeight ?? 0);
+    this.cdr.detectChanges();
+    this.pinMenuRows()[0]?.focus({ preventScroll: true });
+    this.watchPinMenuDismiss();
+  }
 
-    // Close on click outside or Escape
+  /**
+   * Keys in the pin options menu: ArrowDown, ArrowUp, Home and End move between the rows. Escape closes the menu
+   * and puts focus back on its button. Tab closes it too, and the browser moves focus on from the button.
+   */
+  public OnPinMenuKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closePinMenuToTrigger();
+    } else if (event.key === 'Tab') {
+      this.closePinMenuToTrigger();
+    } else {
+      this.focusPinMenuRow(event);
+    }
+  }
+
+  /** Moves focus to the menu row that ArrowDown, ArrowUp, Home or End picks. Other keys do nothing. */
+  private focusPinMenuRow(event: KeyboardEvent): void {
+    const rows = this.pinMenuRows();
+    const next = NextMenuFocusIndex(event.key, rows.findIndex(row => row === document.activeElement), rows.length);
+    if (next !== null) {
+      event.preventDefault();
+      rows[next].focus();
+    }
+  }
+
+  /** The menu's rows, in order: its menuitem buttons. */
+  private pinMenuRows(): HTMLElement[] {
+    return Array.from(this.pinMenuEl?.nativeElement.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+  }
+
+  /** Closes the pin options menu and puts focus back on the button that opened it. */
+  private closePinMenuToTrigger(): void {
+    const trigger = this.pinMenuTrigger;
+    this.HidePinMenu();
+    trigger?.focus();
+  }
+
+  /**
+   * Places the pin options menu next to its button and limits its height to the room on that side. A height of 0
+   * places it below the button.
+   */
+  private placePinMenu(anchor: MenuAnchor, height: number): void {
+    const place = PlaceMenu(anchor, PIN_MENU_WIDTH, height, 'right', { Width: window.innerWidth, Height: window.innerHeight });
+    this.PinMenuX = place.Left;
+    this.PinMenuY = place.Top;
+    this.PinMenuMaxHeight = place.MaxHeight;
+  }
+
+  /** Closes the pin options menu on the next click anywhere or on Escape. */
+  private watchPinMenuDismiss(): void {
     setTimeout(() => {
-      const clickHandler = () => {
+      const close = () => {
         this.HidePinMenu();
-        document.removeEventListener('click', clickHandler);
-        document.removeEventListener('keydown', keyHandler);
+        document.removeEventListener('click', close);
+        document.removeEventListener('keydown', onKeydown);
       };
-      const keyHandler = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
-          this.HidePinMenu();
-          document.removeEventListener('click', clickHandler);
-          document.removeEventListener('keydown', keyHandler);
+      const onKeydown = (event: KeyboardEvent) => {
+        if (event.key === 'Escape') {
+          close();
         }
       };
-      document.addEventListener('click', clickHandler);
-      document.addEventListener('keydown', keyHandler);
+      document.addEventListener('click', close);
+      document.addEventListener('keydown', onKeydown);
     }, 0);
   }
 
@@ -1299,19 +3094,29 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   HidePinMenu(): void {
     this.PinMenuVisible = false;
     this.PinMenuPin = null;
+    this.pinMenuTrigger = null;
     this.cdr.markForCheck();
   }
 
   /**
-   * Edit a pin (enters edit mode focused on this pin)
+   * Edit in a pin's menu: closes the menu, puts the pins in edit mode (opening a collapsed Pinned section) and starts
+   * renaming the pin, with focus in its rename box. For a dashboard pin the user cannot rename, it says why and moves
+   * focus to Done instead.
    */
   OnPinMenuEdit(): void {
-    if (this.PinMenuPin) {
-      this.EditMode = true;
-      this.EditingPinId = this.PinMenuPin.Id;
-      this.cdr.markForCheck();
-    }
+    const pin = this.PinMenuPin;
     this.HidePinMenu();
+    if (!pin) return;
+    this.EditMode = true;
+    this.openPinnedSection();
+    if (this.canRenamePin(pin)) {
+      this.EditingPinId = pin.Id;
+      this.focusPinNameInput();
+    } else {
+      this.EditingPinId = null;
+      this.notifyCannotRename(pin);
+      this.focusShownView();
+    }
   }
 
   /**
@@ -1390,12 +3195,22 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     this.DragOverPinId = null;
   }
 
-  trackByPin(_index: number, pin: HomeAppPinnedItem): string {
+  TrackByPin(_index: number, pin: HomeAppPinnedItem): string {
     return pin.Id;
   }
 
-  trackByGroup(_index: number, group: string): string {
+  /** @deprecated Use {@link TrackByPin}. */
+  trackByPin(_index: number, pin: HomeAppPinnedItem): string {
+    return this.TrackByPin(_index, pin);
+  }
+
+  TrackByGroup(_index: number, group: string): string {
     return group;
+  }
+
+  /** @deprecated Use {@link TrackByGroup}. */
+  trackByGroup(_index: number, group: string): string {
+    return this.TrackByGroup(_index, group);
   }
 
   // =============================================
@@ -1478,8 +3293,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     // Load apps with their nav items
     await this.loadAvailableApps();
 
-    // Check if Data Explorer is available — if so, dashboards/queries/views
-    // are accessible through its nav items, no need for standalone sections
+    // Query pins open in Data Explorer when the user has that app (see OnPinClick)
     this.HasDataExplorerApp = this.AvailableApps.some(a => a.appName === 'Data Explorer');
   }
 
@@ -1557,6 +3371,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       MJNotificationService.Instance.CreateSimpleNotification(
         `"${navItemLabel}" pinned to Home`, 'success', 3000
       );
+      this.openPinnedSection();
       this.cdr.markForCheck();
     }
   }
@@ -1594,6 +3409,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       MJNotificationService.Instance.CreateSimpleNotification(
         `"${name}" pinned to Home`, 'success', 3000
       );
+      this.openPinnedSection();
     }
   }
 
@@ -1644,6 +3460,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       MJNotificationService.Instance.CreateSimpleNotification(
         `"${p.DisplayName}" pinned to Home`, 'success', 3000
       );
+      this.openPinnedSection();
     } else {
       MJNotificationService.Instance.CreateSimpleNotification(
         'A pin with the same title and config already exists.', 'warning', 3000
@@ -1702,4 +3519,13 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       }))
       .filter(app => app.appName.toLowerCase().includes(q) || app.navItems.length > 0);
   }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** What a Home agent tool for a part of the overview says while a dashboard shows: the part shows on the overview only. */
+function overviewOnlyError(part: string): string {
+  return `${part} shows on the ${HOME_OVERVIEW_NAME} overview only. Use SwitchHomeDashboard with "${HOME_OVERVIEW_NAME}" first.`;
 }

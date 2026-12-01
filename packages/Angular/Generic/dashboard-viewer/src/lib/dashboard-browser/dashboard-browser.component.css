@@ -26,11 +26,8 @@
 }
 
 .dashboard-count {
-    color: var(--mj-text-secondary);
-    font-size: 13px;
-    padding: 4px 10px;
-    background: var(--mj-bg-surface-sunken);
-    border-radius: 12px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Legacy header styles (kept for compatibility) */
@@ -98,7 +95,7 @@
 .toggle-btn.active {
     background: var(--mj-bg-surface);
     color: var(--mj-brand-primary);
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    box-shadow: var(--mj-shadow-sm);
 }
 
 /* Selection Mode Button */
@@ -322,27 +319,40 @@
     overflow-y: auto;
 }
 
+/* Folder cards: <mj-card> owns surface/border/radius; keep hover lift and overflow */
 .dashboard-card {
-    background: var(--mj-bg-surface);
-    border-radius: 8px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    --mj-card-bg: var(--mj-bg-surface);
+    min-height: 0;
+    height: auto;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
     cursor: pointer;
-    transition: all 0.2s;
-    border: 2px solid transparent;
+    transition:
+        border-color var(--mj-transition-fast),
+        box-shadow var(--mj-transition-fast),
+        transform var(--mj-transition-fast);
     position: relative;
 }
 
 .dashboard-card:hover {
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+    border-color: var(--mj-border-strong);
+    box-shadow: var(--mj-shadow-md);
     transform: translateY(-2px);
 }
 
-.dashboard-card.selected {
-    border-color: var(--mj-brand-primary);
-    background: color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface));
+@media (prefers-reduced-motion: reduce) {
+    .dashboard-card {
+        transition: none;
+    }
+
+    .dashboard-card:hover {
+        transform: none;
+    }
 }
 
-.dashboard-card.dragging {
+/* A dashboard card being dragged */
+.dashboard-card-host.dragging {
     opacity: 0.5;
 }
 
@@ -363,37 +373,6 @@
     border-radius: 8px;
     color: var(--mj-text-inverse);
     font-size: 16px;
-}
-
-/* Selection area in top-right corner of card */
-.card-select-area {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 2;
-    padding: 10px;
-    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-    border-radius: 8px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: background 0.15s;
-}
-
-.card-select-area:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface));
-}
-
-.dashboard-card.selected .card-select-area {
-    background: var(--mj-brand-primary);
-}
-
-.card-select-area input {
-    width: 18px;
-    height: 18px;
-    cursor: pointer;
-    accent-color: var(--mj-brand-primary);
 }
 
 .card-actions {
@@ -425,17 +404,8 @@
     gap: 8px;
 }
 
-/* Shared Badge */
+/* Shared Badge (<mj-badge> owns colors/pill geometry) */
 .shared-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
-    color: var(--mj-brand-primary);
-    font-size: 10px;
     flex-shrink: 0;
 }
 
@@ -470,7 +440,7 @@
     background: var(--mj-bg-surface);
     margin: 16px 24px;
     border-radius: 8px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    box-shadow: var(--mj-shadow-sm);
 }
 
 .list-header {
@@ -618,7 +588,7 @@
     transform: translateX(-50%);
     background: var(--mj-bg-surface);
     border-radius: 12px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-lg);
     padding: 16px;
     z-index: 1000;
 }
@@ -662,7 +632,7 @@
 .move-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -677,7 +647,7 @@
     max-height: 80vh;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .dialog-header {
@@ -771,7 +741,7 @@
     min-width: 160px;
     background: var(--mj-bg-surface);
     border-radius: 8px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--mj-shadow-md);
     z-index: 1001;
     overflow: hidden;
 }
@@ -811,7 +781,7 @@
 .create-category-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -823,7 +793,7 @@
     border-radius: 12px;
     width: 400px;
     max-width: 90%;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .create-category-dialog .dialog-header {
@@ -991,19 +961,21 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
 }
 
-/* Search text highlighting */
-mark {
-    background: var(--mj-status-warning);
+/* Search text highlighting in folder cards and list rows. The marks come from innerHTML and get no
+   _ngcontent attribute, so they are reached through ::ng-deep under the host; the dashboard card
+   styles its own marks the same way. */
+:host ::ng-deep mark {
+    background: color-mix(in srgb, var(--mj-status-warning) 35%, transparent);
     color: inherit;
-    padding: 0 2px;
     border-radius: 2px;
+    padding: 0 1px;
 }
 
 /* Delete Category Dialog */
 .delete-category-dialog-overlay {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--mj-bg-overlay);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1015,7 +987,7 @@ mark {
     border-radius: 12px;
     width: 480px;
     max-width: 90%;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2);
+    box-shadow: var(--mj-shadow-xl);
 }
 
 .delete-category-dialog .dialog-header {

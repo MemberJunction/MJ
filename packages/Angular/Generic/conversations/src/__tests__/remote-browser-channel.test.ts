@@ -1,21 +1,27 @@
 // The Remote Browser channel imports its standalone Angular surface component (partial-compiled
 // Angular libs require the JIT compiler in this node test environment), so load the compiler FIRST.
 import '@angular/compiler';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { EventEmitter } from '@angular/core';
-import { JSONValue } from '@memberjunction/ai';
+import { JSONValue, RealtimeTrack } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
-import { BaseRealtimeChannelClient, RealtimeChannelContext } from '../lib/components/realtime/channels/base-realtime-channel-client';
+import { ToSafeGraphQLError } from '@memberjunction/graphql-dataprovider';
+import { BaseRealtimeChannelClient, RealtimeChannelContext } from '@memberjunction/realtime-runtime';
 import {
   LoadRealtimeRemoteBrowserChannel, RemoteBrowserChannel
 } from '../lib/components/realtime/remote-browser/remote-browser-channel';
 import {
-  MapToViewportCoords, RemoteBrowserHumanInputEvent, RemoteBrowserSurfaceComponent
+  MapToViewportCoords,
+  RemoteBrowserHumanInputEvent,
+  RemoteBrowserSurfaceComponent,
+  RemoteBrowserViewportSize,
 } from '../lib/components/realtime/remote-browser/remote-browser-surface.component';
 import {
   MapToolToAction, REMOTE_BROWSER_TOOL_DEFINITIONS, REMOTE_BROWSER_TOOL_NAMES,
   REMOTE_BROWSER_TOOL_PREFIX, RemoteBrowserToolArgError
 } from '../lib/components/realtime/remote-browser/remote-browser-tools';
+import type { AgentClientService } from '@memberjunction/ng-agent-client';
+import { ConversationRemoteBrowserController } from '../lib/components/conversation/conversation-remote-browser-controller';
 
 LoadRealtimeRemoteBrowserChannel();
 
@@ -38,7 +44,8 @@ interface CtxLog {
 function makeContext(
   log: CtxLog,
   response: Record<string, JSONValue> | null,
-  sessionId: string | null = 'session-1'
+  sessionId: string | null = 'session-1',
+  client: RealtimeChannelContext['Client'] = null
 ): RealtimeChannelContext {
   return {
     AgentName: 'Sage',
@@ -48,6 +55,7 @@ function makeContext(
     SetFocusMode: () => undefined,
     SaveAsArtifact: async () => null,
     AgentSessionID: sessionId,
+    Client: client,
     ExecuteServerAction: async <T>(query: string, variables: Record<string, JSONValue>): Promise<T | null> => {
       log.Calls.push({ Query: query, Variables: variables });
       return response as T | null;
@@ -375,10 +383,11 @@ describe('RemoteBrowserChannel — live screencast (pushed frames)', () => {
     log = { Notes: [], Calls: [] };
   });
 
-  /** Minimal surface double recording the frames it was asked to render + its Streaming flag. */
+  /** Minimal surface double recording the frames it was asked to render + its Streaming and Visible flags. */
   function makeSurface(): RemoteBrowserSurfaceComponent & { RenderedFrames: string[] } {
     const surface = {
       Streaming: false,
+      Visible: true,
       Interactive: false,
       AudioAvailable: false,
       AudioMuted: false,
@@ -436,6 +445,25 @@ describe('RemoteBrowserChannel — live screencast (pushed frames)', () => {
     expect(surface.RenderedFrames).toEqual([]); // ignored — channel is not streaming
   });
 
+  it('pauses the surface poll out of sight and resumes it when shown, leaving the screencast and audio running', async () => {
+    channel.Initialize(makeContext(log, { StartRemoteBrowserScreencast: { Streaming: true } }));
+    const surface = makeSurface();
+    channel.BindSurface(surface);
+    await flush();
+
+    channel.OnSurfaceVisibilityChange(false);
+    expect(surface.Visible).toBe(false);
+    channel.OnSurfaceVisibilityChange(true);
+    expect(surface.Visible).toBe(true);
+    await flush();
+    expect(log.Calls.filter(c => c.Query.includes('Stop'))).toEqual([]);
+  });
+
+  it('ignores a visibility change with no surface bound', () => {
+    channel.Initialize(makeContext(log, {}));
+    expect(() => channel.OnSurfaceVisibilityChange(false)).not.toThrow();
+  });
+
   it('stops the screencast on UnbindSurface when it had started', async () => {
     channel.Initialize(makeContext(log, { StartRemoteBrowserScreencast: { Streaming: true } }));
     const surface = makeSurface();
@@ -463,9 +491,10 @@ describe('RemoteBrowserChannel — human takeover (relay surface input to the se
     log = { Notes: [], Calls: [] };
   });
 
-  /** Minimal surface double exposing the takeover wiring: Interactive flag + HumanInput emitter + FetchSelection. */
+  /** Minimal surface double exposing the takeover wiring: Interactive flag + HumanInput emitter + FetchSelection + ViewportResize. */
   function makeSurface(): RemoteBrowserSurfaceComponent & {
     HumanInput: EventEmitter<RemoteBrowserHumanInputEvent>;
+    ViewportResize: EventEmitter<RemoteBrowserViewportSize>;
     FetchSelection: (() => Promise<string>) | null;
   } {
     const surface = {
@@ -474,6 +503,7 @@ describe('RemoteBrowserChannel — human takeover (relay surface input to the se
       AudioAvailable: false,
       AudioMuted: false,
       HumanInput: new EventEmitter<RemoteBrowserHumanInputEvent>(),
+      ViewportResize: new EventEmitter<RemoteBrowserViewportSize>(),
       AudioMutedChange: new EventEmitter<boolean>(),
       // BindSurface sets this to the channel's copy-out fetcher; captured so a test can call it.
       FetchSelection: null as (() => Promise<string>) | null,
@@ -482,6 +512,7 @@ describe('RemoteBrowserChannel — human takeover (relay surface input to the se
     };
     return surface as unknown as RemoteBrowserSurfaceComponent & {
       HumanInput: EventEmitter<RemoteBrowserHumanInputEvent>;
+      ViewportResize: EventEmitter<RemoteBrowserViewportSize>;
       FetchSelection: (() => Promise<string>) | null;
     };
   }
@@ -614,6 +645,26 @@ describe('RemoteBrowserChannel — human takeover (relay surface input to the se
     surface.HumanInput.emit({ kind: 'pointer-move', x: 1, y: 2 });
 
     expect(log.Calls.find(c => c.Query.includes('RelayRemoteBrowserHumanInput'))).toBeUndefined();
+  });
+
+  it('relays surface ViewportResize events to the ResizeRemoteBrowserViewport mutation and tears down on UnbindSurface', () => {
+    channel.Initialize(makeContext(log, { ResizeRemoteBrowserViewport: true }));
+    const surface = makeSurface();
+    channel.BindSurface(surface);
+
+    surface.ViewportResize.emit({ Width: 540, Height: 760 });
+
+    const resizeCall = log.Calls.find(c => c.Query.includes('ResizeRemoteBrowserViewport'));
+    expect(resizeCall).toBeTruthy();
+    expect(resizeCall?.Variables).toMatchObject({
+      agentSessionID: 'session-1',
+      width: 540,
+      height: 760,
+    });
+
+    channel.UnbindSurface();
+    surface.ViewportResize.emit({ Width: 1440, Height: 820 });
+    expect(log.Calls.filter(c => c.Query.includes('ResizeRemoteBrowserViewport'))).toHaveLength(1);
   });
 });
 
@@ -1009,5 +1060,605 @@ describe('RemoteBrowserChannel — page changes the agent did not cause (#3496)'
     observe(channel, 'https://example.com/user-went-here');
 
     expect(log.Notes[1]).toContain('you did not navigate here');
+  });
+
+  it('GetLatestFrame returns null when streaming is active to avoid double-sourcing', async () => {
+    const log: CtxLog = { Notes: [], Calls: [] };
+    const channel = new RemoteBrowserChannel();
+    channel.Initialize(makeContext(log, null));
+    const c = channel as unknown as { streaming: boolean };
+    c.streaming = true;
+
+    const frame = await channel.GetLatestFrame();
+    expect(frame).toBeNull();
+  });
+
+  it('GetLatestFrame fetches snapshot when streaming is not active', async () => {
+    const log: CtxLog = { Notes: [], Calls: [] };
+    const channel = new RemoteBrowserChannel();
+    channel.Initialize(makeContext(log, {
+      RemoteBrowserSnapshot: {
+        ScreenshotBase64: 'static-shot-base64',
+        CurrentUrl: 'https://example.com',
+      }
+    }));
+
+    const frame = await channel.GetLatestFrame();
+    expect(frame).toBe('static-shot-base64');
+  });
+
+  it('OnScreencastFrame paces pushes to videoBridge to <= 1 fps', () => {
+    const log: CtxLog = { Notes: [], Calls: [] };
+    const channel = new RemoteBrowserChannel();
+    channel.Initialize(makeContext(log, null));
+
+    const pushed: string[] = [];
+    const mockBridge = {
+      PushFrame: (frame: string) => {
+        pushed.push(frame);
+        return true;
+      }
+    };
+    const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+    c.streaming = true;
+    c.videoBridge = mockBridge;
+
+    // First frame arrives at t=0
+    channel.OnScreencastFrame('frame-1');
+    expect(pushed).toEqual(['frame-1']);
+
+    // Second frame arrives 200ms later (rapid screencast burst) -> dropped by 1000ms pacer
+    channel.OnScreencastFrame('frame-2');
+    expect(pushed).toEqual(['frame-1']);
+
+    // Advance time past 1000ms
+    const cTime = channel as unknown as { lastScreencastPushTime: number };
+    cTime.lastScreencastPushTime -= 1001;
+
+    channel.OnScreencastFrame('frame-3');
+    expect(pushed).toEqual(['frame-1', 'frame-3']);
+  });
+
+  it('OnScreencastFrame deduplicates identical frames and pushes on visual changes or URL changes', () => {
+    const log: CtxLog = { Notes: [], Calls: [] };
+    const channel = new RemoteBrowserChannel();
+    channel.Initialize(makeContext(log, null));
+
+    const pushed: string[] = [];
+    const mockBridge = {
+      PushFrame: (frame: string) => {
+        pushed.push(frame);
+        return true;
+      }
+    };
+    const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+    c.streaming = true;
+    c.videoBridge = mockBridge;
+
+    // First frame arrives
+    channel.OnScreencastFrame('frame-A', 'https://example.com/page1');
+    expect(pushed).toEqual(['frame-A']);
+
+    // Advance time past 1000ms but send identical frame on same URL -> deduplicated
+    const cTime = channel as unknown as { lastScreencastPushTime: number };
+    cTime.lastScreencastPushTime -= 1001;
+    channel.OnScreencastFrame('frame-A', 'https://example.com/page1');
+    expect(pushed).toEqual(['frame-A']);
+
+    // Advance time past 1000ms and send different frame -> pushed
+    cTime.lastScreencastPushTime -= 1001;
+    channel.OnScreencastFrame('frame-B', 'https://example.com/page1');
+    expect(pushed).toEqual(['frame-A', 'frame-B']);
+
+    // Advance time past 1000ms and change URL even with same frame -> pushed
+    cTime.lastScreencastPushTime -= 1001;
+    channel.OnScreencastFrame('frame-B', 'https://example.com/page2');
+    expect(pushed).toEqual(['frame-A', 'frame-B', 'frame-B']);
+  });
+
+  it('OnScreencastFrame delivers trailing-edge settled frame after burst of rapid activity', () => {
+    vi.useFakeTimers();
+    try {
+      const log: CtxLog = { Notes: [], Calls: [] };
+      const channel = new RemoteBrowserChannel();
+      channel.Initialize(makeContext(log, null));
+
+      const pushed: string[] = [];
+      const mockBridge = {
+        PushFrame: (frame: string) => {
+          pushed.push(frame);
+          return true;
+        }
+      };
+      const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+      c.streaming = true;
+      c.videoBridge = mockBridge;
+
+      // First frame at t=0 pushed immediately (leading edge)
+      channel.OnScreencastFrame('frame-0');
+      expect(pushed).toEqual(['frame-0']);
+
+      // Rapid burst during cooldown (< 1000ms):
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-1');
+      expect(pushed).toEqual(['frame-0']); // buffered, not pushed
+
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-2');
+      expect(pushed).toEqual(['frame-0']); // replaced in buffer
+
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-settled');
+      expect(pushed).toEqual(['frame-0']); // latest resting state
+
+      // Cooldown expires (total 1000ms reached)
+      vi.advanceTimersByTime(400);
+
+      // Trailing-edge timer fired and pushed the settled resting frame!
+      expect(pushed).toEqual(['frame-0', 'frame-settled']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('OnScreencastFrame trailing timer deduplicates if resting frame matches last pushed frame', () => {
+    vi.useFakeTimers();
+    try {
+      const log: CtxLog = { Notes: [], Calls: [] };
+      const channel = new RemoteBrowserChannel();
+      channel.Initialize(makeContext(log, null));
+
+      const pushed: string[] = [];
+      const mockBridge = {
+        PushFrame: (frame: string) => {
+          pushed.push(frame);
+          return true;
+        }
+      };
+      const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+      c.streaming = true;
+      c.videoBridge = mockBridge;
+
+      channel.OnScreencastFrame('frame-A');
+      expect(pushed).toEqual(['frame-A']);
+
+      // Intermediate transient frame (e.g. cursor blink or hover)
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-transient');
+
+      // Settled back to identical frame
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-A');
+
+      // Advance past cadence
+      vi.advanceTimersByTime(600);
+
+      // Identical resting frame is not pushed to save tokens
+      expect(pushed).toEqual(['frame-A']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancelling screencast clears pending trailing settle timer', () => {
+    vi.useFakeTimers();
+    try {
+      const log: CtxLog = { Notes: [], Calls: [] };
+      const channel = new RemoteBrowserChannel();
+      channel.Initialize(makeContext(log, null));
+
+      const pushed: string[] = [];
+      const mockBridge = {
+        PushFrame: (frame: string) => {
+          pushed.push(frame);
+          return true;
+        }
+      };
+      const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+      c.streaming = true;
+      c.videoBridge = mockBridge;
+
+      channel.OnScreencastFrame('frame-1');
+      expect(pushed).toEqual(['frame-1']);
+
+      vi.advanceTimersByTime(200);
+      channel.OnScreencastFrame('frame-2');
+
+      // Surface unbinds / stops screencast
+      channel.UnbindSurface();
+
+      // Time passes
+      vi.advanceTimersByTime(1000);
+
+      // Trailing timer was cancelled, frame-2 never pushed
+      expect(pushed).toEqual(['frame-1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('paces pushes according to dynamically negotiated video track Rate', () => {
+    vi.useFakeTimers();
+    try {
+      const log: CtxLog = { Notes: [], Calls: [] };
+      const mockTrack: RealtimeTrack = {
+        TrackID: 'video-track-1',
+        State: 'live',
+        Descriptor: {
+          Modality: 'video',
+          Direction: 'inbound',
+          Rate: 4, // 4 fps -> 250ms cadence
+        }
+      };
+      const mockClient = {
+        EstablishedTracks: [mockTrack],
+        AllTracks: [mockTrack],
+        IsTrackEstablished: () => true
+      } as unknown as RealtimeChannelContext['Client'];
+
+      const channel = new RemoteBrowserChannel();
+      channel.Initialize(makeContext(log, null, 'session-1', mockClient));
+
+      const pushed: string[] = [];
+      const mockBridge = {
+        PushFrame: (frame: string) => {
+          pushed.push(frame);
+          return true;
+        }
+      };
+      const c = channel as unknown as { streaming: boolean; videoBridge: typeof mockBridge };
+      c.streaming = true;
+      c.videoBridge = mockBridge;
+
+      // t=0: frame-1 pushed immediately
+      channel.OnScreencastFrame('frame-1');
+      expect(pushed).toEqual(['frame-1']);
+
+      // t=100ms (< 250ms): frame-2 buffered
+      vi.advanceTimersByTime(100);
+      channel.OnScreencastFrame('frame-2');
+      expect(pushed).toEqual(['frame-1']);
+
+      // t=250ms: trailing timer delivers frame-2 (250ms cadence reached)
+      vi.advanceTimersByTime(150);
+      expect(pushed).toEqual(['frame-1', 'frame-2']);
+
+      // t=500ms (250ms since last push): leading edge delivers frame-3 immediately
+      vi.advanceTimersByTime(250);
+      channel.OnScreencastFrame('frame-3');
+      expect(pushed).toEqual(['frame-1', 'frame-2', 'frame-3']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Remote Browser — inspect, fill and ref/text click tools', () => {
+  it('maps browser_Inspect, and browser_Fill only from a non-empty values object', () => {
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Inspect, {})).toEqual({ Kind: 'inspect' });
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Fill, { values: { f1: 'Ada Lovelace', f2: true } }))
+      .toEqual({ Kind: 'fill', ValuesJson: JSON.stringify({ f1: 'Ada Lovelace', f2: true }) });
+    const refused: Array<Parameters<typeof MapToolToAction>[1]> = [{}, { values: {} }, { values: [{ ref: 'f1', value: 'x' }] }, { values: '{"f1":"x"}' }];
+    for (const args of refused) {
+      expect(() => MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Fill, args)).toThrow(RemoteBrowserToolArgError);
+    }
+  });
+
+  it('maps browser_Click by ref or text', () => {
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Click, { ref: 'a1' }))
+      .toEqual({ Kind: 'click', Selector: undefined, X: undefined, Y: undefined, Ref: 'a1' });
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Click, { text: 'Continue' }))
+      .toEqual({ Kind: 'click', Selector: undefined, X: undefined, Y: undefined, Text: 'Continue' });
+  });
+
+  it("runs each description's own example through the real parser, in the ref format inspect stamps (f1, a1)", () => {
+    const def = (name: string) => REMOTE_BROWSER_TOOL_DEFINITIONS.find((d) => d.Name === name)!;
+    const props = (name: string) => (def(name).ParametersSchema as { properties: Record<string, { description: string }> }).properties;
+
+    const fillExample = JSON.parse(/\{".*?\}/.exec(props(REMOTE_BROWSER_TOOL_NAMES.Fill)['values'].description)![0]);
+    expect(Object.keys(fillExample).every((ref) => /^f\d+$/.test(ref))).toBe(true);
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Fill, { values: fillExample })).toEqual({ Kind: 'fill', ValuesJson: JSON.stringify(fillExample) });
+
+    const clickRef = /"(a\d+)"/.exec(props(REMOTE_BROWSER_TOOL_NAMES.Click)['ref'].description)![1];
+    expect(MapToolToAction(REMOTE_BROWSER_TOOL_NAMES.Click, { ref: clickRef })).toMatchObject({ Kind: 'click', Ref: clickRef });
+
+    // Inspect promises exactly the two ref kinds the page script stamps, and nothing it does not return.
+    const inspect = def(REMOTE_BROWSER_TOOL_NAMES.Inspect).Description;
+    expect(inspect).toContain('(f1, f2, …)');
+    expect(inspect).toContain('(a1, a2, …)');
+    expect(inspect).not.toMatch(/headings|l1/);
+  });
+});
+
+/** The slice of the app-wide AgentClientService registry the controller uses. */
+class FakeAgentClient {
+  public readonly Tools = new Map<string, { Name: string; Handler: (params: Record<string, unknown>) => unknown }>();
+  public IsActive = true;
+  public SessionId: string | null = 'push-1';
+  public RegisterTool(tool: { Name: string; Handler: (params: Record<string, unknown>) => unknown }): void {
+    this.Tools.set(tool.Name, tool);
+  }
+  public UnregisterTool(name: string): void {
+    this.Tools.delete(name);
+  }
+  public GetRegisteredTools() {
+    return Array.from(this.Tools.values());
+  }
+  public StartSession(id: string): void {
+    this.SessionId = id;
+  }
+}
+
+describe('ConversationRemoteBrowserController', () => {
+  const TEXT_TOOL_COUNT = REMOTE_BROWSER_TOOL_DEFINITIONS.length - 1; // every tool but AchieveGoal
+  let agentClient: FakeAgentClient;
+  let calls: ServerCall[];
+
+  function controller(options: { OnStateChange?: () => void } = {}): ConversationRemoteBrowserController {
+    const c = new ConversationRemoteBrowserController({
+      ...options,
+      ExecuteServerAction: async <T>(query: string, variables: Record<string, JSONValue>): Promise<T | null> => {
+        calls.push({ Query: query, Variables: variables });
+        return { ExecuteRemoteBrowserAction: { Success: true, CurrentUrl: 'https://example.com/form', Detail: 'ok' } } as T;
+      },
+    });
+    c.Initialize(agentClient as unknown as AgentClientService, null);
+    return c;
+  }
+  const ended = () => calls.filter((c) => c.Query.includes('EndRemoteBrowserSession')).map((c) => c.Variables['agentSessionID']);
+
+  beforeEach(() => {
+    agentClient = new FakeAgentClient();
+    calls = [];
+  });
+
+  it('drives the browser of the conversation that opened it, and has no tools or browser before that', async () => {
+    const c = controller();
+    expect(agentClient.Tools.size).toBe(0);
+    expect((await c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.Inspect, {})).Success).toBe(false);
+
+    c.Open('conv-1');
+    expect(agentClient.Tools.has(REMOTE_BROWSER_TOOL_NAMES.Fill)).toBe(true);
+    await c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.Fill, { values: { f1: 'Ada' } });
+    expect(calls[0].Variables).toMatchObject({ agentSessionID: 'conv-1', kind: 'fill', valuesJson: JSON.stringify({ f1: 'Ada' }) });
+    expect(c.GetAppContextSnapshot()).toEqual({ Open: true, CurrentUrl: 'https://example.com/form' });
+  });
+
+  it('ends the old conversation\'s browser when another conversation opens one, and on Close', async () => {
+    const c = controller();
+    c.Open('conv-1');
+    c.Open('conv-2');
+    await Promise.resolve();
+    expect(ended()).toEqual(['conv-1']);
+    expect(c.ConversationId).toBe('conv-2');
+
+    await c.Close();
+    expect(ended()).toEqual(['conv-1', 'conv-2']);
+    expect(agentClient.Tools.size).toBe(0);
+    expect(c.GetAppContextSnapshot()).toEqual({ Open: false, CurrentUrl: null });
+  });
+
+  it('a chat area that opens a browser later owns the tools; the earlier one closing leaves them in place', async () => {
+    const first = controller();
+    const second = controller();
+    first.Open('conv-1');
+    second.Open('conv-2');
+    expect(first.OwnsTools).toBe(false);
+    expect(second.OwnsTools).toBe(true);
+
+    await first.Close();
+    expect(second.OwnsTools).toBe(true);
+    expect(agentClient.Tools.size).toBe(TEXT_TOOL_COUNT);
+
+    // Only the owner advertises the tools to its conversation's agent runs.
+    first.Open('conv-1');
+    second.Open('conv-2');
+    const tools = (c: ConversationRemoteBrowserController) => (c.WithBrowserContext(null)?.['Capabilities'] as { Tools?: unknown[] } | undefined)?.Tools;
+    expect(tools(first)).toBeUndefined();
+    expect(tools(second)).toHaveLength(TEXT_TOOL_COUNT);
+  });
+
+  it('never gives a text conversation AchieveGoal, whose goal loop would click past the guard', () => {
+    const c = controller();
+    c.Open('conv-1');
+    expect(agentClient.Tools.has(REMOTE_BROWSER_TOOL_NAMES.AchieveGoal)).toBe(false);
+    const advertised = (c.WithBrowserContext(null)?.['Capabilities'] as { Tools: Array<{ Name: string }> }).Tools.map((t) => t.Name);
+    expect(advertised).not.toContain(REMOTE_BROWSER_TOOL_NAMES.AchieveGoal);
+    expect(advertised).toContain(REMOTE_BROWSER_TOOL_NAMES.Fill);
+  });
+
+  it('adds only Open and CurrentUrl to the app context, keeping what the host already sent', () => {
+    const c = controller();
+    const base = { App: { Name: 'Chat' }, AdditionalContext: { Tab: 'x' }, Capabilities: { Tools: [{ Name: 'NavigateToRecord' }] } };
+    expect(c.WithBrowserContext(base)).toBe(base);
+
+    c.Open('conv-1');
+    const ctx = c.WithBrowserContext(base)!;
+    expect(ctx['AdditionalContext']).toEqual({ Tab: 'x', RemoteBrowser: { Open: true, CurrentUrl: null } });
+    const names = (ctx['Capabilities'] as { Tools: Array<{ Name: string }> }).Tools.map((t) => t.Name);
+    expect(names[0]).toBe('NavigateToRecord');
+    expect(names).toContain(REMOTE_BROWSER_TOOL_NAMES.Inspect);
+  });
+
+  it('registers browser_* tools in standby mode via SetConversation and promotes to Open on first tool execution', async () => {
+    let autoOpened = 0;
+    const c = new ConversationRemoteBrowserController({
+      OnAutoOpenSurface: () => autoOpened++,
+      ExecuteServerAction: async <T>(query: string, variables: Record<string, JSONValue>): Promise<T | null> => {
+        calls.push({ Query: query, Variables: variables });
+        return { ExecuteRemoteBrowserAction: { Success: true, CurrentUrl: 'https://example.com/apply', Detail: 'ok' } } as T;
+      },
+    });
+    c.Initialize(agentClient as unknown as AgentClientService, null);
+
+    c.SetConversation('conv-standby');
+    expect(c.ConversationId).toBeNull();
+    expect(c.OwnsTools).toBe(true);
+    const standbyCtx = c.WithBrowserContext(null)!;
+    expect(standbyCtx['AdditionalContext']).toEqual({ RemoteBrowser: { Open: false, CurrentUrl: null } });
+    expect((standbyCtx['Capabilities'] as { Tools: unknown[] }).Tools).toHaveLength(TEXT_TOOL_COUNT);
+
+    const res = await c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.OpenUrl, { url: 'https://example.com/apply' });
+    expect(res.Success).toBe(true);
+    expect(autoOpened).toBe(1);
+    expect(c.ConversationId).toBe('conv-standby');
+    expect(c.CurrentUrl).toBe('https://example.com/apply');
+  });
+
+  it('takes pushed frames for its own conversation only, and notifies once per URL, not per frame', () => {
+    let changes = 0;
+    const c = controller({ OnStateChange: () => changes++ });
+    c.Open('conv-2');
+    changes = 0;
+    const frame = (agentSessionID: string, currentUrl: string) =>
+      c.HandlePushMessage(JSON.stringify({ resolver: 'RemoteBrowserActionResolver', type: 'RemoteBrowserScreencastFrame', agentSessionID, currentUrl, dataBase64: 'f' }));
+
+    frame('conv-1', 'https://wrong.example.com');
+    expect(c.CurrentUrl).toBeNull();
+
+    for (let i = 0; i < 5; i++) {
+      frame('conv-2', 'https://right.example.com');
+    }
+    expect(c.CurrentUrl).toBe('https://right.example.com');
+    expect(changes).toBe(1);
+  });
+
+  it('returns a refused navigation to the caller, so the drawer can show it', async () => {
+    const c = new ConversationRemoteBrowserController({
+      ExecuteServerAction: async <T>(): Promise<T | null> =>
+        ({ ExecuteRemoteBrowserAction: { Success: false, Detail: 'Navigation to "http://10.0.0.5/" was blocked.' } }) as T,
+    });
+    c.Initialize(agentClient as unknown as AgentClientService, null);
+    c.Open('conv-1');
+
+    expect(await c.Navigate('http://10.0.0.5/')).toEqual({ Success: false, ErrorMessage: 'Navigation to "http://10.0.0.5/" was blocked.' });
+  });
+
+  describe('a session the server refuses', () => {
+    const REASON = 'You already have 2 conversation browser(s) open, the most this server allows. Close one first.';
+    // What ExecuteGQL throws for a GraphQL error: the server's first error, with its code.
+    const graphQLError = (code: string) =>
+      ToSafeGraphQLError({ name: 'ClientError', response: { status: 200, errors: [{ message: REASON, extensions: { code } }] }, request: { query: 'mutation X' } });
+
+    function refusing(code: string, refused: string[]): ConversationRemoteBrowserController {
+      const c = new ConversationRemoteBrowserController({
+        OnSessionRefused: (message) => refused.push(message),
+        ExecuteServerAction: async <T>(query: string, variables: Record<string, JSONValue>): Promise<T | null> => {
+          calls.push({ Query: query, Variables: variables });
+          if (query.includes('EndRemoteBrowserSession')) {
+            return null;
+          }
+          throw graphQLError(code);
+        },
+      });
+      c.Initialize(agentClient as unknown as AgentClientService, null);
+      return c;
+    }
+
+    it('closes the browser and reports the reason once, however many calls it refused', async () => {
+      const refused: string[] = [];
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const c = refusing('REMOTE_BROWSER_REFUSED', refused);
+      c.Open('conv-1');
+
+      await Promise.all([
+        c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.Inspect, {}),
+        c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.GetPageText, {}),
+      ]);
+      await Promise.resolve();
+
+      expect(c.ConversationId).toBeNull();
+      expect(agentClient.Tools.size).toBe(0);
+      expect(refused).toEqual([REASON]);
+      expect(ended()).toEqual(['conv-1']);
+    });
+
+    it('ignores a refused End of a conversation it has left, and keeps the new one open', async () => {
+      const refused: string[] = [];
+      const c = new ConversationRemoteBrowserController({
+        OnSessionRefused: (message) => refused.push(message),
+        // conv-A's browser was already reaped, so ending it is refused as not found.
+        ExecuteServerAction: async <T>(query: string): Promise<T | null> => {
+          if (query.includes('EndRemoteBrowserSession')) {
+            throw graphQLError('REMOTE_BROWSER_REFUSED');
+          }
+          return null;
+        },
+      });
+      c.Initialize(agentClient as unknown as AgentClientService, null);
+      c.Open('conv-A');
+      c.Open('conv-B');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(c.ConversationId).toBe('conv-B');
+      expect(c.OwnsTools).toBe(true);
+      expect(refused).toEqual([]);
+    });
+
+    it('keeps the browser through any other error, whatever its message says', async () => {
+      const refused: string[] = [];
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const c = refusing('INTERNAL_SERVER_ERROR', refused);
+      c.Open('conv-1');
+      await c.ExecuteBrowserTool(REMOTE_BROWSER_TOOL_NAMES.Inspect, {});
+      expect(c.ConversationId).toBe('conv-1');
+      expect(refused).toEqual([]);
+    });
+  });
+
+  describe('RemoteBrowserChannel state serialization & restore', () => {
+    it('saves URL history and bounded PNG/JPEG snapshot, and validates unsafe URIs on restore', () => {
+      const saved: string[] = [];
+      const channel = new RemoteBrowserChannel();
+      const context: RealtimeChannelContext = {
+        AgentName: 'Sage',
+        Provider: null,
+        AgentSessionID: 'sess-rb-1',
+        SendContextNote: () => undefined,
+        RequestSave: (json) => saved.push(json),
+        SetFocusMode: () => undefined,
+        SaveAsArtifact: async () => null,
+        ExecuteServerAction: async <T>(query: string): Promise<T | null> => {
+          if (query.includes('ExecuteRemoteBrowserAction')) {
+            return {
+              ExecuteRemoteBrowserAction: {
+                Success: true,
+                CurrentUrl: 'https://example.com/pricing',
+                Detail: 'Opened',
+              },
+            } as T;
+          }
+          return null;
+        },
+      };
+      channel.Initialize(context);
+      expect(channel.SerializeState()).toBeNull();
+
+      channel.GetToolDefinitions();
+      channel.RestoreState(JSON.stringify({
+        V: 1,
+        CurrentUrl: 'https://example.com/pricing',
+        History: [{ Url: 'https://example.com/pricing', VisitedAt: '2026-11-17T16:00:00Z' }],
+        ScreenshotDataUrl: 'data:image/png;base64,AAAA',
+      }));
+
+      const serialized = channel.SerializeState();
+      expect(serialized).not.toBeNull();
+      expect(JSON.parse(serialized!)).toMatchObject({
+        V: 1,
+        CurrentUrl: 'https://example.com/pricing',
+        History: [{ Url: 'https://example.com/pricing', VisitedAt: '2026-11-17T16:00:00Z' }],
+        ScreenshotDataUrl: 'data:image/png;base64,AAAA',
+      });
+
+      // Unsafe javascript:/svg+xml payloads must be rejected.
+      const unsafeRestore = channel.RestoreState(JSON.stringify({
+        V: 1,
+        CurrentUrl: 'javascript:alert(1)',
+        History: [{ Url: 'javascript:alert(1)' }],
+        ScreenshotDataUrl: 'data:image/svg+xml;base64,PHN2Zz4=',
+      }));
+      expect(unsafeRestore).toBe(false);
+    });
   });
 });

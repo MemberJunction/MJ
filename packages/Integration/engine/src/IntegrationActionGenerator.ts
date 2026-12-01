@@ -20,6 +20,7 @@
  */
 
 import { IMetadataProvider, Metadata, RunView, UserInfo, LogError } from '@memberjunction/core';
+import { RunOutsideCatalogScope } from './CatalogScope.js';
 import type {
     MJActionEntity,
     MJActionParamEntity,
@@ -76,7 +77,7 @@ interface GeneratedActionRecord {
 export class IntegrationActionGenerator {
 
     /** All verbs in canonical order, used by GenerateActionsForObject */
-    private static readonly AllVerbs: IntegrationActionVerb[] = [
+    private static readonly allVerbs: IntegrationActionVerb[] = [
         'Get', 'Create', 'Update', 'Delete', 'Upsert', 'Search', 'List',
     ];
 
@@ -91,6 +92,8 @@ export class IntegrationActionGenerator {
         contextUser: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GenerateIntegrationActionResult> {
+        // An Action describes the vendor's API, not one connection's projection of it.
+        return RunOutsideCatalogScope(async () => {
         const md = this.resolveProvider(provider);
         try {
             const objectInfo = await this.loadObjectInfo(md, integrationName, objectName, contextUser);
@@ -111,6 +114,7 @@ export class IntegrationActionGenerator {
             const msg = err instanceof Error ? err.message : String(err);
             return this.failure(verb, objectName, `Unexpected error: ${msg}`);
         }
+        });
     }
 
     /**
@@ -123,6 +127,8 @@ export class IntegrationActionGenerator {
         contextUser: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GenerateIntegrationActionResult[]> {
+        // An Action describes the vendor's API, not one connection's projection of it.
+        return RunOutsideCatalogScope(async () => {
         const md = this.resolveProvider(provider);
         const objectInfo = await this.loadObjectInfo(md, integrationName, objectName, contextUser);
         if (!objectInfo) {
@@ -136,6 +142,7 @@ export class IntegrationActionGenerator {
             results.push(await this.GenerateAction(integrationName, objectName, verb, contextUser, provider));
         }
         return results;
+        });
     }
 
     // ─── Provider ────────────────────────────────────────────────────
@@ -145,7 +152,7 @@ export class IntegrationActionGenerator {
     }
 
     private applicableVerbs(supportsWrite: boolean): IntegrationActionVerb[] {
-        return IntegrationActionGenerator.AllVerbs.filter(v => {
+        return IntegrationActionGenerator.allVerbs.filter(v => {
             if (v === 'Create' || v === 'Update' || v === 'Delete' || v === 'Upsert') return supportsWrite;
             return true; // Get, Search, List always
         });
@@ -169,6 +176,7 @@ export class IntegrationActionGenerator {
             ExtraFilter:
                 `Integration='${this.escape(integrationName)}' AND Name='${this.escape(objectName)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
         }, contextUser);
 
@@ -259,6 +267,7 @@ export class IntegrationActionGenerator {
             EntityName: 'MJ: Action Categories',
             ExtraFilter: `Name='${this.escape(name)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
         }, contextUser);
 
@@ -339,6 +348,7 @@ export class IntegrationActionGenerator {
             EntityName: 'MJ: Actions',
             ExtraFilter: `Name='${this.escape(actionName)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'entity_object',
         }, contextUser);
 

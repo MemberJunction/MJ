@@ -19,7 +19,7 @@ export interface FeedbackDialogOptions {
 }
 
 /**
- * Lightweight dialog reference replacing Kendo's DialogRef
+ * Lightweight dialog reference returned when a feedback dialog is opened
  */
 export class FeedbackDialogRef {
   private resultSubject = new Subject<{ success: boolean }>();
@@ -35,9 +35,14 @@ export class FeedbackDialogRef {
   }
 
   /** @internal Emit the result and complete */
-  _emitResult(result: { success: boolean }): void {
+  EmitResult(result: { success: boolean }): void {
     this.resultSubject.next(result);
     this.resultSubject.complete();
+  }
+
+  /** @deprecated Use {@link EmitResult}. */
+  _emitResult(result: { success: boolean }): void {
+    return this.EmitResult(result);
   }
 }
 

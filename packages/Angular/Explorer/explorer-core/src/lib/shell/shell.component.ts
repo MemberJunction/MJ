@@ -1,7 +1,8 @@
-import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener } from '@angular/core';
-import { ActivatedRoute, Router, NavigationEnd } from '@angular/router';
+import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ViewContainerRef, ViewChild, ElementRef, HostListener, inject } from '@angular/core';
+import { AngularAdapterService } from '@memberjunction/ng-react';
+import { ActivatedRoute, Router, NavigationEnd, NavigationError, NavigationCancel } from '@angular/router';
 import { Subscription, combineLatest, Subject } from 'rxjs';
-import { filter, takeUntil } from 'rxjs/operators';
+import { filter, skip, takeUntil } from 'rxjs/operators';
 import {
   ApplicationManager,
   WorkspaceStateManager,
@@ -15,7 +16,7 @@ import {
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
-import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration } from '@memberjunction/ng-shared';
+import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
@@ -31,14 +32,26 @@ import { LoadingTheme, LoadingAnimationType, AnimationStep, getActiveTheme } fro
 import { AppAccessDialogComponent, AppAccessDialogConfig, AppAccessDialogResult } from './components/dialogs/app-access-dialog.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMenuDivider, ApplicationInfoRef } from '../user-menu';
-import { MJUserEntity, InstanceConfigEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJUserImpersonationService } from '../user-impersonation';
+import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { FeedbackDialogService, FeedbackService } from '@memberjunction/ng-feedback';
+import { MJDiagnosticsService } from '@memberjunction/ng-diagnostics';
 import { PACKAGE_VERSION } from '@memberjunction/graphql-dataprovider';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { AppSwitcherStyle } from './components/header/app-switcher.component';
+import { ApplyShellChromePolicy, BaseShellChromePolicy, ShellChromeFlags } from './shell-chrome-policy';
+import {
+  ApplyShellChromeVisibilityToFlags,
+  ShellChromePolicyService,
+  ShellChromeVisibility,
+  UNRESTRICTED_SHELL_CHROME_VISIBILITY
+} from './services/shell-chrome-policy.service';
+import { SetReadinessBeacon } from './readiness-beacon';
+import { FindDashboardTabForUrl, OpenDashboardForUrl, ParseAppDashboardUrl } from './dashboard-tab-for-url';
+import { ApplyDeepLinkToRestoredWorkspace } from './deep-link-workspace';
 /**
  * Main shell component for the new Explorer UX.
  *
@@ -47,21 +60,6 @@ import { AppSwitcherStyle } from './components/header/app-switcher.component';
  * - Golden Layout-based tab container
  * - Unified workspace state management
  */
-/**
- * Instance-config-backed shell chrome flags, resolved once from InstanceConfigEngine
- * and cached for the component's lifetime. Angular change detection evaluates the
- * getters that expose these constantly, so a per-read engine lookup would run
- * thousands of times; resolving the whole set once keeps every read a field access.
- */
-interface ShellChromeFlags {
-  searchBar: boolean;
-  searchPreview: boolean;
-  notifications: boolean;
-  appSwitcher: boolean;
-  appSwitcherStyle: AppSwitcherStyle;
-  appNav: boolean;
-  recordOpenStyle: RecordOpenStyle;
-}
 
 @Component({
   standalone: false,
@@ -76,11 +74,64 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
-  activeApp: BaseApplication | null = null;
-  loading = true;
-  initialized = false;
+  ActiveApp: BaseApplication | null = null;
+
+  /** @deprecated Use {@link ActiveApp}. */
+  get activeApp(): BaseApplication | null {
+    return this.ActiveApp;
+  }
+  /** @deprecated Use {@link ActiveApp}. */
+  set activeApp(value: BaseApplication | null) {
+    this.ActiveApp = value;
+  }
+  private _loading = true;
+  /**
+   * Shell loading-screen flag, and the source of the Computer Use readiness
+   * beacon. When it clears, the shell has finished loading the active route's
+   * resource, so `data-mj-ready="true"` is published on `<html>`; raising it
+   * again on navigation clears the beacon.
+   *
+   * The beacon lives in this setter rather than at the call sites because ~22
+   * places assign `loading` — routing, resource load, app switch, error paths.
+   * Publishing here means every one of them stays correct for free.
+   */
+  get Loading(): boolean {
+    return this._loading;
+  }
+  set Loading(value: boolean) {
+    this._loading = value;
+    SetReadinessBeacon(!value);
+  }
+
+  /** @deprecated Use {@link Loading}. */
+  get loading(): boolean {
+    return this.Loading;
+  }
+  /** @deprecated Use {@link Loading}. */
+  set loading(value: boolean) {
+    this.Loading = value;
+  }
+  Initialized = false;
+
+  /** @deprecated Use {@link Initialized}. */
+  get initialized() {
+    return this.Initialized;
+  }
+  /** @deprecated Use {@link Initialized}. */
+  set initialized(value) {
+    this.Initialized = value;
+  }
   private waitingForFirstResource = false;
-  tabBarVisible = true; // Controlled by workspace manager
+  TabBarVisible = true;
+
+  /** @deprecated Use {@link TabBarVisible}. */
+  get tabBarVisible() {
+    return this.TabBarVisible;
+  }
+  /** @deprecated Use {@link TabBarVisible}. */
+  set tabBarVisible(value) {
+    this.TabBarVisible = value;
+  } // Controlled by workspace manager
 
   /**
    * True when the deployment uses the records-as-tabs record-open style
@@ -92,16 +143,91 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public get RecordTabsStyle(): boolean {
     return this.chromeFlags.recordOpenStyle === 'records';
   }
-  userMenuVisible = false; // User avatar context menu
-  mobileNavOpen = false; // Mobile navigation drawer
-  unreadNotificationCount = 0; // Notification badge count
+  UserMenuVisible = false;
+
+  /** @deprecated Use {@link UserMenuVisible}. */
+  get userMenuVisible() {
+    return this.UserMenuVisible;
+  }
+  /** @deprecated Use {@link UserMenuVisible}. */
+  set userMenuVisible(value) {
+    this.UserMenuVisible = value;
+  } // User avatar context menu
+  MobileNavOpen = false;
+
+  /** @deprecated Use {@link MobileNavOpen}. */
+  get mobileNavOpen() {
+    return this.MobileNavOpen;
+  }
+  /** @deprecated Use {@link MobileNavOpen}. */
+  set mobileNavOpen(value) {
+    this.MobileNavOpen = value;
+  } // Mobile navigation drawer
+  UnreadNotificationCount = 0;
+
+  /** @deprecated Use {@link UnreadNotificationCount}. */
+  get unreadNotificationCount() {
+    return this.UnreadNotificationCount;
+  }
+  /** @deprecated Use {@link UnreadNotificationCount}. */
+  set unreadNotificationCount(value) {
+    this.UnreadNotificationCount = value;
+  } // Notification badge count
+
+  /** True while the header Notifications dropdown popover is open. */
+  NotificationsPopoverOpen = false;
 
   // Global Activity indicator (P3)
-  activityItems: ActivityItem[] = [];
-  activityRunningCount = 0;
-  activityOpen = false;
-  isViewingSystemTab = false; // True when viewing a resource tab (not associated with a registered app)
-  loadingAppId: string | null = null; // ID of app currently being loaded (for app switcher loading indicator)
+  ActivityItems: ActivityItem[] = [];
+
+  /** @deprecated Use {@link ActivityItems}. */
+  get activityItems(): ActivityItem[] {
+    return this.ActivityItems;
+  }
+  /** @deprecated Use {@link ActivityItems}. */
+  set activityItems(value: ActivityItem[]) {
+    this.ActivityItems = value;
+  }
+  ActivityRunningCount = 0;
+
+  /** @deprecated Use {@link ActivityRunningCount}. */
+  get activityRunningCount() {
+    return this.ActivityRunningCount;
+  }
+  /** @deprecated Use {@link ActivityRunningCount}. */
+  set activityRunningCount(value) {
+    this.ActivityRunningCount = value;
+  }
+  ActivityOpen = false;
+
+  /** @deprecated Use {@link ActivityOpen}. */
+  get activityOpen() {
+    return this.ActivityOpen;
+  }
+  /** @deprecated Use {@link ActivityOpen}. */
+  set activityOpen(value) {
+    this.ActivityOpen = value;
+  }
+  IsViewingSystemTab = false;
+
+  /** @deprecated Use {@link IsViewingSystemTab}. */
+  get isViewingSystemTab() {
+    return this.IsViewingSystemTab;
+  }
+  /** @deprecated Use {@link IsViewingSystemTab}. */
+  set isViewingSystemTab(value) {
+    this.IsViewingSystemTab = value;
+  } // True when viewing a resource tab (not associated with a registered app)
+  LoadingAppId: string | null = null;
+
+  /** @deprecated Use {@link LoadingAppId}. */
+  get loadingAppId(): string | null {
+    return this.LoadingAppId;
+  }
+  /** @deprecated Use {@link LoadingAppId}. */
+  set loadingAppId(value: string | null) {
+    this.LoadingAppId = value;
+  } // ID of app currently being loaded (for app switcher loading indicator)
 
   // Loading animation state
   private loadingMessageInterval: ReturnType<typeof setInterval> | null = null;
@@ -118,6 +244,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private animationSequence: AnimationStep[] = [];
   private currentAnimationIndex = 0;
   private animationSequenceTimeout: ReturnType<typeof setTimeout> | null = null;
+  // Zero-grant no-access state
+  public HasZeroApplicationGrants = false;
+  public IsRefreshingAccess = false;
+  public NoAccessRefreshError = '';
+
   // Loading recovery reset
   ShowResetOption = false;
 
@@ -125,22 +256,103 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public readonly MJVersion: string = PACKAGE_VERSION;
   private loadingResetTimeout: ReturnType<typeof setTimeout> | null = null;
   private readonly loadingResetDelayMs = 20_000; // 20 seconds before showing reset option
-  currentLoadingText: string;
-  currentLoadingColor: string;
-  currentLoadingTextColor: string;
-  currentLoadingGradient: LogoGradient | null;
-  currentLoadingAnimation: 'pulse' | 'spin' | 'bounce' | 'pulse-spin' = 'pulse';
+  CurrentLoadingText: string;
+
+  /** @deprecated Use {@link CurrentLoadingText}. */
+  get currentLoadingText(): string {
+    return this.CurrentLoadingText;
+  }
+  /** @deprecated Use {@link CurrentLoadingText}. */
+  set currentLoadingText(value: string) {
+    this.CurrentLoadingText = value;
+  }
+  CurrentLoadingColor: string;
+
+  /** @deprecated Use {@link CurrentLoadingColor}. */
+  get currentLoadingColor(): string {
+    return this.CurrentLoadingColor;
+  }
+  /** @deprecated Use {@link CurrentLoadingColor}. */
+  set currentLoadingColor(value: string) {
+    this.CurrentLoadingColor = value;
+  }
+  CurrentLoadingTextColor: string;
+
+  /** @deprecated Use {@link CurrentLoadingTextColor}. */
+  get currentLoadingTextColor(): string {
+    return this.CurrentLoadingTextColor;
+  }
+  /** @deprecated Use {@link CurrentLoadingTextColor}. */
+  set currentLoadingTextColor(value: string) {
+    this.CurrentLoadingTextColor = value;
+  }
+  CurrentLoadingGradient: LogoGradient | null;
+
+  /** @deprecated Use {@link CurrentLoadingGradient}. */
+  get currentLoadingGradient(): LogoGradient | null {
+    return this.CurrentLoadingGradient;
+  }
+  /** @deprecated Use {@link CurrentLoadingGradient}. */
+  set currentLoadingGradient(value: LogoGradient | null) {
+    this.CurrentLoadingGradient = value;
+  }
+  CurrentLoadingAnimation: 'pulse' | 'spin' | 'bounce' | 'pulse-spin' = 'pulse';
+
+  /** @deprecated Use {@link CurrentLoadingAnimation}. */
+  get currentLoadingAnimation(): 'pulse' | 'spin' | 'bounce' | 'pulse-spin' {
+    return this.CurrentLoadingAnimation;
+  }
+  /** @deprecated Use {@link CurrentLoadingAnimation}. */
+  set currentLoadingAnimation(value: 'pulse' | 'spin' | 'bounce' | 'pulse-spin') {
+    this.CurrentLoadingAnimation = value;
+  }
 
   // User avatar state
-  userImageURL = '';
-  userIconClass: string | null = null;
+  UserImageURL = '';
+
+  /** @deprecated Use {@link UserImageURL}. */
+  get userImageURL() {
+    return this.UserImageURL;
+  }
+  /** @deprecated Use {@link UserImageURL}. */
+  set userImageURL(value) {
+    this.UserImageURL = value;
+  }
+  UserIconClass: string | null = null;
+
+  /** @deprecated Use {@link UserIconClass}. */
+  get userIconClass(): string | null {
+    return this.UserIconClass;
+  }
+  /** @deprecated Use {@link UserIconClass}. */
+  set userIconClass(value: string | null) {
+    this.UserIconClass = value;
+  }
   userName = '';
-  userEmail = '';
+  UserEmail = '';
+
+  /** @deprecated Use {@link UserEmail}. */
+  get userEmail() {
+    return this.UserEmail;
+  }
+  /** @deprecated Use {@link UserEmail}. */
+  set userEmail(value) {
+    this.UserEmail = value;
+  }
   private userEntity: MJUserEntity | null = null;
 
   // User menu plugin system
   private userMenu: BaseUserMenu | null = null;
-  public userMenuElements: UserMenuElement[] = [];
+  public UserMenuElements: UserMenuElement[] = [];
+
+  /** @deprecated Use {@link UserMenuElements}. */
+  public get userMenuElements(): UserMenuElement[] {
+    return this.UserMenuElements;
+  }
+  /** @deprecated Use {@link UserMenuElements}. */
+  public set userMenuElements(value: UserMenuElement[]) {
+    this.UserMenuElements = value;
+  }
   private destroy$ = new Subject<void>();
 
   // Pin progress overlay
@@ -148,13 +360,67 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public PinProgressText = '';
 
   // Search state
-  isSearchOpen = false;
-  searchableEntities: EntityInfo[] = [];
-  selectedEntity: EntityInfo | null = null;
-  @ViewChild('searchInput') searchInput!: ElementRef<HTMLInputElement>;
+  IsSearchOpen = false;
+
+  /** @deprecated Use {@link IsSearchOpen}. */
+  get isSearchOpen() {
+    return this.IsSearchOpen;
+  }
+  /** @deprecated Use {@link IsSearchOpen}. */
+  set isSearchOpen(value) {
+    this.IsSearchOpen = value;
+  }
+  SearchableEntities: EntityInfo[] = [];
+
+  /** @deprecated Use {@link SearchableEntities}. */
+  get searchableEntities(): EntityInfo[] {
+    return this.SearchableEntities;
+  }
+  /** @deprecated Use {@link SearchableEntities}. */
+  set searchableEntities(value: EntityInfo[]) {
+    this.SearchableEntities = value;
+  }
+  SelectedEntity: EntityInfo | null = null;
+
+  /** @deprecated Use {@link SelectedEntity}. */
+  get selectedEntity(): EntityInfo | null {
+    return this.SelectedEntity;
+  }
+  /** @deprecated Use {@link SelectedEntity}. */
+  set selectedEntity(value: EntityInfo | null) {
+    this.SelectedEntity = value;
+  }
+  @ViewChild('searchInput') SearchInput!: ElementRef<HTMLInputElement>;
+
+  /** @deprecated Use {@link SearchInput}. */
+  get searchInput(): ElementRef<HTMLInputElement> {
+    return this.SearchInput;
+  }
+  /** @deprecated Use {@link SearchInput}. */
+  set searchInput(value: ElementRef<HTMLInputElement>) {
+    this.SearchInput = value;
+  }
   /** Mobile drawer + its toggle — used to return focus to the toggle when the drawer closes. */
-  @ViewChild('mobileNavDrawer') mobileNavDrawer?: ElementRef<HTMLElement>;
-  @ViewChild('mobileNavToggle') mobileNavToggle?: ElementRef<HTMLButtonElement>;
+  @ViewChild('mobileNavDrawer') MobileNavDrawer?: ElementRef<HTMLElement>;
+
+  /** @deprecated Use {@link MobileNavDrawer}. */
+  get mobileNavDrawer(): ElementRef<HTMLElement> | undefined {
+    return this.MobileNavDrawer;
+  }
+  /** @deprecated Use {@link MobileNavDrawer}. */
+  set mobileNavDrawer(value: ElementRef<HTMLElement> | undefined) {
+    this.MobileNavDrawer = value;
+  }
+  @ViewChild('mobileNavToggle') MobileNavToggle?: ElementRef<HTMLButtonElement>;
+
+  /** @deprecated Use {@link MobileNavToggle}. */
+  get mobileNavToggle(): ElementRef<HTMLButtonElement> | undefined {
+    return this.MobileNavToggle;
+  }
+  /** @deprecated Use {@link MobileNavToggle}. */
+  set mobileNavToggle(value: ElementRef<HTMLButtonElement> | undefined) {
+    this.MobileNavToggle = value;
+  }
 
   // Legacy universal search overlay (omnibar-off MOBILE path) — opened by the
   // mobile search icon or Ctrl/Cmd+K when the inline composite isn't visible.
@@ -165,12 +431,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   // memoized `chromeFlags` accessor below (see ShellChromeFlags) so Angular's
   // change detection reads a cached field instead of hitting the engine per pass.
   private _chromeFlags: ShellChromeFlags | null = null;
+  /**
+   * The host's chrome policy (see {@link BaseShellChromePolicy}) — the identity unless a host
+   * registered a subclass. Consulted on every resolve; its `Changed` drops the cache.
+   */
+  private readonly chromePolicy: BaseShellChromePolicy =
+      MJGlobal.Instance.ClassFactory.CreateInstance<BaseShellChromePolicy>(BaseShellChromePolicy) ?? new BaseShellChromePolicy();
 
   /**
    * Resolve the instance-config chrome flags once and cache them. Computed live
    * from the fail-open defaults until InstanceConfigEngine has loaded, then frozen
    * on the first post-load read — so the pre-load defaults are never cached over
    * the real values, and every steady-state read is a plain field access.
+   *
+   * Instance Config is the ceiling; the host's chrome policy may narrow it per user
+   * (see {@link BaseShellChromePolicy}). The cache is dropped when the policy fires
+   * `Changed`, so an organization or plan switch repaints the chrome.
    */
   private get chromeFlags(): ShellChromeFlags {
       if (this._chromeFlags) {
@@ -178,7 +454,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
       const engine = InstanceConfigEngine.Instance;
       const rawStyle = engine.Get('Shell.AppSwitcher.Style');
-      const flags: ShellChromeFlags = {
+      const baseline: ShellChromeFlags = {
           searchBar: engine.GetBoolean('Shell.SearchBar.Enabled', true),
           searchPreview: engine.GetBoolean('Shell.SearchBar.EnablePreview', true),
           notifications: engine.GetBoolean('Shell.Notifications.Enabled', true),
@@ -187,20 +463,90 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // to 'auto' (compact under a handful of apps, launcher otherwise)
           appSwitcherStyle: rawStyle === 'launcher' || rawStyle === 'compact' ? rawStyle : 'auto',
           appNav: engine.GetBoolean('Shell.AppNav.Enabled', true),
+          // The same key explorer-app read directly before the overlay went through the policy;
+          // explorer-app now reads the resolved bit from ChromeFlags.
+          chatOverlay: engine.GetBoolean('Shell.ChatOverlay.Enabled', true),
           // Resolved (and pushed to collaborators) in resolveRecordOpenStyle()
           // during initializeShell — NEVER as a getter side effect; getters
           // run at change detection's whim and startup correctness must not
           // depend on when a template happens to be evaluated.
           recordOpenStyle: this.resolvedRecordOpenStyle,
       };
-      if (engine.Loaded) {
+      const hostScoped = ApplyShellChromePolicy(baseline, this.chromePolicy);
+      const flags = ApplyShellChromeVisibilityToFlags(hostScoped, this.getPolicyVisibility());
+      if (engine.Loaded && (!this.shellChromePolicyService || UserInfoEngine.Instance.Loaded || Boolean(UserInfoEngine.Instance.LoadedForUserId))) {
           this._chromeFlags = flags;
       }
       return flags;
   }
 
+  /**
+   * Resolves current shell chrome visibility from `ShellChromePolicyService`, falling back
+   * safely to unrestricted visibility when constructed outside Angular DI in unit test harnesses.
+   */
+  private getPolicyVisibility(): ShellChromeVisibility {
+      if (!this.shellChromePolicyService) {
+          return UNRESTRICTED_SHELL_CHROME_VISIBILITY;
+      }
+      let providerForPolicy: ShellComponent['ProviderToUse'] | null = null;
+      try {
+          providerForPolicy = this.ProviderToUse ?? null;
+      } catch {
+          providerForPolicy = null;
+      }
+      const restrictedAppId = this.authBase?.GetSessionScope?.()?.restrictedToApplicationId ?? null;
+      return this.shellChromePolicyService.GetVisibility({
+          provider: providerForPolicy,
+          sessionRestrictedToApplicationId: restrictedAppId,
+      });
+  }
+
+  /**
+   * The resolved chrome, for collaborators outside the shell. explorer-app reads `chatOverlay`
+   * from here (through its view query on this component) so the overlay follows the host's
+   * chrome policy with ONE policy instance and ONE `Changed`; the memoization above makes a
+   * read from a parent's change detection a field access. Read-only on purpose: this IS the
+   * memo, and a consumer writing to it would poison the shell's own chrome.
+   */
+  public get ChromeFlags(): Readonly<ShellChromeFlags> {
+      return this.chromeFlags;
+  }
+
+  /** The policy's answer may have changed: forget the cached flags and repaint. */
+  private onChromePolicyChanged(): void {
+      this._chromeFlags = null;
+      if (this.userMenu) {
+          this.userMenu.UpdateContext({
+              showAdminMenuItems: this.ShowAdminMenuItems
+          });
+          this.refreshMenuElements();
+      }
+      this.cdr.markForCheck();
+  }
+
   /** The record-open style resolved at startup ('records' until resolved) */
   private resolvedRecordOpenStyle: RecordOpenStyle = 'records';
+
+  /**
+   * When the current url became current.
+   *
+   * It exists so a url sync can tell whether it is reacting to something OLDER than the active tab.
+   * Without it the only available answer was Date.now(), which is newer than everything and so can
+   * never lose -- the bug this was added for.
+   *
+   * SEEDED AT CONSTRUCTION, AND UPDATED ON EVERY NavigationEnd THIS COMPONENT SEES — which is not
+   * quite every NavigationEnd, and the difference is worth stating because an earlier version of this
+   * comment claimed otherwise. On a deep link `ngOnInit` starts `InitializeShell` FROM the first
+   * NavigationEnd, and the subscriber that maintains this field is created later, inside that method.
+   * So the first navigation is never stamped, and the startup sync at the end of `InitializeShell`
+   * compares against construction time instead.
+   *
+   * That is harmless where it has been looked at: by the time the startup sync runs, the tab the url
+   * matches is the active tab, so the guard is not reached. It is recorded rather than fixed because
+   * the construction seed and the first navigation are milliseconds apart, and because a reader who
+   * trusts the old wording would mis-reason about the startup path.
+   */
+  private lastNavigationAt = Date.now();
 
   /**
    * Resolve `Shell.RecordOpen.Style` from instance config and push it to the
@@ -229,6 +575,19 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.workspaceManager.TempTabConsumptionFilter = this.resolvedRecordOpenStyle === 'records'
         ? (tab) => !IsRecordsTabConfiguration(tab.configuration)
         : null;
+      // The records region's OWN temp-tab pool (TabRequest.TempScope 'records').
+      // Region membership again, not record identity, so a record docked to the
+      // workspace is in neither pool: "Move to Workspace" takes a record out of
+      // preview replacement, which is the point of docking it.
+      // A tab whose form enters edit mode is PROMOTED — pinned by
+      // TabContainerComponent.PromoteRecordTabOnEdit — and so leaves this pool
+      // permanently (VS Code's promote-on-modify). The IsRecordTabEditing read
+      // below is the fallback for resources that report IsEditing() without
+      // raising ResourceEditModeChangedEvent: such a tab still leaves the pool
+      // while editing, though only transiently (#4345).
+      this.workspaceManager.RecordsRegionTabFilter = this.resolvedRecordOpenStyle === 'records'
+        ? (tab) => IsRecordsRegionTab(tab.configuration) && !this.TabContainerRef?.IsRecordTabEditing(tab.id)
+        : null;
   }
 
   get ShowSearchBar(): boolean {
@@ -252,6 +611,45 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
   get ShowSearchPreview(): boolean {
       return this.chromeFlags.searchPreview;
+  }
+  /** Visibility gate for administrative and workspace-management user menu items. */
+  public get ShowAdminMenuItems(): boolean {
+      return this.getPolicyVisibility().showAdminMenuItems;
+  }
+  /** True when the authenticated session resolves to a restricted participant profile. */
+  public get IsRestrictedParticipant(): boolean {
+      return this.getPolicyVisibility().isRestrictedParticipant;
+  }
+  /** Command palette is only mounted when either global search or app switching is enabled. */
+  public get ShowCommandPalette(): boolean {
+      return this.ShowSearchBar || this.ShowAppSwitcher;
+  }
+  /** Template visibility predicate for user menu items under `@if`/`@for` control flow. */
+  public IsUserMenuItemVisible(item: UserMenuItem): boolean {
+      return this.ShowAdminMenuItems || (!item.adminOnly && !item.developerOnly);
+  }
+  /**
+   * Returns visible user-menu elements with leading, trailing, and consecutive
+   * `UserMenuDivider` entries stripped so hidden item groups never leave orphan dividers.
+   */
+  public GetVisibleUserMenuElements(): UserMenuElement[] {
+      const elements = this.UserMenuElements ?? [];
+      const result: UserMenuElement[] = [];
+      for (const element of elements) {
+          if (isUserMenuDivider(element)) {
+              if (result.length > 0 && !isUserMenuDivider(result[result.length - 1])) {
+                  result.push(element);
+              }
+              continue;
+          }
+          if (this.IsUserMenuItemVisible(element)) {
+              result.push(element);
+          }
+      }
+      if (result.length > 0 && isUserMenuDivider(result[result.length - 1])) {
+          result.pop();
+      }
+      return result;
   }
   /**
    * Two-layer gate for the unified Ctrl+K command palette (omnibar):
@@ -319,31 +717,78 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Palette footer gear → My Profile (where the Command Palette section lives). */
   OnPaletteSettingsRequested(): void {
       this.profileDialogService.open(this.viewContainerRef, {
-          avatarUrl: this.userImageURL || null,
-          avatarIconClass: this.userIconClass || null
+          avatarUrl: this.UserImageURL || null,
+          avatarIconClass: this.UserIconClass || null
       });
   }
 
-  @ViewChild('omnibarPalette') omnibarPalette?: { Open(initialQuery?: string): void };
+  @ViewChild('omnibarPalette') OmnibarPalette?: { Open(initialQuery?: string): void };
+
+  /** @deprecated Use {@link OmnibarPalette}. */
+  get omnibarPalette(): { Open(initialQuery?: string): void } | undefined {
+    return this.OmnibarPalette;
+  }
+  /** @deprecated Use {@link OmnibarPalette}. */
+  set omnibarPalette(value: { Open(initialQuery?: string): void } | undefined) {
+    this.OmnibarPalette = value;
+  }
 
   /** Legacy inline search composite (omnibar-off desktop). Structural typing keeps
       the shell decoupled from the ng-search component class. */
-  @ViewChild('shellSearchComposite') shellSearchComposite: {
+  @ViewChild('shellSearchComposite') ShellSearchComposite: {
     Focus?(): void;
     MinRelevancePercent?: number;
     SelectedScopeIDs?: string[];
   } | undefined;
 
+  /** @deprecated Use {@link ShellSearchComposite}. */
+  get shellSearchComposite(): {
+    Focus?(): void;
+    MinRelevancePercent?: number;
+    SelectedScopeIDs?: string[];
+  } | undefined {
+    return this.ShellSearchComposite;
+  }
+  /** @deprecated Use {@link ShellSearchComposite}. */
+  set shellSearchComposite(value: {
+    Focus?(): void;
+    MinRelevancePercent?: number;
+    SelectedScopeIDs?: string[];
+  } | undefined) {
+    this.ShellSearchComposite = value;
+  }
+
   /** Header affordance click → open the palette. */
   OpenOmnibar(initialQuery = ''): void {
-      this.omnibarPalette?.Open(initialQuery);
+      if (!this.ShowSearchBar) {
+          return;
+      }
+      this.OmnibarPalette?.Open(initialQuery);
   }
 
   // Tab container reference for thumbnail capture
-  @ViewChild(TabContainerComponent) tabContainerRef!: TabContainerComponent;
+  @ViewChild(TabContainerComponent) TabContainerRef!: TabContainerComponent;
+
+  /** @deprecated Use {@link TabContainerRef}. */
+  get tabContainerRef(): TabContainerComponent {
+    return this.TabContainerRef;
+  }
+  /** @deprecated Use {@link TabContainerRef}. */
+  set tabContainerRef(value: TabContainerComponent) {
+    this.TabContainerRef = value;
+  }
 
   // App access dialog
-  @ViewChild('appAccessDialog') appAccessDialog!: AppAccessDialogComponent;
+  @ViewChild('appAccessDialog') AppAccessDialog!: AppAccessDialogComponent;
+
+  /** @deprecated Use {@link AppAccessDialog}. */
+  get appAccessDialog(): AppAccessDialogComponent {
+    return this.AppAccessDialog;
+  }
+  /** @deprecated Use {@link AppAccessDialog}. */
+  set appAccessDialog(value: AppAccessDialogComponent) {
+    this.AppAccessDialog = value;
+  }
   private pendingAppPath: string | null = null; // Store the app path we tried to access
 
   /**
@@ -353,7 +798,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * this is bound directly in the shell nav template's @for/@if. Filters out apps
    * that have HideNavBarIconWhenActive=true and are currently active.
    */
-  public leftOfSwitcherApps: BaseApplication[] = [];
+  public LeftOfSwitcherApps: BaseApplication[] = [];
+
+  /** @deprecated Use {@link LeftOfSwitcherApps}. */
+  public get leftOfSwitcherApps(): BaseApplication[] {
+    return this.LeftOfSwitcherApps;
+  }
+  /** @deprecated Use {@link LeftOfSwitcherApps}. */
+  public set leftOfSwitcherApps(value: BaseApplication[]) {
+    this.LeftOfSwitcherApps = value;
+  }
 
   /**
    * Nav Bar apps positioned to the left of the user menu.
@@ -361,7 +815,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * (see {@link recomputeNavBarApps}). Filters out apps that have
    * HideNavBarIconWhenActive=true and are currently active.
    */
-  public leftOfUserMenuApps: BaseApplication[] = [];
+  public LeftOfUserMenuApps: BaseApplication[] = [];
+
+  /** @deprecated Use {@link LeftOfUserMenuApps}. */
+  public get leftOfUserMenuApps(): BaseApplication[] {
+    return this.LeftOfUserMenuApps;
+  }
+  /** @deprecated Use {@link LeftOfUserMenuApps}. */
+  public set leftOfUserMenuApps(value: BaseApplication[]) {
+    this.LeftOfUserMenuApps = value;
+  }
 
   /**
    * Recompute the precomputed nav-bar app arrays. Called only when the active app
@@ -369,11 +832,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * (and their per-app UUIDsEqual checks) out of the per-CD-cycle hot path.
    */
   private recomputeNavBarApps(): void {
-    this.leftOfSwitcherApps = this.appManager.GetNavBarApps('Left of App Switcher')
-      .filter(app => !(app.HideNavBarIconWhenActive && UUIDsEqual(app.ID, this.activeApp?.ID)));
-    this.leftOfUserMenuApps = this.appManager.GetNavBarApps('Left of User Menu')
-      .filter(app => !(app.HideNavBarIconWhenActive && UUIDsEqual(app.ID, this.activeApp?.ID)));
+    this.LeftOfSwitcherApps = this.appManager.GetNavBarApps('Left of App Switcher')
+      .filter(app => !(app.HideNavBarIconWhenActive && UUIDsEqual(app.ID, this.ActiveApp?.ID)));
+    this.LeftOfUserMenuApps = this.appManager.GetNavBarApps('Left of User Menu')
+      .filter(app => !(app.HideNavBarIconWhenActive && UUIDsEqual(app.ID, this.ActiveApp?.ID)));
   }
+
+  /** Warms the React runtime (CDN scripts) after login; see InitializeShell(). Field-injected so the constructor signature is unchanged. */
+  private reactAdapter = inject(AngularAdapterService);
+  private diagnosticsService = inject(MJDiagnosticsService, { optional: true });
+  private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
+  private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
+  public DiagnosticDialogOpen = false;
 
   constructor(
     private appManager: ApplicationManager,
@@ -391,7 +861,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     private profileDialogService: ProfileDialogService,
     private viewContainerRef: ViewContainerRef,
     private titleService: TitleService,
-    public developerModeService: DeveloperModeService,
+    public DeveloperModeService: DeveloperModeService,
     private startupValidationService: StartupValidationService,
     private commandPaletteService: CommandPaletteService,
     private themeService: ThemeService,
@@ -410,7 +880,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const providerForServices = this.ProviderToUse;
     this.appManager.Provider = providerForServices;
     this.workspaceManager.Provider = providerForServices;
-    this.developerModeService.Provider = providerForServices;
+    this.DeveloperModeService.Provider = providerForServices;
     this.startupValidationService.Provider = providerForServices;
     if (SharedService.Instance) SharedService.Instance.Provider = providerForServices;
 
@@ -421,54 +891,100 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.initializeAnimationFromTheme();
 
     // Set first message
-    this.currentLoadingText = this.activeTheme.messages[0];
+    this.CurrentLoadingText = this.activeTheme.Messages[0];
 
-    if (this.activeTheme.staticColors) {
+    if (this.activeTheme.StaticColors) {
       // Standard theme: keep MJ blue, no gradient
-      this.currentLoadingColor = this.activeTheme.colors[0];
-      this.currentLoadingTextColor = '#757575'; // Default gray text
-      this.currentLoadingGradient = null;
+      this.CurrentLoadingColor = this.activeTheme.Colors[0];
+      this.CurrentLoadingTextColor = '#757575'; // Default gray text
+      this.CurrentLoadingGradient = null;
     } else {
       // Themed period: use theme colors and first gradient from the start
-      this.currentLoadingColor = this.activeTheme.colors[0];
-      this.currentLoadingTextColor = this.activeTheme.colors[0];
+      this.CurrentLoadingColor = this.activeTheme.Colors[0];
+      this.CurrentLoadingTextColor = this.activeTheme.Colors[0];
 
       // Set initial gradient if theme has gradients
-      if (this.activeTheme.gradients && this.activeTheme.gradients.length > 0) {
-        this.currentLoadingGradient = this.activeTheme.gradients[0];
+      if (this.activeTheme.Gradients && this.activeTheme.Gradients.length > 0) {
+        this.CurrentLoadingGradient = this.activeTheme.Gradients[0];
       } else {
-        this.currentLoadingGradient = null;
+        this.CurrentLoadingGradient = null;
       }
     }
   }
 
+  /** @deprecated Use {@link DeveloperModeService}. */
+  public get developerModeService(): DeveloperModeService {
+    return this.DeveloperModeService;
+  }
+  /** @deprecated Use {@link DeveloperModeService}. */
+  public set developerModeService(value: DeveloperModeService) {
+    this.DeveloperModeService = value;
+  }
+
+  /** Adds each finished navigation to the diagnostics breadcrumb trail. */
+  private subscribeRouteBreadcrumbs(): void {
+    const diagnostics = this.diagnosticsService;
+    if (!diagnostics) {
+      return;
+    }
+    this.subscriptions.push(
+      this.router.events
+        .pipe(filter((event): event is NavigationEnd => event instanceof NavigationEnd))
+        .subscribe((event) => diagnostics.RecordRouteBreadcrumb(event.urlAfterRedirects || event.url))
+    );
+  }
+
   async ngOnInit(): Promise<void> {
     try {
+      this.diagnosticsService?.Initialize();
+      this.subscribeRouteBreadcrumbs();
+      let loggedIn = false;
+      let shellInitialized = false;
+      const initShellOnce = async (): Promise<void> => {
+        if (shellInitialized) {
+          return;
+        }
+        shellInitialized = true;
+        this.initialNavigationComplete = true;
+        await this.InitializeShell();
+      };
+
+      // Subscribe to router settlement events (NavigationEnd, NavigationError on unmatched routes,
+      // or NavigationCancel) before LoggedIn fires so we never miss a navigation that settled early
+      // or hang forever when a bad URL triggers NavigationError and resets to '/'.
+      this.subscriptions.push(
+        this.router.events.pipe(
+          filter(
+            (event): event is NavigationEnd | NavigationError | NavigationCancel =>
+              event instanceof NavigationEnd ||
+              event instanceof NavigationError ||
+              event instanceof NavigationCancel
+          ),
+          filter(() => !this.initialNavigationComplete)
+        ).subscribe(async () => {
+          this.initialNavigationComplete = true;
+          if (loggedIn) {
+            await initShellOnce();
+          }
+        })
+      );
+
       MJGlobal.Instance.GetEventListener(true).subscribe(async (loginEvent) => {
         if (loginEvent.event === MJEventType.LoggedIn) {
-          if (this.authBase.initialPath === "/") {
-            // Base route - no need to wait for NavigationEnd
-            await this.initializeShell();
-          }
-          else {
-            // Deep link route - wait for NavigationEnd to ensure router URL is correct
-            this.router.events.pipe(
-              filter((event): event is NavigationEnd => event instanceof NavigationEnd),
-              filter(() => !this.initialNavigationComplete)
-            ).subscribe(async () => {
-              this.initialNavigationComplete = true;
-              await this.initializeShell();
-            });
+          loggedIn = true;
+          if (this.authBase.initialPath === "/" || this.initialNavigationComplete) {
+            // Base route or initial router navigation already settled
+            await initShellOnce();
           }
         }
       });
 
     } catch (error) {
-      this.loading = false;
+      this.Loading = false;
     }
   }
 
-  async initializeShell(): Promise<void> {
+  async InitializeShell(): Promise<void> {
     // Start the loading animation with cycling messages
     this.startLoadingAnimation();
 
@@ -481,6 +997,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     await InstanceConfigEngine.Instance.Config(false).catch(() => {
         LogStatus('InstanceConfigEngine initialization skipped (not critical)');
     });
+
+    // The browser has no process environment, so Instance Config is where an administrator turns
+    // metadata form contributions off. Applied here, before workspace initialization opens a form.
+    InteractiveFormsEngine.ApplyInstanceConfiguration(InstanceConfigEngine.Instance);
 
     // Resolve the record-open style EAGERLY, before workspace initialization.
     // The first workspace configuration emission fires synchronously inside
@@ -499,26 +1019,60 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       throw new Error('No current user found');
     }
 
+    // Diagnostics capture runs in memory until this status arrives; a status with capture off stops it
+    void this.diagnosticsService?.LoadServerStatus();
+
     // Check the current URL to determine if we're loading from a URL-based navigation
     const currentUrl = this.router.url;
     this.urlBasedNavigation = currentUrl.includes('/app/') || currentUrl.includes('/resource/');
 
-    // Wait for workspace initialization to complete before allowing any tab operations
-    await this.workspaceManager.Initialize(user.ID);
+    // Wait for workspace initialization to complete before allowing any tab operations.
+    // On a deep link the URL's query params are written into the matching restored tab
+    // BEFORE the configuration is published, so the URL — not the saved workspace — is what
+    // that tab's component first sees (see ApplyDeepLinkToRestoredWorkspace).
+    const startupUrl = currentUrl;
+    const startupPath = startupUrl.split('?')[0];
+    const startupIsDeepLink = startupPath.length > 1 && startupPath !== '/';
+    await this.workspaceManager.Initialize(
+      user.ID,
+      startupIsDeepLink ? { PrepareConfiguration: config => this.applyStartupDeepLink(config, startupUrl) } : undefined
+    );
+
+    // A saved tab of a nav item that moved to another app becomes a tab of that app's nav item: once now, before the
+    // shell syncs the URL or the active app from the saved tabs, and again each time the user's app list changes.
+    this.subscriptions.push(await this.navigationService.WatchMovedNavItemTabs());
 
     // Subscribe to tab bar visibility changes
     this.subscriptions.push(
       this.workspaceManager.TabBarVisible.subscribe(visible => {
-        this.tabBarVisible = visible;
+        this.TabBarVisible = visible;
       })
     );
+
+    // The host's chrome policy says its answer may have changed (org or plan switch)
+    this.subscriptions.push(
+      this.chromePolicy.Changed.subscribe(() => this.onChromePolicyChanged())
+    );
+
+    // Sync participant shell chrome policy once startup/UserInfoEngine completes and on updates
+    if (this.shellChromePolicyService) {
+      this.shellChromePolicyService.Refresh({
+        provider: this.ProviderToUse,
+        sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
+      });
+      this.subscriptions.push(
+        this.shellChromePolicyService.Visibility$
+          .pipe(skip(1), takeUntil(this.destroy$))
+          .subscribe(() => this.onChromePolicyChanged())
+      );
+    }
 
     // Subscribe to the global Activity tracker (Run Pipeline, Sync, Cluster, …)
     this.subscriptions.push(
       this.activityService.Activities$.subscribe(items => {
-        this.activityItems = items;
-        this.activityRunningCount = items.filter(i => i.Status === 'running').length;
-        if (items.length === 0) this.activityOpen = false;
+        this.ActivityItems = items;
+        this.ActivityRunningCount = items.filter(i => i.Status === 'running').length;
+        if (items.length === 0) this.ActivityOpen = false;
         this.cdr.detectChanges();
       })
     );
@@ -526,7 +1080,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Subscribe to unread notification count changes
     this.subscriptions.push(
       MJNotificationService.UnreadCount$.subscribe(count => {
-        this.unreadNotificationCount = count;
+        this.UnreadNotificationCount = count;
         this.cdr.detectChanges();
       })
     );
@@ -534,7 +1088,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Subscribe to active app changes
     this.subscriptions.push(
       this.appManager.ActiveApp.subscribe(async app => {
-        this.activeApp = app;
+        this.ActiveApp = app;
         this.recomputeNavBarApps();
         this.cdr.detectChanges();
 
@@ -575,10 +1129,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         // bound in the header template.
         this.recomputeNavBarApps();
 
+        // An app-locked session (magic link) whose user cannot read, or has no, User Application rows
+        // still gets its scoped app: adopt it before deciding there are no apps. Adopting re-emits
+        // Applications, which re-enters this handler with the app present.
+        const sessionLockedId = this.authBase.GetSessionScope()?.restrictedToApplicationId;
+        if (sessionLockedId && this.appManager.AdoptSessionApplication(sessionLockedId)) {
+          return;
+        }
+
         // Handle the case where user has no apps at all (only after loading is complete)
         if (apps.length === 0) {
           await this.handleNoAppsAvailable();
           return;
+        }
+
+        if (this.HasZeroApplicationGrants) {
+          this.HasZeroApplicationGrants = false;
+          this.NoAccessRefreshError = '';
+          this.IsRefreshingAccess = false;
+          this.shellChromePolicyService?.Refresh({
+            provider: this.ProviderToUse,
+            sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
+          });
+          this._chromeFlags = null;
+          this.cdr.detectChanges();
         }
 
         // App-locked session (e.g. magic-link): ignore whatever app the URL names
@@ -601,27 +1175,35 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           }
         }
 
-        // Check if URL specifies an app by parsing the browser URL
+        // Check if URL specifies an app by parsing the browser URL (strip query string and fragment first)
         const currentUrl = this.router.url;
-        const appMatch = currentUrl.match(/\/app\/([^\/]+)/);
+        const currentUrlPath = (currentUrl || '').split('#')[0].split('?')[0];
+        const appMatch = currentUrlPath.match(/\/app\/([^\/?#]+)/);
 
         if (appMatch) {
           const routeAppPath = decodeURIComponent(appMatch[1]);
           // Find the app from the URL by Path (or Name for backwards compatibility)
-          const urlApp = this.appManager.GetAppByPath(routeAppPath);
+          const urlApp = this.appManager.GetAppByPath(routeAppPath) || this.appManager.GetAppByName(routeAppPath);
 
           if (urlApp) {
             // Set the app from URL - takes precedence over workspace restoration
             await this.appManager.SetActiveApp(urlApp.ID);
 
             // If the URL is just /app/:appName (no nav item), create default tab
-            const hasNavItem = currentUrl.match(/\/app\/[^\/]+\/[^\/]+/);
+            const hasNavItem = currentUrlPath.match(/\/app\/[^\/]+\/[^\/]+/);
 
             if (!hasNavItem) {
               const existingTabs = this.workspaceManager.GetAppTabs(urlApp.ID);
               if (existingTabs.length === 0) {
                 const tabRequest = await urlApp.CreateDefaultTab();
                 if (tabRequest) {
+                  const urlParams = this.extractQueryParamsFromUrl(currentUrl);
+                  if (Object.keys(urlParams).length > 0) {
+                    tabRequest.Configuration = {
+                      ...(tabRequest.Configuration || {}),
+                      queryParams: urlParams
+                    };
+                  }
                   this.tabService.OpenTab(tabRequest);
                 }
               }
@@ -656,7 +1238,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Replay any tab requests that were queued before we subscribed
     // This handles the case where ResourceResolver creates requests before shell is ready
     const queuedRequests = this.tabService.GetQueuedRequests();
-    if (queuedRequests.length > 0) {
+    if (queuedRequests.length > 0 && !this.HasZeroApplicationGrants) {
       for (const request of queuedRequests) {
         await this.processTabRequest(request);
       }
@@ -674,7 +1256,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Subscribe to workspace configuration changes to sync URL and active app
     this.subscriptions.push(
       this.workspaceManager.Configuration.subscribe(async config => {
-        if (config && this.initialized) {
+        if (config && this.Initialized) {
           this.latestSyncedConfig = config;
           // Sync active app with active tab's application
           await this.syncActiveAppWithTab(config);
@@ -701,8 +1283,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.router.events.pipe(
         filter((event): event is NavigationEnd => event instanceof NavigationEnd)
       ).subscribe(event => {
-        if (this.initialized) {
-          this.syncWorkspaceWithUrl(event.urlAfterRedirects || event.url);
+        // Record WHEN the url changed, whether or not the shell is ready to act on it: the stamp is
+        // what later tells a sync that it is older than an activation it would otherwise override.
+        this.lastNavigationAt = Date.now();
+        if (this.Initialized) {
+          this.syncWorkspaceWithUrl(event.urlAfterRedirects || event.url, this.lastNavigationAt);
         }
       })
     );
@@ -720,8 +1305,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (updateEvent.eventCode === EventCodes.AvatarUpdated) {
           const md = this.ProviderToUse;
           const currentUserInfo = md.CurrentUser;
-          const userEntity = await md.GetEntityObject<any>('MJ: Users');
+          const userEntity = await md.GetEntityObject<MJUserEntity>('MJ: Users');
           await userEntity.Load(currentUserInfo.ID);
+          // The user menu reads its own context entity (GetUserDisplayInfo), so refresh it too.
+          this.userEntity = userEntity;
+          this.userMenu?.UpdateContext({ userEntity });
           this.applyUserAvatar(userEntity);
         }
       })
@@ -735,14 +1323,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       MJGlobal.Instance.GetEventListener(false).subscribe(async event => {
         if (event.event === MJEventType.TenantChanged) {
           if (event.eventCode === 'TenantChanging') {
-            this.currentLoadingText = 'Switching organization...';
-            this.loading = true;
+            this.CurrentLoadingText = 'Switching organization...';
+            this.Loading = true;
             this.cdr.detectChanges();
-          } else if (event.eventCode === 'TenantChanged' && this.tabContainerRef) {
+          } else if (event.eventCode === 'TenantChanged' && this.TabContainerRef) {
             try {
-              await this.tabContainerRef.ReloadAllTabs();
+              await this.TabContainerRef.ReloadAllTabs();
             } finally {
-              this.loading = false;
+              this.Loading = false;
               this.cdr.detectChanges();
             }
           }
@@ -753,7 +1341,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Load searchable entities for search functionality
     await this.loadSearchableEntities();
 
-    this.initialized = true;
+    this.Initialized = true;
     this.waitingForFirstResource = true;
 
     // Decide whether to restore workspace state or honor the current URL.
@@ -763,22 +1351,53 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const initialUrl = this.router.url.split('?')[0]; // ignore query params for this check
     const isDeepLink = initialUrl.length > 1 && initialUrl !== '/';
 
-    const initConfig = this.workspaceManager.GetConfiguration();
-    if (isDeepLink) {
-      // User navigated to a specific URL — sync workspace to match the URL,
-      // not the other way around. The ResourceResolver will have created a tab
-      // for this URL; we just need to activate it.
-      await this.syncWorkspaceWithUrl(this.router.url);
-    } else if (initConfig && initConfig.activeTabId) {
-      // Bare root URL — restore last workspace state
-      await this.syncActiveAppWithTab(initConfig);
-      this.syncUrlWithWorkspace(initConfig);
+    let deepLinkResolved = false;
+    if (!this.HasZeroApplicationGrants) {
+      if (isDeepLink) {
+        // User navigated to a specific URL — sync workspace to match the URL,
+        // not the other way around. The ResourceResolver will have created a tab
+        // for this URL; we just need to activate it.
+        deepLinkResolved = await this.syncWorkspaceWithUrl(this.router.url);
+      }
+
+      if (!deepLinkResolved && !this.pendingAppPath) {
+        await this.restoreOrOpenFallbackTab();
+      }
     }
 
     // Force change detection to sync Angular's expected values after all async
     // state changes (apps loaded, searchableEntities populated, etc.) to prevent
     // NG0100 ExpressionChangedAfterItHasBeenCheckedError in dev mode
     this.cdr.detectChanges();
+
+    // Explorer is a host where users routinely open interactive component artifacts, so warm the
+    // React runtime in the background now that the user is signed in. ArtifactsModule no longer
+    // does this on construction (#4802). Non-blocking; Preload() logs and retries on demand.
+    this.reactAdapter.Preload();
+  }
+
+  /**
+   * PrepareConfiguration hook for the startup deep link: when the URL carries query params and
+   * resolves to a tab already in the restored workspace, that tab takes the URL's params and
+   * becomes active. Runs before any tab component mounts.
+   */
+  private async applyStartupDeepLink(config: WorkspaceConfiguration, url: string): Promise<WorkspaceConfiguration> {
+    const urlParams = this.extractQueryParamsFromUrl(url);
+    if (Object.keys(urlParams).length === 0 || !config.tabs?.length) {
+      return config;
+    }
+    // findTabForUrl resolves /app/... URLs through the user's app list, which ApplicationManager
+    // is still loading when workspace initialization calls this hook; resolving now would match no
+    // app and drop the deep link. Waiting is cheap (the app list loads in parallel with the
+    // workspace) and resolves even when loading fails.
+    await this.appManager.WhenReady();
+    const tab = await this.findTabForUrl(url, config.tabs);
+    return tab ? ApplyDeepLinkToRestoredWorkspace(config, tab.id, urlParams, new Date().toISOString()) : config;
+  }
+
+  /** @deprecated Use {@link InitializeShell}. */
+  async initializeShell(): Promise<void> {
+    return this.InitializeShell();
   }
 
   /**
@@ -807,6 +1426,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Process a tab request (from subscription or replay)
    */
   private async processTabRequest(request: any): Promise<void> {
+    if (this.HasZeroApplicationGrants) {
+      return;
+    }
     const app = this.appManager.GetAppById(request.ApplicationId);
     const appColor = app?.GetColor() || '#757575';
 
@@ -822,13 +1444,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // 1. We're initialized (past the startup phase)
     // 2. App is different from current
     // 3. Either NOT in URL-based navigation mode, OR this IS a URL-based tab
-    const shouldSetActiveApp = this.initialized &&
+    const shouldSetActiveApp = this.Initialized &&
                               app &&
                               !UUIDsEqual(currentActiveApp?.ID, request.ApplicationId) &&
                               (!this.urlBasedNavigation || isUrlBasedTab);
 
     if (shouldSetActiveApp) {
       await this.appManager.SetActiveApp(request.ApplicationId);
+    }
+
+    // Scope URL-driven record opens to the records pool. Assigned HERE rather
+    // than at the resolver that built the request: those live in MJExplorer,
+    // which this package must not modify, and every one of them funnels
+    // through this method anyway. Without it a deep link to a record consumes
+    // the NAV temp tab and converts it into a records tab — the asymmetry
+    // records opens through NavigationService no longer have.
+    if (this.RecordTabsStyle && IsRecordsRegionTab(request.Configuration)) {
+      request.TempScope = 'records';
     }
 
     this.workspaceManager.OpenTab(request, appColor);
@@ -851,26 +1483,28 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
 
+    const resolvedTabTitle = ResolveRecordTabDisplayTitle(activeTab, this.ProviderToUse);
+
     // Get the tab's application ID
     const tabAppId = activeTab.applicationId;
     if (!tabAppId) {
-      this.titleService.setResourceName(activeTab.title || null);
+      this.titleService.setResourceName(resolvedTabTitle);
       return;
     }
 
     // Check if this is a system tab (not associated with a registered app)
     if (tabAppId === SYSTEM_APP_ID) {
-      this.isViewingSystemTab = true;
+      this.IsViewingSystemTab = true;
       this.cdr.detectChanges();
 
       // Don't try to set active app - SYSTEM_APP_ID has no registered app
       // Update browser title with just the tab title (no app context)
-      this.titleService.setContext(null, activeTab.title || 'Explorer');
+      this.titleService.setContext(null, resolvedTabTitle || 'Explorer');
       return;
     }
 
     // Not a system tab - clear the flag
-    this.isViewingSystemTab = false;
+    this.IsViewingSystemTab = false;
     this.cdr.detectChanges();
 
     // Records style: records-REGION tabs are a GLOBAL
@@ -881,7 +1515,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // stays wherever the user is. Records DOCKED to the workspace fall
     // through: they are ordinary main-layout tabs and DO flip app context.
     if (this.RecordTabsStyle && IsRecordsRegionTab(activeTab.configuration)) {
-      this.titleService.setContext(this.activeApp?.Name || null, activeTab.title || null);
+      this.titleService.setContext(this.ActiveApp?.Name || null, resolvedTabTitle);
       return;
     }
 
@@ -897,7 +1531,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // (which can be stale when switching between apps in single-resource mode).
     const app = this.appManager.GetAppById(tabAppId);
     const appName = app?.Name || null;
-    const tabTitle = (activeTab.configuration?.['navItemName'] as string) || activeTab.title || null;
+    const tabTitle = (activeTab.configuration?.['navItemName'] as string) || resolvedTabTitle || null;
     this.titleService.setContext(appName, tabTitle);
   }
 
@@ -936,32 +1570,133 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         // to reflect the current active tab, not requesting a new tab to be opened
         this.tabService.SuppressNextResolve();
 
-        this.router.navigateByUrl(resourceUrl);
+        // Leaving a record that was deleted: replace its history entry so
+        // browser Back can't reopen it as a blank form.
+        const leavingRecord = this.parseRecordUrl(currentUrl);
+        const replaceUrl = !!leavingRecord &&
+          this.tabService.ConsumeRecordUrlReplacement(leavingRecord.EntityName, leavingRecord.RecordId);
+        this.router.navigateByUrl(resourceUrl, { replaceUrl });
       }
     }
   }
 
   /**
-   * Sync workspace state with the current URL (for browser back/forward navigation).
-   * Finds and activates the tab that matches the URL.
+   * The record a URL shows, from either record URL shape
+   * (`/app/:app/record/:entity/:id` or legacy `/resource/record/:entity/:id`),
+   * or null when it is not a record URL. Query string and fragment ignored.
    */
-  private async syncWorkspaceWithUrl(url: string): Promise<void> {
+  private parseRecordUrl(url: string): { EntityName: string; RecordId: string } | null {
+    const urlPath = url.split(/[?#]/)[0];
+    const appRecordMatch = urlPath.match(/^\/app\/[^\/]+\/record\/([^\/]+)\/(.+)$/);
+    const legacyRecordMatch = appRecordMatch ? null : urlPath.match(/^\/resource\/record\/([^\/]+)\/(.+)$/);
+    const match = appRecordMatch ?? legacyRecordMatch;
+    if (!match) {
+      return null;
+    }
+    try {
+      return { EntityName: decodeURIComponent(match[1]), RecordId: NormalizeRecordIdForMatch(decodeURIComponent(match[2])) };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Sync workspace state with the current URL: find the tab that matches it and activate that tab.
+   *
+   * TWO CALLERS, not one. Browser back/forward reaches it through the NavigationEnd subscriber, which
+   * passes the time that navigation landed. The end of `InitializeShell` also calls it once, to settle
+   * a deep-linked url against the restored workspace, and passes nothing.
+   *
+   * @param url the url to match a tab against.
+   * @param navigatedAt when that url became current, as a `Date.now()` reading. It decides whether this
+   *   sync is older than the active tab's own activation; see the ordering guard below, which yields
+   *   when it is. Defaults to {@link lastNavigationAt}, which for the startup call is construction time
+   *   rather than the first navigation — that field's comment says why.
+   */
+  private async syncWorkspaceWithUrl(url: string, navigatedAt: number = this.lastNavigationAt): Promise<boolean> {
+    if (this.HasZeroApplicationGrants) {
+      return false;
+    }
     const config = this.workspaceManager.GetConfiguration();
-    if (!config?.tabs?.length) {
-      return;
+    if (!config?.tabs) {
+      return false;
     }
 
-    // Find the tab that matches this URL
-    const matchingTab = await this.findTabForUrl(url, config.tabs);
+    // Find the tab that matches this URL (null when workspace has no tabs yet,
+    // which falls through to handleMissingTabForUrl below so deep links still open).
+    const matchingTab = config.tabs.length > 0 ? await this.findTabForUrl(url, config.tabs) : null;
 
     if (matchingTab && matchingTab.id !== config.activeTabId) {
+      /**
+       * ORDERING. A url sync must not override an activation that happened AFTER this url was
+       * current, because then the url is the stale fact, not the active tab.
+       *
+       * The case that motivated this: opening a new record activates its tab immediately, and the
+       * record's own url is written a few milliseconds later. A NavigationEnd for the PREVIOUS url
+       * is still in flight; when it resolves, findTabForUrl matches the nav tab, and switching back
+       * to it hides the records region -- with a fully rendered form inside it -- permanently,
+       * because the records region cannot re-activate itself once it stops being shown.
+       *
+       * Measured before this guard: the switch happened on every new-deal open, and whether the
+       * user saw a form at all depended on whether it had finished rendering first. Suppressing
+       * exactly this call took a usable form from 12/18 opens to 18/18 (Fisher p = 0.0095).
+       *
+       * This deliberately compares TIMES rather than tab kinds. Back/forward navigation must still
+       * move the active tab, and it arrives here too -- but there the navigation is newer than the
+       * activation, so it wins, which is correct. A "don't leave a record tab" guard would break it.
+       */
+      const latest = this.workspaceManager.GetConfiguration();
+      const activeTab = latest?.tabs.find(t => t.id === latest.activeTabId);
+      const activatedAt = activeTab?.lastAccessedAt ? Date.parse(activeTab.lastAccessedAt) : 0;
+      /**
+       * A STAMP FROM THE FUTURE IS NOT EVIDENCE, because it did not come from this clock.
+       *
+       * The workspace configuration — `lastAccessedAt` included — is saved to `MJ: Workspaces` and
+       * restored unchanged on the next load, on any device, and nothing on restore restamps the active
+       * tab. So a tab stamped on a machine whose clock runs ahead keeps an `activatedAt` that beats
+       * every `navigatedAt` here, and the guard would then suppress EVERY url sync until something
+       * called `SetActiveTab` locally: back, forward and the startup deep link would all silently do
+       * nothing until the user clicked a tab.
+       *
+       * Measured in review with the active tab stamped five minutes ahead: no `SetActiveTab` at all,
+       * where `next` switched. Clamping to "not later than now" restores both cases and costs one
+       * condition. An activation cannot legitimately be in this clock's future, so nothing real is
+       * excluded.
+       */
+      // `Number.isFinite` is belt-and-braces, not load-bearing: an unparseable `lastAccessedAt` gives
+      // NaN, and `NaN > navigatedAt` is already false, so the guard declines to yield either way. It
+      // stays because it says what the comparison relies on, but removing it changes no behaviour and
+      // breaks no test — do not read it as the thing that handles NaN.
+      if (Number.isFinite(activatedAt) && activatedAt > navigatedAt && activatedAt <= Date.now()) {
+        return true;
+      }
+      // If the URL carries query params that differ from the matching tab's config, sync them
+      // before activating so syncUrlWithWorkspace doesn't overwrite the URL with stale params.
+      // When the URL is a bare app-level URL (/app/:appName) with no query params, preserve the
+      // default tab's saved queryParams state (matching ApplyDeepLinkToRestoredWorkspace).
+      const urlParams = this.extractQueryParamsFromUrl(url);
+      const isBareAppOnlyUrl = /^\/app\/[^\/]+$/.test(url.split('?')[0]) && Object.keys(urlParams).length === 0;
+      const tabParams = (matchingTab.configuration?.['queryParams'] || {}) as Record<string, string>;
+      if (!isBareAppOnlyUrl && !this.queryParamsEqual(urlParams, tabParams) && typeof this.workspaceManager.UpdateTabConfiguration === 'function') {
+        this.urlBasedNavigation = true;
+        try {
+          this.workspaceManager.UpdateTabConfiguration(matchingTab.id, {
+            queryParams: Object.keys(urlParams).length > 0 ? urlParams : undefined
+          });
+          this.navigationService?.NotifyQueryParamsChanged?.(matchingTab.id, urlParams);
+        } finally {
+          this.urlBasedNavigation = false;
+        }
+      }
       // Activate the matching tab
       this.workspaceManager.SetActiveTab(matchingTab.id);
+      return true;
     } else if (matchingTab && matchingTab.id === config.activeTabId) {
       // Same tab is already active, but query params may have changed (back/forward within nav item)
       const urlParams = this.extractQueryParamsFromUrl(url);
+      const isBareAppOnlyUrl = /^\/app\/[^\/]+$/.test(url.split('?')[0]) && Object.keys(urlParams).length === 0;
       const tabParams = (matchingTab.configuration?.['queryParams'] || {}) as Record<string, string>;
-      if (!this.queryParamsEqual(urlParams, tabParams)) {
+      if (!isBareAppOnlyUrl && !this.queryParamsEqual(urlParams, tabParams)) {
         // URL is source of truth during back/forward — update tab config to match.
         this.urlBasedNavigation = true;
         try {
@@ -973,8 +1708,66 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this.urlBasedNavigation = false;
         }
       }
+      return true;
     } else if (!matchingTab) {
-      await this.handleMissingTabForUrl(url);
+      const handled = await this.handleMissingTabForUrl(url);
+      return handled !== false;
+    }
+    return false;
+  }
+
+  /**
+   * Restores the active workspace tab (syncing the active app and URL) or, when no active tab
+   * exists (such as a fresh workspace after an invalid deep link suppressed default tab creation),
+   * opens a default tab on the active or landing application so the loading screen always clears.
+   */
+  private async restoreOrOpenFallbackTab(): Promise<void> {
+    if (this.HasZeroApplicationGrants) {
+      return;
+    }
+    const config = this.workspaceManager.GetConfiguration();
+    const activeTab = config?.activeTabId
+      ? config.tabs?.find(tab => tab.id === config.activeTabId)
+      : undefined;
+
+    if (config && activeTab) {
+      await this.syncActiveAppWithTab(config);
+      await this.syncUrlWithWorkspace(config);
+      return;
+    }
+
+    if (config?.tabs && config.tabs.length > 0) {
+      const fallbackTab = config.tabs[0];
+      this.workspaceManager.SetActiveTab(fallbackTab.id);
+      const updatedConfig = this.workspaceManager.GetConfiguration() ?? { ...config, activeTabId: fallbackTab.id };
+      await this.syncActiveAppWithTab(updatedConfig);
+      await this.syncUrlWithWorkspace(updatedConfig);
+      return;
+    }
+
+    let activeApp = this.appManager.GetActiveApp();
+    if (!activeApp) {
+      const allApps = this.appManager.GetAllApps?.() ?? [];
+      if (allApps.length > 0) {
+        await this.openLandingApp(allApps);
+        activeApp = this.appManager.GetActiveApp();
+      }
+    }
+
+    if (activeApp) {
+      const existingAppTabs = this.workspaceManager.GetAppTabs?.(activeApp.ID) ?? [];
+      if (existingAppTabs.length === 0) {
+        const defaultTabRequest = await activeApp.CreateDefaultTab();
+        if (defaultTabRequest) {
+          this.tabService.OpenTab(defaultTabRequest);
+        }
+      }
+      const latestConfig = this.workspaceManager.GetConfiguration();
+      if (latestConfig?.activeTabId) {
+        await this.syncUrlWithWorkspace(latestConfig);
+      } else {
+        this.router.navigateByUrl(this.appManager.GetAppUrl(activeApp), { replaceUrl: true });
+      }
     }
   }
 
@@ -987,9 +1780,17 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const queryIndex = cleanUrl.indexOf('?');
     if (queryIndex === -1) return {};
     const params = new URLSearchParams(cleanUrl.substring(queryIndex + 1));
-    const result: Record<string, string> = {};
-    params.forEach((value, key) => { result[key] = value; });
-    return result;
+    return this.urlSearchParamsToRecord(params);
+  }
+
+  private urlSearchParamsToRecord(params: URLSearchParams): Record<string, string> {
+    const safeEntries: Array<[string, string]> = [];
+    params.forEach((value, key) => {
+      if (key !== '__proto__' && key !== 'constructor' && key !== 'prototype') {
+        safeEntries.push([key, value]);
+      }
+    });
+    return Object.fromEntries(safeEntries);
   }
 
   /**
@@ -1009,8 +1810,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle the case where no tab matches the URL during back/forward navigation.
    * Creates new tabs for resources when the original tab was replaced.
+   * Returns true when a valid resource/tab was opened, or false when the URL did not resolve.
    */
-  private async handleMissingTabForUrl(url: string): Promise<void> {
+  private async handleMissingTabForUrl(url: string): Promise<boolean> {
     const urlPath = url.split('?')[0];
     const queryString = url.split('?')[1] || '';
     const queryParams = new URLSearchParams(queryString);
@@ -1023,8 +1825,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appRecordMatch) {
         const entityName = decodeURIComponent(appRecordMatch[2]);
         const recordId = decodeURIComponent(appRecordMatch[3]);
-        this.openRecordFromUrl(entityName, recordId, queryParams);
-        return;
+        return this.openRecordFromUrl(entityName, recordId, queryParams);
       }
 
       // Check for app-scoped view URL: /app/:appName/view/:viewId
@@ -1032,24 +1833,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appViewMatch && appViewMatch[2] !== 'dynamic') {
         const viewId = appViewMatch[2];
         this.navigationService.OpenView(viewId, 'View');
-        return;
+        return true;
       }
 
       // Check for app-scoped dynamic view URL: /app/:appName/view/dynamic/:entityName
       const appDynamicViewMatch = urlPath.match(/^\/app\/([^\/]+)\/view\/dynamic\/(.+)$/);
       if (appDynamicViewMatch) {
         const entityName = decodeURIComponent(appDynamicViewMatch[2]);
-        const extraFilter = queryParams.get('ExtraFilter') || undefined;
-        this.navigationService.OpenDynamicView(entityName, extraFilter);
-        return;
+        if (!this.isKnownEntity(entityName)) {
+          return false;
+        }
+        const extraFilter = queryParams.get('ExtraFilter') || queryParams.get('extraFilter') || undefined;
+        const alternateBaseView = queryParams.get('AlternateBaseView') || queryParams.get('alternateBaseView') || queryParams.get('abv') || undefined;
+        this.navigationService.OpenDynamicView(entityName, extraFilter, alternateBaseView ? { alternateBaseView } : undefined);
+        return true;
       }
 
-      // Check for app-scoped dashboard URL: /app/:appName/dashboard/:dashboardId
-      const appDashboardMatch = urlPath.match(/^\/app\/([^\/]+)\/dashboard\/(.+)$/);
-      if (appDashboardMatch) {
-        const dashboardId = appDashboardMatch[2];
-        this.navigationService.OpenDashboard(dashboardId, 'Dashboard');
-        return;
+      // Check for app-scoped dashboard URL: /app/:appName/dashboard/:dashboardId. The tab goes to
+      // the URL's application, where the ResourceResolver also opens it.
+      const openedDashboard = OpenDashboardForUrl(urlPath, {
+        FindApp: (appPath) => this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath),
+        OpenDashboard: (dashboardId, dashboardName, options) => this.navigationService.OpenDashboard(dashboardId, dashboardName, options),
+      });
+      if (openedDashboard) {
+        return true;
       }
 
       // Check for app-scoped artifact URL: /app/:appName/artifact/:artifactId
@@ -1057,7 +1864,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appArtifactMatch) {
         const artifactId = appArtifactMatch[2];
         this.navigationService.OpenArtifact(artifactId, 'Artifact');
-        return;
+        return true;
       }
 
       // Check for app-scoped query URL: /app/:appName/query/:queryId
@@ -1065,7 +1872,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appQueryMatch) {
         const queryId = appQueryMatch[2];
         this.navigationService.OpenQuery(queryId, 'Query');
-        return;
+        return true;
       }
 
       // Check for app-scoped search URL: /app/:appName/search/:searchInput
@@ -1073,7 +1880,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appSearchMatch) {
         const searchInput = decodeURIComponent(appSearchMatch[2]);
         this.navigationService.OpenSearch(searchInput);
-        return;
+        return true;
       }
 
       // Check for app nav item URL: /app/:appName/:navItemName
@@ -1084,26 +1891,54 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
-          // Activate the app and open the nav item
-          await this.appManager.SetActiveApp(app.ID);
+          let targetApp = app;
           const navItems = await app.GetNavItems();
-          const navItem = navItems.find(item => item.Label === navItemName);
+          let navItem = navItems.find(
+            item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
+          );
+
+          if (!navItem) {
+            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, this.appManager.GetAllApps());
+            if (resolvedMove) {
+              const movedNavItems = await resolvedMove.App.GetNavItems();
+              const movedCandidate = movedNavItems.find(
+                item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
+              );
+              if (movedCandidate) {
+                targetApp = resolvedMove.App;
+                navItem = movedCandidate;
+              }
+            }
+          }
 
           if (navItem) {
+            await this.appManager.SetActiveApp(targetApp.ID);
             // Parse query params to pass as configuration
-            const qpObj: Record<string, string> = {};
-            queryParams.forEach((value, key) => { qpObj[key] = value; });
+            const qpObj = this.urlSearchParamsToRecord(queryParams);
             this.navigationService.OpenNavItem(
-              app.ID,
+              targetApp.ID,
               navItem,
-              app.GetColor(),
+              targetApp.GetColor(),
               Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
             );
+            return true;
           } else {
-            console.warn('handleMissingTabForUrl: nav item not found:', navItemName, 'in app:', appPath);
+            await this.appManager.SetActiveApp(app.ID);
+            console.warn('handleMissingTabForUrl: nav item not found or restricted:', navItemName, 'in app:', appPath);
+            // Fall back to the app's default permitted nav item so deep-linking to a
+            // role-restricted or removed nav item redirects cleanly instead of leaving a blank workspace.
+            const fallbackNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
+            if (fallbackNavItem) {
+              this.navigationService.OpenNavItem(
+                app.ID,
+                fallbackNavItem,
+                app.GetColor()
+              );
+              return true;
+            }
           }
         }
-        return;
+        return false;
       }
 
       // Check for app-only URL: /app/:appName
@@ -1113,6 +1948,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
+          const qpObj = this.urlSearchParamsToRecord(queryParams);
           const navItems = await app.GetNavItems();
           // Only auto-create tabs for apps with zero nav items
           // Apps with nav items should have had their tabs preserved
@@ -1121,18 +1957,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
             await this.appManager.SetActiveApp(app.ID);
             const defaultTab = await app.CreateDefaultTab();
             if (defaultTab) {
+              if (Object.keys(qpObj).length > 0) {
+                defaultTab.Configuration = {
+                  ...(defaultTab.Configuration || {}),
+                  queryParams: qpObj
+                };
+              }
               this.workspaceManager.OpenTab(defaultTab, app.GetColor());
+              return true;
             }
           } else {
             // App has nav items — activate the app and its default nav item
             await this.appManager.SetActiveApp(app.ID);
             const defaultNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
             if (defaultNavItem) {
-              this.navigationService.OpenNavItem(app.ID, defaultNavItem, app.GetColor());
+              this.navigationService.OpenNavItem(
+                app.ID,
+                defaultNavItem,
+                app.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
             }
           }
         }
-        return;
+        return false;
       }
 
       // Legacy resource URLs (backward compatibility)
@@ -1141,8 +1990,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (legacyRecordMatch) {
         const entityName = decodeURIComponent(legacyRecordMatch[1]);
         const recordId = decodeURIComponent(legacyRecordMatch[2]);
-        this.openRecordFromUrl(entityName, recordId, queryParams);
-        return;
+        return this.openRecordFromUrl(entityName, recordId, queryParams);
+      }
+
+      // Check for legacy dynamic view URL: /resource/view/dynamic/:entityName
+      const legacyDynamicViewMatch = urlPath.match(/^\/resource\/view\/dynamic\/(.+)$/);
+      if (legacyDynamicViewMatch) {
+        const entityName = decodeURIComponent(legacyDynamicViewMatch[1]);
+        if (!this.isKnownEntity(entityName)) {
+          return false;
+        }
+        const extraFilter = queryParams.get('ExtraFilter') || queryParams.get('extraFilter') || undefined;
+        const alternateBaseView = queryParams.get('AlternateBaseView') || queryParams.get('alternateBaseView') || queryParams.get('abv') || undefined;
+        this.navigationService.OpenDynamicView(entityName, extraFilter, alternateBaseView ? { alternateBaseView } : undefined);
+        return true;
       }
 
       // Check for legacy view URL: /resource/view/:viewId
@@ -1150,7 +2011,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (legacyViewMatch && legacyViewMatch[1] !== 'dynamic') {
         const viewId = legacyViewMatch[1];
         this.navigationService.OpenView(viewId, 'View');
-        return;
+        return true;
       }
 
       // Check for legacy dashboard URL: /resource/dashboard/:dashboardId
@@ -1158,11 +2019,56 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (legacyDashboardMatch) {
         const dashboardId = legacyDashboardMatch[1];
         this.navigationService.OpenDashboard(dashboardId, 'Dashboard');
-        return;
+        return true;
       }
+
+      // Check for legacy artifact URL: /resource/artifact/:artifactId
+      const legacyArtifactMatch = urlPath.match(/^\/resource\/artifact\/(.+)$/);
+      if (legacyArtifactMatch) {
+        this.navigationService.OpenArtifact(legacyArtifactMatch[1], 'Artifact');
+        return true;
+      }
+
+      // Check for legacy query URL: /resource/query/:queryId
+      const legacyQueryMatch = urlPath.match(/^\/resource\/query\/(.+)$/);
+      if (legacyQueryMatch) {
+        this.navigationService.OpenQuery(legacyQueryMatch[1], 'Query');
+        return true;
+      }
+
+      // Check for legacy search URL: /resource/search/:searchInput
+      const legacySearchMatch = urlPath.match(/^\/resource\/search\/(.+)$/);
+      if (legacySearchMatch) {
+        this.navigationService.OpenSearch(decodeURIComponent(legacySearchMatch[1]));
+        return true;
+      }
+
+      return false;
     } finally {
       this.urlBasedNavigation = false;
     }
+  }
+
+  /**
+   * Checks whether an entity exists in metadata when metadata is loaded.
+   * When metadata is empty (e.g. lightweight unit test harnesses), returns true.
+   */
+  private isKnownEntity(entityName: string): boolean {
+    let md: ReturnType<ShellComponent['getProviderSafe']> = null;
+    try {
+      md = this.getProviderSafe();
+    } catch {
+      return true;
+    }
+    const entities = md?.Entities;
+    if (!entities || entities.length === 0) {
+      return true;
+    }
+    return !!md?.EntityByName(entityName);
+  }
+
+  private getProviderSafe(): ShellComponent['ProviderToUse'] | null {
+    return this.ProviderToUse ?? null;
   }
 
   /**
@@ -1170,18 +2076,27 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * the sentinel through OpenEntityRecord produced an empty CompositeKey and
    * another forced tab, which is the loop that killed the browser.
    */
-  private openRecordFromUrl(entityName: string, recordId: string, queryParams: URLSearchParams): void {
+  private openRecordFromUrl(entityName: string, recordId: string, queryParams: URLSearchParams): boolean {
+    if (!this.isKnownEntity(entityName)) {
+      LogError(`Entity ${entityName} not found in metadata`);
+      return false;
+    }
+    // Recreating from browser history must keep `?form=standard` (MJ#4755),
+    // or back/forward would reopen the record in the custom form.
+    const formMode = ReadStandardFormQuery({ [FORM_MODE_QUERY_PARAM]: queryParams.get(FORM_MODE_QUERY_PARAM) });
     if (IsNewEntityRecordUrlId(recordId)) {
       const nrv = queryParams.get(NEW_RECORD_VALUES_QUERY_PARAM) ?? undefined;
       this.navigationService.OpenNewEntityRecord(entityName, {
         newRecordValues: nrv,
         recordSource: 'none',
+        formMode,
       });
-      return;
+      return true;
     }
     const compositeKey = new CompositeKey();
     compositeKey.SimpleLoadFromURLSegment(recordId);
-    this.navigationService.OpenEntityRecord(entityName, compositeKey, { recordSource: 'none' });
+    this.navigationService.OpenEntityRecord(entityName, compositeKey, { recordSource: 'none', formMode });
+    return true;
   }
 
   private recordTabMatchesUrl(tab: WorkspaceTab, entityName: string, recordId: string): boolean {
@@ -1211,13 +2126,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
         if (!tabAppName || !tabNavItemName) return false;
 
-        // Match by app path/name and nav item name (case-insensitive)
+        // Match by app path/name and nav item name (case-insensitive), including moved nav items
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
         if (!app) return false;
 
-        const appMatches = tabAppName.toLowerCase() === app.Name.toLowerCase() ||
-                          UUIDsEqual(tab.applicationId, app.ID);
-        const navMatches = tabNavItemName.toLowerCase() === navItemName.toLowerCase();
+        const moved = FindMovedNavItem(app.Name, navItemName);
+        const movedApp = moved ? FindMovedNavItemApp(moved, this.appManager.GetAllApps()) : undefined;
+
+        const appMatches =
+          tabAppName.toLowerCase() === app.Name.toLowerCase() ||
+          UUIDsEqual(tab.applicationId, app.ID) ||
+          (movedApp !== undefined &&
+            (tabAppName.toLowerCase() === movedApp.Name.toLowerCase() ||
+              UUIDsEqual(tab.applicationId, movedApp.ID)));
+        const navMatches =
+          tabNavItemName.toLowerCase() === navItemName.toLowerCase() ||
+          (moved !== null && tabNavItemName.toLowerCase() === moved.ToNavItem.toLowerCase());
 
         return appMatches && navMatches;
       }) || null;
@@ -1246,6 +2170,19 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           return tabs.find(tab => UUIDsEqual(tab.applicationId, app.ID)) || null;
         }
 
+        // For apps with nav items, an app-level URL (/app/:appName) resolves to the default nav item's tab
+        const defaultNavItem = navItems.find(item => (item as { isDefault?: boolean }).isDefault) || navItems[0];
+        if (defaultNavItem) {
+          return tabs.find(tab => {
+            const tabConfig = tab.configuration || {};
+            const tabAppName = tabConfig['appName'] as string | undefined;
+            const tabNavItemName = tabConfig['navItemName'] as string | undefined;
+            const appMatches = (tabAppName && tabAppName.toLowerCase() === app.Name.toLowerCase()) ||
+                               UUIDsEqual(tab.applicationId, app.ID);
+            return appMatches && tabNavItemName?.toLowerCase() === defaultNavItem.Label?.toLowerCase();
+          }) || null;
+        }
+
         return null;
       }
     }
@@ -1254,17 +2191,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Pattern: /app/:appName/:resourceType/:param1/:param2?
 
     // Dashboard: /app/:appName/dashboard/:dashboardId
-    const appDashboardMatch = urlPath.match(/^\/app\/([^\/]+)\/dashboard\/(.+)$/);
-    if (appDashboardMatch) {
-      const dashboardId = appDashboardMatch[2];
-
-      return tabs.find(tab => {
-        const tabConfig = tab.configuration || {};
-        const resourceType = (tabConfig['resourceType'] as string | undefined)?.toLowerCase();
-        const tabDashboardId = (tabConfig['dashboardId'] || tabConfig['recordId'] || tab.resourceRecordId) as string | undefined;
-
-        return resourceType === 'dashboards' && tabDashboardId === dashboardId;
-      }) || null;
+    const appDashboardUrl = ParseAppDashboardUrl(urlPath);
+    if (appDashboardUrl) {
+      const app = this.appManager.GetAppByPath(appDashboardUrl.AppPath) || this.appManager.GetAppByName(appDashboardUrl.AppPath);
+      return FindDashboardTabForUrl(tabs, appDashboardUrl.DashboardId, app?.ID);
     }
 
     // Record: /app/:appName/record/:entityName/:recordId
@@ -1286,7 +2216,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const tabEntity = (tabConfig['Entity'] || tabConfig['entity']) as string | undefined;
         const isDynamic = tabConfig['isDynamic'] as boolean | undefined;
 
-        return resourceType === 'user views' && isDynamic && tabEntity?.toLowerCase() === entityName.toLowerCase();
+        return (resourceType === 'user views' || resourceType === 'mj: user views') &&
+               isDynamic &&
+               tabEntity?.toLowerCase() === entityName.toLowerCase();
       }) || null;
     }
 
@@ -1300,7 +2232,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const resourceType = (tabConfig['resourceType'] as string | undefined)?.toLowerCase();
         const tabViewId = (tabConfig['viewId'] || tabConfig['recordId'] || tab.resourceRecordId) as string | undefined;
 
-        return resourceType === 'user views' && tabViewId === viewId;
+        return (resourceType === 'user views' || resourceType === 'mj: user views') && tabViewId === viewId;
       }) || null;
     }
 
@@ -1378,15 +2310,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Check for dashboard URL: /resource/dashboard/:dashboardId
     const dashboardMatch = urlPath.match(/^\/resource\/dashboard\/(.+)$/);
     if (dashboardMatch) {
-      const dashboardId = dashboardMatch[1];
-
-      return tabs.find(tab => {
-        const tabConfig = tab.configuration || {};
-        const resourceType = (tabConfig['resourceType'] as string | undefined)?.toLowerCase();
-        const tabDashboardId = (tabConfig['dashboardId'] || tabConfig['recordId'] || tab.resourceRecordId) as string | undefined;
-
-        return resourceType === 'dashboards' && tabDashboardId === dashboardId;
-      }) || null;
+      return FindDashboardTabForUrl(tabs, dashboardMatch[1]);
     }
 
     // Check for artifact URL: /resource/artifact/:artifactId
@@ -1443,6 +2367,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return `${url}${separator}${params.toString()}`;
     };
 
+    // Extra query params a record tab's URL carries beyond the tab's own
+    // queryParams (which appendQP already merges — that is where the
+    // standard-form `form` param lives, MJ#4755): initial values for an
+    // unsaved record.
+    const recordQueryParams = (isNewRecord: boolean): Record<string, string> => {
+      const nrv = isNewRecord ? EncodeNewRecordValuesForURL(config['NewRecordValues']) : undefined;
+      return nrv ? { [NEW_RECORD_VALUES_QUERY_PARAM]: nrv } : {};
+    };
+
     // Helper function to get app path for URL
     const getAppPath = (appIdOrName: string): string | null => {
       // First try by ID
@@ -1476,7 +2409,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // If this is an app's default dashboard (no nav items), use app-level URL
     if (isAppDefault && appName) {
       const appPath = getAppPath(appName) || appName;
-      return `/app/${encodeURIComponent(appPath)}`;
+      return appendQP(`/app/${encodeURIComponent(appPath)}`);
     }
 
     // Fallback: If tab belongs to a non-system app but doesn't have appName/navItemName,
@@ -1525,7 +2458,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         if (staticNavItems.length === 0 && (!resourceType || resourceType === 'custom')) {
           // App has zero static nav items AND this is not an orphan resource (no resourceType or custom)
           // Use app-level URL - this handles apps that only have a default dashboard
-          return `/app/${encodeURIComponent(appPath)}`;
+          return appendQP(`/app/${encodeURIComponent(appPath)}`);
         }
         // Fall through to orphan resource URL building below
       }
@@ -1568,25 +2501,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               // here, `syncUrlWithWorkspace`'s `currentUrl !== newUrl` check is permanently true and can
               // drive a re-navigation loop (with onSameUrlNavigation:'reload'). The read side already
               // decodeURIComponent()s this segment, so encoding here keeps both sides consistent.
-              const nrv = isNewRecord ? EncodeNewRecordValuesForURL(config['NewRecordValues']) : undefined;
               return appendQP(
                 `/app/${encodeURIComponent(appPath)}/record/${encodeURIComponent(entityName)}/${encodeURIComponent(idSeg)}`,
-                nrv ? { [NEW_RECORD_VALUES_QUERY_PARAM]: nrv } : undefined,
+                recordQueryParams(isNewRecord),
               );
             }
           }
           break;
 
         case 'user views':
+        case 'mj: user views':
           // Check if it's a dynamic view
           if (isDynamic || recordId === 'dynamic') {
-            // /app/:appName/view/dynamic/:entityName?ExtraFilter=...
+            // /app/:appName/view/dynamic/:entityName?ExtraFilter=...&abv=...
             if (entityName) {
-              let url = `/app/${encodeURIComponent(appPath)}/view/dynamic/${encodeURIComponent(entityName)}`;
+              const url = `/app/${encodeURIComponent(appPath)}/view/dynamic/${encodeURIComponent(entityName)}`;
+              const extraParams: Record<string, string> = {};
               if (extraFilter) {
-                url += `?ExtraFilter=${encodeURIComponent(extraFilter)}`;
+                extraParams['ExtraFilter'] = extraFilter;
               }
-              return appendQP(url);
+              const abv = (config['AlternateBaseView'] || config['alternateBaseView']) as string | undefined;
+              if (abv) {
+                extraParams['abv'] = abv;
+              }
+              return appendQP(url, extraParams);
             }
           } else if (recordId) {
             // /app/:appName/view/:viewId (saved view)
@@ -1648,10 +2586,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           if (idSeg) {
             // Encode the CompositeKey segment ('|' → %7C) to match Angular's serialized router.url and
             // the decodeURIComponent() on the read side — see the app-scoped 'records' case above.
-            const nrv = isNewRecord ? EncodeNewRecordValuesForURL(config['NewRecordValues']) : undefined;
             return appendQP(
               `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(idSeg)}`,
-              nrv ? { [NEW_RECORD_VALUES_QUERY_PARAM]: nrv } : undefined,
+              recordQueryParams(isNewRecord),
             );
           }
         }
@@ -1711,15 +2648,25 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * user stays within their scoped app. Data access is still enforced
    * server-side by the user's role; this is the UI-confinement layer.
    */
-  public get appSwitchingLocked(): boolean {
+  public get AppSwitchingLocked(): boolean {
     return !!this.authBase.GetSessionScope()?.restrictedToApplicationId;
   }
 
-  onFirstResourceLoadComplete(): void {
+  /** @deprecated Use {@link AppSwitchingLocked}. */
+  public get appSwitchingLocked(): boolean {
+    return this.AppSwitchingLocked;
+  }
+
+  OnFirstResourceLoadComplete(): void {
     this.waitingForFirstResource = false;
-    this.loading = false;
+    this.Loading = false;
     this.stopLoadingAnimation();
     this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnFirstResourceLoadComplete}. */
+  onFirstResourceLoadComplete(): void {
+    return this.OnFirstResourceLoadComplete();
   }
 
   /**
@@ -1786,7 +2733,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private startLoadingResetTimer(): void {
     this.cancelLoadingResetTimer();
     this.loadingResetTimeout = setTimeout(() => {
-      if (this.loading) {
+      if (this.Loading) {
         this.ShowResetOption = true;
         this.cdr.detectChanges();
       }
@@ -1857,24 +2804,24 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private initializeLoadingDisplay(): void {
     // Set first message
-    this.currentLoadingText = this.activeTheme.messages[0];
+    this.CurrentLoadingText = this.activeTheme.Messages[0];
 
-    if (this.activeTheme.staticColors) {
+    if (this.activeTheme.StaticColors) {
       // Standard theme: keep MJ blue, no gradient
-      this.currentLoadingColor = this.activeTheme.colors[0];
-      this.currentLoadingTextColor = '#757575'; // Default gray text
-      this.currentLoadingGradient = null;
+      this.CurrentLoadingColor = this.activeTheme.Colors[0];
+      this.CurrentLoadingTextColor = '#757575'; // Default gray text
+      this.CurrentLoadingGradient = null;
     } else {
       // Themed period: use theme colors and first gradient from the start
-      this.currentLoadingColor = this.activeTheme.colors[0];
-      this.currentLoadingTextColor = this.activeTheme.colors[0];
+      this.CurrentLoadingColor = this.activeTheme.Colors[0];
+      this.CurrentLoadingTextColor = this.activeTheme.Colors[0];
 
       // Set initial gradient if theme has gradients
-      if (this.activeTheme.gradients && this.activeTheme.gradients.length > 0) {
-        this.currentLoadingGradient = this.activeTheme.gradients[0];
+      if (this.activeTheme.Gradients && this.activeTheme.Gradients.length > 0) {
+        this.CurrentLoadingGradient = this.activeTheme.Gradients[0];
         this.usedGradientIndices = [0];
       } else {
-        this.currentLoadingGradient = null;
+        this.CurrentLoadingGradient = null;
       }
     }
   }
@@ -1885,7 +2832,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * For standard theme, colors remain static.
    */
   private cycleToNextMessage(): void {
-    const messages = this.activeTheme.messages;
+    const messages = this.activeTheme.Messages;
     this.messageCycleCount++;
 
     // If we've used all messages, reset the used list (but exclude current to avoid immediate repeat)
@@ -1904,11 +2851,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.loadingMessageIndex = randomIndex;
 
       // Update the message
-      this.currentLoadingText = this.activeTheme.messages[randomIndex];
+      this.CurrentLoadingText = this.activeTheme.Messages[randomIndex];
 
       // Check if it's time to change colors (every 2nd message = every 5 seconds)
       // But only for non-static themes
-      if (!this.activeTheme.staticColors && this.messageCycleCount % this.colorChangeEveryNMessages === 0) {
+      if (!this.activeTheme.StaticColors && this.messageCycleCount % this.colorChangeEveryNMessages === 0) {
         this.cycleToNextColor();
       }
     }
@@ -1920,8 +2867,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private cycleToNextColor(): void {
     // Cycle to next gradient if available
-    if (this.activeTheme.gradients && this.activeTheme.gradients.length > 0) {
-      const gradients = this.activeTheme.gradients;
+    if (this.activeTheme.Gradients && this.activeTheme.Gradients.length > 0) {
+      const gradients = this.activeTheme.Gradients;
 
       // If we've used all gradients, reset (but exclude current to avoid immediate repeat)
       if (this.usedGradientIndices.length >= gradients.length) {
@@ -1933,16 +2880,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const currentIndex = this.usedGradientIndices[this.usedGradientIndices.length - 1] ?? -1;
       const nextIndex = (currentIndex + 1) % gradients.length;
       this.usedGradientIndices.push(nextIndex);
-      this.currentLoadingGradient = gradients[nextIndex];
+      this.CurrentLoadingGradient = gradients[nextIndex];
     }
 
     // Also cycle text color through theme colors
-    const colors = this.activeTheme.colors;
+    const colors = this.activeTheme.Colors;
     if (colors.length > 1) {
       // Get a random color from the theme for text
       const randomIndex = Math.floor(Math.random() * colors.length);
-      this.currentLoadingColor = colors[randomIndex];
-      this.currentLoadingTextColor = colors[randomIndex];
+      this.CurrentLoadingColor = colors[randomIndex];
+      this.CurrentLoadingTextColor = colors[randomIndex];
     }
   }
 
@@ -1953,23 +2900,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private initializeAnimationFromTheme(): void {
     this.currentAnimationIndex = 0;
 
-    const themeAnimations = this.activeTheme.animations;
+    const themeAnimations = this.activeTheme.Animations;
 
     if (!themeAnimations) {
       // No animation config - use random selection for non-standard themes
       if (this.activeTheme.id === 'standard') {
         // Standard theme defaults to pulse only
-        this.animationSequence = [{ type: 'pulse' }];
+        this.animationSequence = [{ Type: 'pulse' }];
       } else {
         // Random selection for themed holidays without explicit config
         const randomType = this.allAnimationTypes[
           Math.floor(Math.random() * this.allAnimationTypes.length)
         ];
-        this.animationSequence = [{ type: randomType }];
+        this.animationSequence = [{ Type: randomType }];
       }
     } else if (typeof themeAnimations === 'string') {
       // Single animation type specified
-      this.animationSequence = [{ type: themeAnimations }];
+      this.animationSequence = [{ Type: themeAnimations }];
     } else {
       // Array of animation steps
       this.animationSequence = themeAnimations;
@@ -1977,7 +2924,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Set initial animation
     if (this.animationSequence.length > 0) {
-      this.currentLoadingAnimation = this.animationSequence[0].type;
+      this.CurrentLoadingAnimation = this.animationSequence[0].Type;
     }
   }
 
@@ -2005,7 +2952,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     const currentStep = this.animationSequence[this.currentAnimationIndex];
-    const durationMs = currentStep.durationMs;
+    const durationMs = currentStep.DurationMs;
 
     // If no duration specified (or 0), this step runs indefinitely
     if (!durationMs || durationMs <= 0) {
@@ -2030,7 +2977,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     const nextStep = this.animationSequence[this.currentAnimationIndex];
-    this.currentLoadingAnimation = nextStep.type;
+    this.CurrentLoadingAnimation = nextStep.Type;
     this.cdr.detectChanges();
 
     // Schedule the next transition if this step has a duration
@@ -2051,12 +2998,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle app switch from app switcher
    */
-  async onAppSwitch(appId: string): Promise<void> {
+  async OnAppSwitch(appId: string): Promise<void> {
     // Clear the system tab flag since we're switching to a real app
-    this.isViewingSystemTab = false;
+    this.IsViewingSystemTab = false;
 
     // Show loading indicator in app switcher
-    this.loadingAppId = appId;
+    this.LoadingAppId = appId;
     this.cdr.detectChanges();
 
     try {
@@ -2068,12 +3015,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         const appName = systemApp?.Name || 'this application';
 
         // Clear loading indicator before showing dialog
-        this.loadingAppId = null;
+        this.LoadingAppId = null;
         this.cdr.detectChanges();
 
         // Show "Add Application?" dialog
-        if (this.appAccessDialog) {
-          this.appAccessDialog.show({
+        if (this.AppAccessDialog) {
+          this.AppAccessDialog.show({
             type: 'not_installed',
             appName: appName,
             appId: appId
@@ -2127,9 +3074,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       }
     } finally {
       // Clear loading indicator
-      this.loadingAppId = null;
+      this.LoadingAppId = null;
       this.cdr.detectChanges();
     }
+  }
+
+  /** @deprecated Use {@link OnAppSwitch}. */
+  async onAppSwitch(appId: string): Promise<void> {
+    return this.OnAppSwitch(appId);
   }
 
   /**
@@ -2164,21 +3116,31 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle Nav Bar app icon click (single click switches to app)
    */
-  onNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
+  OnNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
     // If shift key is held, force new tab
     if (event.shiftKey) {
       this.openNavBarAppInNewTab(app);
     } else {
-      this.onAppSwitch(app.ID);
+      this.OnAppSwitch(app.ID);
     }
+  }
+
+  /** @deprecated Use {@link OnNavBarAppClick}. */
+  onNavBarAppClick(app: BaseApplication, event: MouseEvent): void {
+    return this.OnNavBarAppClick(app, event);
   }
 
   /**
    * Handle Nav Bar app icon double-click (opens in new tab)
    */
-  onNavBarAppDblClick(app: BaseApplication, event: MouseEvent): void {
+  OnNavBarAppDblClick(app: BaseApplication, event: MouseEvent): void {
     event.preventDefault();
     this.openNavBarAppInNewTab(app);
+  }
+
+  /** @deprecated Use {@link OnNavBarAppDblClick}. */
+  onNavBarAppDblClick(app: BaseApplication, event: MouseEvent): void {
+    return this.OnNavBarAppDblClick(app, event);
   }
 
   /**
@@ -2189,7 +3151,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const tabRequest = await app.CreateDefaultTab();
     if (tabRequest) {
       // Set the app as active first if it isn't already
-      if (!UUIDsEqual(this.activeApp?.ID, app.ID)) {
+      if (!UUIDsEqual(this.ActiveApp?.ID, app.ID)) {
         await this.appManager.SetActiveApp(app.ID);
       }
 
@@ -2201,8 +3163,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Handle navigation item click with shift-key detection
    */
-  onNavItemClick(event: NavItemClickEvent): void {
-    if (!this.activeApp) {
+  OnNavItemClick(event: NavItemClickEvent): void {
+    if (!this.ActiveApp) {
       return;
     }
 
@@ -2211,27 +3173,32 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Close mobile nav if open. Routed through closeMobileNav() rather than setting the flag
     // directly so focus does not get dropped to <body> when the drawer goes inert — tapping a
     // nav item is the most common way the drawer closes on a phone.
-    this.closeMobileNav();
+    this.CloseMobileNav();
 
     // Use NavigationService with forceNewTab option if shift was pressed
     this.navigationService.OpenNavItem(
-      this.activeApp.ID,
+      this.ActiveApp.ID,
       item,
-      this.activeApp.GetColor(),
+      this.ActiveApp.GetColor(),
       { forceNewTab: shiftKey }
     );
+  }
+
+  /** @deprecated Use {@link OnNavItemClick}. */
+  onNavItemClick(event: NavItemClickEvent): void {
+    return this.OnNavItemClick(event);
   }
 
   /**
    * Handle dismiss of a dynamic nav item (remove from recent stack)
    */
-  onNavItemDismiss(item: NavItem): void {
-    if (!this.activeApp) {
+  OnNavItemDismiss(item: NavItem): void {
+    if (!this.ActiveApp) {
       return;
     }
 
     // Delegate to HomeApplication's RemoveDynamicNavItem if available
-    const appWithRemove = this.activeApp as BaseApplication & {
+    const appWithRemove = this.ActiveApp as BaseApplication & {
       RemoveDynamicNavItem?: (item: NavItem) => void;
     };
     if (typeof appWithRemove.RemoveDynamicNavItem === 'function') {
@@ -2239,24 +3206,39 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
   }
 
+  /** @deprecated Use {@link OnNavItemDismiss}. */
+  onNavItemDismiss(item: NavItem): void {
+    return this.OnNavItemDismiss(item);
+  }
+
   /**
    * Toggle mobile navigation drawer
    */
-  toggleMobileNav(): void {
-    this.mobileNavOpen = !this.mobileNavOpen;
-    if (!this.mobileNavOpen) {
+  ToggleMobileNav(): void {
+    this.MobileNavOpen = !this.MobileNavOpen;
+    if (!this.MobileNavOpen) {
       this.returnFocusFromMobileNav();
     }
+  }
+
+  /** @deprecated Use {@link ToggleMobileNav}. */
+  toggleMobileNav(): void {
+    return this.ToggleMobileNav();
   }
 
   /**
    * Close mobile navigation drawer
    */
-  closeMobileNav(): void {
-    if (this.mobileNavOpen) {
-      this.mobileNavOpen = false;
+  CloseMobileNav(): void {
+    if (this.MobileNavOpen) {
+      this.MobileNavOpen = false;
       this.returnFocusFromMobileNav();
     }
+  }
+
+  /** @deprecated Use {@link CloseMobileNav}. */
+  closeMobileNav(): void {
+    return this.CloseMobileNav();
   }
 
   /**
@@ -2266,12 +3248,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * (e.g. the drawer was closed from a keyboard shortcut while the user was in the content).
    */
   private returnFocusFromMobileNav(): void {
-    const drawer = this.mobileNavDrawer?.nativeElement;
+    const drawer = this.MobileNavDrawer?.nativeElement;
     const active = document.activeElement;
     if (!drawer || !active || !drawer.contains(active)) {
       return;
     }
-    this.mobileNavToggle?.nativeElement.focus();
+    this.MobileNavToggle?.nativeElement.focus();
   }
 
   /**
@@ -2280,8 +3262,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * name of its own — so it is set on the BUTTON and falls back to a generic label before
    * the user record has loaded.
    */
-  get avatarAriaLabel(): string {
+  get AvatarAriaLabel(): string {
     return this.userName ? `Account: ${this.userName}` : 'Account';
+  }
+
+  /** @deprecated Use {@link AvatarAriaLabel}. */
+  get avatarAriaLabel(): string {
+    return this.AvatarAriaLabel;
   }
 
   /**
@@ -2289,7 +3276,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * to the browser's fragment navigation: the shell's main region is a Golden Layout host,
    * and letting the URL hash change here would collide with the deep-link/tab restore path.
    */
-  skipToMainContent(event: Event): void {
+  SkipToMainContent(event: Event): void {
     event.preventDefault();
     const main = document.getElementById('mj-main-content');
     if (!main) {
@@ -2299,25 +3286,37 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     main.scrollIntoView({ block: 'start' });
   }
 
+  /** @deprecated Use {@link SkipToMainContent}. */
+  skipToMainContent(event: Event): void {
+    return this.SkipToMainContent(event);
+  }
+
   /**
    * Toggle user menu visibility
    */
-  toggleUserMenu(event: Event): void {
+  ToggleUserMenu(event: Event): void {
     event.stopPropagation();
-    this.userMenuVisible = !this.userMenuVisible;
+    this.UserMenuVisible = !this.UserMenuVisible;
 
-    if (this.userMenuVisible) {
+    if (this.UserMenuVisible) {
+      this.NotificationsPopoverOpen = false;
+      this.ActivityOpen = false;
       // Close menu when clicking outside. CAPTURE phase so clicks whose
       // bubbling something stopped (e.g. the origin crumb's GL-focus
       // stoppers) still dismiss the menu.
       const closeHandler = () => {
-        this.userMenuVisible = false;
+        this.UserMenuVisible = false;
         document.removeEventListener('click', closeHandler, true);
       };
       setTimeout(() => {
         document.addEventListener('click', closeHandler, true);
       }, 0);
     }
+  }
+
+  /** @deprecated Use {@link ToggleUserMenu}. */
+  toggleUserMenu(event: Event): void {
+    return this.ToggleUserMenu(event);
   }
 
   /**
@@ -2334,7 +3333,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Initialize developer mode service
     if (this.userEntity) {
-      await this.developerModeService.Initialize(this.userEntity);
+      await this.DeveloperModeService.Initialize(this.userEntity);
     }
 
     // Check org-level feedback kill switch (defaults to enabled on error)
@@ -2346,9 +3345,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       userEntity: this.userEntity!,
       shell: this as unknown as Record<string, unknown>,
       viewContainerRef: this.viewContainerRef,
-      isDeveloper: this.developerModeService.IsDeveloper,
-      developerModeEnabled: this.developerModeService.IsEnabled,
-      currentApplication: this.activeApp as unknown as ApplicationInfoRef | null,
+      isDeveloper: this.DeveloperModeService.IsDeveloper,
+      developerModeEnabled: this.DeveloperModeService.IsEnabled,
+      currentApplication: this.ActiveApp as unknown as ApplicationInfoRef | null,
       workspaceManager: this.workspaceManager,
       authService: this.authBase,
       pinService: this.homePinService,
@@ -2358,7 +3357,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       themePreference: this.themeService.Preference,
       availableThemes: this.themeService.AvailableThemes,
       appliedTheme: this.themeService.AppliedTheme,
-      feedbackEnabled
+      feedbackEnabled,
+      showAdminMenuItems: this.ShowAdminMenuItems,
+      canImpersonate: this.impersonationService?.CanImpersonate ?? false,
+      isImpersonating: this.impersonationService?.IsImpersonating ?? false
     };
 
     // Initialize menu
@@ -2368,13 +3370,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.refreshMenuElements();
 
     // Subscribe to developer mode changes to refresh menu
-    this.developerModeService.IsEnabled$.pipe(
+    this.DeveloperModeService.IsEnabled$.pipe(
       takeUntil(this.destroy$)
     ).subscribe(() => {
       // Update context and refresh menu
       if (this.userMenu) {
         this.userMenu.UpdateContext({
-          developerModeEnabled: this.developerModeService.IsEnabled
+          developerModeEnabled: this.DeveloperModeService.IsEnabled
         });
       }
       this.refreshMenuElements();
@@ -2395,6 +3397,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.refreshMenuElements();
       this.cdr.detectChanges();
     });
+
+    // Subscribe to user impersonation capability & active session changes
+    if (this.impersonationService) {
+      this.impersonationService.State$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe((state) => {
+        if (this.userMenu) {
+          this.userMenu.UpdateContext({
+            canImpersonate: state.canImpersonate,
+            isImpersonating: state.activeTarget !== null
+          });
+        }
+        this.refreshMenuElements();
+        this.cdr.detectChanges();
+      });
+      void this.impersonationService.CheckCanImpersonate();
+    }
   }
 
   /**
@@ -2402,15 +3421,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private refreshMenuElements(): void {
     if (this.userMenu) {
-      this.userMenuElements = this.userMenu.GetMenuElements();
+      this.UserMenuElements = this.userMenu.GetMenuElements();
     }
   }
 
   /**
    * Handle user menu item click
    */
-  async onUserMenuItemClick(itemId: string): Promise<void> {
+  async OnUserMenuItemClick(itemId: string): Promise<void> {
     if (!this.userMenu) return;
+
+    if (!this.ShowAdminMenuItems) {
+      const targetItem = this.userMenu.GetMenuItems().find(i => i.id === itemId);
+      if (targetItem && (targetItem.adminOnly || targetItem.developerOnly)) {
+        return;
+      }
+    }
 
     const result = await this.userMenu.HandleItemClick(itemId);
 
@@ -2432,13 +3458,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     if (result.message === 'reset-layout') {
-      await this.onResetLayout();
+      await this.OnResetLayout();
       return;
     }
 
     if (result.message === 'pin-to-home') {
       // Close menu and show overlay immediately before any async work
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
       this.refreshMenuElements();
       this.showPinProgress('Pinning...');
       // Let the UI render the overlay before starting the work
@@ -2456,42 +3482,66 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     if (result.message === 'sharing-center') {
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
       this.userSharingCenterDialogService.open(this.viewContainerRef);
       return;
     }
 
     if (result.message === 'submit-feedback') {
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
       this.ShowFeedbackDialog();
       return;
     }
 
+    if (result.message === 'diagnostic-bundle') {
+      this.UserMenuVisible = false;
+      this.ShowDiagnosticBundleDialog();
+      return;
+    }
+
     if (result.message === 'about') {
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
       this.aboutDialogService.open(this.viewContainerRef, {
-        avatarUrl: this.userImageURL || null,
-        avatarIconClass: this.userIconClass || null
+        avatarUrl: this.UserImageURL || null,
+        avatarIconClass: this.UserIconClass || null,
+        onReportProblem: () => this.ShowDiagnosticBundleDialog()
       });
       return;
     }
 
     if (result.message === 'profile') {
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
       this.profileDialogService.open(this.viewContainerRef, {
-        avatarUrl: this.userImageURL || null,
-        avatarIconClass: this.userIconClass || null
+        avatarUrl: this.UserImageURL || null,
+        avatarIconClass: this.UserIconClass || null
       });
       return;
     }
 
+    if (result.message === 'view-as-user') {
+      this.UserMenuVisible = false;
+      this.impersonationService?.OpenDialog();
+      return;
+    }
+
+    if (result.message === 'exit-impersonation') {
+      this.UserMenuVisible = false;
+      await this.impersonationService?.ExitImpersonation();
+      return;
+    }
+
     if (result.closeMenu) {
-      this.userMenuVisible = false;
+      this.UserMenuVisible = false;
     }
 
     // Refresh menu elements (some items may have changed state)
     this.refreshMenuElements();
     this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnUserMenuItemClick}. */
+  async onUserMenuItemClick(itemId: string): Promise<void> {
+    return this.OnUserMenuItemClick(itemId);
   }
 
   /**
@@ -2505,30 +3555,50 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Get user menu options for template
    */
-  getUserMenuOptions() {
+  GetUserMenuOptions() {
     return this.userMenu?.GetOptions();
+  }
+
+  /** @deprecated Use {@link GetUserMenuOptions}. */
+  getUserMenuOptions() {
+    return this.GetUserMenuOptions();
   }
 
   /**
    * Get user display info for template
    */
-  getUserDisplayInfo() {
+  GetUserDisplayInfo() {
     return this.userMenu?.GetUserDisplayInfo();
+  }
+
+  /** @deprecated Use {@link GetUserDisplayInfo}. */
+  getUserDisplayInfo() {
+    return this.GetUserDisplayInfo();
   }
 
   /**
    * Check if an element is a divider (for template)
    */
-  isMenuDivider(element: UserMenuElement): boolean {
+  IsMenuDivider(element: UserMenuElement): boolean {
     return isUserMenuDivider(element);
+  }
+
+  /** @deprecated Use {@link IsMenuDivider}. */
+  isMenuDivider(element: UserMenuElement): boolean {
+    return this.IsMenuDivider(element);
   }
 
   /**
    * Cast element to UserMenuItem (for template type safety)
    * Call this only after checking !isMenuDivider(element)
    */
-  asMenuItem(element: UserMenuElement): UserMenuItem {
+  AsMenuItem(element: UserMenuElement): UserMenuItem {
     return element as UserMenuItem;
+  }
+
+  /** @deprecated Use {@link AsMenuItem}. */
+  asMenuItem(element: UserMenuElement): UserMenuItem {
+    return this.AsMenuItem(element);
   }
 
 
@@ -2562,10 +3632,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
     // Resolve nav item icon for Custom pins
     let pinIcon: string | undefined;
-    if (resourceType === 'Custom' && this.activeApp) {
+    if (resourceType === 'Custom' && this.ActiveApp) {
       const navItemName = activeTab.configuration?.['navItemName'] as string;
       if (navItemName) {
-        const navItems = await this.activeApp.GetNavItems();
+        const navItems = await this.ActiveApp.GetNavItems();
         const navItem = navItems.find(ni => ni.Label === navItemName);
         pinIcon = navItem?.Icon || undefined;
       }
@@ -2575,9 +3645,9 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       DisplayName: displayName,
       ResourceType: resourceType,
       ApplicationID: activeTab.applicationId,
-      ApplicationName: this.activeApp?.Name,
+      ApplicationName: this.ActiveApp?.Name,
       Icon: pinIcon,
-      Color: this.activeApp?.GetColor() || undefined,
+      Color: this.ActiveApp?.GetColor() || undefined,
       Configuration: activeTab.configuration as Record<string, unknown>
     });
 
@@ -2600,8 +3670,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private async captureAndAttachThumbnail(tab: WorkspaceTab, resourceType: string): Promise<void> {
     try {
-      if (!this.tabContainerRef) return;
-      const thumbnail = await this.tabContainerRef.CaptureActiveThumbnail();
+      if (!this.TabContainerRef) return;
+      const thumbnail = await this.TabContainerRef.CaptureActiveThumbnail();
       if (thumbnail) {
         const pin = this.homePinService.FindPin(resourceType, tab.configuration as Record<string, unknown>);
         if (pin) {
@@ -2627,16 +3697,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const entityInfo = md.Entities.find(e => e.Name === entityName);
       if (!entityInfo) return null;
 
-      const pkField = entityInfo.FirstPrimaryKey;
-      if (!pkField) return null;
-
-      const compositeKey = new CompositeKey();
-      compositeKey.KeyValuePairs = [{ FieldName: pkField.Name, Value: recordId }];
+      // recordId is the tab's compact key segment (bare value, or "F1|v1||F2|v2" for a composite key)
+      const compositeKey = CompositeKey.FromURLSegment(entityInfo, recordId);
+      if (compositeKey.KeyValuePairs.length === 0) return null;
 
       const results = await md.GetEntityRecordNames([{ EntityName: entityName, CompositeKey: compositeKey }]);
-      if (results.length > 0 && results[0].Success && results[0].RecordName) {
-        return results[0].RecordName;
-      }
+      const rawName = results.length > 0 && results[0].Success ? results[0].RecordName : null;
+      return FormatEntityRecordDisplayTitle(entityInfo, entityName, compositeKey, rawName);
     } catch {
       // Fall through to null
     }
@@ -2673,21 +3740,26 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /**
    * Log current workspace configuration to console (debug)
    */
-  onLogLayout(): void {
+  OnLogLayout(): void {
     const config = this.workspaceManager.GetConfiguration();
     console.log('📋 Workspace Configuration:', JSON.stringify(config, null, 2));
     console.log('📋 Workspace Configuration (object):', config);
-    this.userMenuVisible = false;
+    this.UserMenuVisible = false;
+  }
+
+  /** @deprecated Use {@link OnLogLayout}. */
+  onLogLayout(): void {
+    return this.OnLogLayout();
   }
 
   /**
    * Reset workspace layout - clears all tabs and switches to single-resource mode
    */
-  async onResetLayout(): Promise<void> {
-    this.userMenuVisible = false;
+  async OnResetLayout(): Promise<void> {
+    this.UserMenuVisible = false;
 
     // Get current active app to create a fresh default tab
-    const currentApp = this.activeApp;
+    const currentApp = this.ActiveApp;
     if (!currentApp) {
       console.warn('No active app to reset to');
       return;
@@ -2736,45 +3808,24 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.workspaceManager.UpdateConfiguration(freshConfig);
   }
 
+  /** @deprecated Use {@link OnResetLayout}. */
+  async onResetLayout(): Promise<void> {
+    return this.OnResetLayout();
+  }
+
   /**
    * Logout user and clear authentication data
    */
-  async onLogout(): Promise<void> {
-    this.userMenuVisible = false;
+  async OnLogout(): Promise<void> {
+    this.UserMenuVisible = false;
     this.authBase.logout();
     localStorage.removeItem('auth');
     localStorage.removeItem('claims');
   }
 
-  /**
-   * Global keyboard shortcut handler
-   * Cmd+/ (Mac) or Ctrl+/ (Windows) opens the command palette
-   */
-  @HostListener('document:keydown', ['$event'])
-  handleGlobalKeyboardShortcuts(event: KeyboardEvent): void {
-    // Skip if user is typing in an input/textarea — EXCEPT when the omnibar is on:
-    // a modal palette is summonable from anywhere (incl. the chat composer), like
-    // Slack/Linear. The legacy path keeps the guard (its binding steals focus).
-    const target = event.target as HTMLElement;
-    const inEditable = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
-    if (inEditable && !this.UseOmnibar) {
-      return;
-    }
-
-    // Platform detection
-    const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
-    const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
-
-    // Cmd+/ or Ctrl+/ opens the palette (omnibar '/' mode when enabled, legacy otherwise)
-    if (isCtrlOrCmd && event.key === '/') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (this.UseOmnibar) {
-        this.OpenOmnibar('/');
-      } else {
-        this.commandPaletteService.Open();
-      }
-    }
+  /** @deprecated Use {@link OnLogout}. */
+  async onLogout(): Promise<void> {
+    return this.OnLogout();
   }
 
   /**
@@ -2784,7 +3835,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     try {
       const md = this.ProviderToUse;
       this.userName = currentUserInfo.FirstLast || currentUserInfo.Name || 'User';
-      this.userEmail = currentUserInfo.Email || '';
+      this.UserEmail = currentUserInfo.Email || '';
 
       // Load the full MJUserEntity to access avatar fields
       const currentUserEntity = await md.GetEntityObject<MJUserEntity>('MJ: Users');
@@ -2807,8 +3858,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     } catch (error) {
       console.warn('Could not load user avatar:', error);
       // Use fallback
-      this.userImageURL = '';
-      this.userIconClass = null;
+      this.UserImageURL = '';
+      this.UserIconClass = null;
     }
   }
 
@@ -2838,15 +3889,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private applyUserAvatar(user: any): void {
     if (user.UserImageURL) {
-      this.userImageURL = user.UserImageURL;
-      this.userIconClass = null;
+      this.UserImageURL = user.UserImageURL;
+      this.UserIconClass = null;
     } else if (user.UserImageIconClass) {
-      this.userIconClass = user.UserImageIconClass;
-      this.userImageURL = '';
+      this.UserIconClass = user.UserImageIconClass;
+      this.UserImageURL = '';
     } else {
       // Default fallback - show icon
-      this.userImageURL = '';
-      this.userIconClass = null;
+      this.UserImageURL = '';
+      this.UserIconClass = null;
     }
     this.cdr.detectChanges();
   }
@@ -2860,12 +3911,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const activeTab = config.tabs?.find(tab => tab.id === config.activeTabId);
 
     // Get app name
-    const appName = this.activeApp?.Name || null;
+    const appName = this.ActiveApp?.Name || null;
 
     // Get resource name from active tab
     let resourceName: string | null = null;
     if (activeTab) {
-      resourceName = activeTab.title || null;
+      resourceName = ResolveRecordTabDisplayTitle(activeTab, this.ProviderToUse);
     }
 
     // Update title via TitleService
@@ -2881,55 +3932,68 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   private async loadSearchableEntities(): Promise<void> {
     const md = this.ProviderToUse;
-    this.searchableEntities = md.Entities.filter((e) => e.AllowUserSearchAPI).sort((a, b) => a.Name.localeCompare(b.Name));
-    if (this.searchableEntities.length > 0) {
-      this.selectedEntity = this.searchableEntities[0];
+    this.SearchableEntities = md.Entities.filter((e) => e.AllowUserSearchAPI).sort((a, b) => a.Name.localeCompare(b.Name));
+    if (this.SearchableEntities.length > 0) {
+      this.SelectedEntity = this.SearchableEntities[0];
     }
   }
 
   /**
    * Toggle search popup visibility
    */
-  toggleSearch(): void {
+  ToggleSearch(): void {
+    if (!this.ShowSearchBar) {
+      return;
+    }
     if (this.UseOmnibar) {
       this.OpenOmnibar();
       return;
     }
-    this.isSearchOpen = !this.isSearchOpen;
+    this.IsSearchOpen = !this.IsSearchOpen;
 
     // Focus on search input when opened
-    if (this.isSearchOpen) {
+    if (this.IsSearchOpen) {
       setTimeout(() => {
-        if (this.searchInput && this.searchInput.nativeElement) {
-          this.searchInput.nativeElement.focus();
+        if (this.SearchInput && this.SearchInput.nativeElement) {
+          this.SearchInput.nativeElement.focus();
         }
       }, 100);
     }
   }
 
+  /** @deprecated Use {@link ToggleSearch}. */
+  toggleSearch(): void {
+    return this.ToggleSearch();
+  }
+
   /**
    * Close search popup
    */
+  CloseSearch(): void {
+    this.IsSearchOpen = false;
+  }
+
+  /** @deprecated Use {@link CloseSearch}. */
   closeSearch(): void {
-    this.isSearchOpen = false;
+    return this.CloseSearch();
   }
 
   /**
    * Handle search submission
    */
-  onSearch(event: Event): void {
-    if (!this.searchInput) {
+  OnSearch(event: Event): void {
+    if (!this.SearchInput) {
       return;
     }
 
-    const inputValue = this.searchInput.nativeElement.value;
+    const inputValue = this.SearchInput.nativeElement.value;
     if (inputValue && inputValue.length > 0 && inputValue.trim().length > 2) {
-      this.searchInput.nativeElement.value = ''; // Clear input
-      this.isSearchOpen = false; // Close search popup
+      this.SearchInput.nativeElement.value = ''; // Clear input
+      this.IsSearchOpen = false; // Close search popup
 
       // Navigate to search results
-      if (this.selectedEntity) {
-        this.router.navigate(['resource', 'search', inputValue], { queryParams: { Entity: this.selectedEntity.Name } });
+      if (this.SelectedEntity) {
+        this.router.navigate(['resource', 'search', inputValue], { queryParams: { Entity: this.SelectedEntity.Name } });
       }
     } else {
       // Show warning notification
@@ -2946,29 +4010,84 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
   }
 
+  /** @deprecated Use {@link OnSearch}. */
+  onSearch(event: Event): void {
+    return this.OnSearch(event);
+  }
+
   // ========================================
   // UNIVERSAL SEARCH EVENT HANDLERS
   // ========================================
 
+  /**
+   * The shell's ONLY `document:keydown` listener — handles every global chord.
+   *
+   * ⚠️ Do NOT add a second `@HostListener('document:keydown')` to this component.
+   * Angular's compiler collects host listeners into an object keyed by event name,
+   * so a second declaration for the same event SILENTLY REPLACES the first — no
+   * build error, no warning, the earlier handler simply never registers. That is
+   * exactly what happened here: a separate `handleGlobalKeyboardShortcuts` owned
+   * Ctrl+/ and was overwritten by this method, so the command palette shortcut was
+   * dead for its entire life. Every new global chord belongs in this one method.
+   *
+   * - **Ctrl/Cmd+K** summons search. Omnibar on: the modal palette opens from
+   *   anywhere, even while typing (explicit chord, Slack/Linear semantics). Omnibar
+   *   off: the chord FOCUSES the inline header composite on desktop (results attach
+   *   beneath it), so keep the don't-steal-focus-mid-typing guard; on mobile (no
+   *   composite rendered) it opens the Spotlight overlay instead.
+   * - **Ctrl/Cmd+/** opens the command palette, even from an input — the chord can
+   *   never be mistaken for ordinary typing. It yields only when an element under
+   *   focus already handled it (`defaultPrevented`): CodeMirror binds Mod-/ to toggle
+   *   comment and calls `preventDefault()` without stopping propagation.
+   */
   @HostListener('document:keydown', ['$event'])
   OnGlobalKeydown(event: KeyboardEvent): void {
-      // Ctrl/Cmd+K summons search. Omnibar: the modal palette opens from anywhere,
-      // even while typing (explicit chord, Slack/Linear semantics). Legacy: the
-      // chord FOCUSES the inline header composite on desktop (results attach
-      // beneath it), so keep the don't-steal-focus-mid-typing guard; on mobile
-      // (no composite rendered) it opens the Spotlight overlay instead.
-      const target = event.target as HTMLElement;
-      const inEditable = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
-      if (inEditable && !this.UseOmnibar) {
+      if (event.key === 'Escape' && this.NotificationsPopoverOpen) {
+          this.NotificationsPopoverOpen = false;
+          this.cdr.detectChanges();
           return;
       }
+
       const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
       const isCtrlOrCmd = isMac ? event.metaKey : event.ctrlKey;
-      if (isCtrlOrCmd && event.key === 'k') {
+      if (!isCtrlOrCmd) {
+          return;
+      }
+
+      if (event.key === '/') {
+          if (event.defaultPrevented || this.shouldBlockCommandPaletteHotkey()) {
+              return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          if (this.UseOmnibar) {
+              this.OpenOmnibar('/');
+          } else {
+              this.commandPaletteService.Open();
+          }
+          return;
+      }
+
+      if (event.key === 'k') {
+          if (event.defaultPrevented || !this.ShowSearchBar) {
+              return;
+          }
+          const target = event.target as HTMLElement;
+          const inEditable = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
+          if (inEditable && !this.UseOmnibar) {
+              return;
+          }
           event.preventDefault();
           event.stopPropagation();
           this.OnHeaderSearchClick();
       }
+  }
+
+  private shouldBlockCommandPaletteHotkey(): boolean {
+      if (!this._chromeFlags && !this.shellChromePolicyService) {
+          return false;
+      }
+      return !this.ShowCommandPalette;
   }
 
   /** Header search affordance / Ctrl+K: route to whichever search surface applies.
@@ -2976,13 +4095,18 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       (.desktop-only) but its ViewChild still exists — focusing an invisible input
       would silently eat the interaction. */
   OnHeaderSearchClick(): void {
+      // No search surface at all when the chrome hides search — the header affordance is
+      // gone, but the Ctrl/Cmd+K chord and the mobile icon route here too.
+      if (!this.ShowSearchBar) {
+          return;
+      }
       const isMobile = window.matchMedia('(max-width: 768px)').matches;
       if (this.UseOmnibar) {
           this.OpenOmnibar();
-      } else if (!isMobile && this.shellSearchComposite?.Focus) {
+      } else if (!isMobile && this.ShellSearchComposite?.Focus) {
           // Omnibar-off desktop: the inline composite is on screen — focus it and
           // let its attached suggest dropdown do the work.
-          this.shellSearchComposite.Focus();
+          this.ShellSearchComposite.Focus();
       } else {
           // Omnibar-off mobile: no visible inline composite — open the Spotlight overlay.
           this.LegacySearchOpen = true;
@@ -3028,12 +4152,21 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.navigationService.OpenSearch(query);
   }
 
+  /** Command palette "Search everything" row → full Search Results workspace. Does
+      nothing while the chrome hides search, like the other search entry points. */
+  OnCommandPaletteSearch(query: string): void {
+      if (!this.ShowSearchBar || !query.trim()) {
+          return;
+      }
+      this.navigationService.OpenSearch(query);
+  }
+
   /** Inline composite submit (Enter) → full Search Results workspace, carrying the
       composite's relevance/scope selections. */
   OnSearchSubmitted(query: string): void {
       if (query && query.trim().length >= 2) {
-          const minRelevance = this.shellSearchComposite?.MinRelevancePercent;
-          const scopeIDs = this.shellSearchComposite?.SelectedScopeIDs;
+          const minRelevance = this.ShellSearchComposite?.MinRelevancePercent;
+          const scopeIDs = this.ShellSearchComposite?.SelectedScopeIDs;
           const opts: { minRelevance?: number; scopeIDs?: string[] } = {};
           if (minRelevance) opts.minRelevance = minRelevance;
           if (scopeIDs && scopeIDs.length > 0) opts.scopeIDs = scopeIDs;
@@ -3054,27 +4187,80 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * Show notifications page as a tab
    */
   /** Toggle the global Activity drawer. */
-  toggleActivity(event: MouseEvent): void {
+  ToggleActivity(event: MouseEvent): void {
     event.stopPropagation();
-    this.activityOpen = !this.activityOpen;
+    this.ActivityOpen = !this.ActivityOpen;
+    if (this.ActivityOpen) {
+      this.NotificationsPopoverOpen = false;
+      this.UserMenuVisible = false;
+    }
     this.cdr.detectChanges();
   }
 
-  /** Clear finished activities from the tracker. */
-  clearFinishedActivity(): void {
-    this.activityService.ClearFinished();
+  /** @deprecated Use {@link ToggleActivity}. */
+  toggleActivity(event: MouseEvent): void {
+    return this.ToggleActivity(event);
   }
 
-  /** Close the Activity drawer when clicking anywhere outside it. */
-  @HostListener('document:click')
-  onDocumentClickCloseActivity(): void {
-    if (this.activityOpen) {
-      this.activityOpen = false;
+  /** Toggle the anchored header Notifications popover. */
+  ToggleNotificationsPopover(event: Event): void {
+    event.stopPropagation();
+    this.NotificationsPopoverOpen = !this.NotificationsPopoverOpen;
+    if (this.NotificationsPopoverOpen) {
+      this.ActivityOpen = false;
+      this.UserMenuVisible = false;
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** Close the anchored header Notifications popover. */
+  CloseNotificationsPopover(): void {
+    if (this.NotificationsPopoverOpen) {
+      this.NotificationsPopoverOpen = false;
       this.cdr.detectChanges();
     }
   }
 
-  showNotifications(): void {
+  /** Open the full Notifications tab from the popover footer. */
+  OnNotificationPopoverViewAll(): void {
+    this.CloseNotificationsPopover();
+    this.showNotifications();
+  }
+
+  /** Open the Profile/Preferences dialog from the popover gear shortcut. */
+  OnNotificationPopoverPreferences(): void {
+    this.CloseNotificationsPopover();
+    this.OnPaletteSettingsRequested();
+  }
+
+  /** Clear finished activities from the tracker. */
+  ClearFinishedActivity(): void {
+    this.activityService.ClearFinished();
+  }
+
+  /** @deprecated Use {@link ClearFinishedActivity}. */
+  clearFinishedActivity(): void {
+    return this.ClearFinishedActivity();
+  }
+
+  /** Close header drawers/popovers when clicking anywhere outside them. */
+  @HostListener('document:click')
+  onDocumentClickCloseActivity(): void {
+    let changed = false;
+    if (this.ActivityOpen) {
+      this.ActivityOpen = false;
+      changed = true;
+    }
+    if (this.NotificationsPopoverOpen) {
+      this.NotificationsPopoverOpen = false;
+      changed = true;
+    }
+    if (changed) {
+      this.cdr.detectChanges();
+    }
+  }
+
+  showNotifications(): void {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
     MJGlobal.Instance.RaiseEvent({
       event: MJEventType.ComponentEvent,
       component: this,
@@ -3094,6 +4280,28 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       },
       IsPinned: false
     });
+  }
+
+  /**
+   * Open the Diagnostic Bundle ("Report a Problem") dialog.
+   */
+  public ShowDiagnosticBundleDialog(): void {
+    this.diagnosticsService?.Initialize();
+    this.DiagnosticDialogOpen = true;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Download a pre-reset client diagnostic bundle (.mjdiag) from the stuck-loading screen
+   * before ResetApplication() clears browser caches.
+   */
+  public async DownloadPreResetDiagnostics(): Promise<void> {
+    if (!this.diagnosticsService) return;
+    this.diagnosticsService.Initialize();
+    const bundle = await this.diagnosticsService.BuildClientBundle({
+      note: 'Stuck startup screen (pre-reset diagnostic snapshot)'
+    });
+    this.diagnosticsService.DownloadClientBundle(bundle);
   }
 
   /**
@@ -3126,8 +4334,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private async captureAndAttachFeedbackScreenshot(): Promise<void> {
     try {
       let screenshot: string | undefined;
-      if (this.tabContainerRef) {
-        screenshot = await this.tabContainerRef.CaptureActiveThumbnail();
+      if (this.TabContainerRef) {
+        screenshot = await this.TabContainerRef.CaptureActiveThumbnail();
       }
       if (!screenshot) {
         const contentEl = document.querySelector('.shell-content') as HTMLElement
@@ -3178,8 +4386,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Show the dialog on top of the loading screen
     // Use setTimeout to ensure the dialog component is ready after view init
     setTimeout(() => {
-      if (this.appAccessDialog) {
-        this.appAccessDialog.show(dialogConfig);
+      if (this.AppAccessDialog) {
+        this.AppAccessDialog.show(dialogConfig);
       } else {
         // Fallback if dialog not available - redirect to a working app
         console.warn('App access dialog not available, redirecting to fallback app');
@@ -3237,34 +4445,100 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   /**
-   * Handle when user has no apps available at all
+   * Handle when user has no apps available at all by rendering the branded no-access view
+   * inside the scoped Explorer shell chrome without mounting broken workspace tabs.
    */
   private async handleNoAppsAvailable(): Promise<void> {
     LogStatus('User has no applications available');
 
-    // Stop loading animation and show the dialog
-    this.stopLoadingAnimation();
-    this.loading = false;
-    this.cdr.detectChanges();
+    this.ActiveApp = null;
+    this.HasZeroApplicationGrants = true;
+    this.IsRefreshingAccess = false;
+    this.shellChromePolicyService?.Refresh({
+      provider: this.getProviderSafe(),
+      sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
+    });
+    this._chromeFlags = null;
+    if (this.userMenu) {
+      this.userMenu.UpdateContext({
+        showAdminMenuItems: this.ShowAdminMenuItems,
+      });
+      this.refreshMenuElements();
+    }
 
-    setTimeout(() => {
-      if (this.appAccessDialog) {
-        this.appAccessDialog.show({ type: 'no_apps' });
+    // Stop loading animation and surface the branded no-access state
+    this.stopLoadingAnimation();
+    this.Loading = false;
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Re-evaluates application grants when the user triggers Refresh Access from `ShellNoAccessComponent`.
+   */
+  public async OnRefreshNoAccessGrants(): Promise<void> {
+    if (this.IsRefreshingAccess) {
+      return;
+    }
+
+    this.IsRefreshingAccess = true;
+    this.NoAccessRefreshError = '';
+    this.cdr.markForCheck();
+
+    try {
+      const engine = this.resolveUserInfoEngineForShell();
+      await engine.Config(true);
+      await this.appManager.ReloadUserApplications();
+      this.shellChromePolicyService?.Refresh({
+        provider: this.getProviderSafe(),
+        sessionRestrictedToApplicationId: this.authBase.GetSessionScope()?.restrictedToApplicationId ?? null,
+      });
+      this._chromeFlags = null;
+
+      const updatedApps = this.appManager.GetAllApps();
+      if (updatedApps.length === 0) {
+        this.HasZeroApplicationGrants = true;
+        this.NoAccessRefreshError = 'No application access has been assigned yet.';
+      } else {
+        this.HasZeroApplicationGrants = false;
+        this.NoAccessRefreshError = '';
+        this.cdr.detectChanges();
+        if (!this.appManager.GetActiveApp()) {
+          await this.openLandingApp(updatedApps);
+        }
       }
-    }, 0);
+    } catch (error) {
+      this.NoAccessRefreshError = error instanceof Error
+        ? error.message
+        : 'Unable to refresh access right now. Please try again.';
+    } finally {
+      this.IsRefreshingAccess = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private resolveUserInfoEngineForShell(): UserInfoEngine {
+    try {
+      const provider = this.getProviderSafe();
+      if (provider && provider.InstanceConnectionString) {
+        return UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine) as UserInfoEngine;
+      }
+    } catch {
+      // Fall back to default singleton in isolated harnesses
+    }
+    return UserInfoEngine.Instance;
   }
 
   /**
    * Handle Golden Layout initialization failure
    */
-  handleLayoutError(): void {
+  HandleLayoutError(): void {
     LogStatus('Golden Layout initialization failed');
 
     const availableApps = this.appManager.GetAllApps();
     if (availableApps.length > 0) {
       setTimeout(() => {
-        if (this.appAccessDialog) {
-          this.appAccessDialog.show({ type: 'layout_error' });
+        if (this.AppAccessDialog) {
+          this.AppAccessDialog.show({ type: 'layout_error' });
         } else {
           // Direct redirect if dialog not available
           this.redirectToFallbackApp(availableApps);
@@ -3273,10 +4547,15 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
   }
 
+  /** @deprecated Use {@link HandleLayoutError}. */
+  handleLayoutError(): void {
+    return this.HandleLayoutError();
+  }
+
   /**
    * Handle dialog result (install, enable, or redirect)
    */
-  async onAppAccessDialogResult(result: AppAccessDialogResult): Promise<void> {
+  async OnAppAccessDialogResult(result: AppAccessDialogResult): Promise<void> {
     const availableApps = this.appManager.GetAllApps();
 
     switch (result.action) {
@@ -3300,6 +4579,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
   }
 
+  /** @deprecated Use {@link OnAppAccessDialogResult}. */
+  async onAppAccessDialogResult(result: AppAccessDialogResult): Promise<void> {
+    return this.OnAppAccessDialogResult(result);
+  }
+
   /**
    * Install an app for the user and navigate to it
    */
@@ -3320,12 +4604,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         } else {
         
           console.error('[ShellComponent] Failed to add application');
-          this.appAccessDialog?.completeProcessing();
+          this.AppAccessDialog?.completeProcessing();
           this.redirectToFallbackApp(this.appManager.GetAllApps());
       }
     } catch (error) {
       console.error('Error adding app:', error);
-      this.appAccessDialog?.completeProcessing();
+      this.AppAccessDialog?.completeProcessing();
       this.redirectToFallbackApp(this.appManager.GetAllApps());
     }
   }
@@ -3341,12 +4625,12 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         // App enabled successfully - wait for observable to sync then navigate
         await this.waitForAppAndNavigate(appId);
       } else {
-        this.appAccessDialog?.completeProcessing();
+        this.AppAccessDialog?.completeProcessing();
         this.redirectToFallbackApp(this.appManager.GetAllApps());
       }
     } catch (error) {
       console.error('Error enabling app:', error);
-      this.appAccessDialog?.completeProcessing();
+      this.AppAccessDialog?.completeProcessing();
       this.redirectToFallbackApp(this.appManager.GetAllApps());
     }
   }
@@ -3364,7 +4648,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const app = this.appManager.GetAppById(appId);
       if (app) {
         await this.navigateToApp(app);
-        this.appAccessDialog?.completeProcessing();
+        this.AppAccessDialog?.completeProcessing();
         return;
       }
       // Wait a bit before checking again
@@ -3375,10 +4659,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     const systemApp = this.appManager.GetAllSystemApps().find(a => UUIDsEqual(a.ID, appId));
     if (systemApp) {
       await this.navigateToApp(systemApp);
-      this.appAccessDialog?.completeProcessing();
+      this.AppAccessDialog?.completeProcessing();
     } else {
       console.warn(`[ShellComponent] App ${appId} not found after waiting, redirecting to fallback app`);
-      this.appAccessDialog?.completeProcessing();
+      this.AppAccessDialog?.completeProcessing();
       this.redirectToFallbackApp(this.appManager.GetAllApps());
     }
   }
@@ -3403,7 +4687,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
   /** Case-insensitive UUID check whether an app is the currently active app. */
   public IsActiveApp(app: BaseApplication): boolean {
-    return UUIDsEqual(app.ID, this.activeApp?.ID);
+    return UUIDsEqual(app.ID, this.ActiveApp?.ID);
   }
 
   /**
@@ -3469,7 +4753,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     }
 
     // No apps available - this shouldn't happen, but handle gracefully
-    this.loading = false;
+    this.Loading = false;
     this.cdr.detectChanges();
   }
 }

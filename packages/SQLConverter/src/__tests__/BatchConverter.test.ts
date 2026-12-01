@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { convertFile } from '../rules/BatchConverter.js';
-import { getTSQLToPostgresRules } from '../rules/TSQLToPostgresRules.js';
+import { ConvertFile } from '../rules/BatchConverter.js';
+import { GetTSQLToPostgresRules } from '../rules/TSQLToPostgresRules.js';
 import type { BatchConverterConfig } from '../rules/BatchConverter.js';
 
-const rules = getTSQLToPostgresRules();
+const rules = GetTSQLToPostgresRules();
 
 /** Helper to build a minimal BatchConverterConfig from raw SQL */
 function makeConfig(sql: string, overrides?: Partial<BatchConverterConfig>): BatchConverterConfig {
@@ -22,7 +22,7 @@ describe('convertFile (BatchConverter)', () => {
   // 1. Empty input → empty output with no section headers
   // ============================================================
   it('should handle empty input and suppress empty section headers', () => {
-    const result = convertFile(makeConfig(''));
+    const result = ConvertFile(makeConfig(''));
     expect(result.Stats.TotalBatches).toBe(0);
     expect(result.Stats.Converted).toBe(0);
     expect(result.Stats.Errors).toBe(0);
@@ -43,7 +43,7 @@ describe('convertFile (BatchConverter)', () => {
       '  CONSTRAINT [PK_TestTable] PRIMARY KEY ([ID])',
       ');',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.TablesCreated).toBe(1);
     expect(result.Stats.Converted).toBeGreaterThanOrEqual(1);
     expect(result.OutputSQL).toContain('CREATE TABLE');
@@ -56,7 +56,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should convert a single INSERT batch', () => {
     const sql = "INSERT INTO [__mj].[TestTable] ([ID], [Name]) VALUES (NEWID(), N'Hello');";
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.InsertsConverted).toBe(1);
     expect(result.OutputSQL).toContain('gen_random_uuid()');
     // N prefix should be removed
@@ -68,7 +68,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should skip SET NOCOUNT ON', () => {
     const sql = 'SET NOCOUNT ON;\nGO\nSELECT 1;';
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Skipped).toBeGreaterThanOrEqual(1);
     // SET NOCOUNT ON should not appear in meaningful output
     expect(result.OutputSQL).not.toMatch(/SET\s+NOCOUNT\s+ON/i);
@@ -79,7 +79,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should skip IF @@ERROR batches', () => {
     const sql = 'IF @@ERROR <> 0 SET NOEXEC ON';
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Skipped).toBeGreaterThanOrEqual(1);
   });
 
@@ -94,7 +94,7 @@ describe('convertFile (BatchConverter)', () => {
       'GO',
       "INSERT INTO [__mj].[T1] ([ID]) VALUES ('00000000-0000-0000-0000-000000000002');",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.TotalBatches).toBeGreaterThanOrEqual(3);
     expect(result.Stats.TablesCreated).toBe(1);
     expect(result.Stats.InsertsConverted).toBe(2);
@@ -111,7 +111,7 @@ describe('convertFile (BatchConverter)', () => {
       'GO',
       'CREATE VIEW [__mj].[vwT1] AS SELECT [ID] FROM [__mj].[T1];',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     const output = result.OutputSQL;
     const tablesSectionIdx = output.indexOf('DDL: Tables');
     const viewsSectionIdx = output.indexOf('Views');
@@ -132,7 +132,7 @@ describe('convertFile (BatchConverter)', () => {
       'GO',
       'CREATE TABLE [__mj].[T3] ([ID] [uniqueidentifier] NOT NULL);',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.TablesCreated).toBe(3);
   });
 
@@ -149,7 +149,7 @@ describe('convertFile (BatchConverter)', () => {
       'GO',
       "INSERT INTO [__mj].[T1] ([ID]) VALUES ('d');",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.InsertsConverted).toBe(4);
   });
 
@@ -158,7 +158,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should pass through comment-only batches', () => {
     const sql = '-- This is a comment block\n-- with multiple lines';
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     // Comment-only batches are classified as COMMENT_ONLY and skipped (passed through)
     expect(result.Stats.Skipped).toBeGreaterThanOrEqual(1);
     expect(result.OutputSQL).toContain('This is a comment block');
@@ -174,7 +174,7 @@ describe('convertFile (BatchConverter)', () => {
       "  @level0type=N'SCHEMA', @level0name=N'__mj',",
       "  @level1type=N'TABLE', @level1name=N'Users';",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.CommentsConverted).toBe(1);
     expect(result.OutputSQL).toContain('COMMENT ON TABLE');
     expect(result.OutputSQL).toContain('"Users"');
@@ -190,7 +190,7 @@ describe('convertFile (BatchConverter)', () => {
       '  ADD CONSTRAINT [FK_Orders_Users] FOREIGN KEY ([UserID])',
       '  REFERENCES [__mj].[Users] ([ID]);',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.FKConstraints).toBe(1);
     expect(result.OutputSQL).toContain('DEFERRABLE INITIALLY DEFERRED');
     expect(result.OutputSQL).toContain('FOREIGN KEY');
@@ -206,7 +206,7 @@ describe('convertFile (BatchConverter)', () => {
       '  WITH (PAD_INDEX = OFF, STATISTICS_NORECOMPUTE = OFF)',
       '  ON [PRIMARY];',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.IndexesCreated).toBe(1);
     expect(result.OutputSQL).toContain('CREATE');
     expect(result.OutputSQL).toContain('INDEX');
@@ -220,7 +220,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should convert GRANT statements', () => {
     const sql = 'GRANT SELECT ON [__mj].[Users] TO [cdp_UI];';
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.GrantsConverted).toBe(1);
     expect(result.OutputSQL).toContain('GRANT');
     expect(result.OutputSQL).toContain('SELECT');
@@ -243,7 +243,7 @@ describe('convertFile (BatchConverter)', () => {
       },
     };
     const sql = "INSERT INTO [__mj].[T1] ([ID]) VALUES ('x');";
-    const result = convertFile({
+    const result = ConvertFile({
       Source: sql,
       SourceIsFile: false,
       Rules: [brokenRule],
@@ -260,7 +260,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should replace ${flyway:defaultSchema} with __mj', () => {
     const sql = 'CREATE TABLE ${flyway:defaultSchema}.[TestTable] ([ID] [uniqueidentifier] NOT NULL);';
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.TablesCreated).toBe(1);
     expect(result.OutputSQL).not.toContain('${flyway:defaultSchema}');
     expect(result.OutputSQL).toContain('__mj');
@@ -272,7 +272,7 @@ describe('convertFile (BatchConverter)', () => {
   it('should call OnProgress with status messages', () => {
     const messages: string[] = [];
     const sql = 'CREATE TABLE [__mj].[T1] ([ID] [uniqueidentifier] NOT NULL);';
-    convertFile(makeConfig(sql, {
+    ConvertFile(makeConfig(sql, {
       OnProgress: (msg: string) => messages.push(msg),
     }));
     expect(messages.length).toBeGreaterThan(0);
@@ -286,15 +286,22 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should include PG header when IncludeHeader is true', () => {
     const sql = 'SELECT 1;';
-    const result = convertFile(makeConfig(sql, { IncludeHeader: true }));
+    const result = ConvertFile(makeConfig(sql, { IncludeHeader: true }));
     expect(result.OutputSQL).toContain('MemberJunction PostgreSQL Migration');
-    expect(result.OutputSQL).toContain('CREATE EXTENSION IF NOT EXISTS');
-    expect(result.OutputSQL).toContain('pgcrypto');
+  });
+
+  it('should emit no CREATE EXTENSION when the body uses only built-in gen_random_uuid()', () => {
+    // NEWID() converts to the built-in gen_random_uuid(); neither pgcrypto nor uuid-ossp is needed,
+    // and managed hosts reject a CREATE EXTENSION that is not on their allowlist (W5).
+    const sql = 'CREATE TABLE [__mj].[T1] ([ID] UNIQUEIDENTIFIER NOT NULL DEFAULT NEWID(), [Name] NVARCHAR(50));';
+    const result = ConvertFile(makeConfig(sql, { IncludeHeader: true }));
+    expect(result.OutputSQL).toContain('gen_random_uuid()');
+    expect(result.OutputSQL).not.toContain('CREATE EXTENSION');
   });
 
   it('should omit PG header when IncludeHeader is false', () => {
     const sql = 'SELECT 1;';
-    const result = convertFile(makeConfig(sql, { IncludeHeader: false }));
+    const result = ConvertFile(makeConfig(sql, { IncludeHeader: false }));
     expect(result.OutputSQL).not.toContain('MemberJunction v5.0 PostgreSQL Baseline');
   });
 
@@ -304,8 +311,8 @@ describe('convertFile (BatchConverter)', () => {
   it('should skip post-processing when EnablePostProcess is false', () => {
     // Use a value that post-processing would normally change
     const sql = "INSERT INTO [__mj].[T1] ([Name]) VALUES (N'test');";
-    const withPost = convertFile(makeConfig(sql, { EnablePostProcess: true }));
-    const withoutPost = convertFile(makeConfig(sql, { EnablePostProcess: false }));
+    const withPost = ConvertFile(makeConfig(sql, { EnablePostProcess: true }));
+    const withoutPost = ConvertFile(makeConfig(sql, { EnablePostProcess: false }));
     // Both should produce output, but they may differ due to post-processing
     expect(withPost.OutputSQL.length).toBeGreaterThan(0);
     expect(withoutPost.OutputSQL.length).toBeGreaterThan(0);
@@ -322,7 +329,7 @@ describe('convertFile (BatchConverter)', () => {
       'GO',
       'SET ANSI_PADDING ON;',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Skipped).toBe(3);
     expect(result.Stats.Converted).toBe(0);
   });
@@ -336,7 +343,7 @@ describe('convertFile (BatchConverter)', () => {
       "INSERT INTO [__mj].[T1] ([ID]) VALUES ('a');",
       "INSERT INTO [__mj].[T1] ([ID]) VALUES ('b');",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     // The batch should be sub-split: PRINT + INSERT + INSERT = 3 batches
     expect(result.Stats.TotalBatches).toBe(3);
     // PRINT should be skipped, two INSERTs should be converted
@@ -348,7 +355,7 @@ describe('convertFile (BatchConverter)', () => {
   // ============================================================
   it('should skip SQL Server-specific patterns like SERVERPROPERTY', () => {
     const sql = "IF SERVERPROPERTY('ProductVersion') >= '14.0' BEGIN\n  PRINT 'SQL Server 2017+'\nEND";
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Skipped).toBeGreaterThanOrEqual(1);
   });
 
@@ -362,7 +369,7 @@ describe('convertFile (BatchConverter)', () => {
       '  NewName NVARCHAR(255) NOT NULL',
       ');',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.OutputSQL).toContain('CREATE TEMP TABLE');
     expect(result.OutputSQL).not.toContain('#TempMapping');
   });
@@ -375,7 +382,7 @@ describe('convertFile (BatchConverter)', () => {
       "GO",
       "INSERT INTO #TempMapping (OldName) VALUES ('test');",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.OutputSQL).not.toContain('#TempMapping');
     expect(result.OutputSQL).toContain('"TempMapping"');
   });
@@ -422,7 +429,7 @@ describe('convertFile (BatchConverter)', () => {
       "GO",
     ].join('\n');
 
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
 
     // Should contain the injected DO block
     expect(result.OutputSQL).toContain('DO $$');
@@ -444,7 +451,7 @@ describe('convertFile (BatchConverter)', () => {
     // mj-sync emits record deletions with inline params and no DECLARE block.
     // v5.45's spDeleteComponentRegistry was silently dropped for this shape.
     const sql = `EXEC [__mj].[spDeleteComponentRegistry] @ID = 'B2F8C247-D22E-4991-9A69-0F73954A68D6';`;
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Errors).toBe(0);
     expect(result.OutputSQL).toContain('DO $mj$');
     expect(result.OutputSQL).toContain(
@@ -469,7 +476,7 @@ describe('convertFile (BatchConverter)', () => {
       "EXEC [__mj].[spDeleteComponentRegistry] @ID = 'B2F8C247-D22E-4991-9A69-0F73954A68D6';",
       'GO',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Errors).toBe(0);
     expect(result.OutputSQL).toContain('PERFORM __mj."spCreateAPIScope"');
     expect(result.OutputSQL).toContain(
@@ -494,7 +501,7 @@ describe('convertFile (BatchConverter)', () => {
       '-- Delete MJ: Component Registries (core SP call only)',
       "EXEC [__mj].[spDeleteComponentRegistry] @ID = 'B2F8C247-D22E-4991-9A69-0F73954A68D6';",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.Stats.Errors).toBe(0);
     expect(result.OutputSQL).toContain('PERFORM __mj."spCreateAPIScope"');
     expect(result.OutputSQL).toContain(
@@ -515,7 +522,7 @@ describe('convertFile (BatchConverter)', () => {
       "  @ID_a = '411AA5E8-7F8E-4092-B6B1-9566847E2A3A'",
       "EXEC [__mj].[spCreateAPIScope] @ID = '411AA5E8-7F8E-4092-B6B1-9566847E2A3A', @Name = N'search';",
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.OutputSQL).toContain('SKIPPED');
     expect(result.OutputSQL).not.toMatch(/^\s*p_\w+ :=/m);
   });
@@ -536,8 +543,260 @@ describe('convertFile (BatchConverter)', () => {
       "  @B_aa = N'hello'",
       'EXEC [__mj].[spCreateThing] @ID = @A_aa, @Name = @B_aa;',
     ].join('\n');
-    const result = convertFile(makeConfig(sql));
+    const result = ConvertFile(makeConfig(sql));
     expect(result.OutputSQL).toContain('SKIPPED');
     expect(result.OutputSQL).not.toMatch(/^\s*p_B_aa :=/m);
+  });
+});
+
+// ============================================================
+// Issue #5364 — Open App migrations (non-__mj schema) through the legacy converter.
+// Each case is a small T-SQL input shaped like the bizapps-accounting migrations that
+// reproduced the defect, converted with the app's schema as --schema.
+// ============================================================
+describe('Open App migrations (issue #5364)', () => {
+  const APP = '__mj_BizAppsAccounting';
+  const convert = (sql: string) => ConvertFile(makeConfig(sql, { Schema: APP }));
+
+  it('item 1: built-ins in CHECK constraints and OBJECT_ID guards are not quoted identifiers', () => {
+    const sql = [
+      "ALTER TABLE ${flyway:defaultSchema}.[Account] ADD CONSTRAINT [CK_Account_Code_Trim] CHECK (LEN(LTRIM(RTRIM([Code]))) > 0);",
+      'GO',
+      "IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = 'CK_Account_Upper' AND parent_object_id = OBJECT_ID('${flyway:defaultSchema}.Account'))",
+      'BEGIN',
+      '  ALTER TABLE ${flyway:defaultSchema}.[Account] ADD CONSTRAINT [CK_Account_Upper] CHECK ([Code] = UPPER([Code]));',
+      'END',
+      'GO',
+    ].join('\n');
+    const out = convert(sql).OutputSQL;
+    expect(out).toContain('CHECK (LENGTH(LTRIM(RTRIM("Code"))) > 0)');
+    expect(out).toContain('CHECK ("Code" = UPPER("Code"))');
+    expect(out).toContain(`conrelid = to_regclass('${APP}."Account"')`);
+    expect(out).not.toMatch(/"(?:UPPER|LTRIM|RTRIM|LEN|OBJECT_ID)"\(/);
+    expect(out).not.toContain('parent_object_id');
+  });
+
+  it('item 2: a LIKE character class becomes a regex instead of a CHECK that accepts everything', () => {
+    const sql = "ALTER TABLE ${flyway:defaultSchema}.[Account] ADD CONSTRAINT [CK_Account_Code_Chars] CHECK ([Code] NOT LIKE '%[^A-Z0-9_-]%');";
+    const out = convert(sql).OutputSQL;
+    expect(out).toContain(`CHECK ("Code" !~ '[^A-Z0-9_-]')`);
+    expect(out).not.toContain('LIKE');
+  });
+
+  it('item 3: an IF COL_LENGTH(...) IS NULL column add is translated and lands before its backfill and CHECK', () => {
+    const sql = [
+      "IF COL_LENGTH('${flyway:defaultSchema}.GLAccountRole', 'Cardinality') IS NULL",
+      'BEGIN',
+      '    ALTER TABLE ${flyway:defaultSchema}.GLAccountRole',
+      "        ADD Cardinality NVARCHAR(10) NOT NULL CONSTRAINT DF_GLAccountRole_Cardinality DEFAULT 'One';",
+      'END',
+      'GO',
+      "UPDATE ${flyway:defaultSchema}.GLAccountRole SET Cardinality = 'One' WHERE Cardinality IS NULL;",
+      'GO',
+      "ALTER TABLE ${flyway:defaultSchema}.GLAccountRole ADD CONSTRAINT CK_GLAccountRole_Cardinality CHECK (Cardinality IN ('One', 'Many'));",
+      'GO',
+    ].join('\n');
+    const out = convert(sql).OutputSQL;
+    expect(out).not.toContain('COL_LENGTH');
+    expect(out).toContain(`attrelid = to_regclass('${APP}."GLAccountRole"') AND attname = 'Cardinality'`);
+    expect(out).toContain('ADD "Cardinality" VARCHAR(10) NOT NULL');
+    // The backfill names the schema unquoted, like the CREATE SCHEMA that made it.
+    expect(out).toContain(`UPDATE ${APP}."GLAccountRole"`);
+    const add = out.indexOf('ADD "Cardinality"');
+    expect(add).toBeGreaterThan(-1);
+    expect(add).toBeLessThan(out.indexOf(`UPDATE ${APP}."GLAccountRole"`));
+    expect(add).toBeLessThan(out.indexOf('CK_GLAccountRole_Cardinality'));
+  });
+
+  it('item 4: a mid-batch DECLARE @X = (SELECT ...) is inlined where it is used', () => {
+    const sql = [
+      "EXEC [${mjSchema}].[spUpdateExistingEntitiesFromSchema] @ExcludedSchemaNames='', @IncludedSchemaNames='${flyway:defaultSchema}';",
+      '',
+      'DECLARE @JournalEntryEntityID UNIQUEIDENTIFIER =',
+      "    (SELECT [ID] FROM [${mjSchema}].[Entity] WHERE [Name] = 'Journal Entries');",
+      "IF @JournalEntryEntityID IS NULL RAISERROR('Journal Entries entity not registered', 16, 1);",
+      '',
+      "IF NOT EXISTS (SELECT 1 FROM [${mjSchema}].[EntityField] WHERE [EntityID] = @JournalEntryEntityID AND [Name] = 'Score')",
+      'BEGIN',
+      '   INSERT INTO [${mjSchema}].[EntityField] ([ID], [EntityID], [Name])',
+      "   VALUES ('65A6D82B-E0F2-441C-B528-D02FD788CBA5', @JournalEntryEntityID, 'Score')",
+      'END;',
+      'GO',
+    ].join('\n');
+    const result = convert(sql);
+    const out = result.OutputSQL;
+    expect(out).not.toMatch(/@"?JournalEntryEntityID/);
+    expect(out).toContain(`"EntityID" = (SELECT "ID" FROM \${mjSchema}."Entity" WHERE "Name" = 'Journal Entries')`);
+    expect(out).toContain("RAISE EXCEPTION 'Journal Entries entity not registered'");
+    // the assertion runs in order with the data statements, ahead of the insert that relies on it
+    expect(out.indexOf('RAISE EXCEPTION')).toBeLessThan(out.indexOf('INSERT INTO'));
+  });
+
+  it('item 4: a guard over an inlined variable keeps its nested IF NOT EXISTS blocks as PL/pgSQL', () => {
+    const sql = [
+      "EXEC [${mjSchema}].[spSetDefaultColumnWidthWhereNeeded] @ExcludedSchemaNames='';",
+      'DECLARE @BandFieldID UNIQUEIDENTIFIER = (',
+      "   SELECT ID FROM [${mjSchema}].[EntityField] WHERE [Name] = 'RiskBand'",
+      ');',
+      'IF @BandFieldID IS NOT NULL',
+      'BEGIN',
+      "   IF NOT EXISTS (SELECT 1 FROM [${mjSchema}].[EntityFieldValue] WHERE [EntityFieldID] = @BandFieldID AND [Value] = 'High')",
+      '   BEGIN',
+      '      INSERT INTO [${mjSchema}].[EntityFieldValue] ([ID], [EntityFieldID], [Value])',
+      "      VALUES ('463cca8d-b9c3-4942-8140-a70fbfd74650', @BandFieldID, 'High');",
+      '   END;',
+      "   UPDATE [${mjSchema}].[EntityField] SET ValueListType='List' WHERE ID = @BandFieldID;",
+      'END;',
+      'GO',
+    ].join('\n');
+    const out = convert(sql).OutputSQL;
+    expect(out).not.toMatch(/@"?BandFieldID/);
+    expect(out).toMatch(/IF NOT EXISTS \(SELECT 1 FROM \$\{mjSchema\}\."EntityFieldValue"[^\n]*\) THEN/);
+    expect(out).toContain('END IF;');
+    expect(out).not.toMatch(/^\s*BEGIN\s*$\n\s*INSERT/m);
+    expect(out).toContain(`SET "ValueListType"='List'`);
+  });
+
+  it('item 5: Length= and Precision= in a CodeGen EntityField UPDATE are quoted like every other column', () => {
+    const sql = [
+      'UPDATE [${mjSchema}].[EntityField]',
+      "   SET IsVirtual = 1, Type='nvarchar', Length=100, Precision=0, Scale=0",
+      "   WHERE ID='B79E7941-2AA9-4761-BEB7-9ABF2A98C0AD'",
+      'GO',
+    ].join('\n');
+    const out = convert(sql).OutputSQL;
+    expect(out).toContain('"Length"=100');
+    expect(out).toContain('"Precision"=0');
+    expect(out).toContain('"Scale"=0');
+  });
+
+  it('item 7: a hand-written CREATE OR ALTER TRIGGER is commented out whole and counted as a gap', () => {
+    const sql = [
+      'CREATE OR ALTER TRIGGER __mj_BizAppsAccounting.trg_JournalEntry_BalancedOnLock',
+      'ON __mj_BizAppsAccounting.JournalEntry',
+      'AFTER INSERT, UPDATE',
+      'AS',
+      'BEGIN',
+      '    SET NOCOUNT ON;',
+      "    IF NOT UPDATE(Status) AND NOT EXISTS (SELECT 1 FROM inserted WHERE Status IN ('Batched'))",
+      '        RETURN;',
+      "    IF EXISTS (SELECT 1 FROM inserted i WHERE i.Status = 'Batched')",
+      '    BEGIN',
+      "        THROW 50001, 'Unbalanced entry.', 1;",
+      '    END;',
+      'END;',
+      'GO',
+    ].join('\n');
+    const result = convert(sql);
+    const live = result.OutputSQL.split('\n').filter(l => l.trim() && !l.trim().startsWith('--'));
+    expect(live).toEqual([]);
+    expect(result.OutputSQL).toContain('-- NEEDS HAND AUTHORING: trigger');
+    expect(result.OutputSQL).toContain("--         THROW 50001, 'Unbalanced entry.', 1;");
+    expect(result.Stats.Gaps).toBe(1);
+  });
+
+  it('item 8: CodeGen CRUD procedures and the UpdatedAt trigger convert in the app schema', () => {
+    const sql = [
+      'CREATE PROCEDURE [${flyway:defaultSchema}].[spDeleteGLAccountRole]',
+      '    @ID uniqueidentifier',
+      'AS',
+      'BEGIN',
+      '    SET NOCOUNT ON;',
+      '    DELETE FROM [${flyway:defaultSchema}].[GLAccountRole] WHERE [ID] = @ID',
+      '    IF @@ROWCOUNT = 0',
+      '        SELECT NULL AS [ID]',
+      '    ELSE',
+      '        SELECT @ID AS [ID]',
+      'END',
+      'GO',
+      'CREATE TRIGGER [${flyway:defaultSchema}].trgUpdateGLAccountRole',
+      'ON [${flyway:defaultSchema}].[GLAccountRole]',
+      'AFTER UPDATE',
+      'AS',
+      'BEGIN',
+      '    SET NOCOUNT ON;',
+      '    UPDATE [${flyway:defaultSchema}].[GLAccountRole]',
+      '    SET __mj_UpdatedAt = GETUTCDATE()',
+      '    FROM [${flyway:defaultSchema}].[GLAccountRole] AS _organicTable',
+      '    INNER JOIN INSERTED AS I ON _organicTable.[ID] = I.[ID];',
+      'END;',
+      'GO',
+    ].join('\n');
+    const result = convert(sql);
+    const out = result.OutputSQL;
+    expect(out).not.toContain('SKIPPED');
+    expect(out).toContain(`CREATE OR REPLACE FUNCTION ${APP}."spDeleteGLAccountRole"(`);
+    expect(out).toContain(`DELETE FROM ${APP}."GLAccountRole"`);
+    expect(out).toContain(`pronamespace = '${APP}'::regnamespace`);
+    expect(out).toContain(`CREATE OR REPLACE FUNCTION ${APP}."trgUpdateGLAccountRole_func"()`);
+    expect(out).toContain(`BEFORE UPDATE ON ${APP}."GLAccountRole"`);
+    expect(out).not.toMatch(/(?<![\w"])__mj\./);
+    expect(result.Stats.Gaps).toBe(0);
+  });
+
+  it('item 8: a hand-written app procedure is a counted gap, not a silent skip', () => {
+    const sql = [
+      'CREATE PROCEDURE [${flyway:defaultSchema}].[spAssignNextBatchNumber]',
+      '    @Next INT OUTPUT',
+      'AS',
+      'BEGIN',
+      '    UPDATE [${flyway:defaultSchema}].[Sequence] SET @Next = NextValue = NextValue + 1;',
+      'END',
+      'GO',
+    ].join('\n');
+    const result = convert(sql);
+    expect(result.OutputSQL).toContain('-- NEEDS HAND AUTHORING: procedure');
+    expect(result.Stats.Gaps).toBe(1);
+  });
+});
+
+/** One mj-sync create-or-update save, in the logger's 6.2 shape. */
+function upsertSave(suffix: string, id: string, name: string): string {
+  return [
+    `-- Save MJ: AI Vendors (core SP call only)`,
+    `DECLARE @ID_${suffix} UNIQUEIDENTIFIER,`,
+    `@Name_${suffix} NVARCHAR(50)`,
+    'SET',
+    `  @ID_${suffix} = '${id}'`,
+    'SET',
+    `  @Name_${suffix} = N'${name}' IF NOT EXISTS (`,
+    `    SELECT 1 FROM [\${flyway:defaultSchema}].[AIVendor] WHERE [ID] = @ID_${suffix}`,
+    '  )',
+    'BEGIN',
+    `EXEC [\${flyway:defaultSchema}].spCreateAIVendor @ID = @ID_${suffix},`,
+    `  @Name = @Name_${suffix}`,
+    'END ELSE',
+    'BEGIN',
+    `EXEC [\${flyway:defaultSchema}].spUpdateAIVendor @ID = @ID_${suffix},`,
+    `  @Name = @Name_${suffix}`,
+    'END;',
+    '',
+  ].join('\n');
+}
+
+// Issue #6097: converting a Metadata_Sync log gave one DO block for hundreds of saves. The last
+// save's trailer broke its upsert parse, and a post-processing regex then deleted every save
+// between the converter's own PL/pgSQL and that leftover T-SQL.
+describe('convertFile — Metadata_Sync log with the logger trailer (issue #6097)', () => {
+  const log = [
+    '-- SQL Logging Session',
+    '-- Description: MetadataSync push operation',
+    '',
+    upsertSave('a1', '11111111-1111-1111-1111-111111111111', 'Vendor One'),
+    upsertSave('b2', '22222222-2222-2222-2222-222222222222', 'Vendor Two'),
+    upsertSave('c3', '33333333-3333-3333-3333-333333333333', 'Vendor Three'),
+    '',
+    '-- End of SQL Logging Session',
+    '-- Total Statements: 3',
+  ].join('\n');
+
+  it('converts every save to its own DO block', () => {
+    const result = ConvertFile(makeConfig(log));
+    expect(result.OutputSQL.match(/^DO \$mj\$/gm)).toHaveLength(3);
+    for (const name of ['Vendor One', 'Vendor Two', 'Vendor Three']) {
+      expect(result.OutputSQL).toContain(`'${name}'`);
+    }
+    expect(result.OutputSQL).not.toContain('SKIPPED');
+    expect(result.Stats.Gaps).toBe(0);
   });
 });

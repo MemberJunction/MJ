@@ -56,7 +56,8 @@ vi.mock('dotenv', () => ({
 
 // The config.ts module reads from process.env, let's mock it
 vi.mock('../config', () => ({
-  __API_KEY: 'env-sendgrid-key',
+  API_KEY: 'env-sendgrid-key',
+    get __API_KEY() { return this.API_KEY; },
 }));
 
 const drainResponseBodyMock = vi.fn();
@@ -90,9 +91,17 @@ describe('SendGridProvider', () => {
   });
 
   describe('getSupportedOperations', () => {
-    it('should support SendSingleMessage plus the Inbound Parse operations', () => {
+    it('should support SendSingleMessage, Inbound Parse, and Domain Authentication operations', () => {
       const ops = provider.getSupportedOperations();
-      expect(ops).toEqual(['SendSingleMessage', 'CreateSubscription', 'DeleteSubscription', 'ParseNotification']);
+      expect(ops).toEqual([
+        'SendSingleMessage',
+        'CreateSubscription',
+        'DeleteSubscription',
+        'ParseNotification',
+        'CreateDomainAuthentication',
+        'VerifyDomainAuthentication',
+        'DeleteDomainAuthentication',
+      ]);
     });
   });
 

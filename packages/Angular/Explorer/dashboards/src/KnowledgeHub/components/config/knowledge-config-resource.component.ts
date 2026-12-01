@@ -10,19 +10,19 @@ import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject } from '
 import { Subject } from 'rxjs';
 import { CompositeKey, Metadata, RunView, LogError } from '@memberjunction/core';
 import { ResourceData, MJVectorDatabaseEntity, MJVectorIndexEntity, MJEntityDocumentEntity, MJCredentialEntity, KnowledgeHubMetadataEngine, MJSearchScopeEntity } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual, UUIDMap, IndexByUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SearchScopeChildGridColumn } from '@memberjunction/ng-search';
 import {
-    buildKnowledgeConfigAgentContext,
-    resolveConfigSection,
-    resolveByIDOrName,
-    buildConfigNotFoundError,
+    BuildKnowledgeConfigAgentContext,
+    ResolveConfigSection,
+    ResolveByIDOrName,
+    BuildConfigNotFoundError,
 } from './knowledge-config-agent-context';
-import { validateStringParam } from '../../../shared/agent-tool-validation';
+import { ValidateStringParam } from '../../../shared/agent-tool-validation';
 
 /** Configuration section definition */
 interface ConfigSection {
@@ -301,9 +301,9 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
      * Deep context is shaped by the pure {@link buildKnowledgeConfigAgentContext}.
      */
     private emitAgentContext(): void {
-        this.navigationService.SetAgentContext(this, buildKnowledgeConfigAgentContext({
+        this.navigationService.SetAgentContext(this, BuildKnowledgeConfigAgentContext({
             ActiveSection: this.ActiveSection,
-            ActiveSectionLabel: this.currentSection?.Label ?? this.ActiveSection,
+            ActiveSectionLabel: this.CurrentSection?.Label ?? this.ActiveSection,
             Sections: this.Sections,
             IsLoading: this.IsLoading,
             HasUnsavedChanges: this.HasUnsavedChanges,
@@ -349,13 +349,13 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
                     required: ['section'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['section'], 'section');
+                    const v = ValidateStringParam(params['section'], 'section');
                     if (!v.ok) return v.result;
-                    const match = resolveConfigSection(v.value, this.Sections);
+                    const match = ResolveConfigSection(v.value, this.Sections);
                     if (!match) {
                         return {
                             Success: false,
-                            ErrorMessage: buildConfigNotFoundError(v.value, 'section', this.Sections.map(s => s.ID)),
+                            ErrorMessage: BuildConfigNotFoundError(v.value, 'section', this.Sections.map(s => s.ID)),
                         };
                     }
                     this.SelectSection(match.ID);
@@ -381,17 +381,17 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
                     required: ['scope'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['scope'], 'scope');
+                    const v = ValidateStringParam(params['scope'], 'scope');
                     if (!v.ok) return v.result;
                     if (this.SearchScopes.length === 0) {
                         await this.LoadSearchScopes();
                     }
                     const candidates = this.SearchScopes.map(s => ({ ID: s.ID, Name: s.Name }));
-                    const match = resolveByIDOrName(v.value, candidates);
+                    const match = ResolveByIDOrName(v.value, candidates);
                     if (!match) {
                         return {
                             Success: false,
-                            ErrorMessage: buildConfigNotFoundError(v.value, 'search scope', candidates.map(c => c.Name)),
+                            ErrorMessage: BuildConfigNotFoundError(v.value, 'search scope', candidates.map(c => c.Name)),
                         };
                     }
                     this.SelectSection('search-scopes');
@@ -412,11 +412,11 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
                     if (typeof raw === 'string' && raw.trim()) {
                         if (this.SearchScopes.length === 0) await this.LoadSearchScopes();
                         const candidates = this.SearchScopes.map(s => ({ ID: s.ID, Name: s.Name }));
-                        const match = resolveByIDOrName(raw, candidates);
+                        const match = ResolveByIDOrName(raw, candidates);
                         if (!match) {
                             return {
                                 Success: false,
-                                ErrorMessage: buildConfigNotFoundError(raw, 'search scope', candidates.map(c => c.Name)),
+                                ErrorMessage: BuildConfigNotFoundError(raw, 'search scope', candidates.map(c => c.Name)),
                             };
                         }
                         this.SelectSection('search-scopes');
@@ -461,7 +461,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
                     required: ['query'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['query'], 'query');
+                    const v = ValidateStringParam(params['query'], 'query');
                     if (!v.ok) return v.result;
                     this.SelectSection('fulltext');
                     this.FTSFilterText = v.value;
@@ -484,7 +484,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     // ================================================================
 
     /** Wraps `Sections` for `<mj-left-nav>`. Single unlabeled section. */
-    public get navSections(): MJLeftNavSection[] {
+    public get NavSections(): MJLeftNavSection[] {
         return [{
             items: this.Sections.map(s => ({
                 id: s.ID,
@@ -495,18 +495,33 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         }];
     }
 
+    /** @deprecated Use {@link NavSections}. */
+    public get navSections(): MJLeftNavSection[] {
+        return this.NavSections;
+    }
+
     /**
      * Active section metadata — drives the `<mj-page-header-interior>` Title +
      * Subtitle for the current section. Reusing the existing Sections array
      * (already used to drive the left rail) keeps section identity DRY.
      */
-    public get currentSection(): ConfigSection | undefined {
+    public get CurrentSection(): ConfigSection | undefined {
         return this.Sections.find(s => UUIDsEqual(s.ID, this.ActiveSection));
     }
 
+    /** @deprecated Use {@link CurrentSection}. */
+    public get currentSection(): ConfigSection | undefined {
+        return this.CurrentSection;
+    }
+
     /** Adapter for `<mj-left-nav>`'s `(ItemClicked)` output. */
-    public onNavItemClicked(item: MJLeftNavItem): void {
+    public OnNavItemClicked(item: MJLeftNavItem): void {
         this.SelectSection(item.id);
+    }
+
+    /** @deprecated Use {@link OnNavItemClicked}. */
+    public onNavItemClicked(item: MJLeftNavItem): void {
+        return this.OnNavItemClicked(item);
     }
 
     public SelectSection(sectionId: string): void {
@@ -598,23 +613,23 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
      * so the unscoped audit-only path still gets human-readable labels.
      */
     private async computeAnalyticsTopScopes(rows: AnalyticsRow[]): Promise<void> {
-        const byScope = new Map<string, { Count: number; LatencySum: number; ScopeID: string }>();
+        const byScope = new UUIDMap<{ Count: number; LatencySum: number; ScopeID: string }>();
         for (const r of rows) {
             const id = r.SearchScopeID ?? '__unscoped__';
-            const cur = byScope.get(id) ?? { Count: 0, LatencySum: 0, ScopeID: id };
+            const cur = byScope.Get(id) ?? { Count: 0, LatencySum: 0, ScopeID: id };
             cur.Count++;
             cur.LatencySum += r.TotalDurationMs ?? 0;
-            byScope.set(id, cur);
+            byScope.Set(id, cur);
         }
-        const scopeNameMap = new Map(this.SearchScopes.map(s => [s.ID, s.Name]));
-        if (this.SearchScopes.length === 0 && byScope.size > 0) {
+        const scopeNameMap = new UUIDMap(this.SearchScopes.map(s => [s.ID, s.Name] as const));
+        if (this.SearchScopes.length === 0 && byScope.Size > 0) {
             await this.LoadSearchScopes();
-            this.SearchScopes.forEach(s => scopeNameMap.set(s.ID, s.Name));
+            this.SearchScopes.forEach(s => scopeNameMap.Set(s.ID, s.Name));
         }
-        this.AnalyticsTopScopes = Array.from(byScope.values())
+        this.AnalyticsTopScopes = Array.from(byScope.Values())
             .map(g => ({
                 ScopeID: g.ScopeID,
-                Name: scopeNameMap.get(g.ScopeID) ?? (g.ScopeID === '__unscoped__' ? '— unscoped —' : `(${g.ScopeID.slice(0, 8)}…)`),
+                Name: scopeNameMap.Get(g.ScopeID) ?? (g.ScopeID === '__unscoped__' ? '— unscoped —' : `(${g.ScopeID.slice(0, 8)}…)`),
                 Count: g.Count,
                 AvgLatencyMs: Math.round(g.LatencySum / g.Count),
             }))
@@ -765,22 +780,22 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         users: Array<{ ID: string; Name: string; Email: string }>;
         roles: Array<{ ID: string; Name: string }>;
     }): typeof this.PermissionsRows {
-        const scopeName = new Map(data.scopes.map(s => [s.ID, s.Name]));
-        const userByID = new Map(data.users.map(u => [u.ID, u]));
-        const roleName = new Map(data.roles.map(r => [r.ID, r.Name]));
+        const scopeName = new UUIDMap(data.scopes.map(s => [s.ID, s.Name] as const));
+        const userByID = IndexByUUID(data.users);
+        const roleName = new UUIDMap(data.roles.map(r => [r.ID, r.Name] as const));
         return data.perms
-            .filter(p => scopeName.has(p.SearchScopeID))
+            .filter(p => scopeName.Has(p.SearchScopeID))
             .map(p => {
-                const u = p.UserID ? userByID.get(p.UserID) : null;
+                const u = p.UserID ? userByID.Get(p.UserID) : null;
                 return {
                     ID: p.ID,
                     SearchScopeID: p.SearchScopeID,
-                    SearchScopeName: scopeName.get(p.SearchScopeID) ?? '(unknown)',
+                    SearchScopeName: scopeName.Get(p.SearchScopeID) ?? '(unknown)',
                     UserID: p.UserID,
                     UserName: u?.Name ?? null,
                     UserEmail: u?.Email ?? null,
                     RoleID: p.RoleID,
-                    RoleName: p.RoleID ? (roleName.get(p.RoleID) ?? '(unknown)') : null,
+                    RoleName: p.RoleID ? (roleName.Get(p.RoleID) ?? '(unknown)') : null,
                     PermissionLevel: p.PermissionLevel,
                 };
             });
@@ -901,8 +916,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
     public OpenActiveScopeFullForm(): void {
         const scope = this.ActiveScope;
         if (!scope?.ID) return;
-        const pkey = new CompositeKey([{ FieldName: 'ID', Value: scope.ID }]);
-        this.navigationService.OpenEntityRecord('MJ: Search Scopes', pkey);
+        this.navigationService.OpenEntityRecord('MJ: Search Scopes', CompositeKey.FromID(scope.ID));
     }
 
     public async SaveActiveScope(): Promise<void> {
@@ -1139,12 +1153,13 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         this.cdr.detectChanges();
 
         try {
-            // Use KnowledgeHubMetadataEngine for cached vector DBs, indexes, and entity docs
+            // Entity docs come from KnowledgeHubMetadataEngine; vector DBs and indexes from AIEngineBase
             const engine = KnowledgeHubMetadataEngine.Instance;
             await engine.Config(false);
+            await AIEngineBase.Instance.EnsureLoaded();
 
             this.loadVectorDBProvidersFromEngine(AIEngineBase.Instance.VectorDatabases);
-            this.loadVectorIndexesFromEngine(engine.VectorIndexes);
+            this.loadVectorIndexesFromEngine(AIEngineBase.Instance.VectorIndexes);
             this.loadEntityDocumentsAndThresholds(engine.GetActiveEntityDocuments());
 
             // AI Models and Credentials come from different domains — fetch via RunView

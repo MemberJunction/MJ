@@ -1,10 +1,11 @@
 import { ChangeDetectorRef, Component, OnDestroy, OnInit, Type } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
+import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExportOption } from '../base-artifact-viewer.component';
 import { ArtifactFileService } from '../../services/artifact-file.service';
 import { IArtifactPreviewComponent } from '../../interfaces/artifact-viewer-plugin.interface';
 import { ImageArtifactPreviewComponent } from '../previews/image-artifact-preview.component';
+import { EscapeHtml, PrintHtmlInSandboxedIframe, SanitizeSvgForSandboxedFrame } from '../../utils/html-sandbox.util';
 
 /**
  * Lookup table for synthesizing a download filename when the artifact version
@@ -42,7 +43,7 @@ export const IMAGE_MIME_EXTENSION_MAP: Readonly<Record<string, string>> = Object
  * @param mime   MIME type from the artifact version (e.g. `"image/jpeg"`). Optional.
  * @returns      Sanitized filename with extension (e.g. `"Generated_image_1.jpg"`).
  */
-export function buildImageDownloadFileName(name: string | null | undefined, mime: string | null | undefined): string {
+export function BuildImageDownloadFileName(name: string | null | undefined, mime: string | null | undefined): string {
     // `??` falls back on null/undefined but NOT empty / whitespace-only names —
     // those should also use the default, so trim first and check for length.
     const trimmed = name?.trim();
@@ -53,6 +54,11 @@ export function buildImageDownloadFileName(name: string | null | undefined, mime
     // If the name already ends with the right extension, don't append it again
     // (e.g. metadata round-tripped through a file upload).
     return safeBase.toLowerCase().endsWith(`.${extension}`) ? safeBase : `${safeBase}.${extension}`;
+}
+
+/** @deprecated Use {@link BuildImageDownloadFileName}. */
+export function buildImageDownloadFileName(name: string | null | undefined, mime: string | null | undefined): string {
+    return BuildImageDownloadFileName(name, mime);
 }
 
 /**
@@ -103,13 +109,13 @@ export function buildImageDownloadFileName(name: string | null | undefined, mime
             >
                 @if (errorMessage) {
                     <div class="image-viewer__state image-viewer__state--error">
-                        <i class="fas fa-exclamation-triangle"></i>
+                        <i class="fa-solid fa-exclamation-triangle"></i>
                         <span>{{ errorMessage }}</span>
                     </div>
                 } @else {
                     @if (isLoading) {
                         <div class="image-viewer__state">
-                            <i class="fas fa-spinner fa-spin"></i>
+                            <i class="fa-solid fa-spinner fa-spin"></i>
                             <span>Loading image…</span>
                         </div>
                     }
@@ -239,23 +245,68 @@ export function buildImageDownloadFileName(name: string | null | undefined, mime
 @RegisterClass(BaseArtifactViewerPluginComponent, 'ImageArtifactViewerPlugin')
 export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginComponent implements OnInit, OnDestroy {
     /** Current resolved URL to bind to the `<img src>` — either a data URI (inline) or a pre-auth URL (file). */
-    public imageUrl = '';
+    public ImageUrl = '';
+
+    /** @deprecated Use {@link ImageUrl}. */
+    public get imageUrl() {
+        return this.ImageUrl;
+    }
+    /** @deprecated Use {@link ImageUrl}. */
+    public set imageUrl(value) {
+        this.ImageUrl = value;
+    }
 
     /** True from `ngOnInit` until the `<img>` `(load)` event fires (or an error happens). */
     public isLoading = true;
 
     /** Set while the download is in flight, to drive the toolbar spinner. */
-    public isDownloading = false;
+    public IsDownloading = false;
+
+    /** @deprecated Use {@link IsDownloading}. */
+    public get isDownloading() {
+        return this.IsDownloading;
+    }
+    /** @deprecated Use {@link IsDownloading}. */
+    public set isDownloading(value) {
+        this.IsDownloading = value;
+    }
 
     /** User-facing error message; non-empty hides the image and shows the error block. */
     public errorMessage = '';
 
     /** Click-to-toggle display mode. `'fit'` = contained in the panel, `'actual'` = 1:1 with scroll. */
-    public displayMode: 'fit' | 'actual' = 'fit';
+    public DisplayMode: 'fit' | 'actual' = 'fit';
+
+    /** @deprecated Use {@link DisplayMode}. */
+    public get displayMode(): 'fit' | 'actual' {
+        return this.DisplayMode;
+    }
+    /** @deprecated Use {@link DisplayMode}. */
+    public set displayMode(value: 'fit' | 'actual') {
+        this.DisplayMode = value;
+    }
 
     /** Native image dimensions, populated by the `(load)` event. Null until then. */
-    public naturalWidth: number | null = null;
-    public naturalHeight: number | null = null;
+    public NaturalWidth: number | null = null;
+
+    /** @deprecated Use {@link NaturalWidth}. */
+    public get naturalWidth(): number | null {
+        return this.NaturalWidth;
+    }
+    /** @deprecated Use {@link NaturalWidth}. */
+    public set naturalWidth(value: number | null) {
+        this.NaturalWidth = value;
+    }
+    public NaturalHeight: number | null = null;
+
+    /** @deprecated Use {@link NaturalHeight}. */
+    public get naturalHeight(): number | null {
+        return this.NaturalHeight;
+    }
+    /** @deprecated Use {@link NaturalHeight}. */
+    public set naturalHeight(value: number | null) {
+        this.NaturalHeight = value;
+    }
 
     /**
      * Object URL we lazily build from inline data so Download / Print have a real
@@ -294,13 +345,23 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
     }
 
     /** Filename surfaced by the toolbar in the center of the bar. */
-    public get toolbarFileName(): string {
+    public get ToolbarFileName(): string {
         return this.artifactVersion?.FileName || this.artifactVersion?.Name || 'image';
     }
 
+    /** @deprecated Use {@link ToolbarFileName}. */
+    public get toolbarFileName(): string {
+        return this.ToolbarFileName;
+    }
+
     /** Accessible alt text — prefers a descriptive name over a raw filename. */
-    public get imageAltText(): string {
+    public get ImageAltText(): string {
         return this.artifactVersion?.Name || this.artifactVersion?.FileName || 'Image artifact';
+    }
+
+    /** @deprecated Use {@link ImageAltText}. */
+    public get imageAltText(): string {
+        return this.ImageAltText;
     }
 
     async ngOnInit(): Promise<void> {
@@ -343,7 +404,7 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
             if (this.artifactVersion.ContentMode === 'File') {
                 // File-backed: fetch a pre-auth URL from MJStorage via the shared service.
                 // ArtifactFileService caches the URL so reopening the same artifact is instant.
-                this.imageUrl = await this.fileService.getDownloadUrl(this.artifactVersion.ID);
+                this.ImageUrl = await this.fileService.GetDownloadUrl(this.artifactVersion.ID, false, this.ProviderToUse);
             } else {
                 // Inline ('Text' mode): Content is a data URI ready to bind directly.
                 const content = this.artifactVersion.Content;
@@ -351,7 +412,7 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
                     this.showError('This artifact has no image content.');
                     return;
                 }
-                this.imageUrl = content;
+                this.ImageUrl = content;
             }
             this.cdr.markForCheck();
         } catch (err) {
@@ -360,16 +421,26 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
         }
     }
 
-    public onImageLoad(event: Event): void {
+    public OnImageLoad(event: Event): void {
         const img = event.target as HTMLImageElement;
-        this.naturalWidth = img.naturalWidth || null;
-        this.naturalHeight = img.naturalHeight || null;
+        this.NaturalWidth = img.naturalWidth || null;
+        this.NaturalHeight = img.naturalHeight || null;
         this.isLoading = false;
         this.cdr.markForCheck();
     }
 
-    public onImageError(): void {
+    /** @deprecated Use {@link OnImageLoad}. */
+    public onImageLoad(event: Event): void {
+        return this.OnImageLoad(event);
+    }
+
+    public OnImageError(): void {
         this.showError('The image could not be displayed. It may be corrupt or in an unsupported format.');
+    }
+
+    /** @deprecated Use {@link OnImageError}. */
+    public onImageError(): void {
+        return this.OnImageError();
     }
 
     private showError(message: string): void {
@@ -380,13 +451,18 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
 
     // ─── User actions ───────────────────────────────────────────────────────────
 
-    public toggleDisplayMode(): void {
+    public ToggleDisplayMode(): void {
         // Don't toggle while loading or errored — the user has nothing to react to yet.
         if (this.isLoading || this.errorMessage) {
             return;
         }
-        this.displayMode = this.displayMode === 'fit' ? 'actual' : 'fit';
+        this.DisplayMode = this.DisplayMode === 'fit' ? 'actual' : 'fit';
         this.cdr.markForCheck();
+    }
+
+    /** @deprecated Use {@link ToggleDisplayMode}. */
+    public toggleDisplayMode(): void {
+        return this.ToggleDisplayMode();
     }
 
     /**
@@ -394,36 +470,110 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
      * helper so the fetch → blob → object-URL → anchor pattern is shared across
      * every file-backed viewer (PDF, XLSX, DOCX, and now Image).
      */
-    public async onDownload(): Promise<void> {
-        if (this.isDownloading || !this.imageUrl) {
+    public async OnDownload(): Promise<void> {
+        if (this.IsDownloading || !this.ImageUrl) {
             return;
         }
-        this.isDownloading = true;
+        this.IsDownloading = true;
         this.cdr.markForCheck();
         try {
             const sourceUrl = this.ensureDownloadableUrl();
-            const fileName = buildImageDownloadFileName(
+            const fileName = BuildImageDownloadFileName(
                 this.artifactVersion?.FileName ?? this.artifactVersion?.Name ?? null,
                 this.artifactVersion?.MimeType ?? null,
             );
             await this.triggerBrowserDownload(sourceUrl, fileName);
         } finally {
-            this.isDownloading = false;
+            this.IsDownloading = false;
             this.cdr.markForCheck();
         }
     }
 
+    /** @deprecated Use {@link OnDownload}. */
+    public async onDownload(): Promise<void> {
+        return this.OnDownload();
+    }
+
     /**
-     * Open the image in a new browser tab so the user can use the browser's
-     * native print dialog. We deliberately don't manage a print pipeline
-     * ourselves — same approach as `PdfArtifactViewerComponent.onPrint()`.
+     * Print the image inside an isolated `sandbox="allow-modals"` iframe (`script-src 'none'`).
+     * Inline SVG data URIs are DOMPurify-sanitized before rendering so `<script>` / `on*` payloads
+     * never execute in the host origin; raster and file-backed images render inside a sandboxed `<img>` tag.
      */
-    public onPrint(): void {
-        if (!this.imageUrl) {
+    public OnPrint(): void {
+        if (!this.ImageUrl) {
             return;
         }
-        const sourceUrl = this.ensureDownloadableUrl();
-        window.open(sourceUrl, '_blank');
+        const title = this.artifactVersion?.FileName || 'Print Image';
+        const mime = (this.artifactVersion?.MimeType || '').toLowerCase();
+        const isInlineSvg =
+            this.artifactVersion?.ContentMode !== 'File' &&
+            (mime.includes('svg') || this.ImageUrl.toLowerCase().startsWith('data:image/svg+xml'));
+
+        if (isInlineSvg) {
+            const rawSvg = this.extractSvgMarkupFromImageUrl(this.ImageUrl);
+            const sanitizedSvg = rawSvg ? SanitizeSvgForSandboxedFrame(rawSvg) : '';
+            if (!sanitizedSvg) {
+                return;
+            }
+            PrintHtmlInSandboxedIframe(sanitizedSvg, {
+                Title: title,
+                TrustedPrintCss:
+                    'body { margin: 0; display: flex; justify-content: center; align-items: center; min-height: 100vh; } svg { max-width: 100%; max-height: 100vh; height: auto; }',
+            });
+            return;
+        }
+
+        const sourceUrl = this.getPrintableRasterSourceUrl(this.ImageUrl) ?? this.ensureDownloadableUrl();
+        const imgHtml = `<div class="print-image-wrap"><img src="${EscapeHtml(sourceUrl)}" alt="${EscapeHtml(title)}" /></div>`;
+        PrintHtmlInSandboxedIframe(imgHtml, {
+            Title: title,
+            TrustedPrintCss:
+                'body { margin: 0; display: flex; justify-content: center; align-items: center; min-height: 100vh; } .print-image-wrap img { max-width: 100%; max-height: 100vh; object-fit: contain; }',
+        });
+    }
+
+    private getPrintableRasterSourceUrl(rawUrl: string): string | null {
+        const trimmed = rawUrl.trim();
+        if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+            return trimmed;
+        }
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                return parsed.toString();
+            }
+        } catch {
+            // Fall through to ensureDownloadableUrl
+        }
+        return null;
+    }
+
+    private extractSvgMarkupFromImageUrl(imageUrl: string): string {
+        if (!imageUrl) {
+            return '';
+        }
+        if (imageUrl.trimStart().startsWith('<')) {
+            return imageUrl;
+        }
+        const commaIndex = imageUrl.indexOf(',');
+        if (commaIndex < 0) {
+            return '';
+        }
+        const header = imageUrl.slice(0, commaIndex).toLowerCase();
+        const payload = imageUrl.slice(commaIndex + 1);
+        try {
+            if (header.includes(';base64')) {
+                return atob(payload);
+            }
+            return decodeURIComponent(payload);
+        } catch {
+            return '';
+        }
+    }
+
+    /** @deprecated Use {@link OnPrint}. */
+    public onPrint(): void {
+        return this.OnPrint();
     }
 
     /**
@@ -435,13 +585,13 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
      */
     private ensureDownloadableUrl(): string {
         if (this.artifactVersion?.ContentMode === 'File') {
-            return this.imageUrl;
+            return this.ImageUrl;
         }
         if (this.inlineObjectUrl) {
             return this.inlineObjectUrl;
         }
         const mime = this.artifactVersion?.MimeType || 'application/octet-stream';
-        this.inlineObjectUrl = this.fileService.dataUrlToObjectUrl(this.imageUrl, mime);
+        this.inlineObjectUrl = this.fileService.dataUrlToObjectUrl(this.ImageUrl, mime);
         return this.inlineObjectUrl;
     }
 
@@ -452,6 +602,15 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
      * in its current display state — used by snapshot-consuming features
      * (e.g. agent context capture, share / export flows).
      */
+    /** The original file, once it has loaded. */
+    public override GetExportOptions(): ArtifactExportOption[] {
+        return this.ImageUrl ? [this.FileExportOption('Image', 'fa-solid fa-file-image', 'The original file')] : [];
+    }
+
+    public override async RunExport(key: string): Promise<void> {
+        return key === FILE_EXPORT_KEY ? this.OnDownload() : super.RunExport(key);
+    }
+
     public override GetCurrentStateSnapshot(): DataSnapshot | null {
         if (!this.artifactVersion) {
             return null;
@@ -460,7 +619,7 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
         snap.title = this.getDisplayTitle() ?? undefined;
 
         const dimensionPart =
-            this.naturalWidth && this.naturalHeight ? ` ${this.naturalWidth} × ${this.naturalHeight}` : '';
+            this.NaturalWidth && this.NaturalHeight ? ` ${this.NaturalWidth} × ${this.NaturalHeight}` : '';
         const mimeLabel = this.artifactVersion.MimeType ?? 'image';
         snap.interpretation = `Image (${mimeLabel}${dimensionPart}).`;
 
@@ -468,9 +627,9 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
             mimeType: this.artifactVersion.MimeType ?? undefined,
             fileName: this.artifactVersion.FileName ?? undefined,
             contentMode: this.artifactVersion.ContentMode,
-            width: this.naturalWidth ?? undefined,
-            height: this.naturalHeight ?? undefined,
-            displayMode: this.displayMode,
+            width: this.NaturalWidth ?? undefined,
+            height: this.NaturalHeight ?? undefined,
+            displayMode: this.DisplayMode,
         };
         return snap;
     }

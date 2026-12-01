@@ -16,6 +16,25 @@ set -e
 
 SCRIPTS=/app/docker/regression/scripts
 
+# Map the documented credentials onto the variables the tests actually read.
+#
+# The 155 regression tests bind {{authUsername}}/{{authPassword}}, which resolve
+# from MJ_TEST_VAR_*. The documented Mode A setup asks for TEST_UID/TEST_PWD in
+# .env.test, and nothing connected the two — while compose declares each
+# MJ_TEST_VAR_* as "${MJ_TEST_VAR_x:-}", so inside the container they were always
+# present but empty. Every test therefore submitted blank credentials to Auth0.
+# An explicitly-set MJ_TEST_VAR_* still wins; this only fills the gap.
+if [ -z "${MJ_TEST_VAR_authUsername:-}" ] && [ -n "${TEST_UID:-}" ]; then
+    export MJ_TEST_VAR_authUsername="$TEST_UID"
+fi
+if [ -z "${MJ_TEST_VAR_authPassword:-}" ] && [ -n "${TEST_PWD:-}" ]; then
+    export MJ_TEST_VAR_authPassword="$TEST_PWD"
+fi
+if [ -z "${MJ_TEST_VAR_authUsername:-}" ] || [ -z "${MJ_TEST_VAR_authPassword:-}" ]; then
+    echo "WARNING: no test credentials. Set TEST_UID/TEST_PWD (or MJ_TEST_VAR_authUsername/"
+    echo "         MJ_TEST_VAR_authPassword) in .env.test, or every test will fail at login."
+fi
+
 # Register ComputerUseTestDriver with ClassFactory before the CLI runs.
 export NODE_OPTIONS="--import /app/bootstrap.mjs"
 
@@ -47,7 +66,7 @@ if [ -z "${BACPAC_FILE:-}" ]; then
 # ApplicationEntity rows (with DefaultForNewUser=1) to create the matching
 # UserApplicationEntity rows.
 echo "Syncing application metadata..."
-npx mj sync push --dir=metadata --include="applications" 2>&1 || {
+node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applications" 2>&1 || {
     echo "  WARNING: Application metadata sync failed"
 }
 echo ""
@@ -55,10 +74,22 @@ echo ""
 # Test-scoped metadata (from docker/regression/test-metadata/):
 #   tags  — 3 global tags (vip, follow-up, regression-test)
 #   users — test user + roles + List Categories + Lists + User View Categories
-#           + User Views + User Notifications (nested as relatedEntities)
+#           + User Views + User Notifications + User Applications (nested as
+#           relatedEntities). The User Applications rows make Credentials,
+#           Archiving, Realtime Recordings and Theme Studio visible in the
+#           header's app switcher — nothing backfills them, so without these
+#           the tests that switch into those apps never find the entry.
+#   conversations — seeded separately further below (needs the test user first).
 # Tags must process first so any future UserTag references resolve.
+#
+# Pushed from a writable copy: /app/test-metadata is a read-only bind mount, and
+# a push writes each new record's primaryKey/sync block back into its file. An
+# atomic push treats that failed write as a push failure and rolls back every
+# row — tags, lists, views and all.
+TEST_METADATA_DIR="$(mktemp -d)/test-metadata"
+cp -R /app/test-metadata "$TEST_METADATA_DIR"
 echo "Syncing test user metadata..."
-npx mj sync push --dir=/app/test-metadata --include="tags,users" 2>&1 || {
+node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,users" 2>&1 || {
     echo "  WARNING: Test user metadata sync failed — falling back to SQL"
 }
 echo ""
@@ -71,16 +102,57 @@ echo "Ensuring test user, roles, apps, and example data via SQL..."
 node "$SCRIPTS/setup-test-user.cjs" 2>&1
 echo ""
 
+# Communication logs a fresh DB never produces (T124). The integration connection
+# for T120 is seeded earlier, in db-setup, before MJAPI caches its engine.
+echo "Seeding sample communication logs..."
+node "$SCRIPTS/seed-sample-data.cjs" communication 2>&1 || {
+    echo "  WARNING: Communication log seed failed — T124 will see an empty log"
+}
+echo ""
+
+# Conversation fixture — seeded AFTER the SQL safety-net above, because it
+# resolves the test user by email. Seeds a conversation carrying a completed AI
+# message so T100 can exercise the per-message action controls without sending a
+# live message and waiting on a real model reply, plus T094's disposable target.
+# Seeded in SQL, not pushed: see seed-conversations.cjs for why a push as the
+# System user is refused.
+echo "Seeding conversation fixture..."
+CONVERSATION_FIXTURE="$TEST_METADATA_DIR/conversations/.conversations.json" node "$SCRIPTS/seed-conversations.cjs" 2>&1 || {
+    echo "  WARNING: Conversation fixture seed failed — T100 will see an empty chat"
+}
+echo ""
+
+# Clear the regression suite's baseline-seeded members BEFORE any test push:
+# (a) makes the metadata suite-member push authoritative — the baseline seeds
+# different PKs for six of the same (SuiteID,TestID) pairs, which would UQ-collide
+# and roll back the whole member transaction; and (b) drops suite members holding
+# an FK to a Computer Use test that the prune migration already removed
+# during db-setup (migrations/v6/V202609181937__v6.2.x__Prune_Pre_Consolidation_ComputerUse_Tests.sql).
+echo "Clearing baseline-seeded regression suite members..."
+node "$SCRIPTS/clear-baseline-suite-members.cjs" 2>&1 || echo "  WARNING: suite-member clear failed (non-fatal)"
+echo ""
+
 # Sync test definitions + suite mapping. Tests must process before suites
 # because suites reference tests by name.
+# Default metadata/ tree: research-agent tests/suites only. The pre-consolidation
+# T01-T25 are pruned by a migration during db-setup, not from here.
 echo "Syncing test metadata..."
-npx mj sync push --dir=metadata --include="tests" 2>&1 || {
+node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="tests" 2>&1 || {
     echo "  WARNING: Test metadata sync failed"
 }
 echo ""
 echo "Syncing test suites..."
-npx mj sync push --dir=metadata --include="test-suites" 2>&1 || {
+node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="test-suites" 2>&1 || {
     echo "  WARNING: Suite metadata sync failed"
+}
+echo ""
+
+# Regression tests + suite live in the opt-in metadata-optional sibling root
+# (kept out of the base instance, like integration-test). directoryOrder pushes
+# tests before the suite so @lookup suite members resolve.
+echo "Syncing regression tests + suite from metadata-optional/regression-test..."
+node /app/packages/MJCLI/bin/run.js sync push --dir=metadata-optional/regression-test 2>&1 || {
+    echo "  WARNING: Regression metadata sync failed"
 }
 echo ""
 fi  # end: standard (non-bacpac) metadata seeding
@@ -97,7 +169,7 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
         EXTRA_DIR_TRIMMED="$(echo "$EXTRA_DIR" | xargs)"
         if [ -d "$EXTRA_DIR_TRIMMED" ]; then
             echo "Syncing extra metadata from $EXTRA_DIR_TRIMMED..."
-            npx mj sync push --dir="$EXTRA_DIR_TRIMMED" 2>&1 || {
+            node /app/packages/MJCLI/bin/run.js sync push --dir="$EXTRA_DIR_TRIMMED" 2>&1 || {
                 echo "  WARNING: Extra metadata sync from $EXTRA_DIR_TRIMMED failed"
             }
             echo ""
@@ -176,13 +248,18 @@ if [ -n "${ORACLES_MODULE:-}" ]; then
     fi
 fi
 
+# TEST_NAMES (comma-separated exact test names) runs only those tests of the suite.
+source "$SCRIPTS/lib/test-names.sh"
+build_test_name_args
+
 set +e
-npx mj test suite --name "${SUITE_NAME}" \
+node /app/packages/MJCLI/bin/run.js test suite --name "${SUITE_NAME}" \
     --format json \
     --output "$RUN_DIR/results.json" \
     --parallel \
     --max-parallel "$WORKERS" \
-    "${ORACLES_ARGS[@]}"
+    "${ORACLES_ARGS[@]}" \
+    "${TEST_ARGS[@]}"
 EXIT_CODE=$?
 set -e
 

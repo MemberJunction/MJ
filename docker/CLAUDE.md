@@ -18,11 +18,13 @@ This directory contains Docker configurations for MemberJunction. When working w
 - Five-container stack: `sqlserver` → `db-setup` (one-shot init) → `mjapi` → `mjexplorer` (nginx) → `test-runner` (Playwright + Chromium). An opt-in `form-generator` service (`profile: gen-forms`) re-runs codegen for Angular entity forms.
 - Project name `mj-regression`, host ports `11433` (SQL) and `14000` (API) to avoid conflicts with workbench
 - Database is **ephemeral** — wiped between runs via `docker compose down -v`
-- Tests are defined as MJ metadata in `metadata/tests/regression/` (25 Computer Use tests)
+- Tests are defined as MJ metadata in `metadata-optional/regression-test/` (155 Computer Use tests) — the opt-in sibling root, so they never reach an instance that only syncs `metadata/`
 - Test runs are persisted as **per-run folders** in `docker/regression/test-results/run-{TIMESTAMP}/` containing `results.json`, `report.md`, `report.html`, `preflight.json`, `diagnostics.json`, and `screenshots/` — runs never overwrite each other
 - A `latest` symlink in `test-results/` always points at the most recent run
 - The `test-metadata/` subdirectory holds Docker-only metadata (e.g., the `computeruse@bluecypress.io` test user with UI + Integration roles) — kept separate from repo-level `metadata/` so it's never pushed to a developer's local DB
 - **All non-trivial JavaScript lives in [`docker/regression/scripts/`](regression/scripts/)** — DB ops, metadata patches, screenshot extraction, report generators. Entrypoint scripts (`db-setup-entrypoint.sh`, `test-runner-entrypoint.sh`, `form-gen-entrypoint.sh`) are thin bash orchestrators that invoke `node scripts/<name>.cjs`. The shared mssql config lives in [`scripts/lib/db.cjs`](regression/scripts/lib/db.cjs).
+
+**Do not run the suite for a PR.** A run starts only when a developer invokes `/author-regression-test` or `/regression-replay-pr`.
 
 **Common commands** (run from repo root):
 ```bash

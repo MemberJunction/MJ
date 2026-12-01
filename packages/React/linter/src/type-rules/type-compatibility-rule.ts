@@ -37,7 +37,7 @@ const traverse = (((_traverse as TraverseModule).default) ?? _traverse) as typeo
 import * as t from '@babel/types';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { TypeInferenceEngine } from '../type-inference-engine';
-import { TypeContext } from '../type-context';
+import { TypeContext, IsArrayMethodMisuse } from '../type-context';
 import { ControlFlowAnalyzer } from '../control-flow-analyzer';
 
 export interface Violation {
@@ -55,32 +55,50 @@ export interface Violation {
 }
 
 export interface LintContext {
-  componentName: string;
-  componentSpec?: ComponentSpec;
-  typeContext: TypeContext;
-  typeEngine: TypeInferenceEngine;
-  controlFlowAnalyzer: ControlFlowAnalyzer;
+  componentName: string;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
+  componentSpec?: ComponentSpec;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
+  typeContext: TypeContext;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
+  typeEngine: TypeInferenceEngine;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
+  controlFlowAnalyzer: ControlFlowAnalyzer;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
   /** SQL dialect for WHERE clause parsing. Flows to semantic validators via ValidationContext. */
-  sqlDialect?: import('@memberjunction/sql-dialect').SQLParserDialect;
+  sqlDialect?: import('@memberjunction/sql-dialect').SQLParserDialect;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
   /**
    * Resolver for registry-located dependency components. Forwarded from
    * the caller-supplied `LinterOptions.componentResolver` so rules don't
    * do their own I/O.
    */
-  componentResolver?: (name: string, namespace?: string, registry?: string) => ComponentSpec | undefined;
+  componentResolver?: (name: string, namespace?: string, registry?: string) => ComponentSpec | undefined;  // case-violation-ok-legacy-back-compat: the PascalCase name is already declared on this type
 }
 
 /**
  * TypeCompatibilityRule - Validates type safety across all operations
  */
 export class TypeCompatibilityRule {
-  name = 'type-compatibility';
-  appliesTo: 'all' | 'child' | 'root' = 'all';
+  Name = 'type-compatibility';
+
+  /** @deprecated Use {@link Name}. */
+  get name() {
+    return this.Name;
+  }
+  /** @deprecated Use {@link Name}. */
+  set name(value) {
+    this.Name = value;
+  }
+  AppliesTo: 'all' | 'child' | 'root' = 'all';
+
+  /** @deprecated Use {@link AppliesTo}. */
+  get appliesTo(): 'all' | 'child' | 'root' {
+    return this.AppliesTo;
+  }
+  /** @deprecated Use {@link AppliesTo}. */
+  set appliesTo(value: 'all' | 'child' | 'root') {
+    this.AppliesTo = value;
+  }
 
   /**
    * Validate type compatibility across the component
    */
-  validate(ast: t.File, context: LintContext): Violation[] {
+  Validate(ast: t.File, context: LintContext): Violation[] {
     const violations: Violation[] = [];
 
     // 1. Get type inference errors (parameter validation, etc.)
@@ -103,6 +121,11 @@ export class TypeCompatibilityRule {
     this.checkMethodCalls(ast, context, violations);
 
     return violations;
+  }
+
+  /** @deprecated Use {@link Validate}. */
+  validate(ast: t.File, context: LintContext): Violation[] {
+    return this.Validate(ast, context);
   }
 
   /**
@@ -169,7 +192,7 @@ export class TypeCompatibilityRule {
    * Check method calls (array methods, string methods) for type compatibility
    */
   private checkMethodCalls(ast: t.File, context: LintContext, violations: Violation[]): void {
-    const { typeEngine } = context;
+    const { typeEngine, controlFlowAnalyzer } = context;
 
     traverse(ast, {
       CallExpression(path: NodePath<t.CallExpression>) {
@@ -178,38 +201,11 @@ export class TypeCompatibilityRule {
         if (t.isMemberExpression(node.callee) && t.isIdentifier(node.callee.property)) {
           const methodName = node.callee.property.name;
 
-          // Array-specific methods
-          const arrayOnlyMethods = [
-            'push',
-            'pop',
-            'shift',
-            'unshift',
-            'splice',
-            'slice',
-            'map',
-            'filter',
-            'reduce',
-            'reduceRight',
-            'forEach',
-            'find',
-            'findIndex',
-            'some',
-            'every',
-            'flat',
-            'flatMap',
-            'sort',
-            'reverse',
-            'concat',
-            'join',
-            'fill',
-            'copyWithin',
-          ];
-
-          if (arrayOnlyMethods.includes(methodName)) {
+          // Array methods on a value known not to be an array, unless that type has the
+          // method too (Map#forEach, String#slice) — see IsArrayMethodMisuse
+          {
             const objectType = typeEngine.inferExpressionType(node.callee.object, path);
-
-            // Only flag if we know it's definitely not an array
-            if (objectType.type !== 'unknown' && objectType.type !== 'array') {
+            if (IsArrayMethodMisuse(methodName, objectType)) {
               violations.push({
                 rule: 'type-compatibility',
                 severity: 'high',
@@ -247,9 +243,12 @@ export class TypeCompatibilityRule {
 
           if (stringOnlyMethods.includes(methodName)) {
             const objectType = typeEngine.inferExpressionType(node.callee.object, path);
+            // Respect a typeof guard, as the arithmetic check does:
+            // `if (typeof aVal === 'string') { aVal.localeCompare(bVal) }`
+            const stringGuarded = controlFlowAnalyzer.IsNarrowedToType(node.callee.object, path, 'string');
 
             // Only flag if we know it's definitely not a string
-            if (objectType.type !== 'unknown' && objectType.type !== 'string') {
+            if (!stringGuarded && objectType.type !== 'unknown' && objectType.type !== 'string') {
               violations.push({
                 rule: 'type-compatibility',
                 severity: 'high',

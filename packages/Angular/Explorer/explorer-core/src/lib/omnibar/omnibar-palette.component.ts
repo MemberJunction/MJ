@@ -2,24 +2,32 @@ import {
     ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, EventEmitter,
     OnDestroy, Output, ViewChild, inject,
 } from '@angular/core';
-import { CompositeKey, UserInfo } from '@memberjunction/core';
+import { CompositeKey, EntityRecordNameInput, LogError, UserInfo } from '@memberjunction/core';
 import { Metadata } from '@memberjunction/core';
+import { MJUserFavoriteEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { MentionSuggestion } from '@memberjunction/ng-composer';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { IsDashboardEntity, NavigationService, RecentAccessItem, RecentAccessService } from '@memberjunction/ng-shared';
+import { ResourceTypeForEntity } from '@memberjunction/ng-shared-generic';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { SearchService, SearchScopeInfo } from '@memberjunction/ng-search';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { Subscription, firstValueFrom, skip } from 'rxjs';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
 import {
-    DiscoverOmnibarProviders, GetOmnibarNavPayload, OmnibarProvider,
+    DiscoverOmnibarProviders, GetOmnibarNavPayload, OmnibarNavPayload, OmnibarProvider,
 } from './omnibar-provider';
+import { OmnibarSearchProvider } from './providers/omnibar-search.provider';
+import { OmnibarSemanticIndexService } from './omnibar-semantic-index.service';
 import { LoadOmnibarProviders } from './index';
 
 /** One rendered result row: the suggestion + presentation extras. */
 interface OmnibarRow {
     Suggestion: MentionSuggestion;
-    /** Set only on the FIRST row of each group — drives the section header. */
+    /**
+     * Section header before this row, set where the group changes: the group name, '' for the
+     * empty spacer before an ungrouped row that follows a group (the "see all" row), or null
+     * for no header. A group that comes back after another group gets its header again.
+     */
     GroupLabel: string | null;
     /** 0-100 relevance bar (search mode only). */
     ScorePercent: number | null;
@@ -62,6 +70,7 @@ export class OmnibarPaletteComponent implements OnDestroy {
     private search = inject(SearchService);
     private paletteService = inject(CommandPaletteService);
     private fileOpen = inject(FileOpenService);
+    private recentAccess = inject(RecentAccessService, { optional: true });
 
     @ViewChild('paletteInput') private inputRef?: ElementRef<HTMLInputElement>;
 
@@ -87,6 +96,8 @@ export class OmnibarPaletteComponent implements OnDestroy {
     private defaultProvider: OmnibarProvider | null = null;
     private byTrigger = new Map<string, OmnibarProvider>();
     private queryGeneration = 0;
+    /** Trigger char of the provider that produced the current {@link Rows}. */
+    private renderedTriggerChar = '';
     private debounceHandle: ReturnType<typeof setTimeout> | null = null;
     /** Element focused before the palette opened — restored on close (a11y). */
     private previousFocus: HTMLElement | null = null;
@@ -143,8 +154,30 @@ export class OmnibarPaletteComponent implements OnDestroy {
         return char ? (this.byTrigger.get(char) ?? null) : this.defaultProvider;
     }
 
+    /**
+     * Rows that keyboard selection may target: only rendered rows. {@link RecentRows}
+     * render only in the empty-query state, so they are selectable only then.
+     */
     private get selectableRows(): OmnibarRow[] {
-        return this.Rows.length > 0 ? this.Rows : this.RecentRows;
+        if (this.Rows.length > 0) {
+            return this.Rows;
+        }
+        return this.Query.length === 0 ? this.RecentRows : [];
+    }
+
+    /**
+     * Whether <kbd>Enter</kbd> on a palette with no rows may open the full Search Results
+     * workspace for the typed text. Drives both the key handler and the empty-state wording.
+     *
+     * Default mode always allows it, because full search is that mode's own action. A trigger
+     * mode allows it only after its fetch settles, because there full search is a different
+     * action from what the rows offer (switch app, open record).
+     */
+    public get CanEscapeToFullSearch(): boolean {
+        if (this.EffectiveQuery.trim().length <= 1) {
+            return false;
+        }
+        return this.ActiveTriggerChar === '' || !this.IsLoading;
     }
 
     /**
@@ -172,8 +205,12 @@ export class OmnibarPaletteComponent implements OnDestroy {
         this.Query = initialQuery;
         this.Rows = [];
         this.SelectedIndex = 0;
+        // The empty row set we just installed belongs to no mode, so the first fetch is
+        // correctly seen as a mode change.
+        this.renderedTriggerChar = '';
         void this.loadScopes();
         void this.loadRecents();
+        void this.warmSemanticIndex();
         if (initialQuery.length > 0) {
             this.runQuery();
         }
@@ -240,8 +277,7 @@ export class OmnibarPaletteComponent implements OnDestroy {
                 const row = rows[this.SelectedIndex];
                 if (row) {
                     this.Execute(row.Suggestion);
-                } else if (this.ActiveTriggerChar === '' && this.EffectiveQuery.trim().length > 1) {
-                    // No rows yet (still loading / no matches): honest escape hatch to full search.
+                } else if (this.CanEscapeToFullSearch) {
                     this.openFullSearch(this.EffectiveQuery.trim());
                 }
                 break;
@@ -374,7 +410,13 @@ export class OmnibarPaletteComponent implements OnDestroy {
     // Execution
     // ---------------------------------------------------------------
 
-    /** Executes a suggestion: navigate per its payload, or re-seed for entity drill-in. */
+    /**
+     * Executes a suggestion: navigate per its payload, or re-seed for entity drill-in.
+     *
+     * Not blocked while a fetch is pending: every activation path targets a rendered row,
+     * because {@link selectableRows} offers only rendered rows and a mode change clears
+     * {@link Rows}.
+     */
     public Execute(suggestion: MentionSuggestion): void {
         const nav = GetOmnibarNavPayload(suggestion);
         if (!nav) {
@@ -419,6 +461,15 @@ export class OmnibarPaletteComponent implements OnDestroy {
                 if (!this.fileOpen.OpenPreviewFromSearchResult(nav.rawMetadata)) {
                     void this.fileOpen.OpenFileFromSearchResult(nav.rawMetadata);
                 }
+                break;
+            case 'dashboard':
+                this.navigation.OpenDashboard(nav.dashboardId, nav.dashboardName);
+                break;
+            case 'view':
+                this.navigation.OpenView(nav.viewId, nav.viewName);
+                break;
+            case 'artifact':
+                this.navigation.OpenArtifact(nav.artifactId, nav.artifactName);
                 break;
         }
         this.Close();
@@ -499,19 +550,74 @@ export class OmnibarPaletteComponent implements OnDestroy {
         if (!provider || (query.trim().length === 0 && !isTriggerMode)) {
             this.Rows = [];
             this.IsLoading = false;
+            this.renderedTriggerChar = this.ActiveTriggerChar;
             this.cdr.markForCheck();
             return;
         }
 
+        // A mode change clears the rows, because a different provider answers a different
+        // question. Rows for the same mode stay on screen while the next fetch runs.
+        if (this.ActiveTriggerChar !== this.renderedTriggerChar) {
+            this.Rows = [];
+        }
+
+        // In every mode, show the spinner while no rows are on screen, so the "No matches"
+        // empty state appears only after a fetch has settled.
+        this.IsLoading = this.Rows.length === 0;
+        this.cdr.markForCheck();
+
+        const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (!isTriggerMode && OmnibarSemanticIndexService.Instance.IsReady && provider instanceof OmnibarSearchProvider) {
+            void this.fetchLocalSemanticSuggestions(provider, query, generation, isOffline);
+            if (isOffline) {
+                return;
+            }
+        }
+
+        // Shorter debounce in trigger mode: entity matching is in-memory, but record
+        // suggestions issue a RunView per keystroke — debouncing collapses a typing burst
+        // into one backend query.
         const fire = () => void this.fetchSuggestions(provider, query, generation);
-        if (isTriggerMode) {
-            // Short debounce: entity matching is in-memory, but record suggestions issue a
-            // RunView per keystroke — debouncing collapses a typing burst into one backend query.
-            this.debounceHandle = setTimeout(fire, TRIGGER_DEBOUNCE_MS);
-        } else {
-            this.IsLoading = this.Rows.length === 0;
-            this.cdr.markForCheck();
-            this.debounceHandle = setTimeout(fire, SEARCH_DEBOUNCE_MS);
+        this.debounceHandle = setTimeout(fire, isTriggerMode ? TRIGGER_DEBOUNCE_MS : SEARCH_DEBOUNCE_MS);
+    }
+
+    private async fetchLocalSemanticSuggestions(
+        provider: OmnibarSearchProvider,
+        query: string,
+        generation: number,
+        isOffline: boolean
+    ): Promise<void> {
+        try {
+            const suggestions = await provider.GetLocalSuggestions({
+                Query: query,
+                MaxResults: MAX_RESULTS,
+                ContextUser: this.currentUser,
+                Provider: this.search?.Provider ?? null,
+            });
+            if (generation !== this.queryGeneration) {
+                return;
+            }
+            if (suggestions.length > 0 || isOffline) {
+                this.Rows = this.toRows(suggestions);
+                this.SelectedIndex = 0;
+                this.IsLoading = false;
+                this.renderedTriggerChar = this.ActiveTriggerChar;
+                this.cdr.markForCheck();
+            }
+        } catch {
+            // fail soft — backend PreviewSearch or empty state settles cleanly
+        }
+    }
+
+    private async warmSemanticIndex(): Promise<void> {
+        try {
+            await OmnibarSemanticIndexService.Instance.BuildOrRefreshIndex({
+                Provider: this.search?.Provider ?? null,
+                UserId: this.currentUser?.ID ?? null,
+                Apps: this.appManager,
+            });
+        } catch {
+            // never block palette on cold/offline/unsupported worker
         }
     }
 
@@ -522,30 +628,37 @@ export class OmnibarPaletteComponent implements OnDestroy {
             ContextUser: this.currentUser,
             Provider: null,
         };
-        const suggestions = query.trim().length === 0
-            ? await provider.EmptyStateSuggestions(request)
-            : await provider.GetSuggestions(request);
+        // A failed fetch still settles this generation, so the spinner clears and no
+        // rejection escapes the `void fetchSuggestions(...)` call.
+        let suggestions: MentionSuggestion[] = [];
+        try {
+            suggestions = query.trim().length === 0
+                ? await provider.EmptyStateSuggestions(request)
+                : await provider.GetSuggestions(request);
+        } catch (e) {
+            LogError(e);
+        }
         if (generation !== this.queryGeneration) {
             return; // stale response — a newer keystroke superseded it
         }
         this.Rows = this.toRows(suggestions);
         this.SelectedIndex = 0;
         this.IsLoading = false;
+        this.renderedTriggerChar = this.ActiveTriggerChar;
         this.cdr.markForCheck();
     }
 
     private toRows(suggestions: MentionSuggestion[]): OmnibarRow[] {
-        let lastGroup: string | null = null;
+        // '' = ungrouped, so ungrouped rows at the top get no header.
+        let previousGroup = '';
         return suggestions.map((s) => {
             const group = typeof s.data?.['group'] === 'string' ? (s.data['group'] as string) : '';
-            const isNewGroup = group.length > 0 && group !== lastGroup;
-            if (group.length > 0) {
-                lastGroup = group;
-            }
+            const groupLabel = group !== previousGroup ? group : null;
+            previousGroup = group;
             const score = typeof s.data?.['score'] === 'number' ? (s.data['score'] as number) : null;
             return {
                 Suggestion: s,
-                GroupLabel: isNewGroup ? group : null,
+                GroupLabel: groupLabel,
                 ScorePercent: score != null ? Math.round(Math.max(0, Math.min(1, score)) * 100) : null,
             };
         });
@@ -560,13 +673,15 @@ export class OmnibarPaletteComponent implements OnDestroy {
         }
     }
 
-    /** Empty-state recents: recent searches + recent apps (best-effort). */
+    /** Empty-state quick access: starred favorites + recent items/searches/apps (best-effort). */
     private async loadRecents(): Promise<void> {
-        const rows: OmnibarRow[] = [];
+        const favoriteRows = await this.buildFavoriteRows();
+        const recentRows: OmnibarRow[] = [];
+
         try {
             const recentSearches = this.search.RecentSearches$.value.slice(0, 3);
             for (const recent of recentSearches) {
-                rows.push({
+                recentRows.push({
                     Suggestion: {
                         type: 'search',
                         id: `recent-search:${recent.Query}`,
@@ -583,19 +698,183 @@ export class OmnibarPaletteComponent implements OnDestroy {
         } catch {
             // recents are decorative — never block the palette
         }
+
+        try {
+            const recentItems = this.recentAccess ? await firstValueFrom(this.recentAccess.RecentItems).catch(() => []) : [];
+            const seen = new Set<string>();
+            for (const item of recentItems) {
+                const key = `${item.entityName}-${item.recordId}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const row = this.recentItemToRow(item);
+                if (row) {
+                    recentRows.push(row);
+                    if (seen.size >= 4) break;
+                }
+            }
+        } catch {
+            // decorative — never block the palette
+        }
+
         try {
             const commandProvider = this.byTrigger.get('/');
             if (commandProvider) {
                 const apps = await commandProvider.EmptyStateSuggestions({
                     Query: '', MaxResults: 3, ContextUser: this.currentUser, Provider: null,
                 });
-                rows.push(...apps.map((s) => ({ Suggestion: s, GroupLabel: null, ScorePercent: null })));
+                recentRows.push(...apps.map((s) => ({ Suggestion: s, GroupLabel: null, ScorePercent: null })));
             }
         } catch {
             // ditto
         }
-        this.RecentRows = rows;
+
+        if (favoriteRows.length > 0) {
+            favoriteRows[0].GroupLabel = 'Favorites';
+        }
+        if (recentRows.length > 0) {
+            recentRows[0].GroupLabel = 'Recent';
+        }
+
+        this.RecentRows = [...favoriteRows, ...recentRows];
         this.cdr.markForCheck();
+    }
+
+    /** Starred user favorites from UserInfoEngine, batch-resolved to record display names. */
+    private async buildFavoriteRows(): Promise<OmnibarRow[]> {
+        let favorites: MJUserFavoriteEntity[] = [];
+        try {
+            favorites = (UserInfoEngine.Instance.UserFavorites ?? []).slice(0, 5);
+        } catch {
+            return [];
+        }
+        if (favorites.length === 0) {
+            return [];
+        }
+
+        const displayNames = await this.resolveFavoriteDisplayNames(favorites);
+        const rows: OmnibarRow[] = [];
+        for (const fav of favorites) {
+            const entityName = fav.Entity || '';
+            const recordId = fav.RecordID || '';
+            if (!entityName || !recordId) continue;
+
+            const displayName = displayNames.get(fav.ID) || entityName;
+            const nav = this.buildFavoriteNavPayload(entityName, recordId, displayName);
+            rows.push({
+                Suggestion: {
+                    type: 'favorite',
+                    id: `favorite:${fav.ID}`,
+                    name: displayName,
+                    displayName,
+                    description: entityName,
+                    icon: this.resolveEntityIcon(entityName, 'fa-solid fa-star'),
+                    data: { nav },
+                },
+                GroupLabel: null,
+                ScorePercent: null,
+            });
+        }
+        return rows;
+    }
+
+    private async resolveFavoriteDisplayNames(favorites: MJUserFavoriteEntity[]): Promise<Map<string, string>> {
+        const result = new Map<string, string>();
+        const provider = this.search?.Provider ?? Metadata.Provider;
+        if (!provider?.GetEntityRecordNames) {
+            return result;
+        }
+        const inputs: EntityRecordNameInput[] = [];
+        const idByKey = new Map<string, string>();
+        for (const fav of favorites) {
+            if (!fav.Entity || !fav.RecordID) continue;
+            const entityInfo = provider.EntityByName?.(fav.Entity);
+            if (!entityInfo && !fav.RecordID.includes(CompositeKey.DefaultValueDelimiter)) continue;
+            const key = CompositeKey.FromURLSegment(entityInfo, fav.RecordID);
+            if (key.KeyValuePairs.length === 0) continue;
+            inputs.push({ EntityName: fav.Entity, CompositeKey: key });
+            idByKey.set(`${fav.Entity}||${key.ToConcatenatedString()}`, fav.ID);
+        }
+        if (inputs.length === 0) {
+            return result;
+        }
+        try {
+            const names = await provider.GetEntityRecordNames(inputs);
+            for (const entry of names) {
+                if (entry.Success && entry.RecordName) {
+                    const favId = idByKey.get(`${entry.EntityName}||${entry.CompositeKey.ToConcatenatedString()}`);
+                    if (favId) {
+                        result.set(favId, entry.RecordName);
+                    }
+                }
+            }
+        } catch {
+            // Fall back to entity name if name resolution fails
+        }
+        return result;
+    }
+
+    private buildFavoriteNavPayload(entityName: string, recordId: string, displayName: string): OmnibarNavPayload {
+        if (IsDashboardEntity(entityName)) {
+            return { kind: 'dashboard', dashboardId: recordId, dashboardName: displayName };
+        }
+        if (ResourceTypeForEntity(entityName) === 'view') {
+            return { kind: 'view', viewId: recordId, viewName: displayName };
+        }
+        if (entityName.toLowerCase().includes('artifact')) {
+            return { kind: 'artifact', artifactId: recordId, artifactName: displayName };
+        }
+        return { kind: 'record', entityName, recordId };
+    }
+
+    private recentItemToRow(item: RecentAccessItem): OmnibarRow | null {
+        if (!item.recordId) return null;
+        const displayName = item.recordName || item.entityName || item.recordId;
+        let nav: OmnibarNavPayload;
+        switch (item.resourceType) {
+            case 'dashboard':
+                nav = { kind: 'dashboard', dashboardId: item.recordId, dashboardName: displayName };
+                break;
+            case 'view':
+                nav = { kind: 'view', viewId: item.recordId, viewName: displayName };
+                break;
+            case 'artifact':
+                nav = { kind: 'artifact', artifactId: item.recordId, artifactName: displayName };
+                break;
+            default:
+                if (!item.entityName) return null;
+                nav = { kind: 'record', entityName: item.entityName, recordId: item.recordId };
+                break;
+        }
+        return {
+            Suggestion: {
+                type: item.resourceType || 'record',
+                id: `recent-item:${item.entityName}:${item.recordId}`,
+                name: displayName,
+                displayName,
+                description: item.entityName || 'Recent',
+                icon: this.resolveEntityIcon(item.entityName, 'fa-solid fa-clock-rotate-left'),
+                data: { nav },
+            },
+            GroupLabel: null,
+            ScorePercent: null,
+        };
+    }
+
+    private resolveEntityIcon(entityName: string | undefined, fallback: string): string {
+        if (!entityName) return fallback;
+        const provider = this.search?.Provider ?? Metadata.Provider;
+        const rawIcon = provider?.EntityByName?.(entityName)?.Icon;
+        if (!rawIcon) return fallback;
+        if (
+            rawIcon.startsWith('fa-solid') ||
+            rawIcon.startsWith('fa-regular') ||
+            rawIcon.startsWith('fa-light') ||
+            rawIcon.startsWith('fa-brands') ||
+            rawIcon.startsWith('fa ')
+        ) {
+            return rawIcon;
+        }
+        return rawIcon.startsWith('fa-') ? `fa-solid ${rawIcon}` : `fa-solid fa-${rawIcon}`;
     }
 
     private get currentUser(): UserInfo | null {

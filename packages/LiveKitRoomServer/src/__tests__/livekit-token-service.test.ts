@@ -40,6 +40,15 @@ describe('LiveKitTokenService', () => {
     expect(metadata.mjRole).toBe('agent');
   });
 
+  it('grants no one, agent bots included, the right to update their own name, metadata or attributes', async () => {
+    const svc = new LiveKitTokenService(CONFIG);
+    const bot = decodePayload((await svc.MintBotToken('room-42', 'agent-x', 'Sage', { 'mj.agentAvatar': 'on' })).Token);
+    expect((bot.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+    expect(bot.attributes).toEqual({ 'mj.agentAvatar': 'on' });
+    const person = decodePayload((await svc.MintClientToken('room-42', 'user-1', 'Ada')).Token);
+    expect((person.video as Record<string, unknown>).canUpdateOwnMetadata).toBeUndefined();
+  });
+
   it('throws a clear error when minting without configuration', async () => {
     const svc = new LiveKitTokenService({ ServerUrl: '', ApiKey: '', ApiSecret: '' });
     await expect(svc.MintClientToken('r', 'i')).rejects.toThrow(/not configured/i);

@@ -1,5 +1,6 @@
 import fs, { JsonWriteOptions } from 'fs-extra';
 import { RecordData } from './sync-engine';
+import { ApplyJsonFileFormat, ReadJsonFileFormat } from './json-file-format';
 
 /**
  * Helper class for writing JSON files for RecordData objects.
@@ -8,27 +9,33 @@ import { RecordData } from './sync-engine';
 export class JsonWriteHelper {
   
   /**
-   * Write RecordData or arrays of RecordData with consistent property ordering
+   * Write RecordData or arrays of RecordData with consistent property ordering.
+   * An existing file keeps its trailing newline and its non-ASCII escape style.
    * @param filePath - Path to the JSON file to write
    * @param data - RecordData object or array of RecordData objects
    */
-  static async writeOrderedRecordData(filePath: string, data: RecordData | RecordData[]): Promise<void> {
+  static async WriteOrderedRecordData(filePath: string, data: RecordData | RecordData[]): Promise<void> {
     // Pre-process the data to ensure correct ordering before JSON.stringify
-    const normalizedData = this.normalizeRecordDataOrder(data);
-    
-    // Use JSON.stringify with proper spacing
-    const jsonString = JSON.stringify(normalizedData, null, 2);
+    const normalizedData = this.preserveAndRecurseRecordData(data);
+
+    const format = await ReadJsonFileFormat(filePath);
+    const jsonString = ApplyJsonFileFormat(JSON.stringify(normalizedData, null, 2), format);
     await fs.writeFile(filePath, jsonString, 'utf8');
   }
 
+  /** @deprecated Use {@link WriteOrderedRecordData}. */
+  static async writeOrderedRecordData(filePath: string, data: RecordData | RecordData[]): Promise<void> {
+    return this.WriteOrderedRecordData(filePath, data);
+  }
+
   /**
-   * Recursively normalize RecordData objects to ensure correct property ordering
+   * Recursively processes RecordData objects preserving key order while recursing into nested structures
    * @param data - RecordData object, array of RecordData objects, or any nested structure
-   * @returns Normalized data with consistent property ordering
+   * @returns Processed data with preserved property ordering
    */
-  private static normalizeRecordDataOrder(data: unknown): unknown {
+  private static preserveAndRecurseRecordData(data: unknown): unknown {
     if (Array.isArray(data)) {
-      return data.map(item => this.normalizeRecordDataOrder(item));
+      return data.map(item => this.preserveAndRecurseRecordData(item));
     }
 
     if (data && typeof data === 'object') {
@@ -36,11 +43,8 @@ export class JsonWriteHelper {
       // Check if this looks like a RecordData object
       if (dataObj.fields !== undefined) {
         // This is a RecordData object - rebuild preserving original key order
-        // but ensuring known keys maintain their relative order when present
         const ordered: Record<string, unknown> = {};
-        // Known keys that are part of RecordData structure
-        // __mj_sync_notes is a system-managed key that should appear after sync
-        const knownKeys = [
+        const knownKeys = new Set([
           '$schema',
           'primaryKey',
           'fields',
@@ -51,13 +55,13 @@ export class JsonWriteHelper {
           'sync',
           '__mj_sync_notes',
           'deleteRecord',
-        ];
+        ]);
 
         // Process keys in original order, preserving user's ordering
         for (const key of Object.keys(dataObj)) {
-          if (knownKeys.includes(key)) {
+          if (knownKeys.has(key)) {
             // Known key - process recursively
-            ordered[key] = this.normalizeRecordDataOrder(dataObj[key]);
+            ordered[key] = this.preserveAndRecurseRecordData(dataObj[key]);
           } else {
             // Unknown key (like _comments) - preserve exactly as-is
             ordered[key] = dataObj[key];
@@ -69,7 +73,7 @@ export class JsonWriteHelper {
         // Regular object - recursively process properties
         const processed: Record<string, unknown> = {};
         for (const [key, value] of Object.entries(dataObj)) {
-          processed[key] = this.normalizeRecordDataOrder(value);
+          processed[key] = this.preserveAndRecurseRecordData(value);
         }
         return processed;
       }
@@ -90,7 +94,7 @@ export class JsonWriteHelper {
    * @param schema - Optional $schema URI
    * @returns RecordData object with guaranteed property order
    */
-  static createOrderedRecordData(
+  static CreateOrderedRecordData(
     fields: Record<string, unknown>,
     relatedEntities: Record<string, RecordData[]>,
     primaryKey: Record<string, unknown>,
@@ -144,17 +148,36 @@ export class JsonWriteHelper {
     return recordData;
   }
 
+  /** @deprecated Use {@link CreateOrderedRecordData}. */
+  static createOrderedRecordData(
+    fields: Record<string, unknown>,
+    relatedEntities: Record<string, RecordData[]>,
+    primaryKey: Record<string, unknown>,
+    sync: { lastModified: string; checksum: string },
+    collections?: Record<string, RecordData[]>,
+    embeds?: Record<string, RecordData>,
+    extension?: RecordData['extension'],
+    schema?: string
+  ): RecordData {
+    return this.CreateOrderedRecordData(fields, relatedEntities, primaryKey, sync, collections, embeds, extension, schema);
+  }
+
   /**
    * Write regular JSON data (non-RecordData) with standard formatting
    * @param filePath - Path to the JSON file to write
    * @param data - Any JSON-serializable data
    * @param options - Optional JSON write options
    */
-  static async writeJson(filePath: string, data: unknown, options?: JsonWriteOptions): Promise<void> {
+  static async WriteJson(filePath: string, data: unknown, options?: JsonWriteOptions): Promise<void> {
     const defaultOptions = { spaces: 2 };
     const writeOptions = typeof options === 'object' && options !== null 
       ? { ...defaultOptions, ...options }
       : defaultOptions;
     await fs.writeJson(filePath, data, writeOptions);
+  }
+
+  /** @deprecated Use {@link WriteJson}. */
+  static async writeJson(filePath: string, data: unknown, options?: JsonWriteOptions): Promise<void> {
+    return this.WriteJson(filePath, data, options);
   }
 }

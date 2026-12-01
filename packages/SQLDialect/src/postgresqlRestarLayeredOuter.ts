@@ -37,7 +37,13 @@ export interface RestarLayeredOuterViewArgs {
 
 const IDENT = String.raw`(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)`;
 
-export function restarLayeredOuterView(args: RestarLayeredOuterViewArgs): string {
+const SQL_CLAUSE_KEYWORDS = new Set([
+    'where', 'group', 'order', 'limit', 'offset', 'join', 'left', 'inner', 'right',
+    'full', 'cross', 'natural', 'lateral', 'on', 'using', 'having', 'window',
+    'union', 'intersect', 'except', 'fetch', 'for',
+]);
+
+export function RestarLayeredOuterView(args: RestarLayeredOuterViewArgs): string {
     const innerCols = new Set(args.innerColumns.map((c) => c));
     if (innerCols.size === 0) {
         throw new LayeredOuterRestarError('innerColumns is empty; cannot restar a layered outer view');
@@ -51,28 +57,35 @@ export function restarLayeredOuterView(args: RestarLayeredOuterViewArgs): string
         throw new LayeredOuterRestarError(`outer view definition does not start with SELECT: ${def.slice(0, 80)}`);
     }
 
-    const fromPos = findTopLevelKeyword(def, 'from');
+    const fromPos = FindTopLevelKeyword(def, 'from');
     if (fromPos < 0) {
         throw new LayeredOuterRestarError('outer view definition has no top-level FROM');
     }
 
     const selectList = def.slice('select'.length, fromPos).trim();
     const fromAndRest = def.slice(fromPos).trim();
-    const alias = detectInnerAlias(fromAndRest, args.innerViewName) ?? 'g';
+    const fromInfo = detectInnerRelationAndAlias(fromAndRest, args.innerViewName);
+    const alias: string | null = fromInfo.matchedRelation ? fromInfo.alias : 'g';
+    const hasJoin = /\bjoin\b/i.test(fromAndRest);
+    const starQualifier: string | null = alias ?? (fromInfo.matchedRelation && hasJoin ? args.innerViewName : null);
 
-    const items = splitTopLevelCommaList(selectList);
+    const items = SplitTopLevelCommaList(selectList);
     if (items.length === 0) {
         throw new LayeredOuterRestarError('outer view SELECT list is empty');
     }
 
-    if (isStarOfAlias(items[0], alias) || isBareStar(items[0])) {
+    if (
+        isBareStar(items[0]) ||
+        (alias !== null && isStarOfAlias(items[0], alias)) ||
+        (alias === null && isStarOfAlias(items[0], args.innerViewName))
+    ) {
         const extras = items.slice(1);
-        return rebuildSelect(alias, extras, fromAndRest);
+        return rebuildSelect(starQualifier, extras, fromAndRest);
     }
 
     let consumed = 0;
     for (const item of items) {
-        if (isSimpleInnerColumnRef(item, alias, innerCols)) {
+        if (isSimpleInnerColumnRef(item, alias, args.innerViewName, innerCols)) {
             consumed++;
         } else {
             break;
@@ -84,10 +97,15 @@ export function restarLayeredOuterView(args: RestarLayeredOuterViewArgs): string
         );
     }
 
-    return rebuildSelect(alias, items.slice(consumed), fromAndRest);
+    return rebuildSelect(starQualifier, items.slice(consumed), fromAndRest);
 }
 
-export function buildCreateOrReplaceLayeredOuterViewSQL(
+/** @deprecated Use {@link RestarLayeredOuterView}. */
+export function restarLayeredOuterView(args: RestarLayeredOuterViewArgs): string {
+    return RestarLayeredOuterView(args);
+}
+
+export function BuildCreateOrReplaceLayeredOuterViewSQL(
     schema: string,
     outerView: string,
     restarredSelect: string,
@@ -95,8 +113,17 @@ export function buildCreateOrReplaceLayeredOuterViewSQL(
     return `CREATE OR REPLACE VIEW ${quoteQualified(schema, outerView)}\nAS\n${restarredSelect}`;
 }
 
-function rebuildSelect(alias: string, extras: string[], fromAndRest: string): string {
-    const star = `SELECT ${quoteIdent(alias)}.*`;
+/** @deprecated Use {@link BuildCreateOrReplaceLayeredOuterViewSQL}. */
+export function buildCreateOrReplaceLayeredOuterViewSQL(
+    schema: string,
+    outerView: string,
+    restarredSelect: string,
+): string {
+    return BuildCreateOrReplaceLayeredOuterViewSQL(schema, outerView, restarredSelect);
+}
+
+function rebuildSelect(alias: string | null, extras: string[], fromAndRest: string): string {
+    const star = alias ? `SELECT ${quoteIdent(alias)}.*` : 'SELECT *';
     if (extras.length === 0) {
         return `${star}\n${fromAndRest}`;
     }
@@ -116,7 +143,7 @@ function quoteQualified(schema: string, name: string): string {
  * Index of a top-level SQL keyword (FROM, etc.) in `sql`, ignoring matches
  * inside parentheses or quoted identifiers/strings.
  */
-export function findTopLevelKeyword(sql: string, keyword: string): number {
+export function FindTopLevelKeyword(sql: string, keyword: string): number {
     const target = keyword.toLowerCase();
     let depth = 0;
     let i = 0;
@@ -149,7 +176,12 @@ export function findTopLevelKeyword(sql: string, keyword: string): number {
     return -1;
 }
 
-export function splitTopLevelCommaList(list: string): string[] {
+/** @deprecated Use {@link FindTopLevelKeyword}. */
+export function findTopLevelKeyword(sql: string, keyword: string): number {
+    return FindTopLevelKeyword(sql, keyword);
+}
+
+export function SplitTopLevelCommaList(list: string): string[] {
     const items: string[] = [];
     let depth = 0;
     let start = 0;
@@ -183,6 +215,11 @@ export function splitTopLevelCommaList(list: string): string[] {
     return items;
 }
 
+/** @deprecated Use {@link SplitTopLevelCommaList}. */
+export function splitTopLevelCommaList(list: string): string[] {
+    return SplitTopLevelCommaList(list);
+}
+
 function skipQuoted(sql: string, start: number, quote: string): number {
     let i = start + 1;
     while (i < sql.length) {
@@ -212,16 +249,30 @@ function isKeywordEnd(sql: string, index: number): boolean {
     return !/[A-Za-z0-9_$]/.test(sql[index]);
 }
 
-function detectInnerAlias(fromAndRest: string, innerViewName: string): string | null {
-    const fromMatch = fromAndRest.match(new RegExp(String.raw`^from\s+(${IDENT}(?:\.${IDENT})?)(?:\s+as)?\s+(${IDENT})\b`, 'i'));
+function detectInnerRelationAndAlias(fromAndRest: string, innerViewName: string): { matchedRelation: boolean; alias: string | null } {
+    const fromMatch = fromAndRest.match(
+        new RegExp(String.raw`^from\s+\(*\s*(${IDENT}(?:\.${IDENT})?)(?:\s+as\s+(${IDENT})\b|\s+(${IDENT})\b)?`, 'i')
+    );
     if (!fromMatch) {
-        return null;
+        return { matchedRelation: false, alias: null };
     }
     const relation = unquoteIdent(fromMatch[1].includes('.') ? fromMatch[1].slice(fromMatch[1].lastIndexOf('.') + 1) : fromMatch[1]);
-    if (relation !== innerViewName) {
-        return null;
+    if (relation !== innerViewName && relation.toLowerCase() !== innerViewName.toLowerCase()) {
+        return { matchedRelation: false, alias: null };
     }
-    return unquoteIdent(fromMatch[2]);
+    if (fromMatch[2]) {
+        return { matchedRelation: true, alias: unquoteIdent(fromMatch[2]) };
+    }
+    if (fromMatch[3]) {
+        const rawCandidate = fromMatch[3].trim();
+        const isQuoted = rawCandidate.startsWith('"') && rawCandidate.endsWith('"');
+        const unquoted = unquoteIdent(rawCandidate);
+        if (!isQuoted && SQL_CLAUSE_KEYWORDS.has(unquoted.toLowerCase())) {
+            return { matchedRelation: true, alias: null };
+        }
+        return { matchedRelation: true, alias: unquoted };
+    }
+    return { matchedRelation: true, alias: null };
 }
 
 function unquoteIdent(raw: string): string {
@@ -242,7 +293,12 @@ function isStarOfAlias(item: string, alias: string): boolean {
     return new RegExp(String.raw`^(?:${escapeRegExp(aliasQ)}|${escapeRegExp(alias)})\.\*$`, 'i').test(t);
 }
 
-function isSimpleInnerColumnRef(item: string, alias: string, innerCols: Set<string>): boolean {
+function isSimpleInnerColumnRef(
+    item: string,
+    alias: string | null,
+    innerViewName: string,
+    innerCols: Set<string>,
+): boolean {
     let t = item.trim();
     t = t.replace(/\s*::[\w\s."()]+$/i, '').trim();
     t = stripWrappingParens(t);
@@ -258,8 +314,13 @@ function isSimpleInnerColumnRef(item: string, alias: string, innerCols: Set<stri
     if (!colMatch) {
         return false;
     }
-    if (colMatch[1] && unquoteIdent(colMatch[1]) !== alias) {
-        return false;
+    if (colMatch[1]) {
+        const qualifier = unquoteIdent(colMatch[1]);
+        if (alias !== null) {
+            if (qualifier !== alias) return false;
+        } else {
+            if (qualifier.toLowerCase() !== innerViewName.toLowerCase()) return false;
+        }
     }
     const col = unquoteIdent(colMatch[2]);
     if (asName && asName !== col) {

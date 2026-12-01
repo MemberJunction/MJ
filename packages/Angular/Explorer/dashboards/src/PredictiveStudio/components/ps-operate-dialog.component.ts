@@ -21,8 +21,9 @@ import {
   OperateScopeMode,
   OperateOutputMode,
   OperateValueKind,
-  mapStateToCreateScoringInput,
-  describeOperateMappingError,
+  MapStateToCreateScoringInput,
+  DescribeOperateMappingError,
+  OperateRunNoticeOf,
 } from './ps-operate-dialog.mapping';
 
 const RUN_RECORD_PROCESS_JOB_TYPE = 'Run Record Process';
@@ -46,13 +47,13 @@ const RUN_RECORD_PROCESS_JOB_TYPE = 'Run Record Process';
   encapsulation: ViewEncapsulation.None,
   styleUrls: ['../predictive-studio.shared.css', './ps-operate-dialog.component.css'],
   template: `
-    <mj-dialog [Visible]="Visible" [Title]="'Operate · ' + modelLabel" [Width]="640" (Close)="onCancel()">
+    <mj-dialog [Visible]="Visible" [Title]="'Operate · ' + ModelLabel" [Width]="640" (Close)="OnCancel()">
       <div class="ps-operate" data-testid="ps-operate-dialog">
         <!-- target entity (fixed to the model's training entity) -->
         <div class="ps-callout info op-target">
           <i class="fa-solid fa-table"></i>
           <div class="ps-small">
-            Scores <strong>{{ state.targetEntityName || '—' }}</strong> — the entity this model was trained on.
+            Scores <strong>{{ State.TargetEntityName || '—' }}</strong> — the entity this model was trained on.
           </div>
         </div>
 
@@ -60,23 +61,23 @@ const RUN_RECORD_PROCESS_JOB_TYPE = 'Run Record Process';
         <div class="ps-field">
           <label>Which records?</label>
           <div class="ps-seg" data-testid="ps-operate-scope">
-            <button [class.on]="state.scopeMode === 'all'" (click)="setScope('all')"><i class="fa-solid fa-globe"></i> Everyone</button>
-            <button [class.on]="state.scopeMode === 'view'" (click)="setScope('view')"><i class="fa-solid fa-table-list"></i> A saved view</button>
-            <button [class.on]="state.scopeMode === 'list'" (click)="setScope('list')"><i class="fa-solid fa-list-check"></i> A list</button>
+            <button [class.on]="State.ScopeMode === 'all'" (click)="SetScope('all')"><i class="fa-solid fa-globe"></i> Everyone</button>
+            <button [class.on]="State.ScopeMode === 'view'" (click)="SetScope('view')"><i class="fa-solid fa-table-list"></i> A saved view</button>
+            <button [class.on]="State.ScopeMode === 'list'" (click)="SetScope('list')"><i class="fa-solid fa-list-check"></i> A list</button>
           </div>
-          @if (state.scopeMode === 'view') {
-            <select class="mj-input" data-testid="ps-operate-view" [value]="state.viewId || ''" (change)="state.viewId = $any($event.target).value">
+          @if (State.ScopeMode === 'view') {
+            <select class="mj-input" data-testid="ps-operate-view" [value]="State.ViewId || ''" (change)="State.ViewId = $any($event.target).value">
               <option value="" disabled>Choose a view…</option>
-              @for (v of views; track v.ID) { <option [value]="v.ID">{{ v.Name }}</option> }
+              @for (v of Views; track v.ID) { <option [value]="v.ID">{{ v.Name }}</option> }
             </select>
-            @if (views.length === 0) { <div class="ps-small ps-muted op-hint">No saved views for {{ state.targetEntityName }} yet — pick Everyone or a list.</div> }
+            @if (Views.length === 0) { <div class="ps-small ps-muted op-hint">No saved views for {{ State.TargetEntityName }} yet — pick Everyone or a list.</div> }
           }
-          @if (state.scopeMode === 'list') {
-            <select class="mj-input" data-testid="ps-operate-list" [value]="state.listId || ''" (change)="state.listId = $any($event.target).value">
+          @if (State.ScopeMode === 'list') {
+            <select class="mj-input" data-testid="ps-operate-list" [value]="State.ListId || ''" (change)="State.ListId = $any($event.target).value">
               <option value="" disabled>Choose a list…</option>
-              @for (l of lists; track l.ID) { <option [value]="l.ID">{{ l.Name }}</option> }
+              @for (l of Lists; track l.ID) { <option [value]="l.ID">{{ l.Name }}</option> }
             </select>
-            @if (lists.length === 0) { <div class="ps-small ps-muted op-hint">No lists for {{ state.targetEntityName }} yet — pick Everyone or a view.</div> }
+            @if (Lists.length === 0) { <div class="ps-small ps-muted op-hint">No lists for {{ State.TargetEntityName }} yet — pick Everyone or a view.</div> }
           }
         </div>
 
@@ -84,18 +85,18 @@ const RUN_RECORD_PROCESS_JOB_TYPE = 'Run Record Process';
         <div class="ps-field">
           <label>Where do predictions go?</label>
           <div class="ps-seg" data-testid="ps-operate-output">
-            <button [class.on]="state.outputMode === 'generic'" (click)="state.outputMode = 'generic'"><i class="fa-solid fa-clock-rotate-left"></i> Run history only</button>
-            <button [class.on]="state.outputMode === 'writeback'" (click)="state.outputMode = 'writeback'"><i class="fa-solid fa-pen-to-square"></i> Write back to a column</button>
+            <button [class.on]="State.OutputMode === 'generic'" (click)="State.OutputMode = 'generic'"><i class="fa-solid fa-clock-rotate-left"></i> Run history only</button>
+            <button [class.on]="State.OutputMode === 'writeback'" (click)="State.OutputMode = 'writeback'"><i class="fa-solid fa-pen-to-square"></i> Write back to a column</button>
           </div>
-          @if (state.outputMode === 'writeback') {
+          @if (State.OutputMode === 'writeback') {
             <input class="mj-input" type="text" list="ps-operate-fields" data-testid="ps-operate-column"
-              placeholder="Column on {{ state.targetEntityName }} (e.g. RenewalProbability)"
-              [value]="state.outputField" (input)="state.outputField = $any($event.target).value" />
-            <datalist id="ps-operate-fields">@for (f of entityFields; track f) { <option [value]="f"></option> }</datalist>
-            @if (isClassification) {
+              placeholder="Column on {{ State.TargetEntityName }} (e.g. RenewalProbability)"
+              [value]="State.OutputField" (input)="State.OutputField = $any($event.target).value" />
+            <datalist id="ps-operate-fields">@for (f of EntityFields; track f) { <option [value]="f"></option> }</datalist>
+            @if (IsClassification) {
               <div class="ps-seg sm" style="margin-top:8px">
-                <button [class.on]="state.valueKind === 'score'" (click)="state.valueKind = 'score'">Probability</button>
-                <button [class.on]="state.valueKind === 'class'" (click)="state.valueKind = 'class'">Predicted class</button>
+                <button [class.on]="State.ValueKind === 'score'" (click)="State.ValueKind = 'score'">Probability</button>
+                <button [class.on]="State.ValueKind === 'class'" (click)="State.ValueKind = 'class'">Predicted class</button>
               </div>
             }
           }
@@ -104,40 +105,41 @@ const RUN_RECORD_PROCESS_JOB_TYPE = 'Run Record Process';
         <!-- live summary -->
         <div class="ps-callout op-summary" data-testid="ps-operate-summary">
           <i class="fa-solid fa-wand-magic-sparkles"></i>
-          <div class="ps-small" [innerHTML]="summary"></div>
+          <div class="ps-small" [innerHTML]="Summary"></div>
         </div>
       </div>
 
       <!-- footer (affirmative on the left, MJ convention) -->
       <div class="op-footer">
-        <button mjButton variant="primary" size="sm" data-testid="ps-operate-run" [disabled]="busy" (click)="onRunNow()">
+        <button mjButton variant="primary" size="sm" data-testid="ps-operate-run" [disabled]="Busy" (click)="OnRunNow()">
           <i class="fa-solid fa-play"></i> Run now
         </button>
-        <button mjButton variant="secondary" size="sm" data-testid="ps-operate-schedule" [disabled]="busy" (click)="onSchedule()">
+        <button mjButton variant="secondary" size="sm" data-testid="ps-operate-schedule" [disabled]="Busy" (click)="OnSchedule()">
           <i class="fa-solid fa-clock"></i> Schedule…
         </button>
         <span class="ps-spacer"></span>
-        @if (busy) { <span class="ps-small ps-muted"><i class="fa-solid fa-spinner fa-spin"></i> {{ busyLabel }}</span> }
-        <button mjButton variant="flat" size="sm" [disabled]="busy" (click)="onCancel()">Cancel</button>
+        @if (Busy) { <span class="ps-small ps-muted"><i class="fa-solid fa-spinner fa-spin"></i> {{ BusyLabel }}</span> }
+        <button mjButton variant="flat" size="sm" [disabled]="Busy" (click)="OnCancel()">Cancel</button>
       </div>
     </mj-dialog>
 
     <!-- WHEN: the generic scheduling dialog, opened after the Record Process is created -->
     <mj-scheduled-job-dialog
-      [Visible]="scheduleOpen"
-      [JobTypeID]="jobTypeId"
-      [DefaultConfiguration]="schedConfig"
+      [Visible]="ScheduleOpen"
+      [JobTypeID]="JobTypeId"
+      [DefaultConfiguration]="SchedConfig"
       [HideJobType]="true"
-      (Close)="onScheduleClose($event)">
+      (Close)="OnScheduleClose($event)">
     </mj-scheduled-job-dialog>
   `,
 })
 export class PSOperateDialogComponent extends BaseAngularComponent {
   @Input() modelId = '';
-  @Input() modelLabel = '';
+  @Input() ModelLabel = '';
+
   @Input() engine!: PredictiveStudioEngine;
   @Input() provider: IMetadataProvider | null = null;
-  @Input() currentUser: UserInfo | null = null;
+  @Input() CurrentUser: UserInfo | null = null;
 
   /** Opening the dialog (false → true) initializes the knobs + loads views/lists/fields for the model's entity. */
   @Input()
@@ -158,36 +160,44 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
   private cdr = inject(ChangeDetectorRef);
   private notifications = inject(MJNotificationService);
 
-  public state: OperateModelState = this.blankState();
-  public views: MJUserViewEntity[] = [];
-  public lists: MJListEntity[] = [];
-  public entityFields: string[] = [];
-  public isClassification = false;
-  public busy = false;
-  public busyLabel = '';
+  public State: OperateModelState = this.blankState();
+
+  public Views: MJUserViewEntity[] = [];
+
+  public Lists: MJListEntity[] = [];
+
+  public EntityFields: string[] = [];
+
+  public IsClassification = false;
+
+  public Busy = false;
+
+  public BusyLabel = '';
 
   // scheduling sub-dialog
-  public scheduleOpen = false;
-  public jobTypeId: string | null = null;
-  public schedConfig: string | null = null;
+  public ScheduleOpen = false;
+
+  public JobTypeId: string | null = null;
+
+  public SchedConfig: string | null = null;
 
   // ---- init / load (DB-light: a couple of small scoped RunViews on open) ----
 
   private async init(): Promise<void> {
-    this.state = this.blankState();
-    this.views = [];
-    this.lists = [];
-    this.entityFields = [];
-    this.scheduleOpen = false;
+    this.State = this.blankState();
+    this.Views = [];
+    this.Lists = [];
+    this.EntityFields = [];
+    this.ScheduleOpen = false;
 
     const model = this.engine?.ModelByID(this.modelId);
-    this.isClassification = model?.ProblemType === 'classification';
+    this.IsClassification = model?.ProblemType === 'classification';
     const pipeline = model ? this.engine.Pipelines.find((p) => UUIDsEqual(p.ID, model.PipelineID)) : undefined;
     const entity = pipeline?.TargetEntityID
       ? this.ProviderToUse.Entities.find((e) => UUIDsEqual(e.ID, pipeline.TargetEntityID))
       : undefined;
-    this.state.targetEntityName = entity?.Name ?? '';
-    this.entityFields = (entity?.Fields ?? []).map((f) => f.Name).sort((a, b) => a.localeCompare(b));
+    this.State.TargetEntityName = entity?.Name ?? '';
+    this.EntityFields = (entity?.Fields ?? []).map((f) => f.Name).sort((a, b) => a.localeCompare(b));
 
     await Promise.all([this.loadViews(entity?.ID), this.loadLists(entity?.ID), this.resolveJobType()]);
     this.cdr.detectChanges();
@@ -200,7 +210,7 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
       { EntityName: 'MJ: User Views', ExtraFilter: `EntityID='${entityId}'`, OrderBy: 'Name', ResultType: 'entity_object' },
       this.ProviderToUse.CurrentUser,
     );
-    this.views = r.Success ? (r.Results ?? []) : [];
+    this.Views = r.Success ? (r.Results ?? []) : [];
   }
 
   private async loadLists(entityId: string | undefined): Promise<void> {
@@ -210,7 +220,7 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
       { EntityName: 'MJ: Lists', ExtraFilter: `EntityID='${entityId}'`, OrderBy: 'Name', ResultType: 'entity_object' },
       this.ProviderToUse.CurrentUser,
     );
-    this.lists = r.Success ? (r.Results ?? []) : [];
+    this.Lists = r.Success ? (r.Results ?? []) : [];
   }
 
   /** Resolve the "Run Record Process" scheduled-job-type id the generic scheduler dialog needs. */
@@ -220,54 +230,51 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
       { EntityName: 'MJ: Scheduled Job Types', ExtraFilter: `Name='${RUN_RECORD_PROCESS_JOB_TYPE}'`, ResultType: 'entity_object' },
       this.ProviderToUse.CurrentUser,
     );
-    this.jobTypeId = r.Success ? (r.Results?.[0]?.ID ?? null) : null;
+    this.JobTypeId = r.Success ? (r.Results?.[0]?.ID ?? null) : null;
   }
 
-  public setScope(mode: OperateScopeMode): void {
-    this.state.scopeMode = mode;
+  public SetScope(mode: OperateScopeMode): void {
+    this.State.ScopeMode = mode;
   }
 
   // ---- live summary ----
 
-  public get summary(): string {
-    const entity = this.state.targetEntityName || 'the entity';
+  public get Summary(): string {
+    const entity = this.State.TargetEntityName || 'the entity';
     const scope =
-      this.state.scopeMode === 'all'
+      this.State.ScopeMode === 'all'
         ? `every record in <strong>${entity}</strong>`
-        : this.state.scopeMode === 'view'
+        : this.State.ScopeMode === 'view'
           ? `the <strong>${this.viewName() ?? 'selected'}</strong> view of ${entity}`
           : `the <strong>${this.listName() ?? 'selected'}</strong> list of ${entity}`;
     const output =
-      this.state.outputMode === 'writeback'
-        ? this.state.outputField.trim()
-          ? `writes the ${this.state.valueKind === 'class' ? 'predicted class' : 'probability'} into <strong>${this.state.outputField.trim()}</strong>`
+      this.State.OutputMode === 'writeback'
+        ? this.State.OutputField.trim()
+          ? `writes the ${this.State.ValueKind === 'class' ? 'predicted class' : 'probability'} into <strong>${this.State.OutputField.trim()}</strong>`
           : `writes back to a column you choose`
-        : `records predictions in the run history (no column written)`;
-    return `Scores ${scope} with <strong>${this.modelLabel}</strong> and ${output}.`;
+        : `records each prediction as a Feature Value (no column written)`;
+    return `Scores ${scope} with <strong>${this.ModelLabel}</strong> and ${output}.`;
   }
 
   private viewName(): string | null {
-    return this.views.find((v) => UUIDsEqual(v.ID, this.state.viewId ?? ''))?.Name ?? null;
+    return this.Views.find((v) => UUIDsEqual(v.ID, this.State.ViewId ?? ''))?.Name ?? null;
   }
   private listName(): string | null {
-    return this.lists.find((l) => UUIDsEqual(l.ID, this.state.listId ?? ''))?.Name ?? null;
+    return this.Lists.find((l) => UUIDsEqual(l.ID, this.State.ListId ?? ''))?.Name ?? null;
   }
 
   // ---- actions ----
 
   /** Create the scoring Record Process, then run it once immediately. */
-  public async onRunNow(): Promise<void> {
+  public async OnRunNow(): Promise<void> {
     const rpId = await this.createProcess('Creating + running…');
     if (!rpId) return;
     try {
       const run = new RecordProcessRunNowOperation();
-      const result = await run.Execute({ recordProcessID: rpId }, { provider: this.provider ?? undefined, user: this.currentUser ?? undefined });
+      const result = await run.Execute({ recordProcessID: rpId }, { provider: this.provider ?? undefined, user: this.CurrentUser ?? undefined });
       if (result.Success && result.Output) {
-        this.notifications.CreateSimpleNotification(
-          `Scored ${result.Output.success}/${result.Output.processed} record(s) — ${result.Output.status}.`,
-          result.Output.status === 'Completed' ? 'success' : 'warning',
-          5000,
-        );
+        const notice = OperateRunNoticeOf(result.Output);
+        this.notifications.CreateSimpleNotification(notice.Message, notice.Style, notice.Style === 'success' ? 5000 : 8000);
         await this.refreshAndClose();
       } else {
         this.notifications.CreateSimpleNotification(result.ErrorMessage || 'Run failed (the process was created and can be run again).', 'error', 6000);
@@ -275,29 +282,29 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
     } catch (e) {
       this.notifications.CreateSimpleNotification(`Run error: ${this.msg(e)}`, 'error', 6000);
     } finally {
-      this.busy = false;
+      this.Busy = false;
       this.cdr.detectChanges();
     }
   }
 
   /** Create the scoring Record Process, then hand it to the generic scheduler dialog. */
-  public async onSchedule(): Promise<void> {
-    if (!this.jobTypeId) {
+  public async OnSchedule(): Promise<void> {
+    if (!this.JobTypeId) {
       this.notifications.CreateSimpleNotification('Scheduling is unavailable — the "Run Record Process" job type was not found.', 'error', 6000);
       return;
     }
     const rpId = await this.createProcess('Creating process…');
     if (!rpId) return;
-    this.busy = false;
-    this.schedConfig = JSON.stringify({ RecordProcessID: rpId });
-    this.scheduleOpen = true;
+    this.Busy = false;
+    this.SchedConfig = JSON.stringify({ RecordProcessID: rpId });
+    this.ScheduleOpen = true;
     this.cdr.detectChanges();
   }
 
-  public async onScheduleClose(result: ScheduledJobDialogResult): Promise<void> {
-    this.scheduleOpen = false;
+  public async OnScheduleClose(result: ScheduledJobDialogResult): Promise<void> {
+    this.ScheduleOpen = false;
     if (result?.Saved) {
-      this.notifications.CreateSimpleNotification(`Scheduled "${this.modelLabel}" to score on a recurring cadence.`, 'success', 5000);
+      this.notifications.CreateSimpleNotification(`Scheduled "${this.ModelLabel}" to score on a recurring cadence.`, 'success', 5000);
       await this.refreshAndClose();
     } else {
       // The on-demand Record Process still exists (it can be run or scheduled later) — just close.
@@ -306,8 +313,8 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
     }
   }
 
-  public onCancel(): void {
-    if (this.busy) return;
+  public OnCancel(): void {
+    if (this.Busy) return;
     this.Close.emit({ changed: false });
   }
 
@@ -315,33 +322,33 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
 
   /** Map knobs → input and create the scoring Record Process via the Remote Op. Returns its id, or null on failure. */
   private async createProcess(label: string): Promise<string | null> {
-    const mapped = mapStateToCreateScoringInput(this.state);
+    const mapped = MapStateToCreateScoringInput(this.State);
     if (!mapped.ok) {
-      this.notifications.CreateSimpleNotification(describeOperateMappingError(mapped.error), 'warning', 4000);
+      this.notifications.CreateSimpleNotification(DescribeOperateMappingError(mapped.error), 'warning', 4000);
       return null;
     }
-    this.busy = true;
-    this.busyLabel = label;
+    this.Busy = true;
+    this.BusyLabel = label;
     this.cdr.detectChanges();
     try {
       const op = new PredictiveStudioCreateScoringProcessOperation();
-      const result = await op.Execute(mapped.input, { provider: this.provider ?? undefined, user: this.currentUser ?? undefined });
+      const result = await op.Execute(mapped.input, { provider: this.provider ?? undefined, user: this.CurrentUser ?? undefined });
       if (result.Success && result.Output?.recordProcessId) {
         return result.Output.recordProcessId;
       }
       this.notifications.CreateSimpleNotification(result.ErrorMessage || 'Could not create the scoring process.', 'error', 6000);
-      this.busy = false;
+      this.Busy = false;
       return null;
     } catch (e) {
       this.notifications.CreateSimpleNotification(`Could not create the scoring process: ${this.msg(e)}`, 'error', 6000);
-      this.busy = false;
+      this.Busy = false;
       return null;
     }
   }
 
   private async refreshAndClose(): Promise<void> {
-    await this.engine.Config(true, this.currentUser ?? undefined, this.provider ?? undefined);
-    this.busy = false;
+    await this.engine.Config(true, this.CurrentUser ?? undefined, this.provider ?? undefined);
+    this.Busy = false;
     this.Close.emit({ changed: true });
   }
 
@@ -351,14 +358,14 @@ export class PSOperateDialogComponent extends BaseAngularComponent {
 
   private blankState(): OperateModelState {
     return {
-      modelId: this.modelId,
-      targetEntityName: '',
-      scopeMode: 'all',
-      viewId: null,
-      listId: null,
-      outputMode: 'generic',
-      outputField: '',
-      valueKind: 'score',
+      ModelId: this.modelId,
+      TargetEntityName: '',
+      ScopeMode: 'all',
+      ViewId: null,
+      ListId: null,
+      OutputMode: 'generic',
+      OutputField: '',
+      ValueKind: 'score',
     };
   }
 }

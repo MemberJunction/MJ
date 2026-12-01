@@ -12,7 +12,7 @@ interface WindowInfo {
 
 /**
  * Service for managing test harness windows for AI Agents and AI Prompts.
- * Creates Kendo Window components with custom titlebar including minimize button.
+ * Creates mj-window components with a custom titlebar including a minimize button.
  */
 @Injectable({
     providedIn: 'root'
@@ -30,7 +30,7 @@ export class TestHarnessWindowManagerService {
     /**
      * Opens the AI Agent Test Harness in a window
      */
-    openAgentTestHarness(options: {
+    OpenAgentTestHarness(options: {
         agentId?: string;
         agent?: MJAIAgentEntityExtended;
         title?: string;
@@ -38,6 +38,7 @@ export class TestHarnessWindowManagerService {
         height?: string | number;
         initialDataContext?: Record<string, any>;
         initialTemplateData?: Record<string, any>;
+        initialDebugMode?: boolean;
         viewContainerRef?: ViewContainerRef;
     }): Observable<TestResult> {
         const data: CustomWindowData = {
@@ -48,16 +49,32 @@ export class TestHarnessWindowManagerService {
             height: options.height || '90vh',
             initialDataContext: options.initialDataContext,
             initialTemplateData: options.initialTemplateData,
+            initialDebugMode: options.initialDebugMode,
             mode: 'agent'
         };
         
         return this.createWindow(data, options.viewContainerRef);
     }
+
+    /** @deprecated Use {@link OpenAgentTestHarness}. */
+    openAgentTestHarness(options: {
+        agentId?: string;
+        agent?: MJAIAgentEntityExtended;
+        title?: string;
+        width?: string | number;
+        height?: string | number;
+        initialDataContext?: Record<string, any>;
+        initialTemplateData?: Record<string, any>;
+        initialDebugMode?: boolean;
+        viewContainerRef?: ViewContainerRef;
+    }): Observable<TestResult> {
+        return this.OpenAgentTestHarness(options);
+    }
     
     /**
      * Opens the AI Prompt Test Harness in a window
      */
-    openPromptTestHarness(options: {
+    OpenPromptTestHarness(options: {
         promptId?: string;
         prompt?: MJAIPromptEntityExtended;
         title?: string;
@@ -79,6 +96,20 @@ export class TestHarnessWindowManagerService {
         };
         
         return this.createWindow(data, options.viewContainerRef);
+    }
+
+    /** @deprecated Use {@link OpenPromptTestHarness}. */
+    openPromptTestHarness(options: {
+        promptId?: string;
+        prompt?: MJAIPromptEntityExtended;
+        title?: string;
+        width?: string | number;
+        height?: string | number;
+        initialTemplateVariables?: Record<string, any>;
+        selectedModelId?: string;
+        viewContainerRef?: ViewContainerRef;
+    }): Observable<TestResult> {
+        return this.OpenPromptTestHarness(options);
     }
     
     /**
@@ -190,9 +221,14 @@ export class TestHarnessWindowManagerService {
     /**
      * Closes all open windows
      */
-    closeAllWindows() {
+    CloseAllWindows() {
         this.openWindows.forEach((windowInfo, id) => {
             this.closeWindow(id);
         });
+    }
+
+    /** @deprecated Use {@link CloseAllWindows}. */
+    closeAllWindows() {
+        return this.CloseAllWindows();
     }
 }

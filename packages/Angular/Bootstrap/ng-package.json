@@ -14,9 +14,11 @@
     "@memberjunction/core",
     "@memberjunction/core-entities",
     "@memberjunction/entity-communications-base",
+    "@memberjunction/feature-pipelines",
     "@memberjunction/graphql-dataprovider",
     "@memberjunction/ng-artifacts",
     "@memberjunction/ng-auth-services",
+    "@memberjunction/ng-base-forms",
     "@memberjunction/ng-clustering",
     "@memberjunction/ng-conversations",
     "@memberjunction/ng-core-entity-forms",
@@ -28,6 +30,7 @@
     "@memberjunction/ng-explorer-settings",
     "@memberjunction/ng-file-storage",
     "@memberjunction/ng-shared",
+    "@memberjunction/rubrics-base",
     "@memberjunction/tag-engine-base",
     "rxjs"
   ]

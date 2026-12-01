@@ -4,22 +4,23 @@
  *
  * Shares mergeMainIntoNext() with the workflow path so both refuse to guess at a
  * conflict — see the note there on why `-X theirs` was removed. This variant cannot
- * regenerate the lockfile, so a lockfile conflict is a hard stop here rather than
- * something to paper over.
+ * regenerate the lockfile, so a lockfile conflict — or a resolved package.json conflict,
+ * which the lockfile must follow — is a hard stop here rather than something to paper over.
  */
 import { simpleGit } from 'simple-git';
-import { mergeMainIntoNext, LOCKFILE } from './back-merge.mjs';
+import { mergeMainIntoNext, LOCKFILE, nextPushRemote } from './back-merge.mjs';
 
 const git = simpleGit();
-const { lockfileConflicted } = await mergeMainIntoNext(git);
+const { lockfileConflicted, manifestsResolved } = await mergeMainIntoNext(git);
 
-if (lockfileConflicted) {
+if (lockfileConflicted || manifestsResolved.length > 0) {
   console.error(
-    `FAIL ${LOCKFILE} conflicted and the tree now holds a placeholder copy. Nothing was ` +
+    `FAIL the merge resolved conflicts that ${LOCKFILE} must be regenerated for. Nothing was ` +
       `pushed. Use \`pnpm run mergemain:update-lock\` instead, which regenerates it.`
   );
   process.exit(1);
 }
 
-console.log(`\nPushing to origin/next...`);
-await git.push('origin', 'HEAD:next');
+const remote = nextPushRemote();
+console.log(`\nPushing to ${remote}/next...`);
+await git.push(remote, 'HEAD:next');

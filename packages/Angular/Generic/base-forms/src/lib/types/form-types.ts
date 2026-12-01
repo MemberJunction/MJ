@@ -2,6 +2,15 @@ import type { BaseEntity } from '@memberjunction/core';
 import { ValidationErrorInfo } from '@memberjunction/global';
 
 /**
+ * Host-supplied callback for switching between the entity's default (custom) form
+ * and its CodeGen standard form when a standard alternative exists.
+ */
+export interface FormModeSwitch {
+  Mode: 'default' | 'standard';
+  Switch: (mode: 'default' | 'standard') => boolean;
+}
+
+/**
  * Width mode for the form panels container.
  * - 'centered': Max-width constrained and centered (default, good for readability)
  * - 'full-width': No max-width constraint, uses full available width
@@ -83,6 +92,14 @@ export interface FormContext {
    * Fields filter by `ValidationErrorInfo.Source === FieldName` to find their errors.
    */
   validationErrors?: ValidationErrorInfo[];
+  /**
+   * Increments every time the form publishes a fresh set of `validationErrors` (each failed save).
+   * A field compares it with the revision current when the user last edited it: an edit made AFTER
+   * the failure means the user is addressing the error, so the field goes back to its own live
+   * validation; an edit made BEFORE it must not hide an error the save just reported — which is what
+   * happened to a server-side `ValidateAsync()` refusal on the very field the user had just typed in.
+   */
+  validationRevision?: number;
   /** Whether drag-and-drop section reordering is allowed. Read by panels to show/hide drag handles. */
   allowSectionReorder?: boolean;
   /**
@@ -109,6 +126,19 @@ export interface FormContext {
   showRelatedEntities?: boolean;
   hiddenSectionKeys?: string[];
   visibleSectionKeys?: string[];
+  /**
+   * Fields a form contribution stands in for, so no section draws them. The panel that
+   * made the claim renders at the top of the section that held the field.
+   *
+   * Field-level, where `hiddenSectionKeys` is section-level: one removes an input from
+   * inside a card, the other removes the card.
+   */
+  claimedFieldNames?: string[];
+  /**
+   * Field names to omit from the form. A draft evaluation uses this to hide
+   * cohort figures until the viewer submits.
+   */
+  hiddenFieldNames?: string[];
 }
 
 /**
@@ -196,11 +226,16 @@ export type BaseFormContext = FormContext;
 /**
  * Creates a default FormContext with sensible defaults.
  */
-export function createDefaultFormContext(): FormContext {
+export function CreateDefaultFormContext(): FormContext {
   return {
     sectionFilter: '',
     showEmptyFields: false,
     showValidation: false,
     validationErrors: []
   };
+}
+
+/** @deprecated Use {@link CreateDefaultFormContext}. */
+export function createDefaultFormContext(): FormContext {
+  return CreateDefaultFormContext();
 }

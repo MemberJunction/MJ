@@ -15,8 +15,13 @@
  */
 
 import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
-import { MJConversationEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, MJLruCache } from '@memberjunction/global';
+import {
+    BUILT_IN_CONVERSATION_TYPE_IDS,
+    ConversationEngine,
+    MJConversationEntity,
+    MJConversationDetailEntityExtended,
+} from '@memberjunction/core-entities';
 
 /** The conversation `ApplicationScope` values (mirrors the entity union). `'Application'` hides it from the main chat list. */
 export type ConversationApplicationScope = 'Global' | 'Both' | 'Application';
@@ -79,12 +84,18 @@ export function CreateBridgeRoomTranscriptSink(options: BridgeRoomTranscriptSink
     /** Lazily-resolved owning application id (explicit id wins; else resolved-by-name once and cached). */
     let resolvedApplicationID: string | undefined = options.ApplicationID;
     let applicationResolved = !!options.ApplicationID || !options.ApplicationName;
-    /** roomKey(lower) → resolved ConversationID (populated once get-or-create settles). */
-    const roomToConversation = new Map<string, string>();
+    /**
+     * roomKey(lower) → resolved ConversationID (populated once get-or-create settles).
+     * Bounded with `MJLruCache` rather than a plain `Map`: this closure is bound once at process
+     * startup (`AIBridgeEngine.SetTranscriptSink`) and lives for the process lifetime, with no
+     * "room ended" hook to key eviction off — every meeting room ever transcribed would otherwise
+     * leave an entry here forever.
+     */
+    const roomToConversation = new MJLruCache<string, string>({ maxSize: 10_000, ttlMs: 24 * 60 * 60 * 1000 });
     /** roomKey(lower) → in-flight get-or-create promise (dedupes concurrent first lines for a room). */
     const ensureInFlight = new Map<string, Promise<string | null>>();
-    /** ConversationID → serial write chain (preserves detail ordering, error-isolated). */
-    const writeChains = new Map<string, Promise<void>>();
+    /** ConversationID → serial write chain (preserves detail ordering, error-isolated). Bounded for the same reason as {@link roomToConversation}. */
+    const writeChains = new MJLruCache<string, Promise<void>>({ maxSize: 10_000, ttlMs: 24 * 60 * 60 * 1000 });
 
     return async (line, contextUser, provider) => {
         if (!contextUser || !provider) {
@@ -99,9 +110,9 @@ export function CreateBridgeRoomTranscriptSink(options: BridgeRoomTranscriptSink
         if (!conversationID) {
             return;
         }
-        const prior = writeChains.get(conversationID) ?? Promise.resolve();
+        const prior = writeChains.Get(conversationID) ?? Promise.resolve();
         const next = prior.then(() => writeTranscriptDetail(conversationID, line, contextUser, provider));
-        writeChains.set(conversationID, next.then(() => undefined, () => undefined));
+        writeChains.Set(conversationID, next.then(() => undefined, () => undefined));
         await next;
     };
 }
@@ -112,13 +123,13 @@ async function ensureRoomConversation(
     conversationType: string,
     scope: ConversationApplicationScope,
     applicationID: string | undefined,
-    cache: Map<string, string>,
+    cache: MJLruCache<string, string>,
     inFlight: Map<string, Promise<string | null>>,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<string | null> {
     const key = roomKey.trim().toLowerCase();
-    const cached = cache.get(key);
+    const cached = cache.Get(key);
     if (cached) {
         return cached;
     }
@@ -129,7 +140,7 @@ async function ensureRoomConversation(
     const task = resolveOrCreateConversation(roomKey, conversationType, scope, applicationID, contextUser, provider)
         .then((id) => {
             if (id) {
-                cache.set(key, id);
+                cache.Set(key, id);
             }
             return id;
         })
@@ -154,6 +165,7 @@ async function resolveOrCreateConversation(
         Fields: ['ID'],
         OrderBy: '__mj_CreatedAt DESC',
         MaxRows: 1,
+        SkipTotalRowCount: true,
         ResultType: 'simple',
     }, contextUser);
     if (found.Success && found.Results.length > 0) {
@@ -164,7 +176,10 @@ async function resolveOrCreateConversation(
     conversation.NewRecord();
     conversation.UserID = contextUser.ID;
     conversation.Name = `Meeting Room ${roomKey}`;
-    conversation.Type = conversationType;
+    const resolvedTypeId = await resolveConversationTypeIDForSink(conversationType, contextUser);
+    if (resolvedTypeId) {
+        conversation.TypeID = resolvedTypeId;
+    }
     conversation.ExternalID = roomKey;
     conversation.ApplicationScope = scope;
     if (applicationID) {
@@ -178,6 +193,36 @@ async function resolveOrCreateConversation(
     return null;
 }
 
+async function resolveConversationTypeIDForSink(
+    conversationType: string,
+    contextUser: UserInfo,
+): Promise<string | null> {
+    const direct = ConversationEngine.Instance.ResolveConversationTypeID(conversationType);
+    if (direct) {
+        return direct;
+    }
+    const clean = conversationType.trim();
+    if (!clean) {
+        return BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM;
+    }
+    const rv = new RunView();
+    const res = await rv.RunView<{ ID: string }>(
+        {
+            EntityName: 'MJ: Conversation Types',
+            ExtraFilter: `Name='${EscapeSQLString(clean)}' OR Code='${EscapeSQLString(clean.toUpperCase())}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+        },
+        contextUser,
+    );
+    if (res.Success && res.Results.length > 0) {
+        return res.Results[0].ID;
+    }
+    return BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM;
+}
+
 /** Writes one `MJ: Conversation Details` row for a transcript line (Role mapped; agent speech attributed). */
 async function writeTranscriptDetail(
     conversationID: string,
@@ -185,8 +230,9 @@ async function writeTranscriptDetail(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
-    const detail = await provider.GetEntityObject<MJConversationDetailEntity>(CONVERSATION_DETAIL_ENTITY, contextUser);
+    const detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(CONVERSATION_DETAIL_ENTITY, contextUser);
     detail.NewRecord();
+    detail.MarkServerAuthoredReply(); // the agent's lines are the server's to write
     detail.ConversationID = conversationID;
     // The scribe's own speech is the agent ('AI'); everything it heard (humans + other agents) is 'User'.
     detail.Role = line.IsAgentSpeech ? 'AI' : 'User';
@@ -217,6 +263,7 @@ async function resolveApplicationIdByName(
         ExtraFilter: `Name='${EscapeSQLString(name)}'`,
         Fields: ['ID'],
         MaxRows: 1,
+        SkipTotalRowCount: true,
         ResultType: 'simple',
     }, contextUser);
     if (result.Success && result.Results.length > 0) {
