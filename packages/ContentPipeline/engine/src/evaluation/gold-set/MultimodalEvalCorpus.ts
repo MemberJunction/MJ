@@ -18,7 +18,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import type {
@@ -457,22 +457,16 @@ export function BuildMinimalMp4(): Uint8Array {
 // ─── Real Spoken Audio Fixture Loader (Finding 157) ──────────────────────────
 
 const SAMPLE_AUDIO_FILE_NAME = 'sample-audio-clip.mp3'; // Spoken 16 kHz mono MP3 fixture (Operations Paging Rotation)
-const SAMPLE_AUDIO_DURATION_MS = 9701; // Actual spoken duration of fixtures/sample-audio-clip.mp3 (~9.70s)
+const SAMPLE_AUDIO_DURATION_MS = 9792; // Exact MP3 duration of fixtures/sample-audio-clip.mp3 (272 frames * 576 samples / 16 kHz = 9.792s)
 
 function loadSampleAudioClipBytes(): Uint8Array {
-    const currentDir = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-        resolve(currentDir, 'fixtures', SAMPLE_AUDIO_FILE_NAME),
-        resolve(currentDir, '..', '..', '..', 'src', 'evaluation', 'gold-set', 'fixtures', SAMPLE_AUDIO_FILE_NAME),
-    ];
-    for (const candidatePath of candidates) {
-        if (existsSync(candidatePath)) {
-            return new Uint8Array(readFileSync(candidatePath));
-        }
+    const fixturePath = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', SAMPLE_AUDIO_FILE_NAME);
+    if (!existsSync(fixturePath)) {
+        throw new Error(
+            `MultimodalEvalCorpus spoken audio fixture '${SAMPLE_AUDIO_FILE_NAME}' not found at '${fixturePath}'. Run 'npm run build' in @memberjunction/content-pipeline to copy gold-set fixtures into dist/.`,
+        );
     }
-    throw new Error(
-        `MultimodalEvalCorpus spoken audio fixture '${SAMPLE_AUDIO_FILE_NAME}' not found in: ${candidates.join(', ')}`,
-    );
+    return new Uint8Array(readFileSync(fixturePath));
 }
 
 // ─── Canon Slice 1b.4 Programmatic Multimodal Eval Corpus ────────────────────

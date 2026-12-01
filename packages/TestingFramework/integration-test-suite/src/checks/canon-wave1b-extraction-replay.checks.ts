@@ -57,6 +57,7 @@ import {
 import {
     AssertAllJudgeBindingsDistinctFromExtractor,
     BuildAuditQuestionID,
+    BuildBlindAuditSampleItems,
     CANON_AUDIT_REQUEST_TYPE_NAME,
     CANON_DRAFT_AI_CONFIGURATION_NAME,
     CANON_JUDGE_AI_CONFIGURATION_NAME,
@@ -382,6 +383,13 @@ async function checkDraftVarianceAndJudgeArtifacts(): Promise<void> {
     );
     const judge = JSON.parse(judgeRawText) as JudgedPrecisionSnapshot;
     VerifyJudgedPrecisionSnapshot(judge);
+    AssertEqual(judge.MissingPassageCount, 0, 'Committed wave1b-judged-precision.json MissingPassageCount must be 0 (Finding 173)');
+    const blindSampleItems = BuildBlindAuditSampleItems(judge);
+    AssertEqual(
+        blindSampleItems.length,
+        judge.HumanAuditSampleIndices.length,
+        'BuildBlindAuditSampleItems must produce every sampled audit item cleanly on committed wave1b-judged-precision.json',
+    );
 
     // Every judged concept & edge must match an actual converted concept/edge in STRONG PredictedDocuments (Finding 129).
     const strongDocByID = new Map(strongBaseline.PredictedDocuments.map((d) => [d.DocumentID, d]));
@@ -627,6 +635,8 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 ConceptName: 'Dues Grace Period',
                 SourcePassage: 'Section 4.2: Members receive a 60-day Dues Grace Period after invoice issuance.',
                 SourcePassageFound: true,
+                SourcePassageMatchMethod: 'exact',
+                SourcePassageMatchedTerm: 'Dues Grace Period',
                 DetailsSummary: 'Policy granting a 60-day dues grace period after invoice issuance.',
                 Supported: true,
                 Confidence: 0.97,
@@ -646,6 +656,8 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 EdgeTargetName: 'Dues Grace Period',
                 SourcePassage: 'The Billing Guide describes the Dues Grace Period and membership renewal rules.',
                 SourcePassageFound: true,
+                SourcePassageMatchMethod: 'exact',
+                SourcePassageMatchedTerm: 'Billing Guide | Dues Grace Period',
                 DetailsSummary: 'The Billing Guide describes the Dues Grace Period policy.',
                 Supported: true,
                 Confidence: 0.91,

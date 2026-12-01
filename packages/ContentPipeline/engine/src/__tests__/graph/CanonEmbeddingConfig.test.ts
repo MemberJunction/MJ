@@ -392,12 +392,12 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(result.Hits.map((h) => h.ConceptID)).toEqual([visibleID]);
     });
 
-    it('LoadRejectedConceptIDs queries authoritative DB when RunView exists (never blindly trusting caller Status), falls back to caller Status only without RunView, and NEVER treats Deprecated as rejected (D68 / Findings 123, 127, 167)', async () => {
+    it('LoadRejectedConceptIDs requires RunView (throws without fallback), queries authoritative DB, handles tab/newline Name & whitespace-padded Synonyms on SQL Server & PostgreSQL, and NEVER treats Deprecated as rejected (D68 / Findings 123, 127, 167, 171, 178)', async () => {
         const rejectedConceptID = '90000000-0000-4000-8000-000000000001';
         const deprecatedConceptID = '90000000-0000-4000-8000-000000000002';
-        const proposedConceptID = '90000000-0000-4000-8000-000000000003';
         const activeConceptID = '90000000-0000-4000-8000-000000000004';
         const dbRejectedID = '90000000-0000-4000-8000-000000000005';
+        const tabPaddedRejectedID = '90000000-0000-4000-8000-000000000006';
         const runViewCalls: RunViewParams[] = [];
         const dbProvider = {
             ...makeProvider({}),
@@ -410,20 +410,12 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             },
         } as IMetadataProvider;
 
-        // 1. Finding 167: When provider supports RunView, MUST query MJ: Graph Concepts even if caller passes Status='Approved'
+        // 1. Finding 167: When provider supports RunView, MUST query MJ: Graph Concepts as authoritative DB source of truth
         const authoritativeSet = await LoadRejectedConceptIDs(
             GRAPH_ID,
             [dbRejectedID, rejectedConceptID, deprecatedConceptID, activeConceptID],
             dbProvider,
             USER,
-            [
-                // Stale caller claims dbRejectedID is Approved, and claims rejectedConceptID is Rejected:
-                // DB is authoritative -> ONLY dbRejectedID (returned by DB Status='Rejected') is marked rejected!
-                { ConceptID: dbRejectedID, Status: 'Approved' },
-                { ConceptID: rejectedConceptID, Status: 'Rejected' },
-                { ConceptID: deprecatedConceptID, Status: 'Deprecated' },
-                { ConceptID: activeConceptID, Status: 'Approved' },
-            ],
         );
         expect(runViewCalls).toHaveLength(1);
         expect(runViewCalls[0].EntityName).toBe('MJ: Graph Concepts');
@@ -433,31 +425,17 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(authoritativeSet.Has(deprecatedConceptID)).toBe(false);
         expect(authoritativeSet.Has(activeConceptID)).toBe(false);
 
-        // 2. In-memory provider WITHOUT RunView: falls back to caller-supplied Status and NEVER treats Deprecated as rejected
+        // 2. Finding 178: Provider WITHOUT RunView MUST THROW unconditionally (zero silent empty fallback!)
         const inMemoryProvider = {
             Entities: [],
             Applications: [],
             CurrentUser: USER,
         } as unknown as IMetadataProvider;
-        const fallbackSet = await LoadRejectedConceptIDs(
-            GRAPH_ID,
-            [rejectedConceptID, deprecatedConceptID, proposedConceptID, activeConceptID],
-            inMemoryProvider,
-            USER,
-            [
-                { ConceptID: rejectedConceptID, Status: 'Rejected' },
-                { ConceptID: deprecatedConceptID, Status: 'Deprecated' },
-                { ConceptID: proposedConceptID, Status: 'Proposed' },
-                { ConceptID: activeConceptID, Status: 'Approved' },
-            ],
-        );
-        expect(fallbackSet.Has(rejectedConceptID)).toBe(true);
-        expect(fallbackSet.Has(deprecatedConceptID)).toBe(false);
-        expect(fallbackSet.Has(proposedConceptID)).toBe(false);
-        expect(fallbackSet.Has(activeConceptID)).toBe(false);
+        await expect(LoadRejectedConceptIDs(GRAPH_ID, [rejectedConceptID], inMemoryProvider, USER)).rejects.toThrow(/RunView/i);
+        await expect(LoadRejectedConceptIDs(GRAPH_ID, [], inMemoryProvider, USER)).rejects.toThrow(/RunView/i);
 
-        // 3. D68(a) + Finding 171: LookupRejectedConceptsByNameOrSynonym issues targeted SQL Name/Synonyms queries
-        //    with platform-aware LIKE escaping, NO arbitrary MaxRows/IgnoreMaxRows cap, and JS exact-equality verification
+        // 3. D68(a) + Finding 171: LookupRejectedConceptsByNameOrSynonym trims spaces/tabs/CR/LF on Name
+        //    AND matches whitespace-padded Synonyms on BOTH SQL Server and PostgreSQL while rejecting partial substrings in JS
         const ssCalls: RunViewParams[] = [];
         const ssSynProvider = {
             ...makeProvider({}),
@@ -465,21 +443,45 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
                 ssCalls.push(params);
                 return ok([
-                    { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['Penalty Alias One', 'Late Fee Ban', '100%_off [vip]']), Status: 'Rejected' },
-                    // Substring false positive that SQL LIKE could match if unanchored — JS exact check MUST exclude it!
-                    { ID: activeConceptID, Name: 'Unrelated Rejected', Synonyms: JSON.stringify(['Late Fee Ban Extended', 'Nested "late fee ban" Text']), Status: 'Rejected' },
+                    {
+                        ID: rejectedConceptID,
+                        Name: 'Banned Penalty Rule',
+                        Synonyms: JSON.stringify(['  Late Fee Ban \t\n ', '\t100%_off [vip]\r\n']),
+                        Status: 'Rejected',
+                    },
+                    {
+                        ID: tabPaddedRejectedID,
+                        Name: '\t\n  Old Policy \r\n',
+                        Synonyms: null,
+                        Status: 'Rejected',
+                    },
+                    // Substring false positive that SQL LIKE pre-filter matches — JS exact trim+lowercase check MUST exclude it!
+                    {
+                        ID: activeConceptID,
+                        Name: 'Unrelated Rejected',
+                        Synonyms: JSON.stringify(['Late Fee Ban Extended', 'Nested "late fee ban" Text']),
+                        Status: 'Rejected',
+                    },
                 ] as unknown as T[]);
             },
         } as IMetadataProvider;
-        const bySynonym = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['LATE FEE BAN', "100%_off [vip]"], ssSynProvider, USER);
-        expect(bySynonym.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
+        const bySynonym = await LookupRejectedConceptsByNameOrSynonym(
+            GRAPH_ID,
+            ['LATE FEE BAN', '100%_off [vip]', 'Old Policy'],
+            ssSynProvider,
+            USER,
+        );
+        expect(bySynonym.map((m) => m.ConceptID)).toEqual([rejectedConceptID, tabPaddedRejectedID]);
         expect(ssCalls).toHaveLength(1);
         expect(ssCalls[0].MaxRows).toBeUndefined();
         expect(ssCalls[0].IgnoreMaxRows).not.toBe(true);
         const ssFilter = String(ssCalls[0].ExtraFilter);
-        expect(ssFilter).toContain("LOWER(LTRIM(RTRIM([Name]))) IN ('late fee ban', '100%_off [vip]')");
-        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"late fee ban"%'`);
-        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"100[%][_]off [[]vip]"%'`);
+        expect(ssFilter).toContain(
+            "LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' ')))) IN ('late fee ban', '100%_off [vip]', 'old policy')",
+        );
+        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%late fee ban%'`);
+        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%100[%][_]off [[]vip]%'`);
+        expect(ssFilter).not.toContain(`LIKE '%"late fee ban"%'`);
 
         const pgCalls: RunViewParams[] = [];
         const pgSynProvider = {
@@ -488,7 +490,19 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
                 pgCalls.push(params);
                 return ok([
-                    { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['a\\b 50%_off']), Status: 'Rejected' },
+                    {
+                        ID: rejectedConceptID,
+                        Name: '\t\r\n  Banned Penalty Rule \t',
+                        Synonyms: JSON.stringify(['  a\\b 50%_off \t\n ']),
+                        Status: 'Rejected',
+                    },
+                    // Partial substring false positive MUST be excluded in JS on PostgreSQL too
+                    {
+                        ID: activeConceptID,
+                        Name: 'Banned Penalty Rule Extended',
+                        Synonyms: JSON.stringify(['a\\b 50%_off extra']),
+                        Status: 'Rejected',
+                    },
                 ] as unknown as T[]);
             },
         } as IMetadataProvider;
@@ -498,16 +512,18 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(pgCalls[0].MaxRows).toBeUndefined();
         expect(pgCalls[0].IgnoreMaxRows).not.toBe(true);
         const pgFilter = String(pgCalls[0].ExtraFilter);
-        expect(pgFilter).toContain(`LOWER(BTRIM("Name")) IN ('banned penalty rule', 'a\\b 50%_off')`);
-        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"banned penalty rule"%'`);
-        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"a\\\\\\\\b 50\\%\\_off"%'`);
+        expect(pgFilter).toContain(`LOWER(BTRIM("Name", E' \\t\\r\\n')) IN ('banned penalty rule', 'a\\b 50%_off')`);
+        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%banned penalty rule%'`);
+        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%a\\\\\\\\b 50\\%\\_off%'`);
+        expect(pgFilter).not.toContain(`LIKE '%"banned penalty rule"%'`);
 
-        // 3b. Finding 178 & 180: invalid/non-UUID IDs THROW explicitly (NEVER silently return empty set/array!)
+        // 3b. Finding 178 & 180: invalid/non-UUID IDs and missing RunView THROW explicitly (NEVER silently return empty!)
         await expect(LoadRejectedConceptIDs('not-a-uuid', [rejectedConceptID], dbProvider, USER)).rejects.toThrow(/invalid GraphID/i);
         await expect(LoadRejectedConceptIDs('', [rejectedConceptID], dbProvider, USER)).rejects.toThrow(/invalid GraphID/i);
         await expect(LoadRejectedConceptIDs(GRAPH_ID, ['CONCEPT-NON-UUID'], dbProvider, USER)).rejects.toThrow(/invalid concept ID/i);
         await expect(LookupRejectedConceptsByNameOrSynonym('not-a-uuid', ['Late Fee Ban'], ssSynProvider, USER)).rejects.toThrow(/invalid GraphID/i);
         await expect(LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['Late Fee Ban'], inMemoryProvider, USER)).rejects.toThrow(/RunView/i);
+        await expect(LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, [], inMemoryProvider, USER)).rejects.toThrow(/RunView/i);
 
         // 4. Finding 127: unused CoverageAmbiguousWeight is removed; canon.search.* single source of truth remains intact
         expect('CoverageAmbiguousWeight' in CANON_VECTOR_SETTING_KEYS).toBe(false);
@@ -518,6 +534,38 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchTopK).toBe(DEFAULT_CANON_SEARCH_SETTINGS.TopK);
         expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchMinScore).toBe(DEFAULT_CANON_SEARCH_SETTINGS.MinScore);
         expect(DEFAULT_CANON_VECTOR_SETTINGS.SearchAmbiguousWeight).toBe(DEFAULT_CANON_SEARCH_SETTINGS.AmbiguousWeight);
+    });
+
+    it('GraphStage returns Outcome.Retry without persisting Fatal when RunView fails reading ContentSource.Configuration (Finding 183)', async () => {
+        const fatalSpy = vi.fn(async () => {});
+        const store: IGraphOverlayStore = {
+            LoadRejectedConceptIDs: async () => new UUIDSet(),
+            LookupRejectedConceptsByNameOrSynonym: async () => [],
+            SaveGraphItemFatal: fatalSpy,
+            UpsertConcept: async () => 'c1',
+            UpsertEdges: async () => 0,
+        };
+        const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/retry-src', 'ITEM-RETRY-1'));
+        record.SetExtension('Pipeline', 'contentSourceID', '90000000-0000-4000-8000-000000000099');
+
+        const ctx: StageContext = {
+            ContextUser: USER,
+            Provider: makeProvider({}, 'MJ: Content Sources'),
+            Configuration: {
+                GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
+                GraphOverlayStore: store,
+            },
+            IsTest: false,
+            Signal: new AbortController().signal,
+            ReportProgress: () => {},
+            Log: { Info: () => {}, Warning: () => {}, Error: () => {} },
+            ResolveAccess: async () => null,
+        };
+
+        const outcome = await new GraphStage().Run(record, ctx);
+        expect(outcome.Status).toBe('Retry');
+        expect(outcome.Message).toMatch(/failed to read ContentSource/i);
+        expect(fatalSpy).not.toHaveBeenCalled();
     });
 
     it('surfaces failed RunView reads in loadVectorIndex and does not fall back to contextUser when admin role lookup fails (finding 130)', async () => {

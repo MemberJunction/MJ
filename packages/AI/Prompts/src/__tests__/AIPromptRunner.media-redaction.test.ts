@@ -98,10 +98,28 @@ import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from '.
 
 class FakePromptRun {
   public ID = 'pr-media-1';
-  public Messages = '';
+  public Messages: string | null = '';
+  public Result: string | null = null;
+  public ErrorMessage: string | null = null;
+  public ErrorDetails: string | null = null;
+  public ValidationSummary: string | null = null;
+  public ValidationAttempts: string | null = null;
+  public FinalValidationError: string | null = null;
+  public CommonValidationError: string | null = null;
+  public ModelSpecificResponseDetails: string | null = null;
+  public TokensPrompt: number | null = null;
+  public TokensCompletion: number | null = null;
+  public TokensUsed: number | null = null;
+  public Cost: number | null = null;
+  public Success: boolean | null = null;
+  public Status: string | null = null;
+  public saveCount = 0;
   public LatestResult: { CompleteMessage: string } | null = null;
   public NewRecord(): boolean { return true; }
-  public async Save(): Promise<boolean> { return true; }
+  public async Save(): Promise<boolean> {
+    this.saveCount++;
+    return true;
+  }
 }
 
 function makePrompt(overrides: Partial<MJAIPromptEntityExtended> = {}): MJAIPromptEntityExtended {
@@ -500,5 +518,160 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(resOptIn.success).toBe(true);
     expect(runOptIn.Messages).not.toContain(rawJpegBase64);
     expect(runOptIn.Messages).toContain(`[omitted media payload: image/jpeg, ${jpegHeaderBytes.byteLength} bytes]`);
+  });
+
+  it('(f) OmitPromptAndResultInRunLog omits Messages/Result/sensitive error details from AIPromptRun when true while preserving telemetry & in-memory result, and leaves default unchanged (Finding 181)', async () => {
+    const secretPromptText = 'HIDDEN_REJECTED_CONCEPT_SECRET_PROMPT_181';
+    const secretTemplateValue = 'HIDDEN_TEMPLATE_DATA_TOKEN_181';
+    const secretModelOutput = '{"decision":"same","matchedConceptId":"11111111-1111-4111-8111-111111111111","reason":"SECRET_OUTPUT_181"}';
+
+    const makeLlm = (content: string, success = true, errorMessage?: string) => ({
+      GetFileCapabilities: (): FileCapabilities | null => null,
+      ChatCompletion: vi.fn(async (): Promise<ChatResult> => ({
+        success,
+        statusText: success ? 'OK' : 'Error',
+        errorMessage,
+        startTime: new Date(),
+        endTime: new Date(),
+        timeElapsed: 12,
+        modelSpecificResponseDetails: { rawSnippet: content },
+        data: {
+          choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop', index: 0 }],
+          usage: { promptTokens: 42, completionTokens: 18, totalTokens: 60, cost: 0.0025 },
+        },
+        exception: null,
+      })),
+    });
+
+    // 1. Default (OmitPromptAndResultInRunLog unset and false): stores Messages and Result identically to before
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(makeLlm(secretModelOutput) as never);
+    const runDefault = new FakePromptRun();
+    const paramsDefault = new AIPromptParams();
+    paramsDefault.prompt = makePrompt();
+    paramsDefault.data = { SecretField: secretTemplateValue };
+    paramsDefault.TemplateDataCapture = 'Full';
+    paramsDefault.provider = { GetEntityObject: async () => runDefault } as unknown as IMetadataProvider;
+    paramsDefault.conversationMessages = [{ role: 'user', content: secretPromptText }];
+
+    const runner = new AIPromptRunner();
+    const resDefault = await runner.ExecutePrompt<string>(paramsDefault);
+    await runner.FlushPendingSaves();
+    expect(resDefault.success).toBe(true);
+    expect(resDefault.result).toBe(secretModelOutput);
+    expect(runDefault.Messages).toContain(secretPromptText);
+    expect(runDefault.Messages).toContain(secretTemplateValue);
+    expect(runDefault.Result).toBe(secretModelOutput);
+
+    const runFalse = new FakePromptRun();
+    const paramsFalse = new AIPromptParams();
+    paramsFalse.prompt = makePrompt();
+    paramsFalse.OmitPromptAndResultInRunLog = false;
+    paramsFalse.provider = { GetEntityObject: async () => runFalse } as unknown as IMetadataProvider;
+    paramsFalse.conversationMessages = [{ role: 'user', content: secretPromptText }];
+    const resFalse = await runner.ExecutePrompt<string>(paramsFalse);
+    await runner.FlushPendingSaves();
+    expect(resFalse.success).toBe(true);
+    expect(runFalse.Messages).toContain(secretPromptText);
+    expect(runFalse.Result).toBe(secretModelOutput);
+
+    // 2. Opt-in (OmitPromptAndResultInRunLog: true): Messages = null, Result = null, telemetry & in-memory result preserved
+    const runOmitted = new FakePromptRun();
+    const paramsOmitted = new AIPromptParams();
+    paramsOmitted.prompt = makePrompt();
+    paramsOmitted.OmitPromptAndResultInRunLog = true;
+    paramsOmitted.data = { SecretField: secretTemplateValue };
+    paramsOmitted.TemplateDataCapture = 'Full';
+    paramsOmitted.provider = { GetEntityObject: async () => runOmitted } as unknown as IMetadataProvider;
+    paramsOmitted.conversationMessages = [{ role: 'user', content: secretPromptText }];
+
+    const resOmitted = await runner.ExecutePrompt<string>(paramsOmitted);
+    await runner.FlushPendingSaves();
+    expect(resOmitted.success).toBe(true);
+    expect(resOmitted.result).toBe(secretModelOutput);
+    expect(resOmitted.rawResult).toBe(secretModelOutput);
+    expect(runOmitted.saveCount).toBeGreaterThanOrEqual(2);
+    expect(runOmitted.Messages).toBeNull();
+    expect(runOmitted.Result).toBeNull();
+    expect(runOmitted.ModelSpecificResponseDetails).toBeNull();
+    expect(runOmitted.TokensPrompt).toBe(42);
+    expect(runOmitted.TokensCompletion).toBe(18);
+    expect(runOmitted.TokensUsed).toBe(60);
+    expect(runOmitted.Cost).toBe(0.0025);
+    expect(runOmitted.Success).toBe(true);
+    expect(runOmitted.Status).toBe('Completed');
+
+    // 3. Opt-in failure path: sensitive provider error text is NOT written to AIPromptRun columns
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(
+      makeLlm('', false, `Provider rejected input containing ${secretPromptText}`) as never,
+    );
+    const runOmittedErr = new FakePromptRun();
+    const paramsOmittedErr = new AIPromptParams();
+    paramsOmittedErr.prompt = makePrompt();
+    paramsOmittedErr.OmitPromptAndResultInRunLog = true;
+    paramsOmittedErr.provider = { GetEntityObject: async () => runOmittedErr } as unknown as IMetadataProvider;
+    paramsOmittedErr.conversationMessages = [{ role: 'user', content: secretPromptText }];
+
+    const resOmittedErr = await runner.ExecutePrompt<string>(paramsOmittedErr);
+    await runner.FlushPendingSaves();
+    expect(resOmittedErr.success).toBe(false);
+    expect(runOmittedErr.Messages).toBeNull();
+    expect(runOmittedErr.Result).toBeNull();
+    expect(runOmittedErr.ErrorMessage ?? '').not.toContain(secretPromptText);
+    expect(runOmittedErr.ErrorDetails ?? '').not.toContain(secretPromptText);
+    expect(runOmittedErr.ValidationSummary).toBeNull();
+  });
+
+  it('(g) InspectDriverFileCapabilities probes the declaring superclass when a subclass inherits GetFileCapabilities without overriding it, avoiding VertexLLM-style JSON credential constructor crashes (Finding 183)', () => {
+    class BaseMultimodalDriverLLM extends BaseLLM {
+      public override GetFileCapabilities(): FileCapabilities {
+        return {
+          SupportedMimeTypes: ['image/png', 'application/pdf'],
+          MaxFileSize: 20 * 1024 * 1024, // 20 MiB test ceiling
+          MaxFilesPerRequest: 10,
+          HasFileAPI: true,
+        };
+      }
+      protected nonStreamingChatCompletion(): Promise<ChatResult> {
+        throw new Error('not implemented');
+      }
+      public SummarizeText(): Promise<SummarizeResult> {
+        throw new Error('not implemented');
+      }
+      public ClassifyText(): Promise<ClassifyResult> {
+        throw new Error('not implemented');
+      }
+    }
+
+    let subclassCtorCalls = 0;
+    class JsonCredentialSubclassLLM extends BaseMultimodalDriverLLM {
+      constructor(credentialsJson: string) {
+        subclassCtorCalls++;
+        JSON.parse(credentialsJson); // Mimics VertexLLM throwing on non-JSON 'capability-probe'
+        super(credentialsJson);
+      }
+    }
+
+    const getRegSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration');
+    const getAllRegsSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetAllRegistrations');
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
+
+    getRegSpy.mockReturnValueOnce({ SubClass: JsonCredentialSubclassLLM, Key: 'JsonCredentialSubclassLLM' } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    getAllRegsSpy.mockReturnValueOnce([
+      { SubClass: BaseMultimodalDriverLLM, Key: 'BaseMultimodalDriverLLM' },
+      { SubClass: JsonCredentialSubclassLLM, Key: 'JsonCredentialSubclassLLM' },
+    ] as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetAllRegistrations>);
+    tryCreateSpy.mockReturnValueOnce({
+      Resolved: true,
+      Instance: new BaseMultimodalDriverLLM('capability-probe'),
+    } as ReturnType<typeof MJGlobal.Instance.ClassFactory.TryCreateInstance>);
+
+    const snap = AIPromptRunner.InspectDriverFileCapabilities('JsonCredentialSubclassLLM');
+    expect(subclassCtorCalls).toBe(0);
+    expect(tryCreateSpy).toHaveBeenCalledWith(BaseLLM, 'BaseMultimodalDriverLLM', 'capability-probe');
+    expect(h.logErrorSpy).not.toHaveBeenCalled();
+    expect(snap.DriverResolved).toBe(true);
+    expect(snap.SupportsFiles).toBe(true);
+    expect(snap.SupportedMimeTypes).toEqual(['image/png', 'application/pdf']);
+    expect(snap.HasFileAPI).toBe(true);
   });
 });

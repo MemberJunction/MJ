@@ -535,8 +535,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(JSON.stringify(conceptsAfterRun2.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID))), snapshotConceptsRun1, 'Two runs must leave identical concept rows');
                 AssertEqual((await ReadGraphEdges(ctx, fixture.Graph.ID)).length, edgeCountRun1, 'Two runs must not duplicate edges');
 
-                // Finding 179 (D50): real UI-role author running real ManagedPromptConceptResolutionModel + persisting MJ: AI Prompt Runs
-                // must have ZERO isolated prompt runs readable by or attributed to the author, and an invalid verdict must fail closed uniformly.
+                // Findings 179 & 181 (D50): real UI-role author running real ManagedPromptConceptResolutionModel (NO user switching) omits Messages/Result on isolated runs while preserving telemetry & normal-run persistence.
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
                 const [uiRoleRes, llmTypeRes, mvRes] = await Promise.all([
                     rv.RunView<Pick<MJRoleEntity, 'ID' | 'Name'>>({ EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: `Name = 'UI'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
@@ -556,20 +555,20 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 cleanups.push(async () => { if (prevIsoKey === undefined) delete process.env[isoEnvKey]; else process.env[isoEnvKey] = prevIsoKey; await AIEngine.Instance.Config(true, ctx.User, ctx.Provider); });
                 await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
-                const uiIsoSameCand = `UI Author Iso Same ${s}`;
-                const uiIsoInvalidCand = `UI Author Iso Invalid Verdict ${s}`;
-                w1bV4IsolatedResponseFn = (promptText) =>
-                    promptText.includes(uiIsoInvalidCand)
-                        ? JSON.stringify({ decision: 'bogus-verdict', matchedConceptId: '00000000-0000-0000-0000-000000000000', confidence: 0.5, reason: 'invalid' })
-                        : JSON.stringify({ decision: 'same', matchedConceptId: hiddenRejectedConcept.ID, confidence: 0.94, reason: 'isolated match' });
+                const uiIsoSameCand = `UI Author Iso Same ${s}`, uiIsoInvalidCand = `UI Author Iso Invalid Verdict ${s}`;
+                w1bV4IsolatedResponseFn = (promptText) => promptText.includes(uiIsoInvalidCand)
+                    ? JSON.stringify({ decision: 'bogus-verdict', matchedConceptId: '00000000-0000-0000-0000-000000000000', confidence: 0.5, reason: 'invalid' })
+                    : JSON.stringify({ decision: 'same', matchedConceptId: hiddenRejectedConcept.ID, confidence: 0.94, reason: 'isolated match' });
                 class W1BV4RealResolutionModel extends ManagedPromptConceptResolutionModel {
-                    public override BuildPromptParams(p: MJAIPromptEntityExtended, r: ConceptResolutionModelRequest, sys?: UserInfo | null): AIPromptParams {
-                        const out = super.BuildPromptParams(p, r, sys);
+                    public override BuildPromptParams(p: MJAIPromptEntityExtended, r: ConceptResolutionModelRequest): AIPromptParams {
+                        const out = super.BuildPromptParams(p, r);
                         out.override = { modelId: isoLlmModel.ID, vendorId: mvRes.Results[0].VendorID };
                         return out;
                     }
                 }
+                const realModel = new W1BV4RealResolutionModel();
                 const uiStageCtx = { ...BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store }), ContextUser: uiAuthorUser };
+                const isoOverlayCfg = { GraphID: fixture.Graph.ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig;
                 const isoRunState: MatchSectionConceptsParams['Run'] = {
                     SynthesizedResults: [], PersistedConceptIDs: new UUIDSet(), CreatedConceptIDs: new UUIDSet(), InRunConceptVectors: new Map(),
                     PersistedConceptCount: 0, PersistedEdgeCount: 0, CachedSectionCount: 0, FatalSkippedSectionCount: 0, ModelCallCount: 0,
@@ -580,37 +579,37 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     Section: { SectionID: fixture.Chunks[1].ID, ContentItemID: fixture.Item.ID, ContentSourceID: fixture.Source.ID, Sequence: 1, Text: fixture.Chunks[1].Text ?? '', ContentHash: 'w1b-v4-iso', Hints: { Title: fixture.Item.Name ?? '', HeadingPath: null, Tags: [], AuthorityTier: null, URL: null, FileType: null } },
                     Concepts: [ModelConcept(uiIsoSameCand, { Description: 'Triggers real isolated prompt run.' }), ModelConcept(uiIsoInvalidCand, { Description: 'Triggers invalid verdict uniformity.' })],
                     Edges: [ModelSourcedFromSection(uiIsoSameCand), ModelSourcedFromSection(uiIsoInvalidCand)],
-                    OfferedExistingConcepts: [],
-                    OverlayConfig: { GraphID: fixture.Graph.ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
-                    Run: isoRunState, Store: store, Context: uiStageCtx, CostTracker: CreateGraphExtractionCostTracker(), SpendKey: fixture.Graph.ID,
-                    ConceptMatchTopK: 5, ConceptMatchMinScore: 0.5, ConceptMatchOverfetchFactor: 2,
+                    OfferedExistingConcepts: [], OverlayConfig: isoOverlayCfg, Run: isoRunState, Store: store, Context: uiStageCtx,
+                    CostTracker: CreateGraphExtractionCostTracker(), SpendKey: fixture.Graph.ID, ConceptMatchTopK: 5, ConceptMatchMinScore: 0.5, ConceptMatchOverfetchFactor: 2,
                     EmbedConceptText: async () => sharedHiddenVec, RenderConceptText: async (c) => c.Name,
                     QueryNearestConcepts: async () => [{ Seed: { ConceptID: hiddenRejectedConcept.ID, Name: hiddenRejectedName, ConceptType: 'Policy', Synonyms: [hiddenRejectedSyn], Description: hiddenRejectedDesc, Status: 'Rejected' }, Score: 0.94, FromInRun: false }],
-                    ResolutionModel: new W1BV4RealResolutionModel(),
+                    ResolutionModel: realModel,
                 });
                 AssertEqual(isoMatchRes.Failed, false, `Finding 179: invalid verdict in isolated check must NOT fail section, got ${JSON.stringify(isoMatchRes.FailureReasons)}`);
-                AssertEqual(isoMatchRes.Concepts.length, 0, 'Finding 179: both isolated-blocked candidates must yield 0 concepts');
-                AssertEqual(isoMatchRes.Edges.length, 0, 'Finding 179: both isolated-blocked candidates must drop all edges');
-                Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoSameCand}': not written`), 'Finding 179: isolated match must yield uniform not-written reason');
-                Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoInvalidCand}': not written`), 'Finding 179: invalid isolated verdict must yield identical not-written reason');
+                AssertEqual(isoMatchRes.Concepts.length + isoMatchRes.Edges.length, 0, 'Finding 179: isolated-blocked candidates must yield 0 concepts and 0 edges');
+                Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoSameCand}': not written`) && isoMatchRes.RejectedReasons.includes(`concept '${uiIsoInvalidCand}': not written`), 'Finding 179: isolated match & invalid verdict must yield identical not-written reasons');
 
                 const secretTokens = [hiddenRejectedName, hiddenRejectedConcept.ID.toLowerCase(), hiddenRejectedDesc, hiddenRejectedSyn];
-                const [adminPromptRuns, uiReadableRuns, authorAttributedRuns] = await Promise.all([
-                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple', BypassCache: true }, ctx.User),
-                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple', BypassCache: true }, uiAuthorUser),
-                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `UserID = '${EscapeSQLString(uiAuthorUser.ID)}'`, ResultType: 'simple', BypassCache: true }, ctx.User),
-                ]);
+                type IsoRunRow = Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result' | 'ErrorMessage' | 'ErrorDetails' | 'ValidationSummary' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed'>;
+                const isoRunQuery = { EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result', 'ErrorMessage', 'ErrorDetails', 'ValidationSummary', 'TokensPrompt', 'TokensCompletion', 'TokensUsed'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple' as const, BypassCache: true };
+                const [adminPromptRuns, uiReadableRuns] = await Promise.all([rv.RunView<IsoRunRow>(isoRunQuery, ctx.User), rv.RunView<IsoRunRow>(isoRunQuery, uiAuthorUser)]);
                 Assert(adminPromptRuns.Success && adminPromptRuns.Results.length >= 2, `Expected >=2 real persisted isolated MJ: AI Prompt Runs rows, got ${adminPromptRuns.Results.length} (${adminPromptRuns.ErrorMessage})`);
-                Assert(adminPromptRuns.Results.every((r) => !UUIDsEqual(r.UserID ?? '', uiAuthorUser.ID)), 'Finding 179: isolated MJ: AI Prompt Runs rows must NEVER be attributed to UI author');
-                Assert(adminPromptRuns.Results.some((r) => String(r.Messages ?? '').includes(hiddenRejectedName)), 'Control: persisted isolated prompt run must contain hidden concept in server-side Messages');
                 Assert(uiReadableRuns.Success, `RunView MJ: AI Prompt Runs as UI author failed: ${uiReadableRuns.ErrorMessage}`);
-                Assert(authorAttributedRuns.Success, `RunView MJ: AI Prompt Runs by UserID=author failed: ${authorAttributedRuns.ErrorMessage}`);
-                for (const row of [...uiReadableRuns.Results, ...authorAttributedRuns.Results]) {
-                    const serialized = `${row.Messages ?? ''} ${row.Result ?? ''}`.toLowerCase();
-                    for (const token of secretTokens) {
-                        Assert(!serialized.includes(token.toLowerCase()), `Finding 179 (D50): UI-author readable/attributed prompt run '${row.ID}' leaked hidden rejected token '${token}'`);
-                    }
+                const isolatedRunIDs = new UUIDSet(adminPromptRuns.Results.map((r) => r.ID));
+                for (const row of [...adminPromptRuns.Results, ...uiReadableRuns.Results]) {
+                    Assert(!row.Messages && !row.Result, `Finding 181 (D50): isolated prompt run '${row.ID}' must omit Messages & Result`);
+                    Assert((row.TokensUsed ?? 0) > 0, `Finding 181: isolated prompt run '${row.ID}' must preserve operational token telemetry`);
+                    const serialized = `${row.Messages ?? ''} ${row.Result ?? ''} ${row.ErrorMessage ?? ''} ${row.ErrorDetails ?? ''} ${row.ValidationSummary ?? ''}`.toLowerCase();
+                    for (const token of secretTokens) Assert(!serialized.includes(token.toLowerCase()), `Finding 181 (D50): isolated prompt run '${row.ID}' leaked hidden token '${token}'`);
                 }
+                // Finding 181 control: a normal non-isolated run DOES persist Messages and Result (fails if OmitPromptAndResultInRunLog were reverted).
+                const controlCandName = `Control Benign Concept ${s}`;
+                w1bV4IsolatedResponseFn = () => JSON.stringify({ decision: 'distinct', matchedConceptId: null, confidence: 0.91, reason: 'control distinct' });
+                await realModel.ResolveConcept({ Candidate: ModelConcept(controlCandName, { Description: 'Benign non-isolated control check.' }), OfferedNeighbors: [], SectionContext: 'Control section context.', OverlayConfig: isoOverlayCfg, ContextUser: uiAuthorUser, Provider: ctx.Provider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: false });
+                const controlRuns = await rv.RunView<IsoRunRow>(isoRunQuery, ctx.User);
+                Assert(controlRuns.Success, `Control RunView MJ: AI Prompt Runs failed: ${controlRuns.ErrorMessage}`);
+                const newControlRows = controlRuns.Results.filter((r) => !isolatedRunIDs.Has(r.ID));
+                Assert(newControlRows.length >= 1 && newControlRows.some((r) => String(r.Messages ?? '').includes(controlCandName) && String(r.Result ?? '').length > 0), 'Finding 181 control: non-isolated run must persist Messages and Result');
             } catch (err) {
                 failed = true;
                 throw err;

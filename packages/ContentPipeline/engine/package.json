@@ -9,7 +9,7 @@
     "/dist"
   ],
   "scripts": {
-    "build": "tsc && tsc-alias -f",
+    "build": "tsc && tsc-alias -f && node -e \"const fs=require('fs'); fs.cpSync('src/evaluation/gold-set/fixtures','dist/evaluation/gold-set/fixtures',{recursive:true})\"",
     "watch": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"

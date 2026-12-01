@@ -349,7 +349,8 @@ export class GraphStage extends BasePipelineStage {
             if (!rawRes.Success) {
                 const readErr = `GraphStage failed to read ContentSource '${sourceID}' Configuration: ${rawRes.ErrorMessage || 'unknown error'}`;
                 LogError(readErr); context.Log.Error(readErr); context.ReportProgress(readErr);
-                return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(readErr));
+                // Finding 183: RunView read failure may be transient DB unavailability; retry without persisting Fatal.
+                return Outcome.Retry(readErr);
             }
             if (rawRes.Results?.[0]?.Configuration) rawSourceConfig = rawRes.Results[0].Configuration;
         }

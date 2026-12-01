@@ -36,19 +36,16 @@ import type {
     StageContext,
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
+import { ResolvePipelineRunScope } from './PipelineProcessor.js';
 
 /** Maximum inline media payload size (20 MiB), matching `GeminiLLM.GetFileCapabilities().MaxFileSize`. */
 export const MAX_INLINE_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MiB matches GeminiLLM.GetFileCapabilities().MaxFileSize
-
 /** Default maximum number of media blocks permitted in a single extraction section/call. */
 export const DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION = 10; // Caps multi-attachment fan-out per section, matching common provider MaxFilesPerRequest defaults
-
 /** Default combined raw media byte budget across all blocks in a single extraction call. */
 export const DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL = 20 * 1024 * 1024; // 20 MiB combined inline payload budget across all blocks in one model call
-
 /** Maximum number of manual HTTP redirect hops validated when opt-in allow-listed remote media fetch is enabled (Finding 152). */
 export const MAX_REMOTE_MEDIA_REDIRECTS = 3; // Caps redirect chains to prevent loops and SSRF pivoting across redirect hops
-
 /** Optional `MJ: Application Settings` keys overriding media loader ceilings when configured (Finding 139). */
 export const CANON_MEDIA_SETTING_KEYS = {
     MaxBytesPerBlock: 'canon.media.maxBytesPerBlock',
@@ -115,7 +112,12 @@ export interface ContentMediaLoaderTestNetworkHooks {
 export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
     /** Opt-in allow-list of remote hostnames (exact or subdomain match) permitted for server-side HTTP fetch. Empty/unset disables fetch (Finding 152). */
     readonly AllowedRemoteMediaHosts?: readonly string[];
+    /** Optional run-level scope token for once-per-run fallback limit warning deduplication (Finding 139). */
+    readonly RunScope?: object | null;
 }
+
+/** Run-scoped deduplication set for fallback media-limit notices (Finding 139). */
+const loggedFallbackLimitsByScope = new WeakSet<object>();
 
 /**
  * Resolves effective per-block, per-section, and per-call media limits (Finding 139):
@@ -386,7 +388,8 @@ export class ContentMediaLoader {
     private readonly remoteUrlCache = new Map<string, Promise<ResolvedGraphExtractionMediaBlock>>();
     private readonly configuredLimits: MediaLoaderLimits;
     private readonly allowedRemoteMediaHosts: readonly string[];
-    private loggedFallbackLimitsNotice = false;
+    private readonly runScope: object | null;
+    private inferredRunScope: object | null = null;
     private loggedRemoteFetchDisabledNotice = false;
 
     public constructor(options?: ContentMediaLoaderOptions) {
@@ -398,14 +401,16 @@ export class ContentMediaLoader {
         this.allowedRemoteMediaHosts = Array.isArray(options?.AllowedRemoteMediaHosts)
             ? options.AllowedRemoteMediaHosts.filter((h) => typeof h === 'string' && h.trim().length > 0)
             : [];
+        this.runScope = options?.RunScope ?? null;
     }
 
     /** Resolves media blocks for a `WorkingRecord` (`mediaBlocks` → `embedContent` → `FileID`), enforcing count, unknown-size, and cumulative byte caps (Finding 139). */
     public async LoadForWorkingRecord(
         record: WorkingRecord,
-        context: Pick<StageContext, 'Provider' | 'ContextUser'>,
+        context: Pick<StageContext, 'Provider' | 'ContextUser'> & Partial<Pick<StageContext, 'Configuration' | 'Signal'>>,
         options: LoadMediaOptions = {},
     ): Promise<ResolvedGraphExtractionMediaBlock[]> {
+        this.inferredRunScope = ResolvePipelineRunScope(context.Signal, context.Configuration);
         const limits = this.resolveCallLimits(options);
         const existingMediaBlocks = record.GetExtension<readonly GraphExtractionMediaBlock[]>('Pipeline', 'mediaBlocks');
         if (Array.isArray(existingMediaBlocks) && existingMediaBlocks.length > 0) return this.ValidateExplicitBlocks(existingMediaBlocks, options);
@@ -511,8 +516,9 @@ export class ContentMediaLoader {
             MaxBlocksPerSection: options.MaxBlocksPerSection ?? this.configuredLimits.MaxBlocksPerSection,
             MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.configuredLimits.MaxTotalBytesPerCall,
         });
-        if (detailed.UsedFallbackDefaults && !this.loggedFallbackLimitsNotice) {
-            this.loggedFallbackLimitsNotice = true;
+        const scopeKey = this.runScope ?? this.inferredRunScope ?? this;
+        if (detailed.UsedFallbackDefaults && !loggedFallbackLimitsByScope.has(scopeKey)) {
+            loggedFallbackLimitsByScope.add(scopeKey);
             LogStatus(
                 `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
                     `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,

@@ -982,6 +982,7 @@ describe('GraphStage — multimodal cache, cost cap, injection defense & corpus 
         const audioDoc = corpus.Documents.find((d) => d.MimeType === 'audio/mpeg')!;
         expect(audioDoc).toBeDefined();
         expect(audioDoc.FileName).toBe('sample-audio-clip.mp3');
+        expect(audioDoc.MediaBlock.EndMs).toBe(9792);
         const hasId3 = Buffer.from(audioDoc.Bytes.subarray(0, 3)).toString('ascii') === 'ID3';
         const hasMpegSync = audioDoc.Bytes[0] === 0xff && (audioDoc.Bytes[1] & 0xe0) === 0xe0;
         expect(hasId3 || hasMpegSync).toBe(true);

@@ -785,7 +785,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
     });
 
-    it('Finding 180: logs via LogError and returns Fatal when reading ContentSource.Configuration fails', async () => {
+    it('Finding 180 / 183: logs via LogError and returns Retry (not persisted Fatal) when reading ContentSource.Configuration fails', async () => {
         const logErrSpy = vi.spyOn(MJCore, 'LogError').mockImplementation(() => {});
         const stage = new GraphStage();
         const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/f180.pdf', 'ITEM-180'));
@@ -795,7 +795,7 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
             RunView: async () => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable' }),
         } as never;
         const outcome = await stage.Run(record, ctx);
-        expect(outcome.Status).toBe('Failed');
+        expect(outcome.Status).toBe('Retry');
         expect(outcome.Message).toContain('content source table unavailable');
         expect(logErrSpy).toHaveBeenCalledWith(expect.stringContaining('content source table unavailable'));
         logErrSpy.mockRestore();

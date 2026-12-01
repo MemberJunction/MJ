@@ -48,6 +48,7 @@ import {
 } from '../ContentMediaLoader.js';
 import { WhereEqual } from '../Filters.js';
 import { SelectPrimaryPromptModelCandidate } from '../ManagedPromptConceptSynthesizer.js';
+import { ResolvePipelineRunScope } from '../PipelineProcessor.js';
 import { TAG_STAGE } from '../stages/TagStage.js';
 
 /** Authority tier resolved for a content source (`null` when unranked). */
@@ -271,7 +272,7 @@ async function readConfiguredMediaLimitSettings(context: StageContext): Promise<
     };
 }
 
-/** Run-scoped deduplication set keyed by `context.Signal` (or `context.Configuration`) so fallback media-limit notices log once per run, not once per process or section (Finding 139). */
+/** Run-scoped deduplication set keyed by {@link ResolvePipelineRunScope} so fallback media-limit notices log once per run, not once per process or record (Finding 139). */
 const loggedFallbackMediaLimitsRuns = new WeakSet<object>();
 
 /**
@@ -319,7 +320,7 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
         }
     }
     const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, explicitLimits, appSettingLimits);
-    const runScopeKey: object = context.Signal ?? context.Configuration ?? context;
+    const runScopeKey: object = ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context;
     if (detailed.UsedFallbackDefaults && !loggedFallbackMediaLimitsRuns.has(runScopeKey)) {
         loggedFallbackMediaLimitsRuns.add(runScopeKey);
         const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
@@ -327,8 +328,11 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
             `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +
             `applying fallback media limits (${detailed.Limits.MaxBytesPerBlock} bytes/block, ` +
             `${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`;
-        LogStatus(notice);
-        context.Log.Warning(notice);
+        if (typeof context.Log?.Warning === 'function') {
+            context.Log.Warning(notice);
+        } else {
+            LogStatus(notice);
+        }
     }
     return detailed.Limits;
 }
@@ -358,6 +362,7 @@ async function hydrateChunksWithMedia(
         : undefined;
     const loader = new ContentMediaLoader({
         ...limits,
+        RunScope: ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context,
         ...(allowedRemoteMediaHosts ? { AllowedRemoteMediaHosts: allowedRemoteMediaHosts } : {}),
     });
     let fallbackFileID: string | null | undefined;

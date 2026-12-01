@@ -152,24 +152,36 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             );
         });
 
-        it('translates single-level and nested JSON_VALUE with scalar-only jsonb_typeof guard matching SQL Server', () => {
+        it('translates single-level and nested JSON_VALUE with internal planner-safe pg_input_is_valid and scalar-only jsonb_typeof guards (Findings 170 & 182)', () => {
             expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['Enabled']) END) = 'true'`,
+                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['Enabled']) END) ELSE NULL END) = 'true'`,
             );
             expect(t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) END) = 'true'`,
+                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) END) ELSE NULL END) = 'true'`,
             );
         });
 
-        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid, jsonb_typeof, and zero regex', () => {
-            const out = t(
+        it('guards both CASE WHEN ISJSON and unguarded AND ISJSON/JSON_VALUE shapes with internal pg_input_is_valid, jsonb_typeof, and zero regex (Finding 182)', () => {
+            const caseOut = t(
                 `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
             );
-            expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
-            expect(out).not.toContain('regexp_match');
-            expect(out).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
-            expect(out).toContain(`jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null')`);
-            expect(out).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
+            expect(caseOut).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
+            expect(caseOut).not.toContain('regexp_match');
+            expect(caseOut).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
+            expect(caseOut).toContain(`jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null')`);
+            expect(caseOut).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
+
+            const andOut = t(
+                `ISJSON("Configuration") = 1 AND JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`,
+            );
+            expect(andOut).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
+            expect(andOut.match(/pg_input_is_valid\(\("Configuration"\)::text, 'jsonb'\)/g)).toHaveLength(2);
+            const autoQuotedAnd = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentSources" WHERE ${andOut}`);
+            expect(autoQuotedAnd).not.toContain('"pg_input_is_valid"');
+            expect(autoQuotedAnd).not.toContain('"jsonb_typeof"');
+            expect(autoQuotedAnd).not.toContain('"btrim"');
+            expect(autoQuotedAnd).not.toContain('"left"');
+            expect(autoQuotedAnd).not.toContain('"ARRAY"');
         });
 
         it('leaves complex unsupported JSON paths verbatim', () => {

@@ -42,6 +42,7 @@ import {
     TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
 import { CANON_MEDIA_SETTING_KEYS, type MediaLoaderLimits, ResolveMediaLoaderLimitsDetailed } from './ContentMediaLoader.js';
+import { ResolvePipelineRunScope } from './PipelineProcessor.js';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
@@ -68,7 +69,7 @@ export const NO_MODEL_FOUND_MESSAGE_PREFIX = 'No suitable model found for prompt
 const MAX_TIMED_CHUNK_SNIPPET_CHARS = 240; // Keeps timed chunk reference hints concise inside the media prompt wrapper (Finding 153)
 const UNIVERSAL_CONFIG_CHAIN_RANK = 1000; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
 const UNMATCHED_CONFIG_CHAIN_RANK = 999; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
-/** Run-scoped deduplication map keyed by `request.Signal` so fallback driver limit notices log once per driver per run (Finding 139). */
+/** Run-scoped deduplication map keyed by {@link ResolvePipelineRunScope} so fallback driver limit notices log once per driver per run (Finding 139). */
 const loggedFallbackLimitDriversByRun = new WeakMap<object, Set<string>>();
 
 /** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
@@ -689,7 +690,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             }
             // Finding 139: Effective limit = min(driver cap, canon.media.* setting) -> fallback ceilings (logged once per driver per run).
             const limitCheck = ResolveMediaLoaderLimitsDetailed(caps, undefined, readCachedMediaLimitSettings());
-            const runScopeKey: object = request.Signal ?? request.OverlayConfig ?? request;
+            const runScopeKey: object = ResolvePipelineRunScope(request.Signal, request.OverlayConfig) ?? request;
             const loggedForRun = loggedFallbackLimitDriversByRun.get(runScopeKey) ?? new Set<string>();
             if (limitCheck.UsedFallbackDefaults && !loggedForRun.has(candidate.DriverClass)) {
                 loggedForRun.add(candidate.DriverClass); loggedFallbackLimitDriversByRun.set(runScopeKey, loggedForRun);

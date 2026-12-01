@@ -75,12 +75,41 @@ interface StageBudget {
     Dispose(): void;
 }
 
+/**
+ * Maps each {@link PipelineProcessor} run's `Configuration` copy and every per-record budget
+ * `AbortSignal` it creates back to one stable per-run token object (Findings 137 & 139).
+ * Weakly held so run-scoped caches and warning deduplication sets are GC'd as soon as the run ends.
+ */
+const PIPELINE_RUN_SCOPE_BY_HANDLE = new WeakMap<object, object>();
+
+/**
+ * Resolves the stable per-run scope token registered by {@link PipelineProcessor} for a per-record
+ * `Signal` or run `Configuration`, so caches and warning deduplication span ALL records in one run
+ * and reset cleanly on the next run (even when callers reuse the same input `Configuration` object).
+ * Outside `PipelineProcessor` (e.g. direct unit tests), falls back to `primary ?? fallback ?? null`.
+ */
+export function ResolvePipelineRunScope(primary?: object | null, fallback?: object | null): object | null {
+    if (primary) {
+        const mapped = PIPELINE_RUN_SCOPE_BY_HANDLE.get(primary);
+        if (mapped) return mapped;
+    }
+    if (fallback) {
+        const mapped = PIPELINE_RUN_SCOPE_BY_HANDLE.get(fallback);
+        if (mapped) return mapped;
+    }
+    return primary ?? fallback ?? null;
+}
+
 /** Runs the configured stages over one record at a time. Built once per run. */
 export class PipelineProcessor implements IRecordProcessor {
     private static readonly MIN_GRAPH_POSTGRES_MAJOR_VERSION = 16; // PostgreSQL 16 introduced pg_input_is_valid() used by Graph ScopeFilter
     private readonly stages: BasePipelineStage[];
     /** How long a record left ready by a Retry waits before its next attempt. */
     private readonly retryBackoff: RetryBackoff;
+    /** Stable per-run identity token shared by every record processed in this PipelineProcessor instance. */
+    private readonly runScopeToken: object = {};
+    /** Shallow per-run Configuration clone bound to `runScopeToken` so two runs never collide even if they pass the same config object. */
+    private readonly runConfiguration: Record<string, unknown>;
 
     /** Present only when the last stage has a `Finalize`; Record Set Processing checks for it. */
     public ProcessBatch?: (records: RecordRef[], context: RecordProcessorContext) => Promise<Map<string, RecordResult>>;
@@ -90,6 +119,8 @@ export class PipelineProcessor implements IRecordProcessor {
         private readonly storage: StorageFactories = DefaultStorageFactories,
         private readonly progress?: ProgressReporter,
     ) {
+        this.runConfiguration = { ...config.Configuration };
+        PIPELINE_RUN_SCOPE_BY_HANDLE.set(this.runConfiguration, this.runScopeToken);
         this.stages = config.Stages.map((name) => {
             const stage = BasePipelineStage.Resolve(name);
             if (!stage) {
@@ -103,7 +134,7 @@ export class PipelineProcessor implements IRecordProcessor {
         if (this.stages.length === 0) {
             throw new Error('A pipeline Record Process must name at least one stage in its configuration.');
         }
-        const tuning = ResolveTuning(this.config.Configuration);
+        const tuning = ResolveTuning(this.runConfiguration);
         this.retryBackoff = { RetryBackoffBaseMs: tuning.RetryBackoffBaseMs, RetryBackoffMaxMs: tuning.RetryBackoffMaxMs };
         if (typeof this.lastStage.Finalize === 'function' || typeof this.stages[0].Prepare === 'function') {
             this.ProcessBatch = (records, context) => this.processBatch(records, context);
@@ -405,6 +436,7 @@ export class PipelineProcessor implements IRecordProcessor {
         const controller = new AbortController();
         const ms = this.config.StageBudgetMs;
         const signal = runSignal ? AbortSignal.any([controller.signal, runSignal]) : controller.signal;
+        PIPELINE_RUN_SCOPE_BY_HANDLE.set(signal, this.runScopeToken);
         const budget: StageBudget = { Signal: signal, Expired: false, Dispose: () => clearTimeout(timer) };
         const timer = ms && ms > 0
             ? setTimeout(() => {
@@ -844,7 +876,7 @@ export class PipelineProcessor implements IRecordProcessor {
             context.Provider,
             context.ContextUser,
             new ContentSourceConfigurationResolver(context.Provider, context.ContextUser),
-            this.config.Configuration,
+            this.runConfiguration,
         );
         return this._access;
     }
@@ -860,7 +892,7 @@ export class PipelineProcessor implements IRecordProcessor {
         return {
             ContextUser: context.ContextUser,
             Provider: context.Provider,
-            Configuration: this.config.Configuration,
+            Configuration: this.runConfiguration,
             IsTest: this.config.IsTest,
             Signal: signal,
             ReportProgress: (message: string) => this.progress?.ReportProgress(key, message),

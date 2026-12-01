@@ -206,6 +206,9 @@ export interface DraftTierVarianceReport {
 /** Schema version for D49 cross-vendor judged precision snapshots (`wave1b-judged-precision.json`; Finding 177). */
 export const JUDGED_PRECISION_SCHEMA_VERSION = '2.0.0' as const;
 
+/** How {@link JudgedItemVerdict.SourcePassage} was matched against the source document (Finding 173). */
+export type SourcePassageMatchMethod = 'exact' | 'entity-name' | 'synonym' | 'extracted-section' | 'not-found';
+
 /** Single item verdict emitted by the D49 cross-vendor judge. */
 export interface JudgedItemVerdict {
     readonly DocumentID: string;
@@ -221,12 +224,16 @@ export interface JudgedItemVerdict {
     readonly EdgeTargetName?: string;
     /**
      * Bounded source passage extracted for D69 blind human spot-audit covering all required item parts
-     * (`Name`/synonyms for concepts; BOTH `EdgeSourceName` and `EdgeTargetName` sections for edges).
-     * Empty string `''` strictly when `SourcePassageFound === false` (Finding 177).
+     * (`Name`/entity-name/synonyms/extracted-section for concepts; BOTH `EdgeSourceName` and
+     * `EdgeTargetName` sections for edges). Empty string `''` strictly when `SourcePassageFound === false`.
      */
     readonly SourcePassage: string;
     /** True iff every required part of this item was located in the source document (Finding 177). */
     readonly SourcePassageFound: boolean;
+    /** How `SourcePassage` was matched in the source document so human auditors see what matched (Finding 173). */
+    readonly SourcePassageMatchMethod?: SourcePassageMatchMethod;
+    /** Exact concept name, unprefixed/CamelCase entity token, synonym, or extracted heading/section ID that matched. */
+    readonly SourcePassageMatchedTerm?: string;
     /** Required concept name or edge endpoint(s) missing from the source document when `SourcePassageFound === false`. */
     readonly SourcePassageMissingParts?: readonly string[];
     readonly DetailsSummary: string;

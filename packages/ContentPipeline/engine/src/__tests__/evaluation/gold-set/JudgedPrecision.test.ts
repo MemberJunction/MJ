@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
     AssertAllJudgeBindingsDistinctFromExtractor,
     AssertDistinctExtractionJudgeVendor,
+    BuildExtractedSectionLookup,
     DistinctJudgeVendorError,
     EvaluateExtractionPrecisionWithJudge,
     ExtractVerifiedSourcePassage,
@@ -225,7 +226,7 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         expect(twoSec.Passage).toBe(`${secSource}${MULTI_SECTION_PASSAGE_SEPARATOR}${secTarget}`);
         expect(twoSec.Passage.length).toBeLessThanOrEqual(MAX_JUDGE_SECTION_CHARS);
 
-        // 2. Missing-endpoint edge returns Found=false, Passage='', MissingParts=['Nonexistent Policy'] (NEVER silent fallback).
+        // 2. Missing-endpoint edge returns Found=false, Passage='', MatchMethod='not-found', MissingParts=['Nonexistent Policy'].
         const missingTarget = ExtractVerifiedSourcePassage(fullDoc, {
             ItemKind: 'edge',
             EdgeSourceName: 'Billing Ledger',
@@ -234,8 +235,83 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         expect(missingTarget).toEqual({
             Found: false,
             Passage: '',
+            MatchMethod: 'not-found',
             MissingParts: ['Nonexistent Policy'],
         });
+
+        // 2b. Entity-name ('MJ: ...'), synonym, and extracted-section fallback record exact MatchMethod & MatchedTerm (Finding 173).
+        const entityDoc = [
+            '## Cost Telemetry',
+            'Each execution writes a row to AIPromptRun tracking Unpriced Runs and token counts.',
+            '',
+            '## Prototype Inheritance',
+            'A Derived Agent inherits permissions from its parent prototype.',
+            '',
+            '## 2. Cross-record invariants → `ValidateAsync` (not DB triggers)',
+            'Server-side entity overrides run async checks before saving across related records.',
+        ].join('\n');
+
+        const entityEdge = ExtractVerifiedSourcePassage(entityDoc, {
+            ItemKind: 'edge',
+            EdgeSourceName: 'MJ: AI Prompt Runs',
+            EdgeTargetName: 'Unpriced Runs',
+        });
+        expect(entityEdge.Found).toBe(true);
+        expect(entityEdge.MatchMethod).toBe('entity-name');
+        expect(entityEdge.MatchedTerm).toBe('AIPromptRun');
+        expect(entityEdge.Passage).toContain('AIPromptRun');
+
+        const synConcept = ExtractVerifiedSourcePassage(entityDoc, {
+            ItemKind: 'concept',
+            Name: 'AI Agent Instance',
+            Synonyms: ['Derived Agent'],
+        });
+        expect(synConcept.Found).toBe(true);
+        expect(synConcept.MatchMethod).toBe('synonym');
+        expect(synConcept.MatchedTerm).toBe('Derived Agent');
+
+        const lookup = BuildExtractedSectionLookup([
+            {
+                DocumentID: 'doc-entity',
+                Sections: [
+                    {
+                        SectionID: 'doc-entity#segment-2',
+                        PromptRunID: 'pr-1',
+                        CostUSD: 0.01,
+                        ModelResolved: true,
+                        Concepts: [
+                            {
+                                Name: 'ValidateAsync Cross-Record Validation',
+                                ConceptType: 'Process',
+                                Description: 'Async validation',
+                                Synonyms: [],
+                                AuthorityTier: 'ExecutiveSOP',
+                                Confidence: 0.9,
+                                Citations: [
+                                    {
+                                        ChunkID: 'doc-entity#segment-2',
+                                        ContentItemID: 'doc-entity',
+                                        HeadingPath: '2. Cross-record invariants → `ValidateAsync` (not DB triggers)',
+                                        AuthorityTier: 'ExecutiveSOP',
+                                        Excerpt: 'Server-side entity overrides run async checks',
+                                    },
+                                ],
+                            },
+                        ],
+                        Edges: [],
+                    },
+                ],
+            },
+        ]);
+        const extractedSectionConcept = ExtractVerifiedSourcePassage(entityDoc, {
+            ItemKind: 'concept',
+            Name: 'ValidateAsync Cross-Record Validation',
+            ExtractedSectionHints: lookup.ConceptsByDoc.get('doc-entity')?.get('validateasync cross-record validation'),
+        });
+        expect(extractedSectionConcept.Found).toBe(true);
+        expect(extractedSectionConcept.MatchMethod).toBe('extracted-section');
+        expect(extractedSectionConcept.MatchedTerm).toBe('2. Cross-record invariants → `ValidateAsync` (not DB triggers)');
+        expect(extractedSectionConcept.Passage).toContain('Server-side entity overrides');
 
         // 3. Oversized single-section doc is strictly bounded to maxSectionChars (never unbounded whole doc).
         const hugeSingleSection = `Intro ${'x'.repeat(15_000)} Billing Ledger details ${'y'.repeat(15_000)}`;
@@ -503,10 +579,17 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
     const committedJudgeArtifactPath = resolve(GOLD_SET_DIR, 'wave1b-judged-precision.json');
 
     it.runIf(existsSync(committedJudgeArtifactPath))(
-        'validates the committed wave1b-judged-precision.json artifact uses a non-Google vendor, zero ephemeral-concept strings, and recorded spend',
+        'validates the committed wave1b-judged-precision.json artifact uses a non-Google vendor, zero ephemeral-concept strings, 0 missing passages, match methods, and recorded spend',
         () => {
             const artifact = JSON.parse(readFileSync(committedJudgeArtifactPath, 'utf8')) as JudgedPrecisionSnapshot;
             expect(() => VerifyJudgedPrecisionSnapshot(artifact)).not.toThrow();
+            expect(artifact.MissingPassageCount).toBe(0);
+            for (const verdict of artifact.Verdicts) {
+                expect(verdict.SourcePassageFound).toBe(true);
+                expect(verdict.SourcePassageMatchMethod).toBeDefined();
+                expect(verdict.SourcePassageMatchMethod).not.toBe('not-found');
+                expect(verdict.SourcePassageMatchedTerm?.trim().length).toBeGreaterThan(0);
+            }
         },
     );
 });

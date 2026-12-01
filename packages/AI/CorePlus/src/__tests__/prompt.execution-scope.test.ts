@@ -11,6 +11,7 @@ describe('PickPromptExecutionScope', () => {
     params.APIKeyResolver = (driverClass: string) => (driverClass === 'OpenAILLM' ? 'run-key' : undefined);
     params.credentialId = 'credential-1';
     params.CredentialScope = 'RuntimeOnly';
+    params.OmitPromptAndResultInRunLog = true;
 
     expect(PickPromptExecutionScope(params)).toEqual({
       contextUser: params.contextUser,
@@ -20,6 +21,7 @@ describe('PickPromptExecutionScope', () => {
       APIKeyResolver: params.APIKeyResolver,
       credentialId: 'credential-1',
       CredentialScope: 'RuntimeOnly',
+      OmitPromptAndResultInRunLog: true,
     });
   });
 
@@ -32,7 +34,7 @@ describe('PickPromptExecutionScope', () => {
     const scope = PickPromptExecutionScope(params);
 
     expect(Object.keys(scope).sort()).toEqual(
-      ['APIKeyResolver', 'CredentialScope', 'apiKeys', 'configurationId', 'contextUser', 'credentialId', 'provider']
+      ['APIKeyResolver', 'CredentialScope', 'OmitPromptAndResultInRunLog', 'apiKeys', 'configurationId', 'contextUser', 'credentialId', 'provider']
     );
   });
 });

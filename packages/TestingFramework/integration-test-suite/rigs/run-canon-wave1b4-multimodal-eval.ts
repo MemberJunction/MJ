@@ -177,12 +177,40 @@ class MultimodalEvalStore implements IGraphOverlayStore {
         this.SectionHashes = { ...hashes };
     }
 
-    public async LoadRejectedConceptIDs(): Promise<UUIDSet> {
-        return new UUIDSet();
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(
+            this.Concepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ID)).map((c) => c.ID),
+        );
     }
 
-    public async LookupRejectedConceptsByNameOrSynonym(): Promise<ExistingGraphConceptSeed[]> {
-        return [];
+    public async LookupRejectedConceptsByNameOrSynonym(
+        _graphID: string,
+        names: readonly string[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+        if (wanted.size === 0) {
+            return [];
+        }
+        return this.Concepts
+            .filter(
+                (c) =>
+                    c.Status === 'Rejected' &&
+                    (wanted.has(c.Concept.Name.trim().toLowerCase()) ||
+                        c.Concept.Synonyms.some((s) => wanted.has(s.trim().toLowerCase()))),
+            )
+            .map((c) => ({
+                ConceptID: c.ID,
+                Name: c.Concept.Name,
+                ConceptType: c.Concept.ConceptType,
+                ConceptTypeID: c.Concept.ConceptTypeID,
+                Status: c.Status,
+                Synonyms: [...c.Concept.Synonyms],
+                AuthorityTier: c.Concept.AuthorityTier ?? undefined,
+                AuthorityTierID: c.Concept.AuthorityTierID,
+                Description: c.Concept.Description,
+                Specification: c.Concept.Specification,
+            }));
     }
 
     public async UpsertConcept(

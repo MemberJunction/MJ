@@ -35,6 +35,7 @@ import {
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
+import { ResolvePipelineRunScope } from '../PipelineProcessor.js';
 
 /** Attribute storing `GraphStage`'s own item state (`'Complete' | 'Retry' | 'Fatal' | 'Skipped'`). */
 export const GRAPH_STATE_ATTRIBUTE = 'GraphOverlay:State';
@@ -794,15 +795,17 @@ interface RunFingerprintCache {
 }
 
 /**
- * Per-run fingerprint & active model/vendor catalog cache keyed by `context.Signal` (falling back
- * to `context.Configuration` when `Signal` is absent in synthetic tests) and `context.Provider`
+ * Per-run fingerprint & active model/vendor catalog cache keyed by {@link ResolvePipelineRunScope}
+ * (the `PipelineProcessor` run token shared across every record in one run) and `context.Provider`
  * (Finding 137). Automatically garbage-collected when the pipeline run ends.
  */
 const runFingerprintCacheByScope = new WeakMap<object, WeakMap<IMetadataProvider, RunFingerprintCache>>();
 
 function getOrCreateRunFingerprintCache(context: StageContext): RunFingerprintCache | null {
-    const scopeKey: object | null =
-        context.Signal ?? (context.Configuration && typeof context.Configuration === 'object' ? context.Configuration : null);
+    const scopeKey = ResolvePipelineRunScope(
+        context.Signal,
+        context.Configuration && typeof context.Configuration === 'object' ? context.Configuration : null,
+    );
     if (!scopeKey || !context.Provider) return null;
     let byProvider = runFingerprintCacheByScope.get(scopeKey);
     if (!byProvider) {

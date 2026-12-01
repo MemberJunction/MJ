@@ -81,11 +81,6 @@ export interface ICanonVectorPipelineAdapter {
         inRunConceptVectors: Map<string, InRunConceptVectorEntry>,
     ): Promise<number[] | CanonSingleEmbeddingResult>;
     readonly ResolutionModel: IConceptResolutionModel;
-    LoadRejectedConceptIDs?(
-        graphID: string,
-        conceptIDs: readonly string[],
-        concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
-    ): Promise<UUIDSet>;
 }
 
 /** Lookups loaded once per item and passed to every section (small metadata tables only — zero whole-graph loads). */
@@ -226,14 +221,15 @@ export async function ValidateAndPersistSection(
     );
     let rejectedExactIDs = new UUIDSet();
     if (matchedByName.length > 0) {
-        const matchedIDs = matchedByName.map((c) => c.ConceptID);
-        if (persistence.VectorAdapter?.LoadRejectedConceptIDs) {
-            rejectedExactIDs = await persistence.VectorAdapter.LoadRejectedConceptIDs(graphID, matchedIDs, matchedByName);
-        } else if (store) {
-            rejectedExactIDs = await store.LoadRejectedConceptIDs(graphID, matchedIDs, context.ContextUser, context.Provider);
-        } else {
-            throw new Error('ValidateAndPersistSection requires an IGraphOverlayStore or VectorAdapter.LoadRejectedConceptIDs');
+        if (!store) {
+            throw new Error('ValidateAndPersistSection requires an IGraphOverlayStore to check rejected concepts');
         }
+        rejectedExactIDs = await store.LoadRejectedConceptIDs(
+            graphID,
+            matchedByName.map((c) => c.ConceptID),
+            context.ContextUser,
+            context.Provider,
+        );
     }
     const rejectedByTermMap = new Map<string, ExistingGraphConceptSeed>();
     const indexRejectedTerms = (seed: ExistingGraphConceptSeed): void => {
@@ -379,9 +375,6 @@ export async function ValidateAndPersistSection(
                     overlayConfig.MaxCostPerRunUSD,
                 ),
             ResolutionModel: vectorAdapter.ResolutionModel,
-            LoadRejectedIDs: vectorAdapter.LoadRejectedConceptIDs
-                ? (gid, ids, seeds) => vectorAdapter.LoadRejectedConceptIDs!(gid, ids, seeds)
-                : undefined,
         });
         if (matchResult.Notices.length > 0) {
             for (const notice of matchResult.Notices) {

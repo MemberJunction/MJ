@@ -317,15 +317,15 @@ export async function SelectVectorPromptCandidates(
         return [];
     }
 
-    const scoredConceptIDs = scored.map((s) => s.Seed.ConceptID);
-    let rejectedIDs: UUIDSet;
-    if (vectorAdapter.LoadRejectedConceptIDs) {
-        rejectedIDs = await vectorAdapter.LoadRejectedConceptIDs(graphID, scoredConceptIDs, scored.map((s) => s.Seed));
-    } else if (store) {
-        rejectedIDs = await store.LoadRejectedConceptIDs(graphID, scoredConceptIDs, context.ContextUser, context.Provider);
-    } else {
-        throw new Error('SelectVectorPromptCandidates requires an IGraphOverlayStore or vectorAdapter.LoadRejectedConceptIDs');
+    if (!store) {
+        throw new Error('SelectVectorPromptCandidates requires an IGraphOverlayStore to check rejected concepts');
     }
+    const rejectedIDs = await store.LoadRejectedConceptIDs(
+        graphID,
+        scored.map((s) => s.Seed.ConceptID),
+        context.ContextUser,
+        context.Provider,
+    );
 
     const activeScored = scored.filter(
         (s) => s.Seed.Status !== 'Deprecated' && !rejectedIDs.Has(s.Seed.ConceptID),

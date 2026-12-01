@@ -31,7 +31,7 @@ import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure, ParseProviderConfig } from '@memberjunction/content-autotagging';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import type { ExistingGraphConceptSeed, StageContext } from '@memberjunction/content-pipeline-base';
+import type { StageContext } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
 
 /** Application name scoping Canon's install-wide vector settings in `MJ: Application Settings`. */
@@ -521,21 +521,19 @@ export function ResetCanonAdminNoticeThrottleForTests(): void {
 }
 
 /**
- * Single isolated rejected-concept check (D68, Finding 167).
+ * Single isolated rejected-concept check (D68, Findings 167 & 178).
  *
- * When `provider` supports `RunView` (real DB or mock DB provider), ALWAYS queries
- * `MJ: Graph Concepts` (`GraphID = '...' AND Status = 'Rejected' AND ID IN (...)`) as the
- * authoritative DB source of truth instead of blindly trusting caller-supplied `concepts[].Status`.
- * Falls back to `concepts[].Status === 'Rejected'` ONLY when `provider` has no `RunView`
- * (in-memory test harness with no DB). `'Deprecated'` is NEVER treated as rejected. Throws on DB
- * read failure (fail closed).
+ * ALWAYS validates `graphID` and every concept ID as UUIDs, requires a `RunView`-capable provider,
+ * and queries `MJ: Graph Concepts` (`GraphID = '...' AND Status = 'Rejected' AND ID IN (...)`) as
+ * the authoritative DB source of truth. Never silently falls back to an empty set or in-memory
+ * status when `RunView` is unavailable, and NEVER treats `'Deprecated'` as rejected. Throws on
+ * invalid UUIDs, missing `RunView`, or DB read failure (fail closed).
  */
 export async function LoadRejectedConceptIDs(
     graphID: string,
     conceptIDs: readonly string[],
     provider: IMetadataProvider,
     contextUser: UserInfo,
-    concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
 ): Promise<UUIDSet> {
     const trimmedGraphID = graphID?.trim() ?? '';
     if (!trimmedGraphID || !IsValidUUID(trimmedGraphID)) {
@@ -564,17 +562,13 @@ export async function LoadRejectedConceptIDs(
         requestedIDs.push(trimmed);
     }
 
-    if (requestedIDs.length === 0) {
-        return rejected;
+    if (!hasRunViewProvider(provider)) {
+        const msg = `LoadRejectedConceptIDs: provider has no RunView for GraphID '${graphID}'`;
+        LogError(msg);
+        throw new Error(msg);
     }
 
-    // In-memory test harness with no RunView provider: fall back to caller-supplied Status.
-    if (!hasRunViewProvider(provider)) {
-        for (const c of concepts ?? []) {
-            if (c.ConceptID && requestedSet.Has(c.ConceptID) && c.Status === 'Rejected') {
-                rejected.Add(c.ConceptID);
-            }
-        }
+    if (requestedIDs.length === 0) {
         return rejected;
     }
 
@@ -636,18 +630,20 @@ export async function LookupRejectedConceptsByNameOrSynonym(
         LogError(msg);
         throw new Error(msg);
     }
-    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
-    if (wanted.size === 0) {
-        return [];
-    }
     if (!hasRunViewProvider(provider)) {
         const msg = `LookupRejectedConceptsByNameOrSynonym: provider has no RunView for GraphID '${graphID}'`;
         LogError(msg);
         throw new Error(msg);
     }
+    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    if (wanted.size === 0) {
+        return [];
+    }
     const rv = RunView.FromMetadataProvider(provider);
     const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
-    const nameCol = isPostgres ? 'LOWER(BTRIM("Name"))' : 'LOWER(LTRIM(RTRIM([Name])))';
+    const nameCol = isPostgres
+        ? 'LOWER(BTRIM("Name", E\' \\t\\r\\n\'))'
+        : "LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))))";
     const synonymsCol = isPostgres ? 'LOWER("Synonyms")' : 'LOWER([Synonyms])';
     const baseFilter = WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' });
     const uniqueTerms = [...wanted];
@@ -659,7 +655,7 @@ export async function LookupRejectedConceptsByNameOrSynonym(
         const batch = uniqueTerms.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
         const nameInClause = `${nameCol} IN (${batch.map((t) => `'${EscapeSQLString(t)}'`).join(', ')})`;
         const synonymLikeClauses = batch.map(
-            (t) => `${synonymsCol} LIKE '%${EscapeSQLString(buildQuotedJsonLikePattern(t, isPostgres))}%'`,
+            (t) => `${synonymsCol} LIKE '%${EscapeSQLString(buildJsonSubstringLikePattern(t, isPostgres))}%'`,
         );
         const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Synonyms' | 'Status'>>(
             {
@@ -698,13 +694,13 @@ export async function LookupRejectedConceptsByNameOrSynonym(
     return matches;
 }
 
-/** Escapes a lowercased term as a JSON-quoted SQL `LIKE` pattern safe for SQL Server (`[`, `%`, `_`) and PostgreSQL (`\`, `%`, `_`). */
-function buildQuotedJsonLikePattern(lowerTerm: string, isPostgres: boolean): string {
-    const jsonLiteral = JSON.stringify(lowerTerm);
+/** Escapes a lowercased term's JSON-encoded body (without outer quotes, so whitespace-padded JSON strings match) as a SQL `LIKE` pattern safe for SQL Server (`[`, `%`, `_`) and PostgreSQL (`\`, `%`, `_`). */
+function buildJsonSubstringLikePattern(lowerTerm: string, isPostgres: boolean): string {
+    const jsonBody = JSON.stringify(lowerTerm).slice(1, -1);
     if (isPostgres) {
-        return jsonLiteral.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+        return jsonBody.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
     }
-    return jsonLiteral.replace(/\[/g, '[[]').replace(/%/g, '[%]').replace(/_/g, '[_]');
+    return jsonBody.replace(/\[/g, '[[]').replace(/%/g, '[%]').replace(/_/g, '[_]');
 }
 
 function hasRunViewProvider(provider: IMetadataProvider | null | undefined): boolean {

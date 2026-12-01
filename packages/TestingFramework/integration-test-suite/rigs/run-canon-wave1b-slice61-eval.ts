@@ -165,7 +165,7 @@ function roundUsd(value: number): number { return Math.round(value * COST_ROUNDI
 function emptyMatcherTelemetry(): MatcherTelemetry { return { Calls: 0, SameCount: 0, BroaderCount: 0, NarrowerCount: 0, DistinctCount: 0, ConflictsCount: 0, ProposedSynonymCount: 0 }; }
 
 function toSeedConceptStatus(status: GraphStageUpsertStatus): ExistingGraphConceptSeed['Status'] {
-    return status === 'Approved' ? 'Approved' : status === 'Provisional' ? 'Provisional' : 'Proposed';
+    return status === 'Approved' || status === 'Provisional' || status === 'Proposed' || status === 'Rejected' || status === 'Deprecated' ? status : 'Proposed';
 }
 
 class InMemoryVectorOverlayStore implements IGraphOverlayStore {
@@ -453,7 +453,6 @@ function buildVectorAdapter(
             inRunConceptVectors.set(NormalizeUUID(concept.ConceptID), { Seed: concept, Vector: vec });
             return vec;
         },
-        LoadRejectedConceptIDs: async () => new UUIDSet(),
     };
 }
 

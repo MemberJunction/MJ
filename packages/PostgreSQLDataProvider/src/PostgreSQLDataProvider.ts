@@ -1379,7 +1379,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
      *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
      *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
-     *   - `JSON_VALUE(expr, '$.a.b')`         -> `(CASE WHEN jsonb_typeof(((expr)::jsonb #> ARRAY['a', 'b'])) IN ('object', 'array', 'null') THEN NULL ELSE ((expr)::jsonb #>> ARRAY['a', 'b']) END)` (scalar-only JSONB extraction matching SQL Server `JSON_VALUE`)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> `(CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof(((expr)::jsonb #> ARRAY['a', 'b'])) IN ('object', 'array', 'null') THEN NULL ELSE ((expr)::jsonb #>> ARRAY['a', 'b']) END) ELSE NULL END)` (planner-safe scalar-only JSONB extraction matching SQL Server `JSON_VALUE`)
      *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
      *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
      *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
@@ -1488,11 +1488,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a scalar-only
-     * PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns text for
-     * JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON `null`,
-     * missing paths, or SQL `NULL` input (never regex-based; callers guarding against malformed
-     * strings use `CASE WHEN ISJSON(expr) = 1 THEN JSON_VALUE(expr, ...) ELSE NULL END`; Finding 170).
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a planner-safe,
+     * scalar-only PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns
+     * text for JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON
+     * `null`, missing paths, malformed text, bare JSON scalars, or SQL `NULL` input (never
+     * regex-based; Findings 170 & 182).
+     *
+     * Guarded internally with `pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[')`
+     * inside its own `CASE` expression so PostgreSQL can NEVER throw on malformed rows even if the
+     * planner reorders outer `AND` predicates (e.g. `WHERE ISJSON(col) = 1 AND JSON_VALUE(col, ...)`)
+     * or skips CTE materialization.
      *
      * Complex JSON paths outside simple dot-separated object keys are left verbatim.
      */
@@ -1520,7 +1525,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 continue;
             }
             const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
-            const replacement = `(CASE WHEN jsonb_typeof(((${expr})::jsonb #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE ((${expr})::jsonb #>> ARRAY[${arrayElements}]) END)`;
+            const replacement = `(CASE WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof(((${expr})::jsonb #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE ((${expr})::jsonb #>> ARRAY[${arrayElements}]) END) ELSE NULL END)`;
             result += sql.slice(cursor, m.index) + replacement;
             cursor = parsed.end + 1;
             re.lastIndex = parsed.end + 1;

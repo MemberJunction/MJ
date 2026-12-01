@@ -627,6 +627,7 @@ async function main(): Promise<void> {
                 ExtractorVendorNames: extractorVendors,
                 MaxConceptsPerDocument: cli.MaxConceptsPerDoc,
                 MaxEdgesPerDocument: cli.MaxEdgesPerDoc,
+                ...(strongSnapshot.RawModelOutputs ? { RawModelOutputs: strongSnapshot.RawModelOutputs } : {}),
                 ...(cli.SampleSeed ? { SampleSeed: cli.SampleSeed } : {}),
             },
         );

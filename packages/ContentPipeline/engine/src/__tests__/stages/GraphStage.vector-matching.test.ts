@@ -189,11 +189,6 @@ function buildTestVectorHarness(
             inRunConceptVectors.set(NormalizeUUID(c.ConceptID), { Seed: c, Vector: vector });
             return vector;
         },
-        LoadRejectedConceptIDs: async (_graphID, ids) => {
-            const out = new UUIDSet();
-            for (const id of ids) if (store.RejectedIDs.Has(id)) out.Add(id);
-            return out;
-        },
     };
     return { embedder, chunkVectors, conceptIndex, groundingIndex, fetchCalls, embeddedTexts, syncedConceptIDs, matcherRequests, adapter };
 }
@@ -561,8 +556,8 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
             expect(call.ExtraFilter).toContain('AND');
         }
         expect(String(ssConceptCalls[1].ExtraFilter)).toContain("LOWER([Name]) IN ('grace period')");
-        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER(LTRIM(RTRIM([Name]))) IN ('grace period', 'late alias')");
-        expect(String(ssConceptCalls[2].ExtraFilter)).toContain(`LOWER([Synonyms]) LIKE '%"late alias"%'`);
+        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' ')))) IN ('grace period', 'late alias')");
+        expect(String(ssConceptCalls[2].ExtraFilter)).toContain(`LOWER([Synonyms]) LIKE '%late alias%'`);
         expect(ssConceptCalls[2].MaxRows).toBeUndefined();
 
         const pg = makeSpyProvider('postgresql');
@@ -903,7 +898,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(adminLogs.some((m) => m.includes('[CanonAdmin][D68]') && m.includes('Novel Concept Carrying Rejected Synonym'))).toBe(true);
     });
 
-    it('Findings 178 & 179: in-memory store with real RunView provider never offers rejected concepts; isolated check invalid verdict/error fails closed uniformly and attributes prompt runs to System/Owner', async () => {
+    it('Findings 178, 179 & 181: in-memory store with real RunView provider never offers rejected concepts; isolated check invalid verdict/error fails closed uniformly and omits run-log prompt/result without user switching', async () => {
         // 1. Finding 178: in-memory store holding a rejected concept (non-UUID ID) with a RunView-capable provider NEVER offers it
         const inMemStore = new VectorBackedTestStore();
         const rejectedNonUuid = seed('CONCEPT-REJ-NON-UUID', 'Banned Legacy Term', { Status: 'Rejected', Description: 'Rejected.' });
@@ -959,20 +954,15 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Invalid Verdict': not written");
         expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Throws Error': not written");
 
-        // 3. Finding 179: ManagedPromptConceptResolutionModel resolves System/Owner user & clears agent/parent links on isolated calls
+        // 3. Finding 181: ManagedPromptConceptResolutionModel sets OmitPromptAndResultInRunLog ONLY on isolated checks with NO user switching
         const authorUser = new UserInfo(undefined, { ID: 'aaaa1111-1111-4111-8111-000000000001', Name: 'UIAuthor', Email: 'ui@test.mj', Type: 'User', IsActive: true });
-        const sysUserID = 'bbbb2222-2222-4222-8222-000000000001';
-        const sysProvider = {
-            Entities: [], Applications: [], CurrentUser: authorUser,
-            RunView: async <T,>(p: RunViewParams): Promise<RunViewResult<T>> =>
-                p.EntityName === 'MJ: Users' ? ok([{ ID: sysUserID, Name: 'System', Email: 'sys@test.mj', FirstName: 'System', LastName: '', Type: 'Owner', IsActive: true }] as unknown as T[]) : ok([] as T[]),
-        } as unknown as IMetadataProvider;
-        let capturedParams: { contextUserID?: string; UserID?: string; agentId?: string; parentPromptRunId?: string } | null = null;
+        const simpleProvider = { Entities: [], Applications: [], CurrentUser: authorUser, RunView: async () => ok([]) } as unknown as IMetadataProvider;
+        const capturedCalls: Array<{ contextUserID?: string; UserID?: string; agentId?: string; parentPromptRunId?: string; OmitPromptAndResultInRunLog?: boolean }> = [];
         class CapturingResolutionModel extends ManagedPromptConceptResolutionModel {
             protected override CreatePromptRunner() {
                 return {
-                    ExecutePrompt: async (p: { contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string }) => {
-                        capturedParams = { contextUserID: p.contextUser?.ID, UserID: p.UserID, agentId: p.agentId, parentPromptRunId: p.parentPromptRunId };
+                    ExecutePrompt: async (p: { contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string; OmitPromptAndResultInRunLog?: boolean }) => {
+                        capturedCalls.push({ contextUserID: p.contextUser?.ID, UserID: p.UserID, agentId: p.agentId, parentPromptRunId: p.parentPromptRunId, OmitPromptAndResultInRunLog: p.OmitPromptAndResultInRunLog });
                         return { success: true, result: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, promptRun: { ID: 'pr-iso', Cost: 0.001 } };
                     },
                 } as unknown as ReturnType<ManagedPromptConceptResolutionModel['CreatePromptRunner']>;
@@ -980,11 +970,11 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         }
         vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([{ ID: 'p-res', Name: 'Graph Concept Resolution', Status: 'Active' } as never]);
-        await new CapturingResolutionModel().ResolveConcept({
-            Candidate: concept('Test Candidate'), OfferedNeighbors: [], SectionContext: 'ctx',
-            OverlayConfig: { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
-            ContextUser: authorUser, Provider: sysProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: true,
-        });
-        expect(capturedParams).toEqual({ contextUserID: sysUserID, UserID: sysUserID, agentId: undefined, parentPromptRunId: undefined });
+        const overlayCfg = { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig;
+        const model = new CapturingResolutionModel();
+        await model.ResolveConcept({ Candidate: concept('Isolated Candidate'), OfferedNeighbors: [], SectionContext: 'ctx', OverlayConfig: overlayCfg, ContextUser: authorUser, Provider: simpleProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: true });
+        await model.ResolveConcept({ Candidate: concept('Readable Candidate'), OfferedNeighbors: [], SectionContext: 'ctx', OverlayConfig: overlayCfg, ContextUser: authorUser, Provider: simpleProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: false });
+        expect(capturedCalls[0]).toEqual({ contextUserID: authorUser.ID, UserID: undefined, agentId: undefined, parentPromptRunId: undefined, OmitPromptAndResultInRunLog: true });
+        expect(capturedCalls[1]).toEqual({ contextUserID: authorUser.ID, UserID: undefined, agentId: undefined, parentPromptRunId: undefined, OmitPromptAndResultInRunLog: undefined });
     });
 });

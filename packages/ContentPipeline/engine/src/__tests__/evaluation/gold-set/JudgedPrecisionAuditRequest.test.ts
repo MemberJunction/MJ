@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
@@ -12,6 +14,7 @@ import {
     CANON_REVIEWER_AGENT_NAME,
     EvaluateJudgedPrecisionAuditResponse,
     ExtractSourcePassageForAuditItem,
+    FormatSourcePassageMatchNote,
     RaiseJudgedPrecisionAuditRequest,
     ReadJudgedPrecisionAuditReport,
     type AuditRequestRecordView,
@@ -239,7 +242,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             expect(legacyGetEntity).not.toHaveBeenCalled();
         }
 
-        // 2. Sampled item with SourcePassageFound: false is explicitly marked unlocated (never silently substituted, and still raisable on real snapshots).
+        // 2. Sampled item with SourcePassageFound: false is REFUSED (never silently substituted or allowed through).
         const missingPassageSnapshot = makeSnapshot({
             MissingPassageCount: 1,
             Verdicts: base.Verdicts.map((v, idx) =>
@@ -248,18 +251,26 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
                           ...v,
                           SourcePassage: '',
                           SourcePassageFound: false,
+                          SourcePassageMatchMethod: 'not-found' as const,
                           SourcePassageMissingParts: ['Dues Grace Period'],
                       }
                     : v,
             ),
         });
-        const itemsWithUnlocated = BuildBlindAuditSampleItems(missingPassageSnapshot);
-        expect(itemsWithUnlocated).toHaveLength(2);
-        expect(itemsWithUnlocated[0].SourcePassageFound).toBe(true);
-        expect(itemsWithUnlocated[1].SourcePassageFound).toBe(false);
-        expect(itemsWithUnlocated[1].SourcePassageMissingParts).toEqual(['Dues Grace Period']);
-        expect(itemsWithUnlocated[1].DocumentPassage).toContain('Source passage not located');
-        expect(itemsWithUnlocated[1].DocumentPassage).toContain('Dues Grace Period');
+        expect(() => BuildBlindAuditSampleItems(missingPassageSnapshot)).toThrow(
+            /D69 audit request refused.*SourcePassageFound !== true.*Dues Grace Period/i,
+        );
+        const missingRunView = makeMetadataRunViewMock();
+        const missingGetEntity = vi.fn();
+        await expect(
+            RaiseJudgedPrecisionAuditRequest(
+                { Snapshot: missingPassageSnapshot },
+                MOCK_USER,
+                asProvider({ RunView: missingRunView, GetEntityObject: missingGetEntity }),
+            ),
+        ).rejects.toThrow(/D69 audit request refused.*SourcePassageFound !== true/i);
+        expect(missingRunView).not.toHaveBeenCalled();
+        expect(missingGetEntity).not.toHaveBeenCalled();
 
         // 3. Sampled item claiming SourcePassageFound: true with whitespace-only SourcePassage is refused before any DB call.
         const blankPassageSnapshot = makeSnapshot({
@@ -595,7 +606,13 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             ItemKind: 'concept',
             Name: 'Dues Grace Period',
         });
-        expect(selectedForConcept).toEqual({ Found: true, Passage: sectionGrace, MissingParts: [] });
+        expect(selectedForConcept).toEqual({
+            Found: true,
+            Passage: sectionGrace,
+            MatchMethod: 'exact',
+            MatchedTerm: 'Dues Grace Period',
+            MissingParts: [],
+        });
 
         // Same-section edge returns the single matching section.
         const selectedForSameSectionEdge = SelectSectionForJudgedItem(multiSectionDoc, {
@@ -603,7 +620,13 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             EdgeSourceName: 'Billing Guide',
             EdgeTargetName: 'Dues Grace Period',
         });
-        expect(selectedForSameSectionEdge).toEqual({ Found: true, Passage: sectionGrace, MissingParts: [] });
+        expect(selectedForSameSectionEdge).toEqual({
+            Found: true,
+            Passage: sectionGrace,
+            MatchMethod: 'exact',
+            MatchedTerm: 'Billing Guide | Dues Grace Period',
+            MissingParts: [],
+        });
 
         // Cross-section edge combines BOTH sections joined by '\n\n---\n\n'.
         const crossSectionDoc = `${sectionAlpha}\n\n${sectionBilling}\n\n## Dues Grace Period Policy\nMembers receive a 60-day Dues Grace Period after invoice issuance.\n\n${sectionOmega}`;
@@ -613,6 +636,8 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             EdgeTargetName: 'Dues Grace Period',
         });
         expect(twoSectionEdge.Found).toBe(true);
+        expect(twoSectionEdge.MatchMethod).toBe('exact');
+        expect(twoSectionEdge.MatchedTerm).toBe('Billing Guide | Dues Grace Period');
         expect(twoSectionEdge.MissingParts).toEqual([]);
         expect(twoSectionEdge.Passage).toBe(
             `${sectionBilling}${MULTI_SECTION_PASSAGE_SEPARATOR}## Dues Grace Period Policy\nMembers receive a 60-day Dues Grace Period after invoice issuance.`,
@@ -623,6 +648,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(SelectSectionForJudgedItem(shortDoc, { ItemKind: 'concept', Name: 'Unmatched Term' })).toEqual({
             Found: false,
             Passage: '',
+            MatchMethod: 'not-found',
             MissingParts: ['Unmatched Term'],
         });
         expect(
@@ -634,6 +660,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         ).toEqual({
             Found: false,
             Passage: '',
+            MatchMethod: 'not-found',
             MissingParts: ['Missing Endpoint'],
         });
 
@@ -750,8 +777,52 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(SelectSectionForJudgedItem(multiSectionDoc, { ItemKind: 'concept', Name: adversarial })).toEqual({
             Found: false,
             Passage: '',
+            MatchMethod: 'not-found',
             MissingParts: [adversarial.trim()],
         });
         expect(Date.now() - t0).toBeLessThan(100);
+    });
+
+    it('displays SourcePassageMatchMethod & SourcePassageMatchedTerm clearly in audit RequestText and helpText, and succeeds cleanly on the real committed wave1b-judged-precision.json (Finding 173)', () => {
+        expect(FormatSourcePassageMatchNote('synonym', 'Derived Agent')).toBe('Matched via synonym: "Derived Agent"');
+        expect(FormatSourcePassageMatchNote('entity-name', 'AIPromptRun')).toBe('Matched via entity name: "AIPromptRun"');
+        expect(FormatSourcePassageMatchNote('extracted-section', '1. The mental model')).toBe(
+            'Extracted from section: "1. The mental model"',
+        );
+        expect(FormatSourcePassageMatchNote('exact', 'Dues Grace Period')).toBe('Matched verbatim: "Dues Grace Period"');
+
+        const base = makeSnapshot();
+        const annotatedSnapshot = makeSnapshot({
+            Verdicts: base.Verdicts.map((v, idx) =>
+                idx === 0
+                    ? { ...v, SourcePassageMatchMethod: 'synonym' as const, SourcePassageMatchedTerm: 'Derived Agent' }
+                    : idx === 2
+                      ? { ...v, SourcePassageMatchMethod: 'extracted-section' as const, SourcePassageMatchedTerm: 'Billing Guide > Grace Period' }
+                      : v,
+            ),
+        });
+        const annotatedItems = BuildBlindAuditSampleItems(annotatedSnapshot);
+        const { RequestText, ResponseSchema } = BuildJudgedPrecisionAuditFormAndRequest(annotatedSnapshot, annotatedItems);
+        expect(RequestText).toContain('Matched via synonym: "Derived Agent"');
+        expect(RequestText).toContain('Extracted from section: "Billing Guide > Grace Period"');
+        expect(ResponseSchema.questions[0].helpText).toContain('Matched via synonym: "Derived Agent"');
+        expect(ResponseSchema.questions[1].helpText).toContain('Extracted from section: "Billing Guide > Grace Period"');
+
+        // Real committed wave1b-judged-precision.json must build 20/20 grounded audit items cleanly with ZERO missing passages.
+        const realSnapshotPath = resolve(__dirname, '../../../evaluation/gold-set/wave1b-judged-precision.json');
+        const realSnapshot = JSON.parse(readFileSync(realSnapshotPath, 'utf8')) as JudgedPrecisionSnapshot;
+        expect(realSnapshot.SchemaVersion).toBe(JUDGED_PRECISION_SCHEMA_VERSION);
+        expect(realSnapshot.MissingPassageCount).toBe(0);
+        const realAuditItems = BuildBlindAuditSampleItems(realSnapshot);
+        expect(realAuditItems).toHaveLength(20);
+        for (const item of realAuditItems) {
+            expect(item.SourcePassageFound).toBe(true);
+            expect(item.DocumentPassage.trim().length).toBeGreaterThan(0);
+            expect(item.SourcePassageMatchMethod).toBeDefined();
+            expect(item.SourcePassageMatchMethod).not.toBe('not-found');
+            expect(item.SourcePassageMatchedTerm?.trim().length).toBeGreaterThan(0);
+        }
+        const realBuilt = BuildJudgedPrecisionAuditFormAndRequest(realSnapshot, realAuditItems);
+        expect(realBuilt.ResponseSchema.questions).toHaveLength(20);
     });
 });

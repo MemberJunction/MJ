@@ -17,8 +17,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import type { MJUserEntity } from '@memberjunction/core-entities';
+import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -203,65 +202,6 @@ export function ValidateConceptMatchPayload(
     };
 }
 
-/** Per-provider cache of the active System/Owner `UserInfo` used to isolate unreadable rejected-concept prompt runs (D50, Finding 179). */
-const isolatedSystemUserCache = new WeakMap<IMetadataProvider, Promise<UserInfo | null>>();
-
-/**
- * Resolves an active System or Owner `UserInfo` for server-side isolated rejected-concept checks so
- * persisted `MJ: AI Prompt Runs` rows are NEVER attributed to or readable by a non-admin author (D50, Finding 179).
- */
-async function resolveIsolatedSystemUser(provider: IMetadataProvider, authorUser: UserInfo): Promise<UserInfo | null> {
-    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
-        return provider?.CurrentUser?.Type === 'Owner' ? provider.CurrentUser : null;
-    }
-    let pending = isolatedSystemUserCache.get(provider);
-    if (!pending) {
-        pending = (async (): Promise<UserInfo | null> => {
-            const queryUser = provider.CurrentUser ?? authorUser;
-            const rv = RunView.FromMetadataProvider(provider);
-            const res = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'FirstName' | 'LastName' | 'Type' | 'IsActive'>>(
-                { EntityName: 'MJ: Users', Fields: ['ID', 'Name', 'Email', 'FirstName', 'LastName', 'Type', 'IsActive'], ExtraFilter: `(Name = 'System' OR Type = 'Owner') AND IsActive = 1`, ResultType: 'simple' },
-                queryUser,
-            );
-            if (!res.Success) {
-                LogError(`ManagedPromptConceptResolutionModel: failed resolving System/Owner user for isolated check: ${res.ErrorMessage}`);
-                isolatedSystemUserCache.delete(provider);
-                return null;
-            }
-            const activeRows = (res.Results ?? []).filter((u) => Boolean(u.ID) && u.IsActive !== false);
-            const candidates = [
-                ...activeRows.filter((u) => !UUIDsEqual(u.ID, authorUser.ID) && u.Name?.trim().toLowerCase() === 'system'),
-                ...activeRows.filter((u) => !UUIDsEqual(u.ID, authorUser.ID) && u.Type === 'Owner'),
-                ...activeRows.filter((u) => u.Name?.trim().toLowerCase() === 'system' || u.Type === 'Owner'),
-            ];
-            if (candidates.length === 0) { isolatedSystemUserCache.delete(provider); return null; }
-            const rolesRes = await rv.RunView<{ UserID: string; RoleID: string; Role: string }>(
-                { EntityName: 'MJ: User Roles', Fields: ['UserID', 'RoleID', 'Role'], ExtraFilter: candidates.map((u) => `UserID = '${u.ID.replace(/'/g, "''")}'`).join(' OR '), ResultType: 'simple' },
-                queryUser,
-            );
-            if (!rolesRes.Success) {
-                LogError(`ManagedPromptConceptResolutionModel: failed loading MJ: User Roles for isolated System/Owner user: ${rolesRes.ErrorMessage}`);
-                isolatedSystemUserCache.delete(provider);
-                return null;
-            }
-            const rolesByUser = new UUIDMap<Array<{ UserID: string; RoleID: string; Role: string }>>();
-            for (const ur of rolesRes.Results ?? []) {
-                const list = rolesByUser.Get(ur.UserID) ?? [];
-                list.push(ur);
-                rolesByUser.Set(ur.UserID, list);
-            }
-            const preferred = candidates.find((u) => (rolesByUser.Get(u.ID)?.length ?? 0) > 0) ?? candidates[0];
-            return new UserInfo(provider, { ID: preferred.ID, Name: preferred.Name, Email: preferred.Email, FirstName: preferred.FirstName, LastName: preferred.LastName, Type: preferred.Type, IsActive: true, UserRoles: rolesByUser.Get(preferred.ID) ?? [] });
-        })().catch((err) => {
-            isolatedSystemUserCache.delete(provider);
-            LogError(`ManagedPromptConceptResolutionModel: resolving System/Owner user threw: ${err instanceof Error ? err.message : String(err)}`);
-            return null;
-        });
-        isolatedSystemUserCache.set(provider, pending);
-    }
-    return pending;
-}
-
 /**
  * Production {@link IConceptResolutionModel} backed by MJ's managed prompt
  * `"Graph Concept Resolution"` via `AIPromptRunner`.
@@ -272,18 +212,8 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
     }
 
     public async ResolveConcept(request: ConceptResolutionModelRequest): Promise<ConceptResolutionModelResponse> {
-        let isolatedSystemUser: UserInfo | null = null;
-        if (request.IsIsolatedRejectedCheck) {
-            isolatedSystemUser = await resolveIsolatedSystemUser(request.Provider, request.ContextUser);
-            if (!isolatedSystemUser && request.ContextUser?.Type !== 'Owner') {
-                throw new GraphModelExtractionError(
-                    'Isolated rejected-concept check could not resolve an active System/Owner user for prompt-run isolation',
-                );
-            }
-        }
-        const effectiveUser = isolatedSystemUser ?? request.ContextUser;
         const engine = AIEngine.Instance;
-        await engine.Config(false, effectiveUser, request.Provider);
+        await engine.Config(false, request.ContextUser, request.Provider);
         const target = CONCEPT_RESOLUTION_PROMPT_NAME.toLowerCase();
         const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target && p.Status === 'Active');
         if (!prompt) {
@@ -292,7 +222,7 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
             );
         }
 
-        const params = this.BuildPromptParams(prompt, request, isolatedSystemUser);
+        const params = this.BuildPromptParams(prompt, request);
         const runner = this.CreatePromptRunner();
         let runResult: AIPromptRunResult<ExtractionRawRecord>;
         try {
@@ -325,26 +255,22 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
         };
     }
 
-    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88, D50 Finding 179). */
+    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88, D50 Finding 181). */
     public BuildPromptParams(
         prompt: MJAIPromptEntityExtended,
         request: ConceptResolutionModelRequest,
-        isolatedSystemUser?: UserInfo | null,
     ): AIPromptParams {
         const params = new AIPromptParams();
         params.prompt = prompt;
         params.provider = request.Provider;
+        params.contextUser = request.ContextUser;
         if (request.IsIsolatedRejectedCheck) {
-            // Finding 179 (D50): isolate prompt-run ownership to System/Owner and clear any agent/parent linkage
-            // so the author NEVER owns or reads a prompt run containing unreadable rejected concept details.
-            params.contextUser = isolatedSystemUser ?? request.ContextUser;
-            if (isolatedSystemUser?.ID) {
-                params.UserID = isolatedSystemUser.ID;
-            }
+            // Finding 181 (D50): omit prompt messages and result text from persisted MJ: AI Prompt Runs
+            // (and any child AI JSON repair runs via PickPromptExecutionScope) so unreadable rejected
+            // concept details are NEVER written to the run log, without switching contextUser.
+            params.OmitPromptAndResultInRunLog = true;
             params.agentId = undefined;
             params.parentPromptRunId = undefined;
-        } else {
-            params.contextUser = request.ContextUser;
         }
         if (request.OverlayConfig.AIConfigurationID) {
             params.configurationId = request.OverlayConfig.AIConfigurationID;

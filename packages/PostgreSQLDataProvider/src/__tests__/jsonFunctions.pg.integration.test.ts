@@ -62,18 +62,25 @@ function makeTestEntityInfo(): EntityInfo {
     });
 }
 
-describeIfPG('PostgreSQLDataProvider ISJSON & JSON_VALUE — live PostgreSQL parity (Finding 170)', () => {
+describeIfPG('PostgreSQLDataProvider ISJSON & JSON_VALUE — live PostgreSQL parity (Findings 170 & 182)', () => {
     let pool: pg.Pool;
+    let client: pg.PoolClient;
+    let nextRowId = 1;
     const provider = new TestablePostgreSQLDataProvider();
     const entityInfo = makeTestEntityInfo();
 
+    /**
+     * Evaluates a translated clause directly against a real PostgreSQL table column (no CTE
+     * or `MATERIALIZED` workaround — Finding 182).
+     */
     async function evalTranslatedClause<T>(clause: string, payload: string | null): Promise<T | null> {
         const translated = provider.TransformClause(clause, entityInfo);
-        // MATERIALIZED prevents PostgreSQL subquery pull-up from constant-folding an inline `$1::text`
-        // parameter into `::jsonb` (IMMUTABLE) ahead of `STABLE` `pg_input_is_valid(...)` in CASE WHEN,
-        // faithfully matching how real table columns are evaluated at runtime.
-        const sql = `WITH t AS MATERIALIZED (SELECT $1::text AS "Payload") SELECT ${translated} AS "Result" FROM t`;
-        const res = await pool.query<{ Result: T | null }>(sql, [payload]);
+        const rowId = nextRowId++;
+        await client.query(`INSERT INTO pg_json_eval_rows ("ID", "Payload") VALUES ($1, $2)`, [rowId, payload]);
+        const res = await client.query<{ Result: T | null }>(
+            `SELECT ${translated} AS "Result" FROM pg_json_eval_rows WHERE "ID" = $1`,
+            [rowId],
+        );
         return res.rows[0]?.Result ?? null;
     }
 
@@ -85,12 +92,15 @@ describeIfPG('PostgreSQLDataProvider ISJSON & JSON_VALUE — live PostgreSQL par
             user: PG_USER,
             password: PG_PASSWORD,
         });
-        const ver = await pool.query<{ server_version_num: string }>('SHOW server_version_num');
+        client = await pool.connect();
+        const ver = await client.query<{ server_version_num: string }>('SHOW server_version_num');
         const major = Math.floor(Number.parseInt(ver.rows[0].server_version_num, 10) / 10000); // PostgreSQL encodes server_version_num as major * 10000 + minor
         expect(major).toBeGreaterThanOrEqual(16);
+        await client.query(`CREATE TEMP TABLE pg_json_eval_rows ("ID" int PRIMARY KEY, "Payload" text)`);
     });
 
     afterAll(async () => {
+        client?.release();
         await pool?.end();
     });
 
@@ -216,30 +226,58 @@ describeIfPG('PostgreSQLDataProvider ISJSON & JSON_VALUE — live PostgreSQL par
             ).toBeNull();
         });
 
-        it('filters a real table containing mixed valid, malformed, object, array, and NULL rows via WHERE without throwing', async () => {
-            const client = await pool.connect();
-            try {
-                await client.query(`CREATE TEMP TABLE pg_json_parity_test ("ID" int, "Payload" text)`);
-                await client.query(
-                    `INSERT INTO pg_json_parity_test ("ID", "Payload") VALUES
-                        (1, '{"GraphOverlay":{"Enabled":true}}'),
-                        (2, '{"GraphOverlay":{"Enabled":false}}'),
-                        (3, '{oops'),
-                        (4, '{"GraphOverlay":{"Enabled":{"nested":1}}}'),
-                        (5, '{"GraphOverlay":{"Enabled":[true]}}'),
-                        (6, NULL)`,
-                );
-                const whereSql = provider.TransformClause(
-                    `CASE WHEN ISJSON(Payload) = 1 THEN JSON_VALUE(Payload, '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
-                    entityInfo,
-                );
-                const res = await client.query<{ ID: number }>(
-                    `SELECT "ID" FROM pg_json_parity_test WHERE ${whereSql} ORDER BY "ID"`,
-                );
-                expect(res.rows.map((r) => r.ID)).toEqual([1]);
-            } finally {
-                client.release();
-            }
+        it('filters a real table with malformed/non-scalar rows directly in WHERE across CASE WHEN, unguarded AND, and standalone JSON_VALUE without throwing (Finding 182)', async () => {
+            await client.query(`CREATE TEMP TABLE pg_json_parity_test ("ID" int PRIMARY KEY, "Payload" text)`);
+            await client.query(
+                `INSERT INTO pg_json_parity_test ("ID", "Payload") VALUES
+                    (1, '{"GraphOverlay":{"Enabled":"true","Tag":"alpha"}}'),
+                    (2, '{"GraphOverlay":{"Enabled":true}}'),
+                    (3, '{"GraphOverlay":{"Enabled":false}}'),
+                    (4, '{"GraphOverlay":{"Enabled":42}}'),
+                    (5, '{"GraphOverlay":{"Enabled":{"nested":true}}}'),
+                    (6, '{"GraphOverlay":{"Enabled":[true]}}'),
+                    (7, '{"GraphOverlay":{"Enabled":null}}'),
+                    (8, '{"Other":{"Key":"val"}}'),
+                    (9, '{oops'),
+                    (10, 'not-json'),
+                    (11, ''),
+                    (12, '[1, 2, 3]'),
+                    (13, '42'),
+                    (14, NULL)`,
+            );
+
+            // 1. Guarded CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END = 'true'
+            const caseWhere = provider.TransformClause(
+                `CASE WHEN ISJSON(Payload) = 1 THEN JSON_VALUE(Payload, '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
+                entityInfo,
+            );
+            const caseRes = await client.query<{ ID: number }>(
+                `SELECT "ID" FROM pg_json_parity_test WHERE ${caseWhere} ORDER BY "ID"`,
+            );
+            expect(caseRes.rows.map((r) => r.ID)).toEqual([1, 2]);
+
+            // 2. Unguarded AND shape (planner may reorder AND predicates) — must NEVER throw on malformed rows!
+            const andWhere = provider.TransformClause(
+                `ISJSON(Payload) = 1 AND JSON_VALUE(Payload, '$.GraphOverlay.Enabled') = 'true'`,
+                entityInfo,
+            );
+            const andRes = await client.query<{ ID: number }>(
+                `SELECT "ID" FROM pg_json_parity_test WHERE ${andWhere} ORDER BY "ID"`,
+            );
+            expect(andRes.rows.map((r) => r.ID)).toEqual([1, 2]);
+
+            // 3. Standalone JSON_VALUE against malformed rows — number scalar = '42' and NULL parity for object/array/json-null/missing/malformed/SQL-NULL
+            const numWhere = provider.TransformClause(`JSON_VALUE(Payload, '$.GraphOverlay.Enabled') = '42'`, entityInfo);
+            const numRes = await client.query<{ ID: number }>(
+                `SELECT "ID" FROM pg_json_parity_test WHERE ${numWhere} ORDER BY "ID"`,
+            );
+            expect(numRes.rows.map((r) => r.ID)).toEqual([4]);
+
+            const nullWhere = provider.TransformClause(`JSON_VALUE(Payload, '$.GraphOverlay.Enabled') IS NULL`, entityInfo);
+            const nullRes = await client.query<{ ID: number }>(
+                `SELECT "ID" FROM pg_json_parity_test WHERE ${nullWhere} ORDER BY "ID"`,
+            );
+            expect(nullRes.rows.map((r) => r.ID)).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
         });
     });
 });
