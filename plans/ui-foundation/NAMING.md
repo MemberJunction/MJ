@@ -231,13 +231,13 @@ Parts vocabulary. Shared across components so `header` means the same thing on a
 | `header` | top band of the component | `mj-dialog-titlebar`, `mj-window-titlebar`, `mj-page-header` |
 | `title` | the heading text inside the header | `[mjCardTitle]`, `[mjAccordionTitle]` |
 | `tools` | controls at the right of the header | `[mjCardTools]` |
-| `body` | the main content region | `[mjAccordionBody]`, `mj-page-body` |
+| `body` | the main content region of a stacked container (card, surface, dialog, page), between `header` and `footer`. For the middle column of a horizontal row use `content` | `[mjAccordionBody]`, `mj-page-body` |
 | `footer` | bottom band | `[mjCardFooter]` |
 | `actions` | buttons, usually in the footer | `[mjCardActions]`, `[mjAccordionActions]`, `mj-dialog-actions` |
 | `media` | image or illustration | nothing yet (`mj-card-image` in the call, same idea) |
 | `icon` | leading icon |  |
 | `leading` | start-aligned slot in a row or control for an icon, avatar or checkbox | `[mjRowLeading]` |
-| `content` | main text and detail column inside a row | `[mjRowContent]` |
+| `content` | main text and detail column inside a horizontal row, between `leading` and `trailing`. For a stacked region of a container use `body` | `[mjRowContent]` |
 | `trailing` | end-aligned slot in a row or control for a badge, value or action | `[mjRowTrailing]` |
 | `indicator` | small status dot or state marker inside a badge or row | `[mjBadgeIndicator]` |
 | `sparkline` | inline trend chart slot inside a stat tile | `[mjStatTileSparkline]` |
