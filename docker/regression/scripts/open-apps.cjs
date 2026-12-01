@@ -8,12 +8,19 @@
  *                                        each app, builds the workspace packages that the installed
  *                                        app packages use, then fails if a workspace @memberjunction
  *                                        package now also has a registry copy.
- *   node open-apps.cjs database          db-setup (database up). Runs `--database-only` for each app.
+ *   node open-apps.cjs database          db-setup (database up). Runs `--database-only` for each app,
+ *                                        in dependency order. An app that fails does not stop the
+ *                                        step: it is recorded as failed, each app of the list that
+ *                                        needs it is skipped, and the other apps install. The status
+ *                                        of each app goes to APPS_STATUS_FILE. OPEN_APPS_STRICT=true
+ *                                        stops the step at the first app that fails.
  *   node open-apps.cjs check-duplicates  Only the duplicate check.
  *
  * An entry holds its version against the same app as a dependency of a later entry: the database
- * step installs in list order (an installed app is not resolved again) and the package step in
- * reverse order (the last package install sets the version).
+ * step installs an app after the apps of the list that it needs (an installed app is not resolved
+ * again) and the package step in reverse list order (the last package install sets the version).
+ * The installer resolves a dependency that is not in the list, and a failure of that dependency
+ * is a failure of the entry. To let the other apps install, name each app in the list.
  *
  * Every install runs with `--non-interactive`. An empty list does nothing. An entry can name
  * `disableClientPackages`: app packages that the Explorer build must not import.
@@ -28,6 +35,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { DependencyNames, InstallTolerant, LastErrorLine } = require('./lib/open-apps-status.cjs');
 
 const LIST_PATH = process.env.OPEN_APPS_FILE || path.resolve(__dirname, '..', 'open-apps.json');
 const SECRET_PATH = '/run/secrets/github_token';
@@ -35,6 +43,9 @@ const MJ_CLI = 'packages/MJCLI/bin/run.js';
 const ROOT_MANIFEST = 'package.json';
 const PNPM_STORE = 'node_modules/.pnpm';
 const MJ_CONFIG = 'mj.config.cjs';
+const MANIFEST_FILE = 'mj-app.json';
+const STATUS_FILE = process.env.APPS_STATUS_FILE || '';
+const STRICT = process.env.OPEN_APPS_STRICT === 'true';
 
 /** Reads and checks the pinned list: an array of { repo, version }. */
 function readAppList() {
@@ -79,6 +90,62 @@ function run(command, args, env) {
 function installAll(apps, stepFlag, env) {
     for (const app of apps) {
         run('node', [MJ_CLI, 'app', 'install', app.repo, '--version', app.version, stepFlag, '--non-interactive', '--verbose'], env);
+    }
+}
+
+/** Reads the manifest of an app at its pinned version from GitHub. */
+async function fetchManifest(app, env) {
+    const [owner, repo] = new URL(app.repo).pathname.replace(/^\/|\.git$|\/$/g, '').split('/');
+    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${MANIFEST_FILE}?ref=v${app.version}`;
+    const headers = { Accept: 'application/vnd.github.raw', 'User-Agent': 'mj-regression-stack' };
+    if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+    const response = await fetch(url, { headers });
+    if (!response.ok) throw new Error(`Cannot read ${MANIFEST_FILE} of ${app.repo} at v${app.version} (HTTP ${response.status})`);
+    return response.json();
+}
+
+/** Runs the database step of one app. Prints the installer output and returns `{ Ok, Error }`. */
+function installDatabase(app, env) {
+    const args = [MJ_CLI, 'app', 'install', app.Repo, '--version', app.Version, '--database-only', '--non-interactive', '--verbose'];
+    console.log(`$ node ${args.join(' ')}`);
+    const result = spawnSync('node', args, { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+    process.stdout.write(output);
+    if (result.status === 0) return { Ok: true };
+    console.error(`The database step of ${app.Name} failed (exit ${result.status ?? result.signal}). The other apps continue.`);
+    return { Ok: false, Error: LastErrorLine(output) };
+}
+
+/** Writes the status of each app to APPS_STATUS_FILE, when it is set. */
+function writeStatus(rows) {
+    if (!STATUS_FILE) return;
+    const mjVersion = JSON.parse(fs.readFileSync('packages/MJCore/package.json', 'utf8')).version;
+    fs.mkdirSync(path.dirname(STATUS_FILE), { recursive: true });
+    fs.writeFileSync(STATUS_FILE, `${JSON.stringify({ MJVersion: mjVersion, Apps: rows }, null, 2)}\n`);
+    console.log(`Wrote the status of ${rows.length} Open Apps to ${STATUS_FILE}.`);
+}
+
+/**
+ * The database step. Records the status of each app. In strict mode the first failure ends the
+ * process with exit code 1.
+ */
+async function installDatabases(list, env) {
+    const apps = [];
+    for (const entry of list) {
+        const manifest = await fetchManifest(entry, env);
+        apps.push({ Name: manifest.name, Version: entry.version, Repo: entry.repo, Needs: DependencyNames(manifest) });
+    }
+    const rows = InstallTolerant(apps, (app) => {
+        const result = installDatabase(app, env);
+        if (!result.Ok && STRICT) {
+            console.error(`OPEN_APPS_STRICT is set: stopping at ${app.Name}.`);
+            process.exit(1);
+        }
+        return result;
+    });
+    writeStatus(rows);
+    for (const row of rows.filter((r) => r.Status !== 'installed')) {
+        console.log(`  ${row.Name} ${row.Version}: ${row.Status}${row.NeededApp ? ` (needs ${row.NeededApp})` : ''}${row.Error ? ` — ${row.Error}` : ''}`);
     }
 }
 
@@ -216,7 +283,7 @@ function disableClientPackages(names) {
     fs.writeFileSync(MJ_CONFIG, config.slice(0, clientStart) + clientPart);
 }
 
-function main() {
+async function main() {
     const step = process.argv[2];
     if (step === 'check-duplicates') return checkDuplicates();
     if (step !== 'packages' && step !== 'database') {
@@ -239,13 +306,11 @@ function main() {
         buildWorkspacePackagesUsedByApps(env);
         checkDuplicates();
     } else {
-        installAll(apps, '--database-only', env);
+        await installDatabases(apps, env);
     }
 }
 
-try {
-    main();
-} catch (err) {
+main().catch((err) => {
     console.error(err.message);
     process.exit(1);
-}
+});

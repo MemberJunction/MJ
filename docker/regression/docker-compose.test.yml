@@ -90,6 +90,10 @@ services:
       MJ_INSTALL_USER_EMAIL: "${MJ_INSTALL_USER_EMAIL:-}"
       MJ_INSTALL_TEMPLATE_FOR_NEW_USERS: "no"
       MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
+      # The Open App install writes the status of each app here; the lanes read it. With
+      # OPEN_APPS_STRICT=true the install stops at the first app that fails.
+      APPS_STATUS_FILE: /app/test-results/apps-status.json
+      OPEN_APPS_STRICT: "${OPEN_APPS_STRICT:-false}"
       # The shared test user. Its lists are the source of the list copies in test-user-fixtures.json.
       TEST_UID: "${TEST_UID:-}"
     # The test users are made here, before MJAPI starts (scripts/setup-per-test-users.cjs).
@@ -98,6 +102,7 @@ services:
       - ./db-setup-entrypoint.sh:/app/db-setup-entrypoint.sh:ro
       - ./scripts:/app/docker/regression/scripts:ro
       - ./test-metadata:/app/test-metadata:ro
+      - ./test-results:/app/test-results
       - ./test-user-fixtures.json:/app/docker/regression/test-user-fixtures.json:ro
       - ../../metadata-optional:/app/metadata-optional:ro
 

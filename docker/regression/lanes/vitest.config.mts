@@ -7,6 +7,6 @@ import { fileURLToPath } from 'node:url';
 export default defineConfig({
     test: {
         root: dirname(fileURLToPath(import.meta.url)),
-        include: ['lib/__tests__/**/*.test.mjs'],
+        include: ['lib/__tests__/**/*.test.mjs', '../scripts/lib/__tests__/**/*.test.mjs'],
     },
 });
