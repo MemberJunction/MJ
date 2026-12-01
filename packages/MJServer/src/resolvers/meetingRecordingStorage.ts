@@ -125,11 +125,24 @@ export async function StartMeetingRoomRecording(
     RoomName: roomName,
     Layout: layout,
     Storage: storage.Sink,
-    Filepath: `${storage.ObjectKeyPrefix}${roomName}/${Date.now()}.mp4`,
+    Filepath: `${storage.ObjectKeyPrefix}${RecordingKeySegment(roomName)}/${Date.now()}.mp4`,
   });
   // Best-effort: stamps the EgressID on the room's conversation if it exists yet; the stop flow resolves it otherwise.
   void CorrelateRecordingStart(roomName, info.EgressID, contextUser, provider);
   return info;
+}
+
+/**
+ * The room name as one safe object-key segment. The room name can come from a client, and LiveKit expands `{...}`
+ * templates in a filepath, so anything outside `[A-Za-z0-9_-]` (path separators, `..`, braces) becomes `_`. MJ room
+ * names (`mj-mtg-<uuid>`) pass through unchanged.
+ */
+export function RecordingKeySegment(roomName: string): string {
+  const segment = roomName.replace(/[^A-Za-z0-9_-]/g, '_');
+  if (!segment) {
+    throw new Error('Cannot record a room with an empty name.');
+  }
+  return segment;
 }
 
 /** Reads a required string value from driver config, naming the account and field when it is blank. */

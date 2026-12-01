@@ -27,7 +27,7 @@ vi.mock('../resolvers/meetingRecordingRegistration.js', () => ({
   ResolveStorageAccountForProvider: h.resolveAccount,
 }));
 
-import { BuildMeetingRecordingStorage, StartMeetingRoomRecording, MEETING_RECORDING_STORAGE_PROVIDER_ENV } from '../resolvers/meetingRecordingStorage.js';
+import { BuildMeetingRecordingStorage, StartMeetingRoomRecording, RecordingKeySegment, MEETING_RECORDING_STORAGE_PROVIDER_ENV } from '../resolvers/meetingRecordingStorage.js';
 
 const user = { ID: 'user-1', Name: 'Host' } as UserInfo;
 const provider = {} as IMetadataProvider;
@@ -92,6 +92,12 @@ describe('StartMeetingRoomRecording', () => {
     expect(params.Storage).toEqual({ Kind: 'S3', Bucket: 'recordings', Region: 'us-east-1', AccessKey: 'AKIA', Secret: 'shh' });
     expect(params.Filepath).toMatch(/^\/room-1\/\d+\.mp4$/);
     expect(h.correlate).toHaveBeenCalledWith('room-1', 'eg-1', user, provider);
+  });
+
+  it('keeps a client-supplied room name to one object-key segment', async () => {
+    await StartMeetingRoomRecording('../other-room/{time}', user, provider);
+    expect(h.startRoomRecording.mock.calls[0][0].Filepath).toMatch(/^\/___other-room__time_\/\d+\.mp4$/);
+    expect(RecordingKeySegment('mj-mtg-4f2c9a1e-0b7d-4c1e-9a55-1234567890ab')).toBe('mj-mtg-4f2c9a1e-0b7d-4c1e-9a55-1234567890ab');
   });
 
   it('refuses before calling LiveKit when no recording provider is configured', async () => {
