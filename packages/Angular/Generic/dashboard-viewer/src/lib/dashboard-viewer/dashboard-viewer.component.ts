@@ -3183,21 +3183,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
 
         try {
-            // Use ClassFactory to create instance and get the component class
-            const partInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseDashboardPart>(
+            // Resolve the registered component class via ClassFactory WITHOUT instantiating it
+            // outside Angular's DI context (parts using inject() would throw NG0203).
+            const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseDashboardPart,
                 partType.DriverClass
             );
 
-            if (!partInstance) {
+            const componentClass = reg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (!componentClass) {
                 return null;
             }
 
-            // Get the Angular component class from the instance
-            // The constructor is a concrete class that extends BaseDashboardPart
-            const componentClass = (partInstance as object).constructor as Type<BaseDashboardPart>;
-
-            // Create the component dynamically
+            // Create the component dynamically inside Angular's injection context
             const componentRef = createComponent(componentClass, {
                 environmentInjector: this.environmentInjector,
                 elementInjector: this.injector
