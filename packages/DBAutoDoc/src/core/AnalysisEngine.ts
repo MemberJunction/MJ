@@ -3,7 +3,7 @@
  * Coordinates the entire documentation generation workflow
  */
 
-import { DatabaseDocumentation, AnalysisRun, SchemaDefinition, TableDefinition, ColumnDefinition, ValueListVerdict } from '../types/state.js';
+import { DatabaseDocumentation, AnalysisRun, SchemaDefinition, TableDefinition, ColumnDefinition, ForeignKeyReference, ValueListVerdict } from '../types/state.js';
 import { ApplyBestPrimaryKeys } from '../discovery/ApplyPrimaryKeys.js';
 import type { RelationshipDiscoveryPhase } from '../types/discovery.js';
 import { EnsureArray } from "../utils/ensureArray.js";
@@ -544,11 +544,10 @@ export class AnalysisEngine {
             depRef === fk.targetColumn
           );
         });
-        const stillReferencedFromColumn = srcTable.dependsOn.some(dep => dep.column === fk.sourceColumn);
+        const survivingEdge = srcTable.dependsOn.find(dep => dep.column === fk.sourceColumn);
         const col = srcTable.columns.find(c => c.name === fk.sourceColumn);
-        if (col && !col.foreignKeyReferences?.constraintName && !stillReferencedFromColumn) {
-          col.isForeignKey = false;
-          col.foreignKeyReferences = undefined;
+        if (col && !col.foreignKeyReferences?.constraintName) {
+          this.repointColumnReference(col, fk, survivingEdge);
         }
       }
 
@@ -575,6 +574,43 @@ export class AnalysisEngine {
         }
       }
     }
+  }
+
+  /**
+   * Bring a column's own foreign-key reference in line with the table's edges after a key on it was
+   * rejected. With no edge left the column is no longer a foreign key. When another key on the column
+   * survived and the reference still names the rejected target, it moves to the surviving edge;
+   * otherwise the outputs that read the column reference (additionalSchemaInfo.json, the description
+   * prompt) would keep reporting the key pruning removed.
+   */
+  private repointColumnReference(
+    col: ColumnDefinition,
+    rejected: import('../types/discovery.js').FKCandidate,
+    survivingEdge: ForeignKeyReference | undefined
+  ): void {
+    if (!survivingEdge) {
+      col.isForeignKey = false;
+      col.foreignKeyReferences = undefined;
+      return;
+    }
+    const ref = col.foreignKeyReferences;
+    const bareTable = (name: string): string => (name.includes('.') ? (name.split('.').pop() ?? name) : name);
+    const pointsAtRejected =
+      !ref ||
+      (ref.schema === rejected.targetSchema &&
+        bareTable(ref.table) === rejected.targetTable &&
+        (ref.referencedColumn || ref.column) === rejected.targetColumn);
+    if (!pointsAtRejected) return;
+    // Column references name the target column in both fields; dependsOn edges keep the source in `column`.
+    const targetColumn = survivingEdge.referencedColumn || survivingEdge.column;
+    col.isForeignKey = true;
+    col.foreignKeyReferences = {
+      schema: survivingEdge.schema,
+      table: bareTable(survivingEdge.table),
+      column: targetColumn,
+      referencedColumn: targetColumn,
+      ...(survivingEdge.constraintName ? { constraintName: survivingEdge.constraintName } : {})
+    };
   }
 
   /** @deprecated Use {@link PruneForeignKeys}. */
