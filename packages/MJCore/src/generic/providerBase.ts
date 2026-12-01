@@ -1,6 +1,6 @@
 import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { IsTransportError } from './transportError';
-import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
+import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
 import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeFieldSecurityProjector } from "./recordChangeFieldSecurity";
@@ -30,6 +30,7 @@ import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
+import { WellKnownUserSource } from "./wellKnownUserSource";
 
 
 
@@ -193,6 +194,7 @@ export type EntityMetadataRow = BaseMetadataRow & {
     EntityOrganicKeys?: unknown[];
     EntityAlternateBaseViews?: unknown[];
     EntityUniqueKeys?: unknown[];
+    EntityIndexes?: unknown[];
 };
 export type EntityFieldMetadataRow = BaseMetadataRow & {
     ID: string;
@@ -212,6 +214,12 @@ export type OrganicKeyMetadataRow = BaseMetadataRow & {
     EntityOrganicKeyRelatedEntities?: unknown[];
 };
 export type OrganicKeyRelatedEntityMetadataRow = BaseMetadataRow & { EntityOrganicKeyID: string };
+export type EntityIndexMetadataRow = BaseMetadataRow & {
+    ID: string;
+    EntityID: string;
+    EntityIndexFields?: unknown[];
+};
+export type EntityIndexFieldMetadataRow = BaseMetadataRow & { EntityIndexID: string };
 
 /**
  * Options controlling mutability vs. frozen-reference preservation in {@link ProjectRowsToFields}.
@@ -1064,6 +1072,169 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * metadata; undefined while this provider's metadata is its own.
      */
     private _adoptedLoadsQueryMetadata: boolean | undefined;
+
+    /**
+     * Cooldown (ms) before retrying a failed {@link EnsureEntityIndexesLoaded} attempt within the
+     * same metadata generation, so callers do not trigger a retry storm on every request while
+     * still recovering automatically from transient backend errors (Finding 285).
+     */
+    public static EntityIndexesFailureCooldownMs: number = 30000;
+
+    private _entityIndexesMetadataGeneration = 0;
+    private _entityIndexesLoadedGeneration = -1;
+    private _entityIndexesLoadPromise: Promise<void> | null = null;
+    private _entityIndexesLastFailedAt = 0;
+    private _entityIndexesLastFailedGeneration = -1;
+    private _entityIndexesSystemUserFallbackWarned = false;
+
+    /**
+     * True when `EntityInfo.Indexes` / `EntityInfo.ActiveIndexes` have been hydrated for the
+     * current metadata generation via {@link EnsureEntityIndexesLoaded}.
+     */
+    public get EntityIndexesLoaded(): boolean {
+        return this._entityIndexesLoadedGeneration === this._entityIndexesMetadataGeneration;
+    }
+
+    /**
+     * Resolves the principal used to hydrate shared index metadata (Finding 285):
+     * - On server (`ProviderType.Database`) providers, loads as the MJ system user via
+     *   {@link WellKnownUserSource} so a restricted first caller can never cache a partial set
+     *   process-wide (falling back to `this.CurrentUser ?? contextUser` only if no system user
+     *   source is registered).
+     * - On client (`ProviderType.Network`) providers, uses `contextUser ?? this.CurrentUser`.
+     */
+    private async resolveEntityIndexLoadUser(contextUser?: UserInfo): Promise<UserInfo | undefined> {
+        if (this.ProviderType !== ProviderType.Database) {
+            return contextUser ?? this.CurrentUser;
+        }
+        let systemUser: UserInfo | null = null;
+        try {
+            const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
+            systemUser = (await source?.GetSystemUser(this)) ?? null;
+        } catch (e) {
+            LogError(`EnsureEntityIndexesLoaded: WellKnownUserSource.GetSystemUser threw: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (systemUser) {
+            return systemUser;
+        }
+        if (!this._entityIndexesSystemUserFallbackWarned && contextUser && !this.CurrentUser) {
+            this._entityIndexesSystemUserFallbackWarned = true;
+            LogWarning(
+                'EnsureEntityIndexesLoaded: could not resolve the MJ system user for server-side index metadata loading — ' +
+                'falling back to the calling user. Index metadata is cached process-wide, so a restricted caller could leave incomplete data cached.',
+                'Cache',
+            );
+        }
+        return this.CurrentUser ?? contextUser;
+    }
+
+    /**
+     * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
+     * and attaches them to each {@link EntityInfo} via {@link EntityInfo.SetIndexes} (Findings 267, 285).
+     * Single-flight and zero-cost once hydrated; keeps `MJ_Metadata` boot payloads free of ~4,600–5,800
+     * index rows (~8–10% overhead). Failed attempts back off for {@link EntityIndexesFailureCooldownMs}
+     * within the current metadata generation so callers do not retry-storm on every request.
+     */
+    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<void> {
+        if (this.EntityIndexesLoaded) {
+            return;
+        }
+        if (this._entityIndexesLoadPromise) {
+            return this._entityIndexesLoadPromise;
+        }
+        const gen = this._entityIndexesMetadataGeneration;
+        if (
+            this._entityIndexesLastFailedGeneration === gen &&
+            ProviderBase.EntityIndexesFailureCooldownMs > 0 &&
+            (Date.now() - this._entityIndexesLastFailedAt) < ProviderBase.EntityIndexesFailureCooldownMs
+        ) {
+            return;
+        }
+        const loadPromise = (async (): Promise<void> => {
+            try {
+                if (!this.EntityByName('MJ: Entity Indices') || !this.EntityByName('MJ: Entity Index Fields')) {
+                    if (this._entityIndexesMetadataGeneration === gen) {
+                        this._entityIndexesLoadedGeneration = gen;
+                        this._entityIndexesLastFailedAt = 0;
+                        this._entityIndexesLastFailedGeneration = -1;
+                    }
+                    return;
+                }
+                const loadUser = await this.resolveEntityIndexLoadUser(contextUser);
+                const results = await this.RunViews<Record<string, unknown>>(
+                    [
+                        { EntityName: 'MJ: Entity Indices', ResultType: 'simple', IgnoreMaxRows: true },
+                        { EntityName: 'MJ: Entity Index Fields', ResultType: 'simple', IgnoreMaxRows: true },
+                    ],
+                    loadUser,
+                );
+                if (!results || results.length < 2 || !results[0].Success || !results[1].Success) {
+                    if (this._entityIndexesMetadataGeneration === gen) {
+                        this._entityIndexesLastFailedGeneration = gen;
+                        this._entityIndexesLastFailedAt = Date.now();
+                    }
+                    LogError(
+                        `EnsureEntityIndexesLoaded failed: ` +
+                        `indices=${results?.[0]?.ErrorMessage ?? 'no result'}, ` +
+                        `fields=${results?.[1]?.ErrorMessage ?? 'no result'}`,
+                    );
+                    return;
+                }
+                if (this._entityIndexesMetadataGeneration !== gen) {
+                    return;
+                }
+                const fieldsByIndexId = new Map<string, Record<string, unknown>[]>();
+                for (const row of results[1].Results ?? []) {
+                    const idxId = typeof row.EntityIndexID === 'string' ? NormalizeUUID(row.EntityIndexID) : '';
+                    if (!idxId) {
+                        continue;
+                    }
+                    let list = fieldsByIndexId.get(idxId);
+                    if (!list) {
+                        list = [];
+                        fieldsByIndexId.set(idxId, list);
+                    }
+                    list.push(row);
+                }
+                const indexesByEntityId = new Map<string, EntityIndexInfo[]>();
+                for (const row of results[0].Results ?? []) {
+                    const entityId = typeof row.EntityID === 'string' ? NormalizeUUID(row.EntityID) : '';
+                    const idxId = typeof row.ID === 'string' ? NormalizeUUID(row.ID) : '';
+                    if (!entityId || !idxId) {
+                        continue;
+                    }
+                    const idxInfo = new EntityIndexInfo({
+                        ...row,
+                        EntityIndexFields: fieldsByIndexId.get(idxId) ?? [],
+                    });
+                    let list = indexesByEntityId.get(entityId);
+                    if (!list) {
+                        list = [];
+                        indexesByEntityId.set(entityId, list);
+                    }
+                    list.push(idxInfo);
+                }
+                for (const entity of this.Entities) {
+                    entity.SetIndexes(indexesByEntityId.get(NormalizeUUID(entity.ID)) ?? []);
+                }
+                this._entityIndexesLastFailedAt = 0;
+                this._entityIndexesLastFailedGeneration = -1;
+                this._entityIndexesLoadedGeneration = gen;
+            } catch (e) {
+                if (this._entityIndexesMetadataGeneration === gen) {
+                    this._entityIndexesLastFailedGeneration = gen;
+                    this._entityIndexesLastFailedAt = Date.now();
+                }
+                LogError(`EnsureEntityIndexesLoaded threw: ${e instanceof Error ? e.message : String(e)}`);
+            } finally {
+                if (this._entityIndexesLoadPromise === loadPromise) {
+                    this._entityIndexesLoadPromise = null;
+                }
+            }
+        })();
+        this._entityIndexesLoadPromise = loadPromise;
+        return loadPromise;
+    }
 
     /**
      * The item filters every read of the MJ_Metadata dataset uses — the data, its status, and the
@@ -7394,6 +7565,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     simpleMetadata.EntityFieldPermissions,
                     simpleMetadata.EntityAlternateBaseViews,
                     simpleMetadata.EntityUniqueKeys,
+                    simpleMetadata.EntityIndexes,
+                    simpleMetadata.EntityIndexFields,
                 );
 
                 // Post Process the Applications, because we want to handle the sub-objects properly.
@@ -7431,7 +7604,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * applications their entities and settings. The entity array is also sorted.
      */
     private static readonly _assemblyWrittenItemCodes: ReadonlySet<string> =
-        new Set(['Entities', 'EntityFields', 'EntityOrganicKeys', 'Applications']);
+        new Set(['Entities', 'EntityFields', 'EntityOrganicKeys', 'EntityIndexes', 'Applications']);
 
     /**
      * The MJ_Metadata rows keyed by item code, as {@link GetAllMetadata} assembles them: the items
@@ -7540,6 +7713,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         fieldPermissions?: EntityFieldPermissionMetadataRow[],
         alternateBaseViews?: EntityChildMetadataRow[],
         uniqueKeys?: EntityChildMetadataRow[],
+        entityIndexes?: EntityIndexMetadataRow[],
+        entityIndexFields?: EntityIndexFieldMetadataRow[],
     ): EntityInfo[] {
         const result: EntityInfo[] = [];
 
@@ -7576,6 +7751,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
+        // Link index field rows to their parent indexes (skipped when absent to keep payloads compact)
+        if (entityIndexes && entityIndexes.length > 0 && entityIndexFields && entityIndexFields.length > 0) {
+            const fieldsByIndexId = this.groupByNormalizedUUID(entityIndexFields, f => f.EntityIndexID);
+            for (const idx of entityIndexes) {
+                idx.EntityIndexFields = fieldsByIndexId.get(NormalizeUUID(idx.ID)) || [];
+            }
+        }
+
         const fieldsByEntityId = this.groupByNormalizedUUID(fields, f => f.EntityID);
         const permissionsByEntityId = this.groupByNormalizedUUID(permissions, p => p.EntityID);
         const relationshipsByEntityId = this.groupByNormalizedUUID(relationships, r => r.EntityID);
@@ -7589,6 +7772,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeysByEntityId = uniqueKeys && uniqueKeys.length > 0
             ? this.groupByNormalizedUUID(uniqueKeys, uk => uk.EntityID)
             : new Map<string, EntityChildMetadataRow[]>();
+        const indexesByEntityId = entityIndexes && entityIndexes.length > 0
+            ? this.groupByNormalizedUUID(entityIndexes, idx => idx.EntityID)
+            : new Map<string, EntityIndexMetadataRow[]>();
 
         for (const e of sortedEntities) {
             const entityIdKey = NormalizeUUID(e.ID);
@@ -7608,6 +7794,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
             if (uniqueKeys) {
                 e.EntityUniqueKeys = uniqueKeysByEntityId.get(entityIdKey) || [];
+            }
+            if (entityIndexes) {
+                e.EntityIndexes = indexesByEntityId.get(entityIdKey) || [];
             }
             result.push(new EntityInfo(e, this));
         }
@@ -8801,6 +8990,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      */
     protected UpdateLocalMetadata(res: AllMetadata) {
         this._localMetadata = res;
+        this._entityIndexesMetadataGeneration++;
+        this._entityIndexesLoadPromise = null;
+        this._entityIndexesLastFailedAt = 0;
+        this._entityIndexesLastFailedGeneration = -1;
+        if (res?.AllEntities?.some(e => (e?.Indexes?.length ?? 0) > 0) ?? false) {
+            this._entityIndexesLoadedGeneration = this._entityIndexesMetadataGeneration;
+        }
         this.RebuildEntityMaps();
     }
 

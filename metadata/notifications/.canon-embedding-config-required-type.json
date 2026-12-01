@@ -1,0 +1,17 @@
+{
+  "fields": {
+    "Name": "Canon Embedding Configuration Required",
+    "Description": "Sent to administrators when Canon graph extraction or semantic concept resolution stops because Canon's single embedding configuration (D64 — embedding prompt model, API credentials, or writable vector index) is missing or invalid. Throttled per error code and graph.",
+    "DefaultInApp": true,
+    "DefaultEmail": true,
+    "DefaultSMS": false,
+    "AllowUserPreference": true,
+    "Icon": "fa-triangle-exclamation",
+    "Color": "#D97706",
+    "AutoExpireDays": 14,
+    "Priority": 10
+  },
+  "primaryKey": {
+    "ID": "3E112773-6AB9-46D1-85BE-A2C7CF826BEF"
+  }
+}

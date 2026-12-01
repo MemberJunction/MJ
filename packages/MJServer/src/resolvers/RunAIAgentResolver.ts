@@ -35,7 +35,8 @@ import { StatusUpdateOwnerID } from '../generic/PushStatusResolver.js';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolveWidgetGuestRunContext, ElevateUserPayload } from '../realtimeWidget/widgetGuestElevation.js';
-import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { AuthorizeConversationTurn } from '../realtimeSessions/sessionAccess.js';
 import { IsTrustedAgentRunCaller } from './agent-run-data-guard.js';
@@ -816,6 +817,7 @@ export class RunAIAgentResolver extends ResolverBase {
      * Supports fire-and-forget mode to avoid Azure proxy timeouts on long-running agent executions.
      */
     @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RunAIAgent(
         @Arg('agentId') agentId: string,
@@ -843,6 +845,7 @@ export class RunAIAgentResolver extends ResolverBase {
         /** JSON `{ paused?: boolean }` — start-paused for a Flow agent that submits a graph. */
         @Arg('taskGraphDebug', { nullable: true }) taskGraphDebug?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIAgent');
         // Check API key scope authorization for agent execution
         await this.CheckAPIKeyScopeAuthorization('agent:execute', agentId, userPayload);
 
@@ -981,8 +984,8 @@ export class RunAIAgentResolver extends ResolverBase {
         conversationId: string,
         conversationDetailId: string,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         try {
             // Get agent info for notification message
@@ -1030,19 +1033,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 if (result.deliveryChannels.sms) channels.push('SMS');
                 const channelList = channels.length > 0 ? channels.join(', ') : 'None';
                 LogStatus(`📬 Notification sent via ${channelList} (ID: ${result.inAppNotificationId})`);
-
-                // Publish real-time notification event so client updates immediately
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: result.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} completed your request`,
-                    message: message,
-                    conversationId: conversationId
-                }), userPayload);
-
-                LogStatus(`📡 Published notification event to client`);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge when the MJ: User Notifications
+                // entity is created — no duplicate single-tab publish needed here.
             } else if (!result.success) {
                 LogError(`Notification failed: ${result.errors?.join(', ')}`);
             }
@@ -1273,8 +1266,8 @@ export class RunAIAgentResolver extends ResolverBase {
     private async sendFeedbackRequestNotification(
         result: ExecuteAgentResult,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         if (!result.feedbackRequestId) {
             return;
@@ -1305,16 +1298,8 @@ export class RunAIAgentResolver extends ResolverBase {
 
             if (notifResult.success && notifResult.inAppNotificationId) {
                 LogStatus(`📬 Feedback request notification sent (ID: ${notifResult.inAppNotificationId})`);
-
-                // Publish real-time notification event
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: notifResult.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} needs your input`,
-                    message: truncatedMessage
-                }), userPayload);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge on notification creation.
             } else if (!notifResult.success) {
                 LogError(`Feedback request notification failed: ${notifResult.errors?.join(', ')}`);
             }
@@ -1342,6 +1327,7 @@ export class RunAIAgentResolver extends ResolverBase {
      * @param agentId - The agent to execute
      * @param maxHistoryMessages - Maximum number of history messages to include (default: 20)
      */
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RunAIAgentFromConversationDetail(
         @Arg('userMessageId') userMessageId: string,
@@ -1378,6 +1364,7 @@ export class RunAIAgentResolver extends ResolverBase {
          *  Checked to be a branch of the conversation whose path holds `userMessageId`. */
         @Arg('replyBranchId', { nullable: true }) replyBranchId?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIAgentFromConversationDetail');
         const p = GetReadWriteProvider(providers);
         const currentUser = this.GetUserFromPayload(userPayload);
 
@@ -1687,6 +1674,7 @@ export class RunAIAgentResolver extends ResolverBase {
      * new agent run to resume execution with the human's input.
      */
     @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async RespondToAgentRequest(
         @Arg('requestId') requestId: string,
@@ -1696,6 +1684,7 @@ export class RunAIAgentResolver extends ResolverBase {
         @Arg('responseData', { nullable: true }) responseData?: string,
         @Arg('resumeAgent', { nullable: true }) resumeAgent?: boolean
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RespondToAgentRequest');
         const startTime = Date.now();
         try {
             const currentUser = this.GetUserFromPayload(userPayload);
@@ -1767,6 +1756,7 @@ export class RunAIAgentResolver extends ResolverBase {
      * Updates RequestForUserID and sends a notification to the new assignee.
      */
     @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
     @Mutation(() => AIAgentRunResult)
     async ReassignAgentRequest(
         @Arg('requestId') requestId: string,
@@ -1774,6 +1764,7 @@ export class RunAIAgentResolver extends ResolverBase {
         @Ctx() { userPayload, providers }: AppContext,
         @Arg('note', { nullable: true }) note?: string
     ): Promise<AIAgentRunResult> {
+        AssertNotImpersonationSession(userPayload, 'ReassignAgentRequest');
         const startTime = Date.now();
         try {
             const currentUser = this.GetUserFromPayload(userPayload);

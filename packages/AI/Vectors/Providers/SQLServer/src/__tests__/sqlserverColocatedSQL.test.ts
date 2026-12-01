@@ -77,6 +77,20 @@ describe('sqlserverColocatedSQL (pure builders)', () => {
             expect(frag.clause).toBe('c.[ContentType] IN (@p1, @p2)');
             expect(frag.params).toEqual(['A', 'B']);
         });
+        it('handles EntityDocumentID IN + ExtraConditions GraphID eq in jsonMetadata mode', () => {
+            const frag = BuildFilterFragment(
+                {
+                    _pgvectorConditions: [
+                        { Field: 'EntityDocumentID', Operator: 'in', Value: ['doc-1'] },
+                        { Field: 'GraphID', Operator: 'eq', Value: 'graph-1' },
+                    ],
+                },
+                1,
+                'jsonMetadata',
+            );
+            expect(frag.clause).toBe("JSON_VALUE(c.metadata, '$.EntityDocumentID') IN (@p1) AND JSON_VALUE(c.metadata, '$.GraphID') = @p2");
+            expect(frag.params).toEqual(['doc-1', 'graph-1']);
+        });
         it('throws on a column-mode identifier that is not allow-listed (injection guard)', () => {
             expect(() => BuildFilterFragment({ 'x]) OR 1=1 --': { $eq: '1' } }, 1, 'column')).toThrow(/Invalid SQL/);
         });

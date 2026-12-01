@@ -1,0 +1,35 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.eval.targetConceptRecall",
+      "Value": "0.70",
+      "Comments": "D50/D59: Minimum STRONG-tier gold-set micro concept recall floor asserted by IT202 live gold-set evaluation."
+    },
+    "primaryKey": {
+      "ID": "B24EC1B0-B517-49E8-BA3B-0F41C333A5EF"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.eval.targetEdgeRecall",
+      "Value": "0.50",
+      "Comments": "D50/D59: Minimum STRONG-tier gold-set micro semantic edge recall floor asserted by IT202 live gold-set evaluation."
+    },
+    "primaryKey": {
+      "ID": "E85030AD-EAEF-40CB-9E3B-F11A3778989E"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.eval.targetJudgedPrecision",
+      "Value": "0.80",
+      "Comments": "D49/D59: Minimum cross-vendor judged precision floor asserted by IT202 live D49 evaluation."
+    },
+    "primaryKey": {
+      "ID": "3BE69A2E-5D2B-4C46-B77B-4EBA52995700"
+    }
+  }
+]

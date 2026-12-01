@@ -362,9 +362,15 @@ describe('calibration against MJ core entity field names', () => {
         //
         // Raised again for the Comms V2 entities (endpoint ValueHash, tracking and unsubscribe
         // tokens, sender and domain credential references): none holds a credential either.
+        //
+        // Raised to 73 when Predictive Studio met the Canon full-run schema (`MJ: AI Agent
+        // Learning Cycle Proposals`): `ClaimHash` (matches `hash`: the SHA-256 of a
+        // canonicalized claim, for deduplication) and `ProposalType` (matches `salt` inside
+        // `Propo-salt-ype`: a value-list of proposal kinds). Neither holds a credential; they
+        // are counted, not exempted.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(72);
+        expect(refused.length).toBeLessThanOrEqual(73);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

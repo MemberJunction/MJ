@@ -17,7 +17,7 @@ export class MJMLSearchStrategyComparisonFormComponent extends BaseFormComponent
         this.initSections([
             { sectionKey: 'strategyConfiguration', sectionName: 'Strategy Configuration', isExpanded: true },
             { sectionKey: 'comparisonResults', sectionName: 'Comparison Results', isExpanded: true },
-            { sectionKey: 'executionAudit', sectionName: 'Execution Audit', isExpanded: true },
+            { sectionKey: 'executionDetails', sectionName: 'Execution Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Context No Match",
+      "Description": "Logged non-blockingly when Get Graph Context resolves with NO_MATCH so knowledge stewards can review unanswered questions and missing Canon concepts. EntityID/RecordID reference the queried MJ: Graphs row; Details JSON carries graphName, question, resolution, candidates, and userId.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "F2E5EE87-3E3D-457C-A2EB-C9A6F1159FAE"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Graph Context Ambiguous Concept",
+      "Description": "Logged non-blockingly when Get Graph Context resolves with AMBIGUOUS_CONCEPT so knowledge stewards can disambiguate overlapping Canon concepts or synonyms. EntityID/RecordID reference the queried MJ: Graphs row; Details JSON carries graphName, question, resolution, candidates, and userId.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "92ECF642-462D-4795-B38E-73645C92F77E"
+    }
+  }
+]

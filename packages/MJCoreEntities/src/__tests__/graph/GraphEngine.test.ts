@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
-import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type UserInfo } from '@memberjunction/core';
 import { MJGraphEdgeEntity } from '../../generated/entity_subclasses';
 import {
     GraphEngine,
@@ -23,7 +23,7 @@ import {
 import { BaseGraphEdgeProvider, LoadGraphEdgeProviders, type GraphEdgeRequest, type GraphEdgeView, type GraphProviderContext } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
+import { CanonMetadataRows, FakeGraphProvider, IDS, MakeFakeApprovedQuery, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const executive = MakeUser('u-exec', ['Analyst', 'Executive']);
@@ -70,21 +70,13 @@ class PerUserEdgeProvider extends BaseGraphEdgeProvider {
 }
 MJGlobal.Instance.ClassFactory.Register(BaseGraphEdgeProvider, PerUserEdgeProvider, PER_USER_PROVIDER);
 
-function fakeQuery(id: string, name: string, canRun: boolean): MJQueryEntityExtended {
-    return {
-        ID: id,
-        Name: name,
-        Description: `${name} description`,
-        UserCanRun: () => ({ canRun, deniedEntities: canRun ? [] : ['Invoices'] }),
-    } as unknown as MJQueryEntityExtended;
-}
-
 function stubQueries(queries: MJQueryEntityExtended[]): void {
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => queries.find((q) => q.ID.toLowerCase() === id.toLowerCase()));
 }
 
 async function configure(provider: FakeGraphProvider, user: UserInfo = analyst): Promise<GraphEngine> {
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
     return GraphEngine.Instance;
 }
 
@@ -98,9 +90,14 @@ function providerWith(extra: Record<string, FakeRow[]>, specs = StandardEntitySp
 const canonSeed = [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }];
 
 describe('GraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries([fakeQuery(IDS.QueryArAging, 'AR Aging by Customer', true), fakeQuery(IDS.QueryRestricted, 'Restricted Executive Query', false)]);
+        stubQueries(
+            await Promise.all([
+                MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging by Customer', CanRunFor: () => true }),
+                MakeFakeApprovedQuery({ ID: IDS.QueryRestricted, Name: 'Restricted Executive Query', CanRunFor: () => false }),
+            ]),
+        );
     });
 
     describe('loading', () => {
@@ -193,14 +190,14 @@ describe('GraphEngine', () => {
             const engine = await configure(providerWith(extra));
             const requestProvider = new FakeGraphProvider().Reset({ ...CanonMetadataRows(), ...extra });
             sharedProvider.ReadLog = [];
-            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(sub.Nodes.map((n) => n.RecordID).sort()).toEqual(['a1', 'a2']);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(requestProvider.ReadsOf('MJ: Graph Edges', analyst.ID).length).toBeGreaterThan(0);
 
             requestProvider.ReadLog = [];
-            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
         });
@@ -577,7 +574,7 @@ describe('GraphEngine', () => {
                 expect(path.Edges[2].Source.RecordID).toBe('n2');
                 expect(path.PathWeight).toBeCloseTo(path.Nodes[3].PathWeight ?? 0);
                 expect(engine.DescribePathForPrompt(path)).toContain('### Graph Path (3 hops');
-                expect(engine.DescribePathForPrompt(path, chainProv as unknown as IMetadataProvider)).toContain('### Graph Path (3 hops');
+                expect(engine.DescribePathForPrompt(path, chainProv)).toContain('### Graph Path (3 hops');
             });
 
             it('says no path when the end is beyond the depth limit', async () => {
@@ -628,11 +625,10 @@ describe('GraphEngine', () => {
     describe('CanUserApproveGraph', () => {
         function makeAuthList(grantedRoleId: string, name: string = GRAPH_APPROVE_EDGES_AUTHORIZATION): AuthorizationInfo[] {
             const authId = 'auth-graph-approve';
-            const owningProvider = {
-                AuthorizationRoles: [
-                    new AuthorizationRoleInfo({ ID: 'ar-graph-approve', AuthorizationID: authId, RoleID: grantedRoleId, Type: 'Allow' }),
-                ],
-            } as unknown as IMetadataProvider;
+            const owningProvider = new FakeGraphProvider();
+            owningProvider.AuthorizationRoles = [
+                new AuthorizationRoleInfo({ ID: 'ar-graph-approve', AuthorizationID: authId, RoleID: grantedRoleId, Type: 'Allow' }),
+            ];
             return [new AuthorizationInfo({ ID: authId, Name: name, ParentID: null, IsActive: true }, owningProvider)];
         }
 

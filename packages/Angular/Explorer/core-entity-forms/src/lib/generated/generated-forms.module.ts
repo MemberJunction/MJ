@@ -23,15 +23,19 @@ import { MJAIAgentChannelFormComponent } from "./Entities/MJAIAgentChannel/mjaia
 import { MJAIAgentClientToolFormComponent } from "./Entities/MJAIAgentClientTool/mjaiagentclienttool.form.component";
 import { MJAIAgentCoAgentFormComponent } from "./Entities/MJAIAgentCoAgent/mjaiagentcoagent.form.component";
 import { MJAIAgentConfigurationFormComponent } from "./Entities/MJAIAgentConfiguration/mjaiagentconfiguration.form.component";
+import { MJAIAgentContextItemFormComponent } from "./Entities/MJAIAgentContextItem/mjaiagentcontextitem.form.component";
 import { MJAIAgentCredentialFormComponent } from "./Entities/MJAIAgentCredential/mjaiagentcredential.form.component";
 import { MJAIAgentDataSourceFormComponent } from "./Entities/MJAIAgentDataSource/mjaiagentdatasource.form.component";
 import { MJAIAgentExampleFormComponent } from "./Entities/MJAIAgentExample/mjaiagentexample.form.component";
 import { MJAIAgentFormComponent } from "./Entities/MJAIAgent/mjaiagent.form.component";
 import { MJAIAgentHarnessFormComponent } from "./Entities/MJAIAgentHarness/mjaiagentharness.form.component";
 import { MJAIAgentLearningCycleFormComponent } from "./Entities/MJAIAgentLearningCycle/mjaiagentlearningcycle.form.component";
+import { MJAIAgentLearningCycleProposalFormComponent } from "./Entities/MJAIAgentLearningCycleProposal/mjaiagentlearningcycleproposal.form.component";
+import { MJAIAgentLearningCycleProposalSourceFormComponent } from "./Entities/MJAIAgentLearningCycleProposalSource/mjaiagentlearningcycleproposalsource.form.component";
 import { MJAIAgentModalityFormComponent } from "./Entities/MJAIAgentModality/mjaiagentmodality.form.component";
 import { MJAIAgentModelFormComponent } from "./Entities/MJAIAgentModel/mjaiagentmodel.form.component";
 import { MJAIAgentNoteFormComponent } from "./Entities/MJAIAgentNote/mjaiagentnote.form.component";
+import { MJAIAgentNoteSourceFormComponent } from "./Entities/MJAIAgentNoteSource/mjaiagentnotesource.form.component";
 import { MJAIAgentNoteTypeFormComponent } from "./Entities/MJAIAgentNoteType/mjaiagentnotetype.form.component";
 import { MJAIAgentPermissionFormComponent } from "./Entities/MJAIAgentPermission/mjaiagentpermission.form.component";
 import { MJAIAgentPersonaFormComponent } from "./Entities/MJAIAgentPersona/mjaiagentpersona.form.component";
@@ -53,6 +57,7 @@ import { MJAIAgentSessionRecordingShardFormComponent } from "./Entities/MJAIAgen
 import { MJAIAgentSkillFormComponent } from "./Entities/MJAIAgentSkill/mjaiagentskill.form.component";
 import { MJAIAgentStepFormComponent } from "./Entities/MJAIAgentStep/mjaiagentstep.form.component";
 import { MJAIAgentStepPathFormComponent } from "./Entities/MJAIAgentStepPath/mjaiagentsteppath.form.component";
+import { MJAIAgentStepTypeFormComponent } from "./Entities/MJAIAgentStepType/mjaiagentsteptype.form.component";
 import { MJAIAgentSuggestionFormComponent } from "./Entities/MJAIAgentSuggestion/mjaiagentsuggestion.form.component";
 import { MJAIAgentTypeFormComponent } from "./Entities/MJAIAgentType/mjaiagenttype.form.component";
 import { MJAIAgentUserPolicyFormComponent } from "./Entities/MJAIAgentUserPolicy/mjaiagentuserpolicy.form.component";
@@ -265,6 +270,8 @@ import { MJEntityFieldValueFormComponent } from "./Entities/MJEntityFieldValue/m
 import { MJEntityFormComponent } from "./Entities/MJEntity/mjentity.form.component";
 import { MJEntityFormContributionFormComponent } from "./Entities/MJEntityFormContribution/mjentityformcontribution.form.component";
 import { MJEntityFormOverrideFormComponent } from "./Entities/MJEntityFormOverride/mjentityformoverride.form.component";
+import { MJEntityIndexFieldFormComponent } from "./Entities/MJEntityIndexField/mjentityindexfield.form.component";
+import { MJEntityIndexFormComponent } from "./Entities/MJEntityIndex/mjentityindex.form.component";
 import { MJEntityOrganicKeyFormComponent } from "./Entities/MJEntityOrganicKey/mjentityorganickey.form.component";
 import { MJEntityOrganicKeyRelatedEntityFormComponent } from "./Entities/MJEntityOrganicKeyRelatedEntity/mjentityorganickeyrelatedentity.form.component";
 import { MJEntityPermissionFormComponent } from "./Entities/MJEntityPermission/mjentitypermission.form.component";
@@ -299,11 +306,14 @@ import { MJGeneratedCodeFormComponent } from "./Entities/MJGeneratedCode/mjgener
 import { MJGraphAuthorityTierFormComponent } from "./Entities/MJGraphAuthorityTier/mjgraphauthoritytier.form.component";
 import { MJGraphConceptFormComponent } from "./Entities/MJGraphConcept/mjgraphconcept.form.component";
 import { MJGraphConceptTypeFormComponent } from "./Entities/MJGraphConceptType/mjgraphconcepttype.form.component";
+import { MJGraphDecisionClassFormComponent } from "./Entities/MJGraphDecisionClass/mjgraphdecisionclass.form.component";
 import { MJGraphEdgeFormComponent } from "./Entities/MJGraphEdge/mjgraphedge.form.component";
 import { MJGraphEdgeProviderFormComponent } from "./Entities/MJGraphEdgeProvider/mjgraphedgeprovider.form.component";
 import { MJGraphEdgeTypeEndpointFormComponent } from "./Entities/MJGraphEdgeTypeEndpoint/mjgraphedgetypeendpoint.form.component";
 import { MJGraphEdgeTypeFormComponent } from "./Entities/MJGraphEdgeType/mjgraphedgetype.form.component";
 import { MJGraphFormComponent } from "./Entities/MJGraph/mjgraph.form.component";
+import { MJGraphLinkFormComponent } from "./Entities/MJGraphLink/mjgraphlink.form.component";
+import { MJGraphPermissionFormComponent } from "./Entities/MJGraphPermission/mjgraphpermission.form.component";
 import { MJGraphTypeFormComponent } from "./Entities/MJGraphType/mjgraphtype.form.component";
 import { MJIdentityClaimFormComponent } from "./Entities/MJIdentityClaim/mjidentityclaim.form.component";
 import { MJIdentityClaimTypeFormComponent } from "./Entities/MJIdentityClaimType/mjidentityclaimtype.form.component";
@@ -392,6 +402,7 @@ import { MJRecommendationFormComponent } from "./Entities/MJRecommendation/mjrec
 import { MJRecommendationItemFormComponent } from "./Entities/MJRecommendationItem/mjrecommendationitem.form.component";
 import { MJRecommendationProviderFormComponent } from "./Entities/MJRecommendationProvider/mjrecommendationprovider.form.component";
 import { MJRecommendationRunFormComponent } from "./Entities/MJRecommendationRun/mjrecommendationrun.form.component";
+import { MJRecordArtifactFormComponent } from "./Entities/MJRecordArtifact/mjrecordartifact.form.component";
 import { MJRecordChangeFormComponent } from "./Entities/MJRecordChange/mjrecordchange.form.component";
 import { MJRecordChangeReplayRunFormComponent } from "./Entities/MJRecordChangeReplayRun/mjrecordchangereplayrun.form.component";
 import { MJRecordCloneLogFormComponent } from "./Entities/MJRecordCloneLog/mjrecordclonelog.form.component";
@@ -433,6 +444,7 @@ import { MJSearchProviderFormComponent } from "./Entities/MJSearchProvider/mjsea
 import { MJSearchScopeEntityFormComponent } from "./Entities/MJSearchScopeEntity/mjsearchscopeentity.form.component";
 import { MJSearchScopeExternalIndexFormComponent } from "./Entities/MJSearchScopeExternalIndex/mjsearchscopeexternalindex.form.component";
 import { MJSearchScopeFormComponent } from "./Entities/MJSearchScope/mjsearchscope.form.component";
+import { MJSearchScopeGraphFormComponent } from "./Entities/MJSearchScopeGraph/mjsearchscopegraph.form.component";
 import { MJSearchScopePermissionFormComponent } from "./Entities/MJSearchScopePermission/mjsearchscopepermission.form.component";
 import { MJSearchScopeProviderFormComponent } from "./Entities/MJSearchScopeProvider/mjsearchscopeprovider.form.component";
 import { MJSearchScopeStorageAccountFormComponent } from "./Entities/MJSearchScopeStorageAccount/mjsearchscopestorageaccount.form.component";
@@ -638,6 +650,7 @@ export class GeneratedForms_SubModule_3 { }
 
 @NgModule({
 declarations: [
+    MJAIAgentContextItemFormComponent,
     MJAIAgentLearningCycleFormComponent,
     MJAISkillActionFormComponent,
     MJArtifactPermissionFormComponent,
@@ -836,6 +849,7 @@ declarations: [
     MJDatasetItemFormComponent,
     MJInstanceConfigurationFormComponent,
     MJQueryParameterFormComponent,
+    MJRecordArtifactFormComponent,
     MJRubricEvaluationScoreFormComponent,
     MJTagCoOccurrenceFormComponent,
     MJTemplateContentFormComponent
@@ -924,6 +938,7 @@ export class GeneratedForms_SubModule_12 { }
 
 @NgModule({
 declarations: [
+    MJAIAgentNoteSourceFormComponent,
     MJAIModelPriceUnitTypeFormComponent,
     MJApplicationSettingFormComponent,
     MJArtifactVersionAttributeFormComponent,
@@ -1002,6 +1017,7 @@ declarations: [
     MJFeaturePipelineTypeFormComponent,
     MJGeneratedCodeFormComponent,
     MJGraphConceptTypeFormComponent,
+    MJGraphLinkFormComponent,
     MJInteractionLinkFormComponent,
     MJMLTrainingRunFormComponent,
     MJUserApplicationEntityFormComponent
@@ -1023,6 +1039,7 @@ export class GeneratedForms_SubModule_15 { }
 @NgModule({
 declarations: [
     MJAIAgentSearchScopeFormComponent,
+    MJAIAgentStepTypeFormComponent,
     MJAIModelPersonaFormComponent,
     MJAgentChannelParticipantFormComponent,
     MJArtifactUseFormComponent,
@@ -1086,10 +1103,12 @@ export class GeneratedForms_SubModule_17 { }
 
 @NgModule({
 declarations: [
+    MJAIAgentLearningCycleProposalFormComponent,
     MJAIPromptRunMediaFormComponent,
     MJCompanyIntegrationFormComponent,
     MJConversationTypeFormComponent,
     MJEntityActionInvocationFormComponent,
+    MJEntityIndexFieldFormComponent,
     MJMCPServerFormComponent,
     MJPermissionDomainFormComponent,
     MJRecordChangeReplayRunFormComponent,
@@ -1156,6 +1175,7 @@ declarations: [
     MJCommunicationActivityFormComponent,
     MJCompanyIntegrationRunDetailFormComponent,
     MJConversationArtifactFormComponent,
+    MJEntityIndexFormComponent,
     MJEntityOrganicKeyRelatedEntityFormComponent,
     MJEntitySettingFormComponent,
     MJMagicLinkInviteAllowedPathFormComponent,
@@ -1225,6 +1245,7 @@ declarations: [
     MJDuplicateRunDetailFormComponent,
     MJEmployeeCompanyIntegrationFormComponent,
     MJEntityDocumentRunFormComponent,
+    MJGraphPermissionFormComponent,
     MJIntegrationObjectFieldFormComponent,
     MJListInvitationFormComponent,
     MJNumberPoolFormComponent,
@@ -1338,6 +1359,7 @@ declarations: [
     MJEntityDocumentTypeFormComponent,
     MJEntityFieldValueFormComponent,
     MJFormChromeRuleFormComponent,
+    MJGraphDecisionClassFormComponent,
     MJOpenAppDependencyFormComponent,
     MJSQLDialectFormComponent,
     MJScheduledJobFormComponent
@@ -1403,6 +1425,7 @@ declarations: [
     MJFeaturePipelineVersionFormComponent,
     MJInteractionEventFormComponent,
     MJMagicLinkInviteApplicationFormComponent,
+    MJSearchScopeGraphFormComponent,
     MJTagSuggestionFormComponent,
     MJTestSuiteFormComponent,
     MJTestSuiteTestFormComponent,
@@ -1461,6 +1484,7 @@ export class GeneratedForms_SubModule_28 { }
 
 @NgModule({
 declarations: [
+    MJAIAgentLearningCycleProposalSourceFormComponent,
     MJAIBridgeProviderFormComponent,
     MJAIClientToolDefinitionFormComponent,
     MJContentProcessRunPromptRunFormComponent,

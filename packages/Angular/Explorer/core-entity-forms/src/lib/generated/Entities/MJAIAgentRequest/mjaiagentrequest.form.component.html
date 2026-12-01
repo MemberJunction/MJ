@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="requestSummary"
         SectionName="Request Summary"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -99,7 +99,7 @@
     <mj-collapsible-panel
         SectionKey="responseSummary"
         SectionName="Response Summary"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -158,7 +158,7 @@
     <mj-collapsible-panel
         SectionKey="executionContext"
         SectionName="Execution Context"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -204,7 +204,7 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -230,7 +230,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -258,25 +258,25 @@
          RELATED ENTITY PANELS
          ======================================== -->
 
-    <!-- Agent Decision Logs Section -->
+    <!-- AI Agent Learning Cycle Proposals Section -->
     <mj-collapsible-panel
-        SectionKey="mJAgentDecisionLogs"
-        SectionName="Agent Decision Logs"
-        Icon="fa fa-history"
+        SectionKey="mJAIAgentLearningCycleProposals"
+        SectionName="AI Agent Learning Cycle Proposals"
+        Icon="fa-solid fa-lightbulb"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJAgentDecisionLogs')"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentLearningCycleProposals')"
         [DefaultExpanded]="false">
         @if (record.IsSaved) {
         <div>
             <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Agent Decision Logs','BuildApprovalRequestID')"
-                [NewRecordValues]="NewRecordValues('MJ: Agent Decision Logs','BuildApprovalRequestID')"
-                [AllowLoad]="IsSectionExpanded('mJAgentDecisionLogs')"
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Learning Cycle Proposals','ApprovalRequestID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Learning Cycle Proposals','ApprovalRequestID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentLearningCycleProposals')"
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJAgentDecisionLogs', $event.totalRowCount)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -287,7 +287,7 @@
     <mj-collapsible-panel
         SectionKey="mJMLBuildApprovalClaims"
         SectionName="ML Build Approval Claims"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -302,6 +302,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJMLBuildApprovalClaims', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Agent Decision Logs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAgentDecisionLogs"
+        SectionName="Agent Decision Logs"
+        Icon="fa-solid fa-history"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAgentDecisionLogs')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Agent Decision Logs','BuildApprovalRequestID')"
+                [NewRecordValues]="NewRecordValues('MJ: Agent Decision Logs','BuildApprovalRequestID')"
+                [AllowLoad]="IsSectionExpanded('mJAgentDecisionLogs')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAgentDecisionLogs', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

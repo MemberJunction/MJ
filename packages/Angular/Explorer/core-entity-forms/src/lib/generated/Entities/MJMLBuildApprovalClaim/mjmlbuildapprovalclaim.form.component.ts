@@ -15,7 +15,8 @@ export class MJMLBuildApprovalClaimFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'claimDetails', sectionName: 'Claim Details', isExpanded: true },
+            { sectionKey: 'claimInformation', sectionName: 'Claim Information', isExpanded: true },
+            { sectionKey: 'buildOutcome', sectionName: 'Build Outcome', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

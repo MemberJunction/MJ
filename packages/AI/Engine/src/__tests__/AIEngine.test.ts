@@ -1272,9 +1272,10 @@ describe('AIEngine', () => {
             testEngine = new TestableAIEngine();
         });
 
-        it('should return true when no scope filters are set (accept everything)', () => {
+        it('should return true only for unscoped global notes when no scope filters are set', () => {
             const filter = testEngine.invokeComposeNoteFilters();
-            expect(filter(buildNoteMetadata('note-1'))).toBe(true);
+            expect(filter(buildNoteMetadata('note-global', { agentId: null }))).toBe(true);
+            expect(filter(buildNoteMetadata('note-agent-scoped'))).toBe(false);
         });
 
         it('should return true when agentId matches', () => {

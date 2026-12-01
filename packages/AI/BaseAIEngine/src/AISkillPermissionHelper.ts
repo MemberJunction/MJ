@@ -1,6 +1,10 @@
 import { LogError, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
-import { MJAISkillEntity, MJAISkillPermissionEntity } from "@memberjunction/core-entities";
+import {
+    ComputeDirectAISkillPermissions,
+    MJAISkillEntity,
+    MJAISkillPermissionEntity,
+} from "@memberjunction/core-entities";
 import { AIEngineBase } from "./BaseAIEngine";
 
 /**
@@ -76,8 +80,8 @@ export class AISkillPermissionHelper {
 
     /**
      * Synchronous core of the permission calculation, operating on already-loaded cache arrays.
-     * Exposed so hot-path callers (e.g. `AIEngineBase.GetSkillsForAgent(agent, user)`) can filter
-     * without an async round-trip once the engine is configured.
+     * Delegates directly to {@link ComputeDirectAISkillPermissions} in `@memberjunction/core-entities`
+     * so graph access policies and `AISkillPermissionHelper` share one single source of truth (Finding 308).
      *
      * @param skill - The skill entity (owner is `CreatedByUserID`).
      * @param allPermissions - The full `SkillPermissions` cache (filtered internally by skill).
@@ -88,37 +92,7 @@ export class AISkillPermissionHelper {
         allPermissions: MJAISkillPermissionEntity[],
         user: UserInfo
     ): EffectiveSkillPermissions {
-        // Owner has everything.
-        if (UUIDsEqual(skill.CreatedByUserID, user.ID)) {
-            return { canView: true, canRun: true, canEdit: true, canDelete: true, isOwner: true };
-        }
-
-        const skillPermissions = allPermissions.filter(p => UUIDsEqual(p.SkillID, skill.ID));
-
-        // Open by default: no rows → View + Run for everyone; Edit/Delete owner-only.
-        if (skillPermissions.length === 0) {
-            return { canView: true, canRun: true, canEdit: false, canDelete: false, isOwner: false };
-        }
-
-        const userRoleIds = user.UserRoles?.map(ur => ur.RoleID) ?? [];
-        const matching = skillPermissions.filter(p =>
-            (p.UserID && UUIDsEqual(p.UserID, user.ID)) ||
-            (p.RoleID && userRoleIds.some(rid => UUIDsEqual(rid, p.RoleID!)))
-        );
-
-        const hasDelete = matching.some(p => p.CanDelete === true);
-        const hasEdit   = matching.some(p => p.CanEdit === true);
-        const hasRun    = matching.some(p => p.CanRun === true);
-        const hasView   = matching.some(p => p.CanView === true);
-
-        // Hierarchy: Delete → Edit → Run → View.
-        return {
-            canDelete: hasDelete,
-            canEdit:   hasDelete || hasEdit,
-            canRun:    hasDelete || hasEdit || hasRun,
-            canView:   hasDelete || hasEdit || hasRun || hasView,
-            isOwner:   false
-        };
+        return ComputeDirectAISkillPermissions(skill, allPermissions, user);
     }
 
     /**

@@ -8,6 +8,12 @@ export { DataExplorerResourceComponent } from './data-explorer-resource.componen
 
 // Child components
 export { NavigationPanelComponent } from './components/navigation-panel/navigation-panel.component';
+export {
+  DataExplorerEntitiesWidgetComponent,
+  DATA_EXPLORER_ENTITIES_WIDGET_CLASS,
+  LoadDataExplorerEntitiesWidget,
+  type DataExplorerEntityItem
+} from './components/data-explorer-entities-widget.component';
 
 // Services
 export { ExplorerStateService } from './services/explorer-state.service';

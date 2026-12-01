@@ -38,7 +38,11 @@ vi.mock('../github/github-client.js', async (importOriginal) => {
     };
 });
 
-vi.mock('../install/workspace-packages.js', () => ({ CheckWorkspacePackages: vi.fn() }));
+vi.mock('../install/workspace-packages.js', () => ({
+    CheckWorkspacePackages: vi.fn(),
+    DetectDevWorkspaceParent: vi.fn(() => undefined),
+    DiscoverWorkspacePackages: vi.fn(async () => ({ Success: true, Names: new Set<string>(), InstallRoot: '' })),
+}));
 // Spread the real module so ValidateSchemaName is the genuine rule; only DB-touching functions are stubbed.
 vi.mock('../install/schema-manager.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../install/schema-manager.js')>()),

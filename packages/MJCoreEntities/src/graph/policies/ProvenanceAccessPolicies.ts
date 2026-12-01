@@ -17,7 +17,7 @@
  * @module @memberjunction/core-entities
  */
 
-import { LogError, RunView, RunViewResult } from '@memberjunction/core';
+import { LogError, RunView, type RunViewResult } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
 import type {
     MJContentItemChunkEntityType,
@@ -26,23 +26,32 @@ import type {
     MJGraphConceptEntityType,
     MJGraphEdgeEntityType,
 } from '../../generated/entities/__mj';
-import type { GraphNodeRef } from '../BaseGraphEdgeProvider';
+import { BuildSqlInClause, type GraphNodeRef } from '../BaseGraphEdgeProvider';
 import {
     BaseGraphNodeAccessPolicy,
     type GraphAccessPolicyContext,
     type GraphNodeAccessDecision,
     type GraphPolicyNode,
 } from '../GraphAccessPolicy';
+import {
+    FilterViewableAIAgentIds,
+    FilterViewableAISkillIds,
+    type AIAgentAccessRow,
+    type AISkillAccessRow,
+} from './AIAccessHelpers';
 
 const CONTENT_ITEMS_ENTITY = 'MJ: Content Items';
 const CONTENT_CHUNKS_ENTITY = 'MJ: Content Item Chunks';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const AI_AGENTS_ENTITY = 'MJ: AI Agents';
+const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
 /** Upper bound on provenance rows one policy call reads; past it the call fails closed. */
 const MAX_PROVENANCE_ROWS = 5000;
 
 /** Rows are read with `ResultType: 'simple'`, where the primary key is always present. */
 type WithID = { ID: string };
+
 type ChunkRow = WithID & Pick<MJContentItemChunkEntityType, 'ContentItemID'>;
 type ItemRow = WithID & Pick<MJContentItemEntityType, 'EntityRecordDocumentID'>;
 type RecordDocRow = WithID & Pick<MJEntityRecordDocumentEntityType, 'EntityID' | 'RecordID'>;
@@ -66,7 +75,7 @@ export class ContentItemProvenancePolicy extends BaseGraphNodeAccessPolicy {
         nodes: readonly GraphPolicyNode[],
         ctx: GraphAccessPolicyContext,
     ): Promise<Map<string, GraphNodeAccessDecision>> {
-        const items = await readRows<ItemRow>(ctx, CONTENT_ITEMS_ENTITY, ['ID', 'EntityRecordDocumentID'], idFilter(nodes.map((n) => n.Ref.RecordID)));
+        const items = await readRows<ItemRow>(ctx, CONTENT_ITEMS_ENTITY, ['ID', 'EntityRecordDocumentID'], BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)));
         if (!items) {
             return new Map();
         }
@@ -99,7 +108,7 @@ export class ContentItemProvenancePolicy extends BaseGraphNodeAccessPolicy {
         if (docIds.length === 0) {
             return sources;
         }
-        const docs = await readRows<RecordDocRow>(ctx, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], idFilter(docIds));
+        const docs = await readRows<RecordDocRow>(ctx, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], BuildSqlInClause('ID', docIds));
         if (!docs) {
             return null;
         }
@@ -120,7 +129,7 @@ export class ContentChunkProvenancePolicy extends BaseGraphNodeAccessPolicy {
         nodes: readonly GraphPolicyNode[],
         ctx: GraphAccessPolicyContext,
     ): Promise<Map<string, GraphNodeAccessDecision>> {
-        const chunks = await readRows<ChunkRow>(ctx, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], idFilter(nodes.map((n) => n.Ref.RecordID)));
+        const chunks = await readRows<ChunkRow>(ctx, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)));
         if (!chunks) {
             return new Map();
         }
@@ -159,7 +168,7 @@ export class GraphConceptProvenancePolicy extends BaseGraphNodeAccessPolicy {
     ): Promise<Map<string, GraphNodeAccessDecision>> {
         const ids = nodes.map((n) => n.Ref.RecordID);
         const [concepts, sources] = await Promise.all([
-            readRows<ConceptRow>(ctx, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin'], idFilter(ids)),
+            readRows<ConceptRow>(ctx, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin'], BuildSqlInClause('ID', ids)),
             this.readSourceChunks(ids, ctx),
         ]);
         if (!concepts || !sources) {
@@ -210,7 +219,7 @@ export class GraphConceptProvenancePolicy extends BaseGraphNodeAccessPolicy {
         }
         const filter =
             `[SourceEntityID] = '${EscapeSQLString(conceptsEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND ` +
-            idFilter(conceptIds, 'SourceRecordID');
+            BuildSqlInClause('SourceRecordID', conceptIds);
         const rows = await readRows<SourcedFromRow>(ctx, 'MJ: Graph Edges', ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'], filter);
         if (!rows) {
             return null;
@@ -230,13 +239,77 @@ export class GraphConceptProvenancePolicy extends BaseGraphNodeAccessPolicy {
     }
 }
 
-/** `[field] IN ('a', 'b', ...)` over escaped IDs, in the same form the engine's own reads use; matches nothing when empty. */
-function idFilter(ids: readonly string[], field = 'ID'): string {
-    if (ids.length === 0) {
-        return '1 = 0';
+/**
+ * Node access policy for `MJ: AI Agents` (Finding 231): enforces `IsRestricted` and
+ * `MJ: AI Agent Permissions` (`CanView`) on every graph read path (seeds, traversals,
+ * `FilterNodesForUser`, `GetEdges`, `FindPath`, and derived providers).
+ */
+@RegisterClass(BaseGraphNodeAccessPolicy, AI_AGENTS_ENTITY)
+export class AIAgentAccessPolicy extends BaseGraphNodeAccessPolicy {
+    public async FilterNodes(
+        nodes: readonly GraphPolicyNode[],
+        ctx: GraphAccessPolicyContext,
+    ): Promise<Map<string, GraphNodeAccessDecision>> {
+        const agents = await readRows<AIAgentAccessRow>(
+            ctx,
+            AI_AGENTS_ENTITY,
+            ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
+            BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)),
+        );
+        if (!agents) {
+            return new Map();
+        }
+        const viewableIds = await FilterViewableAIAgentIds(agents, ctx.Principal, ctx.Provider);
+        if (!viewableIds) {
+            return new Map();
+        }
+        const agentsById = IndexByUUID(agents);
+        const decisions = new Map<string, GraphNodeAccessDecision>();
+        for (const node of nodes) {
+            const agent = agentsById.Get(node.Ref.RecordID);
+            if (!agent) {
+                continue;
+            }
+            decisions.set(node.Key, viewableIds.Has(agent.ID) ? 'Visible' : 'Hidden');
+        }
+        return decisions;
     }
-    const unique = Array.from(new Set(ids)).sort();
-    return `[${field}] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+}
+
+/**
+ * Node access policy for `MJ: AI Skills` (Finding 231): enforces `MJ: AI Skill Permissions`
+ * (`CanView`) on every graph read path.
+ */
+@RegisterClass(BaseGraphNodeAccessPolicy, AI_SKILLS_ENTITY)
+export class AISkillAccessPolicy extends BaseGraphNodeAccessPolicy {
+    public async FilterNodes(
+        nodes: readonly GraphPolicyNode[],
+        ctx: GraphAccessPolicyContext,
+    ): Promise<Map<string, GraphNodeAccessDecision>> {
+        const skills = await readRows<AISkillAccessRow>(
+            ctx,
+            AI_SKILLS_ENTITY,
+            ['ID', 'CreatedByUserID'],
+            BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)),
+        );
+        if (!skills) {
+            return new Map();
+        }
+        const viewableIds = await FilterViewableAISkillIds(skills, ctx.Principal, ctx.Provider);
+        if (!viewableIds) {
+            return new Map();
+        }
+        const skillsById = IndexByUUID(skills);
+        const decisions = new Map<string, GraphNodeAccessDecision>();
+        for (const node of nodes) {
+            const skill = skillsById.Get(node.Ref.RecordID);
+            if (!skill) {
+                continue;
+            }
+            decisions.set(node.Key, viewableIds.Has(skill.ID) ? 'Visible' : 'Hidden');
+        }
+        return decisions;
+    }
 }
 
 /**
@@ -261,7 +334,11 @@ async function readRows<T>(ctx: GraphAccessPolicyContext, entityName: string, fi
     return rows;
 }
 
-/** Tree-shaking anchor for the provenance access policies. */
+/** Tree-shaking anchor for the provenance and agent/skill access policies. */
 export function LoadProvenanceAccessPolicies(): void {
-    // Importing this module registers the policies.
+    void ContentItemProvenancePolicy;
+    void ContentChunkProvenancePolicy;
+    void GraphConceptProvenancePolicy;
+    void AIAgentAccessPolicy;
+    void AISkillAccessPolicy;
 }

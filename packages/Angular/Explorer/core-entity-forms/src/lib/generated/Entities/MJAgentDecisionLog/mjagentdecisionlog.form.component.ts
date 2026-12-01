@@ -15,9 +15,10 @@ export class MJAgentDecisionLogFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'sessionAndRunDetails', sectionName: 'Session and Run Details', isExpanded: true },
-            { sectionKey: 'decisionInformation', sectionName: 'Decision Information', isExpanded: true },
-            { sectionKey: 'planAndPayloads', sectionName: 'Plan and Payloads', isExpanded: true },
+            { sectionKey: 'sessionAndRunInfo', sectionName: 'Session and Run Info', isExpanded: true },
+            { sectionKey: 'decisionAndRationale', sectionName: 'Decision and Rationale', isExpanded: true },
+            { sectionKey: 'executionDetails', sectionName: 'Execution Details', isExpanded: true },
+            { sectionKey: 'payloadAndHashes', sectionName: 'Payload and Hashes', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

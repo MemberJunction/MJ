@@ -10,11 +10,11 @@
     <!-- ========================================
          FIELD PANELS
          ======================================== -->
-    <!-- Session and Run Details Section -->
+    <!-- Session and Run Info Section -->
     <mj-collapsible-panel
-        SectionKey="sessionAndRunDetails"
-        SectionName="Session and Run Details"
-        Icon="fa fa-play-circle"
+        SectionKey="sessionAndRunInfo"
+        SectionName="Session and Run Info"
+        Icon="fa-solid fa-play-circle"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -55,11 +55,11 @@
 
     </mj-collapsible-panel>
 
-    <!-- Decision Information Section -->
+    <!-- Decision and Rationale Section -->
     <mj-collapsible-panel
-        SectionKey="decisionInformation"
-        SectionName="Decision Information"
-        Icon="fa fa-brain"
+        SectionKey="decisionAndRationale"
+        SectionName="Decision and Rationale"
+        Icon="fa-solid fa-brain"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -67,23 +67,6 @@
             [ShowLabel]="true"
             FieldName="Decision"
             Type="select"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="PromptRunID"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-            LinkType="Record"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ToolCalls"
-            Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -98,26 +81,27 @@
 
     </mj-collapsible-panel>
 
-    <!-- Plan and Payloads Section -->
+    <!-- Execution Details Section -->
     <mj-collapsible-panel
-        SectionKey="planAndPayloads"
-        SectionName="Plan and Payloads"
-        Icon="fa fa-file-code"
+        SectionKey="executionDetails"
+        SectionName="Execution Details"
+        Icon="fa-solid fa-cogs"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="PayloadHash"
+            FieldName="PromptRunID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="ResultingPayloadHash"
-            Type="textbox"
+            FieldName="ToolCalls"
+            Type="textarea"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -141,11 +125,37 @@
 
     </mj-collapsible-panel>
 
+    <!-- Payload and Hashes Section -->
+    <mj-collapsible-panel
+        SectionKey="payloadAndHashes"
+        SectionName="Payload and Hashes"
+        Icon="fa-solid fa-hashtag"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="PayloadHash"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ResultingPayloadHash"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

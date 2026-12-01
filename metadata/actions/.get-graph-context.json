@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Get Graph Context",
-      "Description": "Returns a bounded neighborhood of a semantic graph (default \"MJ Canon\") around concepts matching a natural-language Question and/or explicit seed nodes: the nodes and edges as JSON and as compact prompt text. Every node is one the caller may see. Use it to find the canonical definition of a business term and the views, queries and entities that define, measure or describe it. Returns AMBIGUOUS_CONCEPT with the candidate concepts when the question fits several equally well, NO_MATCH when nothing matches, and fails with GRAPH_NOT_FOUND when the graph is unknown or not active.",
+      "Description": "Returns a bounded neighborhood of active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted) around concepts matching a natural-language Question and/or explicit seed nodes: the nodes and edges as JSON and as compact prompt text. Every node is one the caller may see. Use it to find the canonical definition of a business term and the views, queries and entities that define, measure or describe it. Returns AMBIGUOUS_CONCEPT with the candidate concepts and their graphs when the question fits several equally well, NO_MATCH when nothing matches, and fails with GRAPH_NOT_FOUND when an explicitly named graph is unknown or not active.",
       "DriverClass": "Get Graph Context",
       "Type": "Custom",
       "Status": "Active",
@@ -18,9 +18,9 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name or ID of an active graph to traverse. Default: \"MJ Canon\".",
+            "Description": "Optional name or ID of an active graph to traverse. When neither GraphName nor GraphNames is provided, searches all active Canon graphs the caller can see.",
             "IsRequired": false,
-            "DefaultValue": "MJ Canon"
+            "DefaultValue": null
           },
           "primaryKey": {
             "ID": "22D53579-281E-4A22-8094-6521AE139AA0"
@@ -28,6 +28,20 @@
           "sync": {
             "lastModified": "2026-11-10T23:41:29.742Z",
             "checksum": "967ce22938ee708a7d0f05dc0841738b5a7aa3a6950e5cefdb9aeeab42c2ccc1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active graph names or IDs to traverse (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB0A828D-A2A1-48D6-B2DE-F43EC3766087"
           }
         },
         {
@@ -162,6 +176,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AsOfDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ISO date or timestamp with timezone offset (e.g., \"2024-06-15\" or \"2024-06-15T00:00:00Z\") for point-in-time concept resolution against EffectiveFrom/EffectiveTo. Defaults to today; fails with INVALID_PARAMETER if invalid.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E4B9A2C-5F71-4D83-9C1A-6B3F2E74D105"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Subgraph",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -256,7 +284,7 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "When ResultCode is AMBIGUOUS_CONCEPT: the concepts the text fits about equally well, as { Name, RecordID, Description, Score }.",
+            "Description": "When ResultCode is AMBIGUOUS_CONCEPT: the concepts the text fits about equally well, as { Name, RecordID, GraphName, GraphID, Status, Description, Score }.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -302,6 +330,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A parameter value was malformed (for example, AsOfDate was not a valid ISO date or timestamp with timezone offset)."
+          },
+          "primaryKey": {
+            "ID": "F4A8C31D-6E29-4B5A-9D72-8E1C4B093A21"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "GRAPH_NOT_FOUND",
             "IsSuccess": false,
             "Description": "The named graph does not exist or is not active; nothing was traversed."
@@ -334,7 +373,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "AMBIGUOUS_CONCEPT",
             "IsSuccess": true,
-            "Description": "The question or a concept seed fits several concepts about equally well. The subgraph covers all of them and Candidates lists them; ask which one is meant, or call again with Seeds set to that concept's name."
+            "Description": "The question or a concept seed fits several concepts about equally well. The subgraph covers all of them and Candidates lists them with their graphs; ask which one is meant, or call again with Seeds set to the chosen candidate's concept ID (RecordID) or specify GraphName."
           },
           "primaryKey": {
             "ID": "1005A06E-94EB-4B47-AC93-E61AD20723DF"

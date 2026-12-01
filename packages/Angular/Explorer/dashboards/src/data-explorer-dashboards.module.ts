@@ -3,6 +3,17 @@ import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ExportServiceModule } from '@memberjunction/ng-export-service';
@@ -13,6 +24,10 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
 import { DataExplorerDashboardComponent } from './DataExplorer/data-explorer-dashboard.component';
 import { DataExplorerResourceComponent } from './DataExplorer/data-explorer-resource.component';
 import { NavigationPanelComponent as ExplorerNavigationPanelComponent } from './DataExplorer/components/navigation-panel/navigation-panel.component';
+import {
+  DataExplorerEntitiesWidgetComponent,
+  LoadDataExplorerEntitiesWidget
+} from './DataExplorer/components/data-explorer-entities-widget.component';
 import { ExplorerStateService } from './DataExplorer/services/explorer-state.service';
 
 /**
@@ -34,22 +49,44 @@ import { ExplorerStateService } from './DataExplorer/services/explorer-state.ser
     MJEmptyStateComponent,
     MJAccordionModule,
     MJButtonDirective,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     EntityViewerModule,
     SharedGenericModule,
     ExportServiceModule,
     ListManagementModule,
-    NgTreesModule
+    NgTreesModule,
+    DataExplorerEntitiesWidgetComponent
   ],
   providers: [
     ExplorerStateService
   ],
   exports: [
     DataExplorerDashboardComponent,
-    DataExplorerResourceComponent
+    DataExplorerResourceComponent,
+    DataExplorerEntitiesWidgetComponent
   ]
 })
 export class DataExplorerDashboardsModule { }
 
 // Re-export types and components needed by consumers via subpath import
 export { DataExplorerDashboardComponent } from './DataExplorer/data-explorer-dashboard.component';
+export {
+  DataExplorerEntitiesWidgetComponent,
+  DATA_EXPLORER_ENTITIES_WIDGET_CLASS,
+  LoadDataExplorerEntitiesWidget,
+  type DataExplorerEntityItem
+} from './DataExplorer/components/data-explorer-entities-widget.component';
 export type { DataExplorerFilter } from './DataExplorer/models/explorer-state.interface';
+
+/** Retains compiled Data Explorer widgets from tree-shaking. */
+export function LoadDataExplorerDashboardsWidgets(): void {
+  LoadDataExplorerEntitiesWidget();
+}
