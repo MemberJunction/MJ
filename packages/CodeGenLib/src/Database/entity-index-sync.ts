@@ -20,6 +20,9 @@
  * - Assumption (Finding 304): Resolving named rows by `(EntityID, Name)` assumes a host does not
  *   independently create a custom index with the exact same name as a managed index on the same
  *   entity table.
+ * - Rename edge case (Finding 327): A rename onto a name the host already has skips the rename via
+ *   `NOT EXISTS` and leaves that row's header as the host had it; a host holding both old and new
+ *   Active names keeps the old Active row until its next local CodeGen run.
  */
 
 import type {
@@ -36,6 +39,7 @@ import {
    BuildGuardedNamedIndexInsertSQL,
    BuildNamedFieldInsertSQL,
    BuildNamedIndexDeleteSQL,
+   BuildStatusPredicate,
    BuildSystemNamedCatalogUpdateSQL,
    BuildSystemNamedFieldInsertSQL,
    BuildSystemNamedIndexInsertSQL,
@@ -121,6 +125,8 @@ export interface DesiredEntityIndex {
    HasExpressions: boolean;
    Source: EntityIndexSource;
    Status: EntityIndexStatus;
+   /** Optional description preserved on promoted proposals so fallback inserts carry it (Finding 325). */
+   Description?: string | null;
    Fields: DesiredEntityIndexField[];
 }
 
@@ -534,6 +540,7 @@ export function DiffEntityIndexes(
          Name: preserveSystemName ? match.Name : d.Name,
          Source: effectiveSource,
          Status: 'Active',
+         Description: d.Description ?? match.Description ?? null,
       };
       const existingFields = fieldsByIndexId.get(NormalizeUUID(match.ID)) ?? [];
       const hdrChanged = !headerEqual(effectiveDesired, match);
@@ -607,15 +614,65 @@ function findStoredMatch(
 }
 
 /**
+ * Topologically orders updates that rename indexes on the same entity so a target name is vacated
+ * before another rename moves into it (e.g., `B -> C` runs before `A -> B`). Rejects cyclic renames
+ * (`A -> B` and `B -> A`) with a clear error (Finding 328).
+ */
+function orderUpdatesForRenames(updates: readonly EntityIndexUpdate[]): EntityIndexUpdate[] {
+   if (updates.length <= 1) {
+      return [...updates];
+   }
+   const renameByOldKey = new Map<string, number>();
+   updates.forEach((u, idx) => {
+      const prev = u.PreviousName ?? u.Desired.Name;
+      if (u.HeaderChanged && prev !== u.Desired.Name && !IsSystemGeneratedIndexName(prev)) {
+         renameByOldKey.set(entityIndexKey(u.Desired.EntityID, prev), idx);
+      }
+   });
+   if (renameByOldKey.size === 0) {
+      return [...updates];
+   }
+
+   // Dependency: if update `i` renames `A -> B` and update `j` renames `B -> C`, `j` MUST run before `i`.
+   const visited = new Uint8Array(updates.length); // 0 = unvisited, 1 = visiting, 2 = done
+   const ordered: EntityIndexUpdate[] = [];
+   const visit = (i: number): void => {
+      if (visited[i] === 2) return;
+      if (visited[i] === 1) {
+         const u = updates[i];
+         throw new Error(
+            `Cyclic EntityIndex rename detected on entity ${u.Desired.EntityID}: '${u.PreviousName ?? u.Desired.Name}' -> '${u.Desired.Name}'`,
+         );
+      }
+      visited[i] = 1;
+      const u = updates[i];
+      const prev = u.PreviousName ?? u.Desired.Name;
+      if (u.HeaderChanged && prev !== u.Desired.Name && !IsSystemGeneratedIndexName(u.Desired.Name)) {
+         const blocker = renameByOldKey.get(entityIndexKey(u.Desired.EntityID, u.Desired.Name));
+         if (blocker !== undefined && blocker !== i) {
+            visit(blocker);
+         }
+      }
+      visited[i] = 2;
+      ordered.push(u);
+   };
+   for (let i = 0; i < updates.length; i++) {
+      visit(i);
+   }
+   return ordered;
+}
+
+/**
  * Emits dialect-aware SQL statements to apply {@link EntityIndexSyncChanges} in safe order:
  * deletes first (cascading to `EntityIndexField`), then updates, then inserts.
  *
- * Host-portability guarantees (Findings 261, 282, 283, 288, 301, 302, 303):
+ * Host-portability guarantees (Findings 261, 282, 283, 288, 301, 302, 303, 324-328):
  * - NEVER addresses existing rows by build-machine `EntityIndex.ID`; named rows are addressed by
  *   `(EntityID, Name)` and system-named rows (`PK__...__<hex>`, `UQ__...__<hex>`) by structure /
  *   host-catalog lookup.
  * - System-generated PK/UQ names are NEVER emitted as string literals.
- * - Named `DELETE` statements always require `Status = 'Active'` so `Proposed` / `Rejected` rows survive.
+ * - Named `DELETE`, `UPDATE`, and `EntityIndexField` mutations always scope to owned `Status`
+ *   (`'Active'`, plus `'Proposed'` only when promoting) so host `Rejected`/`Proposed` rows survive.
  * - Every `UPDATE` is followed by a `NOT EXISTS`-guarded `EntityIndex` insert + guarded
  *   `EntityIndexField` inserts so a host lacking the prior row reaches the exact same end state.
  * - Literal-to-system-named transitions update `Name` from the host catalog (`cat.name` / `cat.relname`)
@@ -652,13 +709,17 @@ export function BuildEntityIndexSyncSQL(
       }
    }
 
-   for (const u of changes.Updates) {
+   const orderedUpdates = orderUpdatesForRenames(changes.Updates);
+   for (const u of orderedUpdates) {
       const idx = u.Desired;
       const previousName = u.PreviousName ?? idx.Name;
       const previousIsSystemNamed = IsSystemGeneratedIndexName(previousName);
       const desiredIsSystemNamed = IsSystemGeneratedIndexName(idx.Name);
       const postHeaderIsSystemNamed = u.HeaderChanged ? desiredIsSystemNamed : previousIsSystemNamed;
       const postHeaderName = u.HeaderChanged ? idx.Name : previousName;
+      const allowedUpdateStatuses: readonly ('Active' | 'Proposed')[] = u.PromotedFromProposed
+         ? ['Active', 'Proposed']
+         : ['Active'];
 
       if (u.HeaderChanged) {
          const headerAttrClauses: string[] = [
@@ -675,7 +736,14 @@ export function BuildEntityIndexSyncSQL(
 
          if (!previousIsSystemNamed && desiredIsSystemNamed && idx.SchemaName && idx.BaseTable) {
             statements.push(
-               BuildSystemNamedCatalogUpdateSQL(dialect, indexTable, previousName, idx, headerAttrClauses),
+               BuildSystemNamedCatalogUpdateSQL(
+                  dialect,
+                  indexTable,
+                  previousName,
+                  idx,
+                  headerAttrClauses,
+                  allowedUpdateStatuses,
+               ),
             );
          } else {
             const setClauses = desiredIsSystemNamed
@@ -705,7 +773,8 @@ export function BuildEntityIndexSyncSQL(
                statements.push(
                   `UPDATE ${indexTable} SET ${setClauses.join(', ')} ` +
                   `WHERE ${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} ` +
-                  `AND ${q('Name')} = ${FormatSQLStringLiteral(dialect, previousName)}${renameGuard}`,
+                  `AND ${q('Name')} = ${FormatSQLStringLiteral(dialect, previousName)} ` +
+                  `AND ${BuildStatusPredicate(dialect, undefined, allowedUpdateStatuses)}${renameGuard}`,
                );
             }
          }
@@ -728,7 +797,8 @@ export function BuildEntityIndexSyncSQL(
                `DELETE FROM ${fieldTable} WHERE ${q('EntityIndexID')} IN (` +
                `SELECT ei.${q('ID')} FROM ${indexTable} ei ` +
                `WHERE ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} ` +
-               `AND ei.${q('Name')} = ${FormatSQLStringLiteral(dialect, postHeaderName)})`,
+               `AND ei.${q('Name')} = ${FormatSQLStringLiteral(dialect, postHeaderName)} ` +
+               `AND ${BuildStatusPredicate(dialect, 'ei', ['Active'])})`,
             );
          }
       }

@@ -17,6 +17,34 @@ export function FormatSQLStringLiteral(dialect: SQLDialect, value: string | null
 }
 
 /**
+ * Formats a `Status` predicate scoping mutations to rows owned by CodeGen sync (`Active`, plus
+ * `Proposed` only when explicitly promoting a proposal — Findings 302, 324).
+ */
+export function BuildStatusPredicate(
+   dialect: SQLDialect,
+   alias: string | undefined,
+   allowedStatuses: readonly ('Active' | 'Proposed')[],
+): string {
+   const col = `${alias ? `${alias}.` : ''}${dialect.QuoteIdentifier('Status')}`;
+   if (allowedStatuses.length === 1) {
+      return `${col} = ${dialect.QuoteStringLiteral(allowedStatuses[0])}`;
+   }
+   const list = allowedStatuses.map((s) => dialect.QuoteStringLiteral(s)).join(', ');
+   return `${col} IN (${list})`;
+}
+
+/**
+ * Compares a metadata `Name` column against a catalog name expression (`sys.indexes.name` /
+ * `pg_class.relname`), applying `COLLATE DATABASE_DEFAULT` on SQL Server to avoid cross-collation
+ * errors on hosts whose database collation differs from the table column's collation (Finding 326).
+ */
+function catalogNameEquality(dialect: SQLDialect, columnExpr: string, catalogExpr: string): string {
+   return dialect.PlatformKey === 'sqlserver'
+      ? `${columnExpr} COLLATE DATABASE_DEFAULT = ${catalogExpr}`
+      : `${columnExpr} = ${catalogExpr}`;
+}
+
+/**
  * Builds a structural WHERE predicate matching an existing system-named `EntityIndex` row
  * (`PK__...__<hex>` / `UQ__...__<hex>`) on any host without emitting either its build-machine
  * `ID` or its random host-specific name (Finding 282).
@@ -149,7 +177,11 @@ export function BuildSystemNamedParentWhereClause(
    if (idx.SchemaName && idx.BaseTable) {
       const cat = BuildSystemNamedCatalogParts(dialect, idx);
       const nameSubquery = `${cat.SelectPrefix} ${cat.NameExpr} ${cat.FromWhereClause} ${cat.OrderLimitClause}`;
-      return `${alias}.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} AND ${alias}.${q('Name')} = (${nameSubquery})`;
+      return (
+         `${alias}.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} ` +
+         `AND ${catalogNameEquality(dialect, `${alias}.${q('Name')}`, `(${nameSubquery})`)} ` +
+         `AND ${BuildStatusPredicate(dialect, alias, ['Active'])}`
+      );
    }
    return BuildSystemNamedStoredWhereClause(
       dialect,
@@ -186,7 +218,7 @@ export function BuildNamedIndexDeleteSQL(
  * Emits a catalog-joined `UPDATE` when a row previously stored under a literal name is matched to
  * a system-generated index in the catalog (`PK__...__<hex>` / `UQ__...__<hex>`). Updates `Name`
  * directly from the host's own catalog (`cat.name` on SQL Server, `cat.relname` on PostgreSQL),
- * guarded by structural catalog match and a `NOT EXISTS` collision check (Finding 303).
+ * guarded by structural catalog match, owned `Status`, and a `NOT EXISTS` collision check (Findings 303, 324, 326).
  */
 export function BuildSystemNamedCatalogUpdateSQL(
    dialect: SQLDialect,
@@ -194,6 +226,7 @@ export function BuildSystemNamedCatalogUpdateSQL(
    previousName: string,
    idx: DesiredEntityIndex,
    headerAttrClauses: readonly string[],
+   allowedStatuses: readonly ('Active' | 'Proposed')[] = ['Active'],
 ): string {
    const q = (name: string) => dialect.QuoteIdentifier(name);
    const cat = BuildSystemNamedCatalogParts(dialect, idx);
@@ -202,24 +235,25 @@ export function BuildSystemNamedCatalogUpdateSQL(
    const setClause = [`${q('Name')} = ${catNameRef}`, ...headerAttrClauses].join(', ');
    const entityLit = dialect.QuoteStringLiteral(idx.EntityID);
    const prevNameLit = FormatSQLStringLiteral(dialect, previousName);
+   const statusGuard = `AND ${BuildStatusPredicate(dialect, 'ei', allowedStatuses)}`;
    const collisionGuard =
       `AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing ` +
       `WHERE existing.${q('EntityID')} = ${entityLit} ` +
-      `AND existing.${q('Name')} = ${catNameRef} ` +
+      `AND ${catalogNameEquality(dialect, `existing.${q('Name')}`, catNameRef)} ` +
       `AND existing.${q('ID')} <> ei.${q('ID')})`;
 
    if (dialect.PlatformKey === 'postgresql') {
       return (
          `UPDATE ${indexTable} ei SET ${setClause} ` +
          `FROM (${catSubquery}) cat ` +
-         `WHERE ei.${q('EntityID')} = ${entityLit} AND ei.${q('Name')} = ${prevNameLit} ${collisionGuard}`
+         `WHERE ei.${q('EntityID')} = ${entityLit} AND ei.${q('Name')} = ${prevNameLit} ${statusGuard} ${collisionGuard}`
       );
    }
 
    return (
       `UPDATE ei SET ${setClause} ` +
       `FROM ${indexTable} ei INNER JOIN (${catSubquery}) cat ON 1 = 1 ` +
-      `WHERE ei.${q('EntityID')} = ${entityLit} AND ei.${q('Name')} = ${prevNameLit} ${collisionGuard}`
+      `WHERE ei.${q('EntityID')} = ${entityLit} AND ei.${q('Name')} = ${prevNameLit} ${statusGuard} ${collisionGuard}`
    );
 }
 
@@ -246,7 +280,7 @@ function buildGuardedFieldInsertSQL(
    );
 }
 
-/** Emits a guarded `INSERT INTO EntityIndexField` resolving the parent row by `(EntityID, Name)`. */
+/** Emits a guarded `INSERT INTO EntityIndexField` resolving the parent `Active` row by `(EntityID, Name)`. */
 export function BuildNamedFieldInsertSQL(
    dialect: SQLDialect,
    indexTable: string,
@@ -257,7 +291,10 @@ export function BuildNamedFieldInsertSQL(
    newId: () => string,
 ): string {
    const q = (name: string) => dialect.QuoteIdentifier(name);
-   const parentWhere = `ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(entityID)} AND ei.${q('Name')} = ${FormatSQLStringLiteral(dialect, indexName)}`;
+   const parentWhere =
+      `ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(entityID)} ` +
+      `AND ei.${q('Name')} = ${FormatSQLStringLiteral(dialect, indexName)} ` +
+      `AND ${BuildStatusPredicate(dialect, 'ei', ['Active'])}`;
    return buildGuardedFieldInsertSQL(dialect, indexTable, fieldTable, parentWhere, field, newId);
 }
 
@@ -286,13 +323,14 @@ export function BuildGuardedNamedIndexInsertSQL(
       `INSERT INTO ${indexTable} ` +
       `(${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('IndexType')}, ${q('NativeType')}, ` +
       `${q('IsUnique')}, ${q('IsPrimaryKey')}, ${q('IsClustered')}, ${q('FilterDefinition')}, ` +
-      `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}) ` +
+      `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}, ${q('Description')}) ` +
       `SELECT ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
       `${FormatSQLStringLiteral(dialect, ins.Name)}, ${dialect.QuoteStringLiteral(ins.IndexType)}, ` +
       `${FormatSQLStringLiteral(dialect, ins.NativeType)}, ${dialect.BooleanLiteral(ins.IsUnique)}, ` +
       `${dialect.BooleanLiteral(ins.IsPrimaryKey)}, ${dialect.BooleanLiteral(ins.IsClustered)}, ` +
       `${FormatSQLStringLiteral(dialect, ins.FilterDefinition)}, ${dialect.BooleanLiteral(ins.HasExpressions)}, ` +
-      `${dialect.QuoteStringLiteral(ins.Source)}, ${dialect.QuoteStringLiteral(ins.Status)} ` +
+      `${dialect.QuoteStringLiteral(ins.Source)}, ${dialect.QuoteStringLiteral(ins.Status)}, ` +
+      `${FormatSQLStringLiteral(dialect, ins.Description ?? null)} ` +
       `WHERE NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = ${FormatSQLStringLiteral(dialect, ins.Name)})`
    );
 }
@@ -301,7 +339,7 @@ export function BuildGuardedNamedIndexInsertSQL(
  * Emits a host-catalog-resolved `INSERT INTO EntityIndex (...) SELECT ...` for an index whose
  * database name was system-generated (`PK__...__<hex>` / `UQ__...__<hex>`), so the literal random
  * suffix from the build machine NEVER appears in a CodeGen run log and every host resolves its own
- * constraint name at apply time (Findings 261, 288).
+ * constraint name at apply time (Findings 261, 288, 325, 326).
  */
 export function BuildSystemNamedIndexInsertSQL(
    dialect: SQLDialect,
@@ -315,15 +353,15 @@ export function BuildSystemNamedIndexInsertSQL(
       `INSERT INTO ${indexTable} ` +
       `(${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('IndexType')}, ${q('NativeType')}, ` +
       `${q('IsUnique')}, ${q('IsPrimaryKey')}, ${q('IsClustered')}, ${q('FilterDefinition')}, ` +
-      `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}) ` +
+      `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}, ${q('Description')}) ` +
       `${cat.SelectPrefix} ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
       `${cat.NameExpr}, ${dialect.QuoteStringLiteral(ins.IndexType)}, ${FormatSQLStringLiteral(dialect, ins.NativeType)}, ` +
       `${dialect.BooleanLiteral(ins.IsUnique)}, ${dialect.BooleanLiteral(ins.IsPrimaryKey)}, ` +
       `${dialect.BooleanLiteral(ins.IsClustered)}, ${FormatSQLStringLiteral(dialect, ins.FilterDefinition)}, ` +
       `${dialect.BooleanLiteral(ins.HasExpressions)}, ${dialect.QuoteStringLiteral(ins.Source)}, ` +
-      `${dialect.QuoteStringLiteral(ins.Status)} ` +
+      `${dialect.QuoteStringLiteral(ins.Status)}, ${FormatSQLStringLiteral(dialect, ins.Description ?? null)} ` +
       `${cat.FromWhereClause} ` +
-      `AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = ${cat.NameExpr}) ` +
+      `AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND ${catalogNameEquality(dialect, `existing.${q('Name')}`, cat.NameExpr)}) ` +
       `${cat.OrderLimitClause}`
    );
 }

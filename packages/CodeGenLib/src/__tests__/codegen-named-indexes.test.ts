@@ -2,6 +2,13 @@
  * Unit tests verifying Finding 270: every index or index-backed constraint (PRIMARY KEY, UNIQUE,
  * CREATE [UNIQUE] INDEX) emitted by CodeGen's SQL Server and PostgreSQL DDL generators carries an
  * explicit, deterministic name — never letting the database pick a random system name.
+ *
+ * Scope note (Finding 329): The reflection guard scans own prototype methods of
+ * `CodeGenDatabaseProvider`, `SQLServerCodeGenProvider`, and `PostgreSQLCodeGenProvider`. It does
+ * not automatically discover static methods, arrow-function class fields, or standalone module-level
+ * DDL helper files (`providers/postgresql/metadataSupportObjects.ts`, `reorder-columns.ts`,
+ * `sql_codegen.ts`), nor emitters delegated to an imported helper whose method name does not match
+ * the DDL-emitter regex — add explicit coverage tests whenever new module-level DDL builders are added.
  */
 import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
