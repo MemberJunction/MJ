@@ -1,5 +1,5 @@
 import { SHOW_ELEMENT, SHOW_ELEMENT_OR_TEXT } from '../constants';
-import { IsInline, IsLeaf, ResetNodeCategoryCache } from '../node/category';
+import { IsInline, IsLeaf, IsOpaqueOrNonTextElement, ResetNodeCategoryCache } from '../node/category';
 import { TreeIterator } from '../node/tree-iterator';
 import { CreateElement, Detach, IsElement, IsTextNode, OwnerDocumentOf, Unwrap } from '../node/utils';
 import { IsWhitespaceOnly } from '../node/whitespace';
@@ -156,6 +156,12 @@ function separatesInlineContent(node: Node): boolean {
 export function RemoveEmptyInlines(root: Node): void {
     for (const child of Array.from(root.childNodes)) {
         if (!IsElement(child)) {
+            continue;
+        }
+        // Opaque non-text elements (`<svg>` and its vector primitives, `<col>`, `<source>`,
+        // `<video>`, `<audio>`, `<canvas>`, leaves) are legitimately childless or self-contained
+        // and must neither be recursed into nor detached.
+        if (IsOpaqueOrNonTextElement(child)) {
             continue;
         }
         RemoveEmptyInlines(child);

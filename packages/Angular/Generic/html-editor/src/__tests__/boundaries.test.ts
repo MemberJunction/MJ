@@ -123,7 +123,7 @@ describe('range boundaries', () => {
             const text = root.querySelector('b')?.firstChild as Text;
             const range = rangeAt(text, 0);
 
-            MoveRangeBoundariesUpTree(range, root, root);
+            MoveRangeBoundariesUpTree(range, root, root, root);
 
             expect(range.startContainer).toBe(root);
             expect(range.startOffset).toBe(0);
@@ -134,7 +134,7 @@ describe('range boundaries', () => {
             const text = root.querySelector('b')?.firstChild as Text;
             const range = rangeAt(text, 3);
 
-            MoveRangeBoundariesUpTree(range, root, root);
+            MoveRangeBoundariesUpTree(range, root, root, root);
 
             expect(range.endContainer).toBe(root);
             expect(range.endOffset).toBe(1);
@@ -146,7 +146,7 @@ describe('range boundaries', () => {
             const text = root.querySelector('b')?.firstChild as Text;
             const range = rangeAt(text, 0);
 
-            MoveRangeBoundariesUpTree(range, paragraph, paragraph);
+            MoveRangeBoundariesUpTree(range, paragraph, paragraph, root);
 
             expect(range.startContainer).toBe(paragraph);
             expect(range.startOffset).toBe(0);
@@ -157,7 +157,7 @@ describe('range boundaries', () => {
             const text = root.querySelector('p')?.firstChild as Text;
             const range = rangeAt(text, 1);
 
-            MoveRangeBoundariesUpTree(range, root, root);
+            MoveRangeBoundariesUpTree(range, root, root, root);
 
             expect(range.startContainer).toBe(text);
             expect(range.startOffset).toBe(1);

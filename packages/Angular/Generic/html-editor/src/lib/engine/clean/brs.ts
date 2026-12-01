@@ -47,7 +47,7 @@ export function CleanupBRs(root: Node, policy: HtmlEditorBrPolicy): void {
  * vertical space the author never wrote.
  */
 /** Blocks whose internal `<br>`s must not split the element itself (e.g. a `<td>` would add a column). */
-const SPLIT_BR_SKIP_TAGS: ReadonlySet<string> = new Set(['TD', 'TH', 'PRE', 'BLOCKQUOTE']);
+const SPLIT_BR_SKIP_TAGS: ReadonlySet<string> = new Set(['TD', 'TH', 'CAPTION', 'PRE', 'BLOCKQUOTE']);
 
 function splitBlockOnLineBreaks(block: Element): void {
     if (SPLIT_BR_SKIP_TAGS.has(block.nodeName.toUpperCase())) {

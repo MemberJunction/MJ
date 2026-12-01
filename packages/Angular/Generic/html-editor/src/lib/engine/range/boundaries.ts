@@ -128,7 +128,7 @@ export function MoveRangeBoundariesUpTree(
     range: Range,
     startMax: Node,
     endMax: Node,
-    root?: Node,
+    root: Node,
 ): void {
     let startContainer = range.startContainer;
     let startOffset = range.startOffset;

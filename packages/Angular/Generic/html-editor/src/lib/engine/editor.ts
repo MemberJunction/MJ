@@ -44,7 +44,7 @@ import { EditingHost } from './keyboard/host';
 import { DetectMacPlatform, KeyStringFor } from './keyboard/keys';
 import { DefaultBlockSpec, CreateDefaultBlock, FixCursor } from './node/block';
 import { ResetNodeCategoryCache } from './node/category';
-import { GetNearest, IsTextNode, OwnerDocumentOf } from './node/utils';
+import { GetNearest, IsElement, IsTextNode, OwnerDocumentOf } from './node/utils';
 import { DeserializeSelection, SerializeSelection } from './path';
 import { GetStartBlockOfRange } from './range/block-range';
 import { MoveRangeBoundariesDownTree } from './range/boundaries';
@@ -167,8 +167,7 @@ export class HtmlEditorEngine implements ClipboardHost {
         SetHTML(this.Root, html, { Config: this.Config, BlockSpec: this.BlockSpec });
         this.mayHaveZws = true;
         this.undo.Clear();
-        const start = CreateRange(this.Root, 0);
-        MoveRangeBoundariesDownTree(start);
+        const start = this.startOfDocumentRange();
         this.lastSelection = start;
         this.undo.Checkpoint(this.snapshot(start));
         this.emitUndoStateIfChanged();
@@ -200,9 +199,7 @@ export class HtmlEditorEngine implements ClipboardHost {
         if (this.lastSelection && IsRangeWithin(this.lastSelection, this.Root)) {
             return this.lastSelection.cloneRange();
         }
-        const start = CreateRange(this.Root, 0);
-        MoveRangeBoundariesDownTree(start);
-        return start;
+        return this.startOfDocumentRange();
     }
 
     /** Make `range` the selection and remember it. */
@@ -620,6 +617,7 @@ export class HtmlEditorEngine implements ClipboardHost {
     public MarkUndoDirty(): void {
         this.mayHaveZws = true;
         this.undo.MarkChanged();
+        this.emitUndoStateIfChanged();
     }
 
     /**
@@ -729,11 +727,29 @@ export class HtmlEditorEngine implements ClipboardHost {
         ResetNodeCategoryCache();
         let range = snapshot.Selection ? DeserializeSelection(snapshot.Selection, this.Root) : null;
         if (!range) {
-            range = CreateRange(this.Root, 0);
-            MoveRangeBoundariesDownTree(range);
+            range = this.startOfDocumentRange();
         }
         this.SetSelection(range);
         this.events.Emit('input', undefined);
+    }
+
+    /**
+     * Initial caret at the start of the first editable block, skipping leading root-level
+     * indentation whitespace, comments, or `<style>` nodes preserved on load.
+     */
+    private startOfDocumentRange(): Range {
+        let child: Node | null = this.Root.firstChild;
+        while (child) {
+            if (IsElement(child) && child.nodeName !== 'STYLE') {
+                const range = CreateRange(child, 0);
+                MoveRangeBoundariesDownTree(range);
+                return range;
+            }
+            child = child.nextSibling;
+        }
+        const range = CreateRange(this.Root, 0);
+        MoveRangeBoundariesDownTree(range);
+        return range;
     }
 
     private emitUndoStateIfChanged(): void {
@@ -759,6 +775,11 @@ export class HtmlEditorEngine implements ClipboardHost {
         return !!active && (active === this.Root || this.Root.contains(active));
     }
 
+    /** True unless the host disabled editing on the root (`contenteditable="false"`). */
+    private isEditable(): boolean {
+        return this.Root.getAttribute('contenteditable') !== 'false';
+    }
+
     private attachListeners(): void {
         this.attachKeyboardListeners();
         this.attachClipboardListeners();
@@ -768,6 +789,9 @@ export class HtmlEditorEngine implements ClipboardHost {
     private attachKeyboardListeners(): void {
         this.listen(this.Root, 'keydown', (keyboard) => {
             this.guard(() => {
+                if (!this.isEditable()) {
+                    return;
+                }
                 this.nativeDeletePending = false;
                 // keyCode 229 is the legacy "IME is composing" signal some engines still send
                 // without setting isComposing.
@@ -786,7 +810,7 @@ export class HtmlEditorEngine implements ClipboardHost {
         });
         this.listen(this.Root, 'beforeinput', (event) => {
             this.guard(() => {
-                if (this.composing) {
+                if (!this.isEditable() || this.composing) {
                     return;
                 }
                 DispatchBeforeInput(this, event, this.nativeDeletePending);
@@ -794,12 +818,20 @@ export class HtmlEditorEngine implements ClipboardHost {
         });
         this.listen(this.Root, 'input', () => {
             // Native typing. The browser changed the document; the undo stack must know.
-            this.guard(() => this.nativeInputChanged());
+            this.guard(() => {
+                if (!this.isEditable()) {
+                    return;
+                }
+                this.nativeInputChanged();
+            });
         });
         this.listen(this.Root, 'compositionstart', () => {
             // IME input arrives as a stream of replacements; one checkpoint before it starts
             // is the difference between "undo the word" and "undo one syllable".
             this.guard(() => {
+                if (!this.isEditable()) {
+                    return;
+                }
                 this.SaveUndoState();
                 this.composing = true;
             });
@@ -810,10 +842,20 @@ export class HtmlEditorEngine implements ClipboardHost {
     }
 
     private attachClipboardListeners(): void {
-        this.listen(this.Root, 'cut', (event) => this.guard(() => HandleCut(this, event)));
+        this.listen(this.Root, 'cut', (event) =>
+            this.guard(() => {
+                if (!this.isEditable()) {
+                    return;
+                }
+                HandleCut(this, event);
+            }),
+        );
         this.listen(this.Root, 'copy', (event) => this.guard(() => HandleCopy(this, event)));
         this.listen(this.Root, 'paste', (event) => {
             this.guard(() => {
+                if (!this.isEditable()) {
+                    return;
+                }
                 const asPlainText = this.plainTextPasteRequested;
                 this.clearPlainTextPasteRequest();
                 HandlePaste(this, event, asPlainText);
@@ -829,6 +871,9 @@ export class HtmlEditorEngine implements ClipboardHost {
             this.guard(() => {
                 const internal = this.internalDrag;
                 this.internalDrag = false;
+                if (!this.isEditable()) {
+                    return;
+                }
                 if (!HandleDrop(this, event, internal) && internal) {
                     // The browser moved content within the editor; tidy the seams it left.
                     this.ScheduleAfterNativeDelete();
@@ -871,7 +916,7 @@ export class HtmlEditorEngine implements ClipboardHost {
         this.plainTextPasteTimer = setTimeout(() => {
             this.plainTextPasteTimer = null;
             this.plainTextPasteRequested = false;
-        }, 100);
+        }, 400);
     }
 
     private clearPlainTextPasteRequest(): void {

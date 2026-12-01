@@ -33,7 +33,7 @@ export function SplitBlock(
         if (next && IsElement(next)) {
             return retagIfNeeded(root, block, next, spec, attributes);
         }
-        throw new Error('splitBlock: the split produced no right-hand block');
+        throw new Error('SplitBlock: the split produced no right-hand block');
     }
     return retagIfNeeded(root, block, nodeAfterSplit, spec, attributes);
 }

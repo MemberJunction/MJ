@@ -1,6 +1,4 @@
-import { BLOCK_TAGS, LEAF_TAGS, NodeCategory } from '../constants';
-
-const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+import { BLOCK_TAGS, LEAF_TAGS, NON_TEXT_EMPTY_TAGS, NodeCategory, SVG_NAMESPACE } from '../constants';
 
 /**
  * Structural classification of DOM nodes — the foundation the whole engine rests on.
@@ -39,6 +37,20 @@ export function ResetNodeCategoryCache(): void {
  */
 export function IsLeaf(node: Node): boolean {
     return node.nodeType === Node.ELEMENT_NODE && LEAF_TAGS.has(node.nodeName.toUpperCase());
+}
+
+/**
+ * True for elements that are opaque non-text structures (leaves, SVG subtrees, media/table-col
+ * void/replaced elements) and must never be pruned as "empty inlines" or unwrapped by format
+ * stripping.
+ */
+export function IsOpaqueOrNonTextElement(node: Node): boolean {
+    if (node.nodeType !== Node.ELEMENT_NODE) {
+        return false;
+    }
+    const element = node as Element;
+    const tag = element.nodeName.toUpperCase();
+    return element.namespaceURI === SVG_NAMESPACE || LEAF_TAGS.has(tag) || NON_TEXT_EMPTY_TAGS.has(tag);
 }
 
 /**

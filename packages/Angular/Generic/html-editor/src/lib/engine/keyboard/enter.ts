@@ -53,9 +53,9 @@ export function HandleEnter(host: EditingHost, range: Range, shift: boolean): vo
             return;
         }
 
-        // Splitting a `<td>`/`<th>` would either create an extra column or inject an invalid `<div>`
-        // directly inside `<tr>`. Insert a line break within the cell instead.
-        if (block.nodeName === 'TD' || block.nodeName === 'TH') {
+        // Splitting a `<td>`/`<th>`/`<caption>` would either create an extra cell or inject an
+        // invalid `<div>` inside `<tr>`/`<table>`. Insert a line break within the element instead.
+        if (block.nodeName === 'TD' || block.nodeName === 'TH' || block.nodeName === 'CAPTION') {
             InsertLineBreak(host, range);
             completed = true;
             return;

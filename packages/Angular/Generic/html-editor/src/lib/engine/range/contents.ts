@@ -33,7 +33,7 @@ export function InsertNodeInRange(range: Range, node: Node): void {
     if (IsTextNode(startContainer)) {
         const parent = startContainer.parentNode;
         if (!parent) {
-            throw new Error('insertNodeInRange: the range starts in a detached text node');
+            throw new Error('InsertNodeInRange: the range starts in a detached text node');
         }
         if (startOffset === 0) {
             startOffset = IndexOfNode(startContainer);
@@ -158,7 +158,9 @@ function joinBlocksAtSeam(range: Range, root: Node, startBlock: Element | null):
     }
     const tailBlock = GetStartBlockOfRange(range, root);
     if (tailBlock && tailBlock !== startBlock && root.contains(tailBlock)) {
-        MergeWithBlock(startBlock, tailBlock, range, root);
+        // Cross-block extraction removed content that followed `startBlock`, so any single trailing
+        // `<br>` left on `startBlock` was a real Shift+Enter break rather than an empty-line filler.
+        MergeWithBlock(startBlock, tailBlock, range, root, { PreserveTrailingBreak: true });
     }
     FixCursor(startBlock);
 }

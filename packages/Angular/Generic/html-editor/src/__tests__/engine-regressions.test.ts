@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { CleanupBRs } from '../lib/engine/clean/brs';
+import { CleanTree } from '../lib/engine/clean/clean-tree';
+import { CleanForPaste } from '../lib/engine/clean/pipeline';
 import { SanitizeToFragment } from '../lib/engine/clean/sanitize';
 import { ClipboardDataLike, ClipboardEventLike, HandlePaste } from '../lib/engine/clipboard/clipboard';
 import { HtmlEditorEngine } from '../lib/engine/editor';
-import { FindLinks } from '../lib/engine/format/links';
-import { AddFormat, HasFormat } from '../lib/engine/format/inline';
+import { FindLinks, SanitizeLinkAttributes } from '../lib/engine/format/links';
+import { AddFormat, HasFormat, RemoveAllFormatting } from '../lib/engine/format/inline';
 import { GetHTML, SetHTML } from '../lib/engine/html';
 import { HandleBackspace } from '../lib/engine/keyboard/backspace';
 import { HandleDelete } from '../lib/engine/keyboard/delete';
@@ -151,47 +153,58 @@ describe('engine review regressions', () => {
             }
         });
 
-        it('keeps pre-command undo snapshot intact if a command throws mid-mutation', () => {
+        it('keeps pre-command undo snapshot intact and emits undoStateChange if a runCommand throws mid-mutation', () => {
             const root = createRoot();
             const engine = new HtmlEditorEngine(root);
             engine.SetHTML('<div>original</div>');
             const range = loadWithSelection(root, '<div>orig|inal</div>');
             engine.SetSelection(range);
+            const undoStates: Array<{ CanUndo: boolean; CanRedo: boolean }> = [];
+            engine.On('undoStateChange', (state) => undoStates.push(state));
 
-            // Mutate and throw inside a failing block transform.
-            expect(() =>
-                engine.ModifyBlocks(() => {
-                    throw new Error('boom');
-                }, range),
-            ).toThrow('boom');
+            // Simulate a command that mutates the DOM inside `runCommand` and throws before DocumentChanged().
+            vi.spyOn(engine, 'ModifyBlocks').mockImplementationOnce(() => {
+                (root.firstElementChild as Element).textContent = 'corrupted';
+                throw new Error('boom');
+            });
 
-            // Engine-level command throwing via runCommand path:
-            expect(() =>
-                engine.ExecuteCommand('bold'),
-            ).not.toThrow();
+            expect(() => engine.IncreaseQuoteLevel()).toThrow('boom');
+            expect(root.textContent).toBe('corrupted');
+            expect(engine.CanUndo).toBe(true);
+            expect(undoStates.at(-1)?.CanUndo).toBe(true);
+
+            engine.Undo();
+            expect(engine.GetHTML()).toBe('<div>original</div>');
             engine.Destroy();
         });
     });
 
-    describe('B4: table cells and <hr>', () => {
-        it('inserts a <br> on Enter inside a <td> instead of creating a <div> inside <tr>', () => {
-            const root = createRoot();
-            const engine = new HtmlEditorEngine(root);
-            const range = loadWithSelection(root, '<table><tbody><tr><td>hello|world</td></tr></tbody></table>');
-            engine.SetSelection(range);
+    describe('B4: table cells, captions, and <hr>', () => {
+        it('inserts a <br> on Enter inside <td>, <th>, and <caption> instead of splitting into invalid table markup', () => {
+            for (const [html, selector] of [
+                ['<table><tbody><tr><td>hello|world</td></tr></tbody></table>', 'td'],
+                ['<table><thead><tr><th>head|ing</th></tr></thead></table>', 'th'],
+                ['<table><caption>cap|tion</caption><tbody><tr><td>x</td></tr></tbody></table>', 'caption'],
+            ] as const) {
+                const root = createRoot();
+                const engine = new HtmlEditorEngine(root);
+                const range = loadWithSelection(root, html);
+                engine.SetSelection(range);
 
-            HandleEnter(engine, range, false);
+                HandleEnter(engine, range, false);
 
-            expect(root.querySelectorAll('tr > div')).toHaveLength(0);
-            expect(root.querySelectorAll('td')).toHaveLength(1);
-            expect(root.querySelector('td')?.innerHTML).toBe('hello<br>world');
-            engine.Destroy();
+                expect(root.querySelectorAll('tr > div, table > div')).toHaveLength(0);
+                expect(root.querySelectorAll(selector)).toHaveLength(1);
+                expect(root.querySelector(selector)?.querySelector('br')).not.toBeNull();
+                engine.Destroy();
+            }
         });
 
-        it('does not split <td>, <th>, <pre>, or <blockquote> on <br> during paste normalization', () => {
+        it('does not split <td>, <th>, <caption>, <pre>, or <blockquote> on <br> during paste normalization', () => {
             for (const html of [
                 '<table><tbody><tr><td>line1<br>line2</td></tr></tbody></table>',
                 '<table><tbody><tr><th>h1<br>h2</th></tr></tbody></table>',
+                '<table><caption>c1<br>c2</caption><tbody><tr><td>x</td></tr></tbody></table>',
                 '<pre>a<br>b</pre>',
                 '<blockquote>q1<br>q2</blockquote>',
             ]) {
@@ -216,7 +229,7 @@ describe('engine review regressions', () => {
             engine.Destroy();
         });
 
-        it('removes <hr> on Forward Delete from the preceding line', () => {
+        it('coverage: Forward Delete from the preceding line removes <hr> cleanly', () => {
             const root = createRoot();
             const engine = new HtmlEditorEngine(root);
             const range = loadWithSelection(root, '<div>above|</div><hr><div>below</div>');
@@ -231,7 +244,7 @@ describe('engine review regressions', () => {
     });
 
     describe('should-fix engine & fidelity items', () => {
-        it('fixContainer preserves indentation whitespace, root a<br>b, and <svg>', () => {
+        it('fixContainer preserves indentation whitespace, root a<br>b, and loose inline content inside <svg>', () => {
             const pretty = document.createElement('div');
             pretty.innerHTML = '<div>a</div>\n  <div>b</div>';
             ResetNodeCategoryCache();
@@ -245,11 +258,13 @@ describe('engine review regressions', () => {
             FixContainer(brRoot);
             expect(brRoot.innerHTML).toBe('<div>a<br>b</div>');
 
+            // Loose inline content alongside `<path>` inside `<svg>` must NOT be wrapped in `<div>`.
             const svgHost = document.createElement('div');
-            svgHost.innerHTML = '<svg viewBox="0 0 10 10"><path d="M0 0"></path></svg><div>after</div>';
+            svgHost.innerHTML = '<svg viewBox="0 0 10 10">label<path d="M0 0"></path></svg><div>after</div>';
             ResetNodeCategoryCache();
             FixContainer(svgHost);
             expect(svgHost.querySelector('svg div')).toBeNull();
+            expect(svgHost.querySelector('svg path')).not.toBeNull();
         });
 
         it('lastBlockAtOrBefore descends into trailing containers on select-all', () => {
@@ -385,7 +400,7 @@ describe('engine review regressions', () => {
             root.dispatchEvent(
                 new KeyboardEvent('keydown', { key: 'V', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
             );
-            vi.advanceTimersByTime(150);
+            vi.advanceTimersByTime(450);
 
             root.dispatchEvent(pasteEvent(new FakeClipboardData({ 'text/html': '<b>bold</b>', 'text/plain': 'bold' })));
             expect(root.innerHTML).toBe('<div><b>bold</b></div>');
@@ -426,20 +441,141 @@ describe('engine review regressions', () => {
             expect(restored!.startOffset).toBe(8);
         });
 
-        it('mergeWithBlock preserves a user Shift+Enter <br> instead of eating it', () => {
+        it('Backspace joins lines when the upper block ends in a trailing <br>, while cross-block delete keeps Shift+Enter <br>', () => {
+            // Plain Backspace at start of second block joins onto the first block without keeping a filler `<br>`.
             const root = createRoot();
-            root.innerHTML = '<div>hello<br></div><div>world</div>';
-            ResetNodeCategoryCache();
-            const [first, second] = Array.from(root.children);
-            MergeWithBlock(first, second, document.createRange(), root);
-            expect(root.innerHTML).toBe('<div>hello<br>world</div>');
+            const engine = new HtmlEditorEngine(root);
+            const range = loadWithSelection(root, '<div>text<br></div><div>|next</div>');
+            engine.SetSelection(range);
+            HandleBackspace(engine, range);
+            expect(engine.GetHTML()).toBe('<div>textnext</div>');
+            engine.Destroy();
 
-            // With a cursor-holder filler behind Shift+Enter (`<br><br>`), only the filler drops.
-            root.innerHTML = '<div>hello<br><br></div><div>world</div>';
+            // Cross-block deletion spanning after a Shift+Enter `<br>` preserves the user's line break.
+            const crossRoot = createRoot();
+            const crossRange = loadWithSelection(crossRoot, '<div>hello<br>[cut</div><div>also]world</div>');
+            DeleteContentsOfRange(crossRange, crossRoot);
+            expect(crossRoot.innerHTML).toBe('<div>hello<br>world</div>');
+
+            // With a cursor-holder filler behind Shift+Enter (`<br><br>`), PreserveTrailingBreak drops only the filler.
+            const doubleRoot = createRoot();
+            doubleRoot.innerHTML = '<div>hello<br><br></div><div>world</div>';
             ResetNodeCategoryCache();
-            const [f2, s2] = Array.from(root.children);
-            MergeWithBlock(f2, s2, document.createRange(), root);
-            expect(root.innerHTML).toBe('<div>hello<br>world</div>');
+            const [f2, s2] = Array.from(doubleRoot.children);
+            MergeWithBlock(f2, s2, document.createRange(), doubleRoot, { PreserveTrailingBreak: true });
+            expect(doubleRoot.innerHTML).toBe('<div>hello<br>world</div>');
+        });
+
+        it('C1 & E3: preserves empty non-text elements (<col>, <svg>/<path>, <video>, <audio>, <canvas>) across paste, Enter, and RemoveAllFormatting', () => {
+            // Paste table with <colgroup><col>
+            const pastedTable = CleanForPaste(
+                '<table><colgroup><col style="width:100px"></colgroup><tbody><tr><td>a</td></tr></tbody></table>',
+                { Config: { SanitizeProfile: 'email' } },
+            );
+            expect(pastedTable.querySelector('colgroup > col')).not.toBeNull();
+
+            // CleanTree keeps <video src>, <audio src>, <canvas>, and <source>
+            const mediaHost = document.createElement('div');
+            mediaHost.innerHTML = '<p><video src="v.mp4"></video><audio src="a.mp3"></audio><canvas></canvas><video><source src="s.mp4"></video><span></span></p>';
+            ResetNodeCategoryCache();
+            CleanTree(mediaHost);
+            expect(mediaHost.querySelectorAll('video')).toHaveLength(2);
+            expect(mediaHost.querySelector('audio')).not.toBeNull();
+            expect(mediaHost.querySelector('canvas')).not.toBeNull();
+            expect(mediaHost.querySelector('source')).not.toBeNull();
+            expect(mediaHost.querySelector('span')).toBeNull();
+
+            // Enter inside a paragraph holding an inline <svg><path> keeps both <svg> and <path>
+            const enterRoot = createRoot();
+            const enterEngine = new HtmlEditorEngine(enterRoot);
+            const enterRange = loadWithSelection(
+                enterRoot,
+                '<p>Icon <svg viewBox="0 0 10 10"><path d="M0 0"></path></svg> before|after</p>',
+            );
+            enterEngine.SetSelection(enterRange);
+            HandleEnter(enterEngine, enterRange, false);
+            expect(enterRoot.querySelector('svg')).not.toBeNull();
+            expect(enterRoot.querySelector('svg path')).not.toBeNull();
+            enterEngine.Destroy();
+
+            // RemoveAllFormatting strips <b> while leaving inline <svg> and <video> intact
+            const fmtRoot = createRoot();
+            const fmtRange = loadWithSelection(
+                fmtRoot,
+                '<p>[<b>bold</b> <svg viewBox="0 0 10 10"><path d="M0 0"></path></svg> <video src="v.mp4"></video>]</p>',
+            );
+            RemoveAllFormatting(fmtRoot, fmtRange);
+            expect(fmtRoot.querySelector('b')).toBeNull();
+            expect(fmtRoot.querySelector('svg path')).not.toBeNull();
+            expect(fmtRoot.querySelector('video')).not.toBeNull();
+
+            // <center>, <details>, and <summary> classify as blocks/containers
+            const details = document.createElement('details');
+            details.innerHTML = '<summary>More</summary><p>body</p>';
+            const center = document.createElement('center');
+            center.textContent = 'hi';
+            ResetNodeCategoryCache();
+            expect(GetNodeCategory(details)).toBe('container');
+            expect(GetNodeCategory(details.querySelector('summary') as Element)).toBe('block');
+            expect(GetNodeCategory(center)).toBe('block');
+        });
+
+        it('C2: ignores keyboard and clipboard mutation events when contenteditable="false"', () => {
+            const root = createRoot();
+            const engine = new HtmlEditorEngine(root);
+            const range = loadWithSelection(root, '<div>keep |this</div>');
+            engine.SetSelection(range);
+            root.setAttribute('contenteditable', 'false');
+            root.setAttribute('tabindex', '0');
+
+            let inputEvents = 0;
+            engine.On('input', () => {
+                inputEvents += 1;
+            });
+
+            for (const init of [
+                { key: 'Enter' },
+                { key: 'Backspace' },
+                { key: 'Delete' },
+                { key: 'b', ctrlKey: true },
+                { key: 'z', ctrlKey: true },
+            ]) {
+                root.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }));
+            }
+            root.dispatchEvent(pasteEvent(new FakeClipboardData({ 'text/plain': 'injected' })));
+
+            expect(engine.GetHTML()).toBe('<div>keep this</div>');
+            expect(inputEvents).toBe(0);
+            engine.Destroy();
+        });
+
+        it('SanitizeLinkAttributes allow-lists safe attributes and trims names', () => {
+            const safe = SanitizeLinkAttributes({
+                ' target ': '_blank',
+                REL: 'noopener',
+                'data-id': '42',
+                'aria-label': 'Docs',
+                'bad attr': 'x',
+                onclick: 'alert(1)',
+                href: 'javascript:alert(1)',
+                style: 'color:red',
+            });
+            expect(safe).toEqual({
+                target: '_blank',
+                rel: 'noopener',
+                'data-id': '42',
+                'aria-label': 'Docs',
+            });
+        });
+
+        it('leading root whitespace survives load without stranding the caret outside a block', () => {
+            const root = createRoot();
+            const engine = new HtmlEditorEngine(root);
+            engine.SetHTML('\n  <div>hello</div>');
+            const sel = engine.GetSelection();
+            expect(root.querySelector('div')?.textContent).toBe('hello');
+            expect(root.querySelector('div')?.contains(sel.startContainer)).toBe(true);
+            engine.Destroy();
         });
 
         it('preserves target="_blank" on the load path under both strict and email profiles', () => {

@@ -159,4 +159,21 @@ test.describe('undo', () => {
         expect(await Html(page)).toBe('<div><br></div>');
         expect(await page.locator('#outside-sibling').textContent()).toBe('keep me');
     });
+
+    test('read-only surface (contenteditable="false" tabindex="0") ignores keyboard edits and paste', async ({ page }) => {
+        await OpenEditor(page, '<div>immutable |text</div>');
+        await page.evaluate(() => {
+            const root = window.engine.Root;
+            root.setAttribute('contenteditable', 'false');
+            root.setAttribute('tabindex', '0');
+            root.focus();
+        });
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Backspace');
+        await page.keyboard.press('Delete');
+        await page.keyboard.press(`${MOD}+b`);
+        await page.keyboard.press(`${MOD}+z`);
+        await Paste(page, { 'text/plain': 'injected', 'text/html': '<b>injected</b>' });
+        expect(await Html(page)).toBe('<div>immutable text</div>');
+    });
 });

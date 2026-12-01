@@ -112,7 +112,7 @@ function mergeFirstBlockAtCaret(range: Range, fragment: DocumentFragment, block:
         dropRedundantTrailingBreak(tail);
     }
 
-    MergeWithBlock(container, firstBlock, range, root);
+    MergeWithBlock(container, firstBlock, range, root, { PreserveTrailingBreak: tail !== null });
 
     const parent = container.parentNode ?? root;
     range.setEnd(parent, IndexOfNode(container) + 1);

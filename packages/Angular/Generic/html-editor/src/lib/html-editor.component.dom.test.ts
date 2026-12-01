@@ -199,6 +199,26 @@ describe('HtmlEditorComponent (DOM)', () => {
             expect(surfaceOf(f).getAttribute('aria-disabled')).toBeNull();
             expect(surfaceOf(f).getAttribute('tabindex')).toBe('0');
         });
+
+        it('ReadOnly surface ignores keyboard shortcuts and editing keys without emitting ContentChange', () => {
+            const f = renderComponentFixture(HtmlEditorComponent, { inputs: { ReadOnly: true } });
+            f.componentInstance.writeValue('<div>read only</div>');
+            f.detectChanges();
+            const changes = capture(f.componentInstance.ContentChange);
+            const surface = surfaceOf(f);
+            surface.focus();
+            for (const init of [
+                { key: 'Enter' },
+                { key: 'Backspace' },
+                { key: 'Delete' },
+                { key: 'b', ctrlKey: true },
+                { key: 'z', ctrlKey: true },
+            ]) {
+                surface.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true }));
+            }
+            expect(f.componentInstance.GetHTML()).toBe('<div>read only</div>');
+            expect(changes).toHaveLength(0);
+        });
     });
 
     describe('images', () => {

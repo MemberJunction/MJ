@@ -53,52 +53,41 @@ export type NodeCategory = 'inline' | 'block' | 'container';
 // Tag classification
 // ---------------------------------------------------------------------------
 
-/**
- * Elements that are inline **by tag**, checked only after the content-based rules in
- * `node/category` have failed to classify a node. Uppercase, matching `Node.nodeName`.
- */
-export const INLINE_TAGS: ReadonlySet<string> = new Set([
-    'A',
-    'ABBR',
-    'ACRONYM',
-    'B',
-    'BR',
-    'BUTTON',
-    'CITE',
-    'CODE',
-    'DEL',
-    'DFN',
-    'EM',
-    'FONT',
-    'I',
-    'IMG',
-    'INPUT',
-    'INS',
-    'KBD',
-    'LABEL',
-    'MAP',
-    'Q',
-    'S',
-    'SAMP',
-    'SELECT',
-    'SMALL',
-    'SPAN',
-    'STRIKE',
-    'STRONG',
-    'SUB',
-    'SUP',
-    'TEXTAREA',
-    'TT',
-    'U',
-    'VAR',
-    'WBR',
-]);
+/** XML namespace URI for inline SVG subtrees, treated as opaque inline elements. */
+export const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
 /**
  * Elements that take no children. Splitting, wrapping, and merging all bail on these —
  * a leaf is moved wholesale or not at all.
  */
 export const LEAF_TAGS: ReadonlySet<string> = new Set(['BR', 'HR', 'IMG', 'INPUT', 'IFRAME']);
+
+/**
+ * Non-text, void, or replaced elements that may legitimately carry no child nodes and must
+ * survive empty-inline pruning (`RemoveEmptyInlines`) and format stripping (`RemoveAllFormatting`).
+ */
+export const NON_TEXT_EMPTY_TAGS: ReadonlySet<string> = new Set([
+    'AREA',
+    'AUDIO',
+    'BASE',
+    'CANVAS',
+    'COL',
+    'EMBED',
+    'MATH',
+    'METER',
+    'OBJECT',
+    'PARAM',
+    'PICTURE',
+    'PROGRESS',
+    'SCRIPT',
+    'SOURCE',
+    'STYLE',
+    'SVG',
+    'TEMPLATE',
+    'TRACK',
+    'VIDEO',
+    'WBR',
+]);
 
 /**
  * Elements whose children must NOT be wrapped in a default block by `fixContainer`.
@@ -131,8 +120,10 @@ export const BLOCK_TAGS: ReadonlySet<string> = new Set([
     'ASIDE',
     'BLOCKQUOTE',
     'CAPTION',
+    'CENTER',
     'COLGROUP',
     'DD',
+    'DETAILS',
     'DIV',
     'DL',
     'DT',
@@ -156,6 +147,7 @@ export const BLOCK_TAGS: ReadonlySet<string> = new Set([
     'P',
     'PRE',
     'SECTION',
+    'SUMMARY',
     'TABLE',
     'TBODY',
     'TD',
@@ -192,8 +184,6 @@ export const TAG_AFTER_SPLIT: Readonly<Record<string, string | null>> = {
     H6: null,
     LI: 'LI',
     PRE: 'PRE',
-    TD: 'TD',
-    TH: 'TH',
 };
 
 /** Fallback block tag when no configuration is supplied. See `HtmlEditorConfig.BlockTag`. */

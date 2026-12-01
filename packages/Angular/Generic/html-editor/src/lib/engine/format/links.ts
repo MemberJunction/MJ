@@ -51,9 +51,14 @@ export function IsSafeHref(href: string): boolean {
     return true;
 }
 
+const ALLOWED_LINK_ATTRIBUTES: ReadonlySet<string> = new Set(['target', 'rel', 'title', 'class']);
+const SAFE_DATA_OR_ARIA_ATTR = /^(?:data|aria)-[a-z0-9_-]+$/;
+
 /**
- * Filter caller-supplied attributes for `<a>` elements, rejecting `on*` event handlers and
- * dangerous/overriding attributes (`href`, `srcdoc`, `formaction`).
+ * Filter caller-supplied attributes for `<a>` elements using a strict allow-list
+ * (`target`, `rel`, `title`, `class`, `data-*`, `aria-*`), storing trimmed lowercase names
+ * so event handlers, overriding attributes (`href`, `srcdoc`, `formaction`), and invalid
+ * attribute names cannot reach `setAttribute`.
  */
 export function SanitizeLinkAttributes(
     attributes: Readonly<Record<string, string>>,
@@ -61,16 +66,10 @@ export function SanitizeLinkAttributes(
     const safe: Record<string, string> = {};
     for (const [name, value] of Object.entries(attributes)) {
         const lower = name.trim().toLowerCase();
-        if (
-            lower === '' ||
-            lower.startsWith('on') ||
-            lower === 'href' ||
-            lower === 'srcdoc' ||
-            lower === 'formaction'
-        ) {
+        if (!ALLOWED_LINK_ATTRIBUTES.has(lower) && !SAFE_DATA_OR_ARIA_ATTR.test(lower)) {
             continue;
         }
-        safe[name] = value;
+        safe[lower] = value;
     }
     return safe;
 }

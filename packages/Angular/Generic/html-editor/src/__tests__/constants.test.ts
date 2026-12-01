@@ -4,9 +4,9 @@ import {
     DEFAULT_BLOCK_TAG,
     FIX_CONTAINER_SKIP_TAGS,
     HEADING_TAGS,
-    INLINE_TAGS,
     LEAF_TAGS,
     NON_BREAKING_SPACE,
+    NON_TEXT_EMPTY_TAGS,
     TAG_AFTER_SPLIT,
     ZERO_WIDTH_SPACE,
     ZERO_WIDTH_SPACE_PATTERN,
@@ -44,13 +44,13 @@ describe('engine constants', () => {
     });
 
     describe('tag tables', () => {
-        it('never classifies a tag as both inline and block', () => {
-            const overlap = [...INLINE_TAGS].filter((tag) => BLOCK_TAGS.has(tag));
+        it('never classifies a non-text empty tag as a block tag', () => {
+            const overlap = [...NON_TEXT_EMPTY_TAGS].filter((tag) => BLOCK_TAGS.has(tag));
             expect(overlap).toEqual([]);
         });
 
         it('holds every tag in uppercase, matching Node.nodeName', () => {
-            const tables = [INLINE_TAGS, BLOCK_TAGS, LEAF_TAGS, FIX_CONTAINER_SKIP_TAGS, HEADING_TAGS];
+            const tables = [NON_TEXT_EMPTY_TAGS, BLOCK_TAGS, LEAF_TAGS, FIX_CONTAINER_SKIP_TAGS, HEADING_TAGS];
             for (const table of tables) {
                 for (const tag of table) {
                     expect(tag).toBe(tag.toUpperCase());

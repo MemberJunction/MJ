@@ -1,6 +1,6 @@
 import { SHOW_ELEMENT_OR_TEXT, ZERO_WIDTH_SPACE, ZERO_WIDTH_SPACE_PATTERN } from '../constants';
 import { GetClosestBlock, FixCursor } from '../node/block';
-import { IsInline, IsLeaf, ResetNodeCategoryCache } from '../node/category';
+import { IsInline, IsLeaf, IsOpaqueOrNonTextElement, ResetNodeCategoryCache } from '../node/category';
 import { MergeInlines, Split } from '../node/merge-split';
 import { TreeIterator } from '../node/tree-iterator';
 import { CreateElement, Detach, IndexOfNode, IsElement, IsTextNode, OwnerDocumentOf, Unwrap } from '../node/utils';
@@ -297,7 +297,7 @@ export function RemoveAllFormatting(root: Node, range: Range): void {
     if (range.collapsed) {
         return;
     }
-    unwrapInRange(root, range, (element) => IsInline(element) && !IsLeaf(element));
+    unwrapInRange(root, range, (element) => IsInline(element) && !IsOpaqueOrNonTextElement(element));
 }
 
 /** The collapsed-selection branch of {@link RemoveFormat}. */
@@ -398,7 +398,7 @@ function unwrapRun(start: Node | null, end: Node | null, shouldUnwrap: (element:
 
 /** Depth-first: unwrap matching descendants, then the node itself if it matches. */
 function unwrapMatching(node: Node, shouldUnwrap: (element: Element) => boolean): void {
-    if (!IsElement(node)) {
+    if (!IsElement(node) || IsOpaqueOrNonTextElement(node)) {
         return;
     }
     for (const child of Array.from(node.childNodes)) {

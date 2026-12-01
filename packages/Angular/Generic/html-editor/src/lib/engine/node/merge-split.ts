@@ -37,7 +37,7 @@ export type SplitOffset = number | Node | null;
 export function Split(node: Node, offset: SplitOffset, stopNode: Node | null, root: Node): Node | null {
     if (IsTextNode(node) && node !== stopNode) {
         if (typeof offset !== 'number') {
-            throw new Error('split: splitting a text node requires a numeric offset');
+            throw new Error('Split: splitting a text node requires a numeric offset');
         }
         return Split(node.parentNode as Node, node.splitText(offset), stopNode, root);
     }
@@ -240,20 +240,35 @@ function remapBoundary(
  * The now-empty ancestor chain above `next` is detached too, so merging the only item out
  * of a list doesn't leave a stray empty `<ul>` behind.
  */
-export function MergeWithBlock(block: Node, next: Node, range: Range, root: Node): void {
+/** Options for {@link MergeWithBlock}. */
+export interface MergeWithBlockOptions {
+    /**
+     * When true, keep a single trailing `<br>` after real content (e.g. a Shift+Enter break that
+     * preceded deleted or pasted content) and strip only a filler `<br>` (sole child or preceded by
+     * another `<br>`). Defaults to false so plain Backspace/Delete joins lines ending in a trailing
+     * `<br>` (`<div>text<br></div>` + `<div>next</div>` -> `<div>textnext</div>`).
+     */
+    PreserveTrailingBreak?: boolean;
+}
+
+export function MergeWithBlock(
+    block: Node,
+    next: Node,
+    range: Range,
+    root: Node,
+    options?: MergeWithBlockOptions,
+): void {
     Detach(highestLoneAncestor(next, root));
 
     let offset = block.childNodes.length;
     const last = block.lastChild;
-    // Only strip a trailing `<br>` when it is a filler: either the sole child of an empty
-    // block (`<div><br></div>`), or the trailing cursor-holder `<br>` immediately following a
-    // user-inserted Shift+Enter `<br>` (`<div>a<br><br></div>`). A single trailing `<br>` after
-    // real content (`<div>a<br></div>`) is a user's line break and must survive the merge.
-    if (
-        last &&
+    const shouldStripTrailingBreak =
+        !!last &&
         last.nodeName === 'BR' &&
-        (block.childNodes.length === 1 || last.previousSibling?.nodeName === 'BR')
-    ) {
+        (!options?.PreserveTrailingBreak ||
+            block.childNodes.length === 1 ||
+            last.previousSibling?.nodeName === 'BR');
+    if (shouldStripTrailingBreak) {
         block.removeChild(last);
         offset -= 1;
     }
