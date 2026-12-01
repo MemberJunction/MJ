@@ -29604,7 +29604,7 @@ export const MJGraphLinkSchema = z.object({
     RecordID: z.string().describe(`
         * * Field Name: RecordID
         * * Display Name: Record ID
-        * * SQL Data Type: nvarchar(400)
+        * * SQL Data Type: nvarchar(700)
         * * Description: Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.`),
     LinkType: z.union([z.literal('Other'), z.literal('Owns'), z.literal('References'), z.literal('Scope'), z.literal('Source')]).describe(`
         * * Field Name: LinkType

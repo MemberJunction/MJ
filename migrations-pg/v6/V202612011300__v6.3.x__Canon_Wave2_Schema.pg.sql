@@ -3808,7 +3808,12 @@ BEGIN
         ix.indisclustered AS "IsClustered",
         NULLIF(BTRIM(pg_get_expr(ix.indpred, ix.indrelid)), '') AS "FilterDefinition",
         (ix.indexprs IS NOT NULL) AS "HasExpressions",
-        CASE WHEN UPPER(i.relname) LIKE 'IDX_AUTO_MJ_FKEY_%' THEN 'CodeGen' ELSE 'Database' END AS "Source",
+        CASE
+            WHEN UPPER(i.relname) LIKE 'IDX_AUTO_MJ_FKEY_%'
+              OR UPPER(i.relname) LIKE 'IDX_AUTO_MJ_SOFTPK_%'
+              OR UPPER(i.relname) LIKE 'IDX_FTS_%' THEN 'CodeGen'
+            ELSE 'Database'
+        END AS "Source",
         'Active' AS "Status"
     FROM pg_index ix
     INNER JOIN pg_class i ON i.oid = ix.indexrelid
@@ -3845,7 +3850,7 @@ BEGIN
             ei."ID" AS "EntityIndexID",
             ef."ID" AS "EntityFieldID",
             CASE
-                WHEN k.attnum = 0 THEN COALESCE(NULLIF(BTRIM(pg_get_indexdef(ix.indexrelid, k.ord::int, true)), ''), '<expression>')
+                WHEN k.attnum = 0 THEN COALESCE(NULLIF(BTRIM(pg_get_indexdef(ix.indexrelid, k.ord::int, true)), ''), '(expression)')
                 ELSE NULL
             END AS "Expression",
             k.ord,

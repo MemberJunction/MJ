@@ -199,7 +199,8 @@ ORDER BY
     t.name,
     i.name,
     ISNULL(ic.is_included_column, 0),
-    CASE WHEN ISNULL(ic.is_included_column, 0) = 0 THEN ISNULL(ic.key_ordinal, 0) ELSE ISNULL(ic.index_column_id, 0) END
+    CASE WHEN ISNULL(ic.is_included_column, 0) = 0 THEN ISNULL(ic.key_ordinal, 0) ELSE ISNULL(ic.index_column_id, 0) END,
+    ISNULL(ic.index_column_id, 0)
 `.trim();
 }
 
@@ -259,9 +260,10 @@ export function MapSQLServerIndexCatalogRows(rows: SQLServerIndexCatalogRow[]): 
             if (a.IsIncluded !== b.IsIncluded) {
                 return a.IsIncluded ? 1 : -1;
             }
-            return a.IsIncluded
-                ? a.IndexColumnID - b.IndexColumnID
-                : a.KeyOrdinal - b.KeyOrdinal;
+            if (!a.IsIncluded && a.KeyOrdinal !== b.KeyOrdinal) {
+                return a.KeyOrdinal - b.KeyOrdinal;
+            }
+            return a.IndexColumnID - b.IndexColumnID;
         });
         Index.Fields = Pending.map((f, idx) => ({
             ColumnName: f.ColumnName,

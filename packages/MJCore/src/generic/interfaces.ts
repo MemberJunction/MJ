@@ -1109,8 +1109,7 @@ export interface IMetadataProvider {
 
     /**
      * True when `EntityInfo.Indexes` / `EntityInfo.ActiveIndexes` have been hydrated for the
-     * current metadata generation (either eagerly via `LoadEntityIndexMetadata: true` or lazily
-     * via {@link EnsureEntityIndexesLoaded}).
+     * current metadata generation via {@link EnsureEntityIndexesLoaded}.
      */
     readonly EntityIndexesLoaded?: boolean
 

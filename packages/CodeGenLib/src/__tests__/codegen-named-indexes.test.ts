@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import type { MaterializedColumnSpec } from '../Database/codeGenDatabaseProvider';
+import type { BaseViewGenerationContext, MaterializedColumnSpec } from '../Database/codeGenDatabaseProvider';
 
 /**
  * Strips SQL comments and inspects DDL for any unnamed:
@@ -174,6 +174,49 @@ describe('CodeGen DDL generators — explicit deterministic names for every inde
             if (label === 'PostgreSQLCodeGenProvider') {
                expect(result.sql).toContain('idx_fts_sample_order');
             }
+         });
+
+         it('emits zero unnamed PRIMARY KEY, UNIQUE, or CREATE INDEX statements across a full provider DDL generator pass (Finding 290)', () => {
+            const entity = makeFixtureEntity();
+            const softPkEntity = makeFixtureEntity({ softPk: true });
+            const selfRefField = entity.Fields[1]; // CustomerID FK field
+            const searchFields = entity.Fields.filter((f) => f.IncludeInUserSearchAPI);
+            const baseViewContext: BaseViewGenerationContext = {
+               entity,
+               relatedFieldsSelect: '',
+               relatedFieldsJoins: '',
+               parentFieldsSelect: '',
+               parentJoins: '',
+               rootFieldsSelect: '',
+               rootJoins: '',
+            };
+
+            const allEmittedDDL: string[] = [
+               provider.generateBaseView(baseViewContext),
+               provider.generateCRUDCreate(entity),
+               provider.generateCRUDUpdate(entity),
+               provider.generateCRUDDelete(entity, ''),
+               provider.generateTimestampTrigger(entity),
+               provider.generateTimestampColumns(entity.SchemaName, entity.BaseTable),
+               provider.generateMaterializedTableSQL('__mj', 'materialized_SampleOrders', MAT_COLUMNS),
+               provider.generateMaterializedWrapperViewSQL('__mj', 'vwMaterializedSampleOrders', 'materialized_SampleOrders'),
+               provider.generateCreateOrReplaceViewSQL('__mj', 'vwSampleOrdersWrapper', 'SELECT * FROM dbo.SampleOrder'),
+               ...provider.GenerateForeignKeyIndexes(entity),
+               ...provider.GenerateSoftPrimaryKeyIndex(softPkEntity),
+               provider.generateFullTextSearch(entity, searchFields, 'PK_SampleOrder').sql,
+               provider.generateHierarchyMetaFunction(entity, selfRefField),
+               provider.generateDescendantsFunction(entity, selfRefField),
+               provider.generateAncestorsFunction(entity, selfRefField),
+               provider.generateRootIDFunction(entity, selfRefField),
+               provider.generateViewPermissions(entity),
+               provider.generateCRUDPermissions(entity, 'spCreateSampleOrder', 'Create'),
+               provider.generateCRUDPermissions(entity, 'spUpdateSampleOrder', 'Update'),
+               provider.generateCRUDPermissions(entity, 'spDeleteSampleOrder', 'Delete'),
+            ].filter((s) => typeof s === 'string' && s.trim().length > 0);
+
+            expect(allEmittedDDL.length).toBeGreaterThanOrEqual(15);
+            const combinedPassDDL = allEmittedDDL.join('\n\n');
+            expect(findUnnamedIndexOrConstraintViolations(combinedPassDDL)).toEqual([]);
          });
       });
    }

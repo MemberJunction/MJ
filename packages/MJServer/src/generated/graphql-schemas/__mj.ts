@@ -73282,7 +73282,7 @@ export class MJGraphLink_ {
     EntityID?: string;
         
     @Field({nullable: true, description: "Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID."}) 
-    @MaxLength(400)
+    @MaxLength(700)
     RecordID?: string;
         
     @Field({nullable: true, description: "Classification of the link between the record and the graph: Owns, Scope, References, Source, or Other."}) 

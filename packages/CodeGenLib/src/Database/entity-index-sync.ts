@@ -3,14 +3,20 @@
  * `EntityIndexField` metadata from the database catalog (#6801).
  *
  * Rules:
- * - Only tracks indexes on tables corresponding to non-virtual MJ `Entities` (`SchemaName` + `BaseTable`).
- * - Indexes named `IDX_AUTO_MJ_FKEY_*` are tagged `Source = 'CodeGen'`; others default to `'Database'`.
+ * - Only tracks indexes on tables corresponding to non-virtual MJ `Entities` (`SchemaName` + `BaseTable`),
+ *   emitting rows for EVERY non-virtual entity mapped to that table (Finding 286).
+ * - Indexes matching CodeGen prefixes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`,
+ *   case-insensitive) are tagged `Source = 'CodeGen'`; others default to `'Database'` (Finding 289).
  * - Stored rows with `Status IN ('Proposed', 'Rejected')` are NEVER deleted by CodeGen sync.
  * - When a `Proposed` index appears in the database (matching by name or normalized field signature),
  *   it is promoted in place to `Status = 'Active'` (preserving its `Source` and `Description`).
  * - System-generated PK/UQ names (e.g. SQL Server `PK__Explorer__3214EC271BB186EE`, `UQ__...__<hex>`)
  *   differ on every host, so they are matched by structure (table, columns in order, kind) rather
  *   than name and are NEVER written as literal names into a CodeGen run log (Finding 261).
+ * - Generated SQL NEVER addresses existing rows by build-machine `EntityIndex.ID`; named rows are
+ *   addressed by `(EntityID, Name)` and system-named rows by structure / host-catalog lookup, with
+ *   every INSERT guarded by `NOT EXISTS` for idempotent re-runs across hosts and Open App upgrades
+ *   (Findings 282, 283).
  */
 
 import type {
@@ -26,6 +32,19 @@ import type { EntityIndexSource, EntityIndexStatus } from '@memberjunction/core'
 
 /** Naming prefix for CodeGen-generated foreign key indexes. */
 export const CODEGEN_AUTO_FKEY_INDEX_PREFIX = 'IDX_AUTO_MJ_FKEY_';
+
+/** Naming prefix for CodeGen-generated soft primary key indexes. */
+export const CODEGEN_AUTO_SOFTPK_INDEX_PREFIX = 'IDX_AUTO_MJ_SOFTPK_';
+
+/** Naming prefix for CodeGen-generated full-text search indexes. */
+export const CODEGEN_FTS_INDEX_PREFIX = 'IDX_FTS_';
+
+/** All case-insensitive prefixes emitted by CodeGen for generated indexes (Finding 289). */
+export const CODEGEN_INDEX_PREFIXES: readonly string[] = [
+   CODEGEN_AUTO_FKEY_INDEX_PREFIX,
+   CODEGEN_AUTO_SOFTPK_INDEX_PREFIX,
+   CODEGEN_FTS_INDEX_PREFIX,
+];
 
 /**
  * Matches database-generated random-suffix primary key or unique constraint names (for example
@@ -106,6 +125,8 @@ export interface StoredEntityIndex {
    Source: EntityIndexSource;
    Status: EntityIndexStatus;
    Description: string | null;
+   /** Stored fields attached by `DiffEntityIndexes` on deleted rows so system-named deletes match by structure. */
+   Fields?: StoredEntityIndexField[];
 }
 
 /** Stored `EntityIndexField` row read from the database. */
@@ -122,6 +143,10 @@ export interface StoredEntityIndexField {
 /** Update plan for an existing `EntityIndex` row (including `Proposed` → `Active` promotions). */
 export interface EntityIndexUpdate {
    ID: string;
+   /** Existing row `Name` before this update (used for `WHERE (EntityID, Name)` on renames/promotions). */
+   PreviousName?: string;
+   /** Existing row fields before this update (used for structural matching on system-named rows). */
+   PreviousFields?: StoredEntityIndexField[];
    Desired: DesiredEntityIndex;
    /** True when columns on `EntityIndex` itself changed (including status promotion). */
    HeaderChanged: boolean;
@@ -146,13 +171,14 @@ function schemaFilterSQL(dialect: SQLDialect, excludeSchemas: string[]): string 
    return `AND e.${dialect.QuoteIdentifier('SchemaName')} NOT IN (${list})`;
 }
 
-/** Reads entities outside `excludeSchemas` so catalog tables can be matched to `EntityID`. */
+/** Reads entities outside `excludeSchemas` in deterministic `ID` order so catalog tables map to every non-virtual `EntityID` (Finding 286). */
 export function BuildEntitiesForIndexSyncSQL(dialect: SQLDialect, mjCoreSchema: string, excludeSchemas: string[]): string {
    const q = (name: string) => dialect.QuoteIdentifier(name);
    return `SELECT e.${q('ID')}, e.${q('SchemaName')}, e.${q('BaseTable')}, e.${q('VirtualEntity')}
 FROM ${dialect.QuoteSchema(mjCoreSchema, 'Entity')} e
 WHERE 1 = 1
-   ${schemaFilterSQL(dialect, excludeSchemas)}`;
+   ${schemaFilterSQL(dialect, excludeSchemas)}
+ORDER BY e.${q('ID')}`;
 }
 
 /** Reads entity fields outside `excludeSchemas` so catalog columns can be matched to `EntityFieldID`. */
@@ -243,13 +269,15 @@ export function ComputeStructuralIndexSignature(
    return `${kind}|${ComputeIndexSignature(entityID, indexType, isUnique, filterDefinition, fields)}`;
 }
 
-/** Returns `'CodeGen'` for `IDX_AUTO_MJ_FKEY_*` indexes and `'Database'` otherwise. */
+/** Returns `'CodeGen'` for CodeGen-generated index prefixes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`) and `'Database'` otherwise (Finding 289). */
 export function ClassifyCatalogIndexSource(indexName: string): EntityIndexSource {
-   return indexName.toUpperCase().startsWith(CODEGEN_AUTO_FKEY_INDEX_PREFIX) ? 'CodeGen' : 'Database';
+   const upper = indexName.toUpperCase();
+   return CODEGEN_INDEX_PREFIXES.some((prefix) => upper.startsWith(prefix)) ? 'CodeGen' : 'Database';
 }
 
 /**
  * Resolves raw {@link CatalogIndex} records against MJ `Entities` and `EntityFields`.
+ * Emits desired index rows for EVERY non-virtual entity sharing `(SchemaName, BaseTable)` (Finding 286).
  * Indexes on non-entity tables or virtual entities are ignored. Output is deterministically sorted.
  */
 export function ResolveDesiredEntityIndexes(
@@ -257,12 +285,15 @@ export function ResolveDesiredEntityIndexes(
    entities: readonly IndexSyncEntityRef[],
    entityFields: readonly IndexSyncEntityFieldRef[],
 ): DesiredEntityIndex[] {
-   const entityByTable = new Map<string, IndexSyncEntityRef>();
+   const entitiesByTable = new Map<string, IndexSyncEntityRef[]>();
    for (const e of entities) {
       if (!e.VirtualEntity) {
          const key = tableKey(e.SchemaName, e.BaseTable);
-         if (!entityByTable.has(key)) {
-            entityByTable.set(key, e);
+         const list = entitiesByTable.get(key);
+         if (list) {
+            list.push(e);
+         } else {
+            entitiesByTable.set(key, [e]);
          }
       }
    }
@@ -274,27 +305,29 @@ export function ResolveDesiredEntityIndexes(
 
    const resolved: DesiredEntityIndex[] = [];
    for (const ci of catalogIndexes) {
-      const entity = entityByTable.get(tableKey(ci.SchemaName, ci.TableName));
-      if (!entity) {
+      const matchingEntities = entitiesByTable.get(tableKey(ci.SchemaName, ci.TableName));
+      if (!matchingEntities || matchingEntities.length === 0) {
          continue;
       }
-      const fields = resolveIndexFields(ci, entity.ID, fieldByEntityAndName);
-      resolved.push({
-         EntityID: entity.ID,
-         SchemaName: entity.SchemaName,
-         BaseTable: entity.BaseTable,
-         Name: ci.IndexName,
-         IndexType: ci.IndexType,
-         NativeType: ci.NativeType,
-         IsUnique: ci.IsUnique,
-         IsPrimaryKey: ci.IsPrimaryKey,
-         IsClustered: ci.IsClustered,
-         FilterDefinition: ci.FilterDefinition ?? null,
-         HasExpressions: ci.HasExpressions || fields.some((f) => f.EntityFieldID === null),
-         Source: ClassifyCatalogIndexSource(ci.IndexName),
-         Status: 'Active',
-         Fields: fields,
-      });
+      for (const entity of matchingEntities) {
+         const fields = resolveIndexFields(ci, entity.ID, fieldByEntityAndName);
+         resolved.push({
+            EntityID: entity.ID,
+            SchemaName: entity.SchemaName,
+            BaseTable: entity.BaseTable,
+            Name: ci.IndexName,
+            IndexType: ci.IndexType,
+            NativeType: ci.NativeType,
+            IsUnique: ci.IsUnique,
+            IsPrimaryKey: ci.IsPrimaryKey,
+            IsClustered: ci.IsClustered,
+            FilterDefinition: ci.FilterDefinition ?? null,
+            HasExpressions: ci.HasExpressions || fields.some((f) => f.EntityFieldID === null),
+            Source: ClassifyCatalogIndexSource(ci.IndexName),
+            Status: 'Active',
+            Fields: fields,
+         });
+      }
    }
 
    return resolved.sort((a, b) => ordinalCompare(entityIndexKey(a.EntityID, a.Name), entityIndexKey(b.EntityID, b.Name)));
@@ -412,12 +445,23 @@ export function DiffEntityIndexes(
    const storedActiveConstraintByStructure = new Map<string, StoredEntityIndex>();
    const proposedBySignature = new Map<string, StoredEntityIndex>();
    const matchedStoredIds = new Set<string>();
+   const deletedStoredIds = new Set<string>();
+
+   const queueDelete = (s: StoredEntityIndex): void => {
+      const normId = NormalizeUUID(s.ID);
+      if (deletedStoredIds.has(normId)) {
+         return;
+      }
+      deletedStoredIds.add(normId);
+      const sFields = fieldsByIndexId.get(normId) ?? [];
+      changes.Deletes.push({ ...s, Fields: sFields });
+   };
 
    for (const s of storedIndexes) {
       const nameKey = entityIndexKey(s.EntityID, s.Name);
       if (storedByName.has(nameKey)) {
          if (s.Status === 'Active') {
-            changes.Deletes.push(s);
+            queueDelete(s);
          }
          continue;
       }
@@ -484,6 +528,8 @@ export function DiffEntityIndexes(
       if (hdrChanged || fldChanged) {
          changes.Updates.push({
             ID: match.ID,
+            PreviousName: match.Name,
+            PreviousFields: existingFields,
             Desired: effectiveDesired,
             HeaderChanged: hdrChanged,
             FieldsChanged: fldChanged,
@@ -494,8 +540,8 @@ export function DiffEntityIndexes(
 
    // Delete ONLY Active rows that no longer exist in the database; preserve Proposed and Rejected.
    for (const s of storedIndexes) {
-      if (s.Status === 'Active' && !matchedStoredIds.has(NormalizeUUID(s.ID)) && !changes.Deletes.includes(s)) {
-         changes.Deletes.push(s);
+      if (s.Status === 'Active' && !matchedStoredIds.has(NormalizeUUID(s.ID))) {
+         queueDelete(s);
       }
    }
 
@@ -550,49 +596,66 @@ function stringLiteral(dialect: SQLDialect, value: string | null): string {
    return value === null ? 'NULL' : `${dialect.StringLiteralPrefix(value)}${dialect.QuoteStringLiteral(value)}`;
 }
 
-function buildFieldInsertSQL(
+/**
+ * Builds a structural WHERE predicate matching an existing system-named `EntityIndex` row
+ * (`PK__...__<hex>` / `UQ__...__<hex>`) on any host without emitting either its build-machine
+ * `ID` or its random host-specific name (Finding 282).
+ */
+function buildSystemNamedStoredWhereClause(
    dialect: SQLDialect,
    fieldTable: string,
-   indexID: string,
-   field: DesiredEntityIndexField,
-   newId: () => string,
-   guardByIndexTable?: string,
+   alias: string,
+   entityID: string,
+   isPrimaryKey: boolean,
+   isUnique: boolean,
+   indexName: string,
+   fields?: ReadonlyArray<Pick<DesiredEntityIndexField, 'EntityFieldID' | 'Expression' | 'Sequence' | 'Role'>>,
 ): string {
    const q = (name: string) => dialect.QuoteIdentifier(name);
-   if (guardByIndexTable) {
-      return (
-         `INSERT INTO ${fieldTable} ` +
-         `(${q('ID')}, ${q('EntityIndexID')}, ${q('EntityFieldID')}, ${q('Expression')}, ${q('Sequence')}, ${q('Role')}, ${q('SortDirection')}) ` +
-         `SELECT ${dialect.QuoteStringLiteral(newId())}, ${dialect.QuoteStringLiteral(indexID)}, ` +
-         `${field.EntityFieldID === null ? 'NULL' : dialect.QuoteStringLiteral(field.EntityFieldID)}, ` +
-         `${stringLiteral(dialect, field.Expression)}, ${field.Sequence}, ` +
-         `${dialect.QuoteStringLiteral(field.Role)}, ${dialect.QuoteStringLiteral(field.SortDirection)} ` +
-         `WHERE EXISTS (SELECT 1 FROM ${guardByIndexTable} WHERE ${q('ID')} = ${dialect.QuoteStringLiteral(indexID)})`
+   const prefix = indexName.trim().toUpperCase().startsWith('PK__') || isPrimaryKey ? 'PK' : 'UQ';
+   const predicates: string[] = [
+      `${alias}.${q('EntityID')} = ${dialect.QuoteStringLiteral(entityID)}`,
+      `${alias}.${q('IsPrimaryKey')} = ${dialect.BooleanLiteral(isPrimaryKey)}`,
+      `${alias}.${q('IsUnique')} = ${dialect.BooleanLiteral(isUnique)}`,
+      `${alias}.${q('Status')} = ${dialect.QuoteStringLiteral('Active')}`,
+      `UPPER(${alias}.${q('Name')}) LIKE '${prefix}!_!_%!_!_%' ESCAPE '!'`,
+   ];
+
+   if (fields !== undefined) {
+      const sorted = [...fields].sort((a, b) => a.Sequence - b.Sequence);
+      predicates.push(
+         `(SELECT COUNT(*) FROM ${fieldTable} eifCnt WHERE eifCnt.${q('EntityIndexID')} = ${alias}.${q('ID')}) = ${sorted.length}`,
       );
+      sorted.forEach((f, idx) => {
+         const targetClause =
+            f.EntityFieldID !== null
+               ? `eif${idx}.${q('EntityFieldID')} = ${dialect.QuoteStringLiteral(f.EntityFieldID)}`
+               : `eif${idx}.${q('EntityFieldID')} IS NULL AND eif${idx}.${q('Expression')} = ${stringLiteral(dialect, f.Expression)}`;
+         predicates.push(
+            `EXISTS (SELECT 1 FROM ${fieldTable} eif${idx} WHERE eif${idx}.${q('EntityIndexID')} = ${alias}.${q('ID')} ` +
+            `AND eif${idx}.${q('Sequence')} = ${f.Sequence} ` +
+            `AND eif${idx}.${q('Role')} = ${dialect.QuoteStringLiteral(f.Role)} ` +
+            `AND ${targetClause})`,
+         );
+      });
    }
-   return (
-      `INSERT INTO ${fieldTable} ` +
-      `(${q('ID')}, ${q('EntityIndexID')}, ${q('EntityFieldID')}, ${q('Expression')}, ${q('Sequence')}, ${q('Role')}, ${q('SortDirection')}) ` +
-      `VALUES (${dialect.QuoteStringLiteral(newId())}, ${dialect.QuoteStringLiteral(indexID)}, ` +
-      `${field.EntityFieldID === null ? 'NULL' : dialect.QuoteStringLiteral(field.EntityFieldID)}, ` +
-      `${stringLiteral(dialect, field.Expression)}, ${field.Sequence}, ` +
-      `${dialect.QuoteStringLiteral(field.Role)}, ${dialect.QuoteStringLiteral(field.SortDirection)})`
-   );
+
+   return predicates.join(' AND ');
+}
+
+interface SystemNamedCatalogParts {
+   SelectPrefix: string;
+   NameExpr: string;
+   FromWhereClause: string;
+   OrderLimitClause: string;
 }
 
 /**
- * Emits a host-catalog-resolved `INSERT INTO EntityIndex (...) SELECT ...` for an index whose
- * database name was system-generated (`PK__...__<hex>` / `UQ__...__<hex>`), so the literal random
- * suffix from the build machine NEVER appears in a CodeGen run log and every host resolves its own
- * constraint name at apply time (Finding 261).
+ * Builds the shared host-catalog query fragments for resolving a system-generated PK/UQ
+ * constraint by table + constraint kind (`is_primary_key`, `is_unique`, `is_unique_constraint`) +
+ * exact ordered key columns with deterministic ordering (Findings 261, 288).
  */
-function buildSystemNamedIndexInsertSQL(
-   dialect: SQLDialect,
-   indexTable: string,
-   indexID: string,
-   ins: DesiredEntityIndex,
-): string {
-   const q = (name: string) => dialect.QuoteIdentifier(name);
+function buildSystemNamedCatalogParts(dialect: SQLDialect, ins: DesiredEntityIndex): SystemNamedCatalogParts {
    const schemaLit = stringLiteral(dialect, ins.SchemaName ?? '');
    const tableLit = stringLiteral(dialect, ins.BaseTable ?? '');
    const keyFields = ins.Fields.filter((f) => f.Role === 'Key' && f.ColumnName);
@@ -604,61 +667,134 @@ function buildSystemNamedIndexInsertSQL(
                `EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = t.oid AND a.attnum = ix.indkey[${idx}] AND LOWER(a.attname::text) = LOWER(${stringLiteral(dialect, f.ColumnName!)}))`,
          )
          .join(' AND ');
-      return (
-         `INSERT INTO ${indexTable} ` +
-         `(${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('IndexType')}, ${q('NativeType')}, ` +
-         `${q('IsUnique')}, ${q('IsPrimaryKey')}, ${q('IsClustered')}, ${q('FilterDefinition')}, ` +
-         `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}) ` +
-         `SELECT ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
-         `i.relname, ${dialect.QuoteStringLiteral(ins.IndexType)}, ${stringLiteral(dialect, ins.NativeType)}, ` +
-         `${dialect.BooleanLiteral(ins.IsUnique)}, ${dialect.BooleanLiteral(ins.IsPrimaryKey)}, ` +
-         `${dialect.BooleanLiteral(ins.IsClustered)}, ${stringLiteral(dialect, ins.FilterDefinition)}, ` +
-         `${dialect.BooleanLiteral(ins.HasExpressions)}, ${dialect.QuoteStringLiteral(ins.Source)}, ` +
-         `${dialect.QuoteStringLiteral(ins.Status)} ` +
-         `FROM pg_index ix ` +
-         `INNER JOIN pg_class i ON i.oid = ix.indexrelid ` +
-         `INNER JOIN pg_class t ON t.oid = ix.indrelid ` +
-         `INNER JOIN pg_namespace n ON n.oid = t.relnamespace ` +
-         `WHERE LOWER(n.nspname) = LOWER(${schemaLit}) AND LOWER(t.relname) = LOWER(${tableLit}) ` +
-         `AND ix.indisvalid AND ix.indisready ` +
-         `AND ix.indisprimary = ${dialect.BooleanLiteral(ins.IsPrimaryKey)} ` +
-         `AND ix.indisunique = ${dialect.BooleanLiteral(ins.IsUnique)} ` +
-         `AND ix.indnkeyatts = ${keyFields.length}` +
-         (colPredicates ? ` AND ${colPredicates}` : '') +
-         ` AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = i.relname) ` +
-         `LIMIT 1`
-      );
+      return {
+         SelectPrefix: 'SELECT',
+         NameExpr: 'i.relname',
+         FromWhereClause:
+            `FROM pg_index ix ` +
+            `INNER JOIN pg_class i ON i.oid = ix.indexrelid ` +
+            `INNER JOIN pg_class t ON t.oid = ix.indrelid ` +
+            `INNER JOIN pg_namespace n ON n.oid = t.relnamespace ` +
+            `WHERE LOWER(n.nspname) = LOWER(${schemaLit}) AND LOWER(t.relname) = LOWER(${tableLit}) ` +
+            `AND ix.indisvalid AND ix.indisready ` +
+            `AND ix.indisprimary = ${dialect.BooleanLiteral(ins.IsPrimaryKey)} ` +
+            `AND ix.indisunique = ${dialect.BooleanLiteral(ins.IsUnique)} ` +
+            `AND ix.indnkeyatts = ${keyFields.length}` +
+            (colPredicates ? ` AND ${colPredicates}` : ''),
+         OrderLimitClause: 'ORDER BY ix.indexrelid LIMIT 1',
+      };
    }
 
-   // SQL Server: resolve host constraint/index name from sys.indexes by table + kind + ordered key columns
+   const isUniqueConstraint = ins.IsUnique && !ins.IsPrimaryKey;
    const colPredicates = keyFields
       .map(
          (f, idx) =>
             `EXISTS (SELECT 1 FROM sys.index_columns ic INNER JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0 AND ic.key_ordinal = ${idx + 1} AND c.name = ${stringLiteral(dialect, f.ColumnName!)})`,
       )
       .join(' AND ');
+   return {
+      SelectPrefix: 'SELECT TOP (1)',
+      NameExpr: 'i.name',
+      FromWhereClause:
+         `FROM sys.indexes i ` +
+         `INNER JOIN sys.tables t ON t.object_id = i.object_id ` +
+         `INNER JOIN sys.schemas s ON s.schema_id = t.schema_id ` +
+         `WHERE s.name = ${schemaLit} AND t.name = ${tableLit} ` +
+         `AND i.type > 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 ` +
+         `AND i.is_primary_key = ${dialect.BooleanLiteral(ins.IsPrimaryKey)} ` +
+         `AND i.is_unique = ${dialect.BooleanLiteral(ins.IsUnique)} ` +
+         `AND i.is_unique_constraint = ${dialect.BooleanLiteral(isUniqueConstraint)} ` +
+         `AND (SELECT COUNT(*) FROM sys.index_columns icCount WHERE icCount.object_id = i.object_id AND icCount.index_id = i.index_id AND icCount.is_included_column = 0) = ${keyFields.length}` +
+         (colPredicates ? ` AND ${colPredicates}` : ''),
+      OrderLimitClause: 'ORDER BY i.index_id',
+   };
+}
+
+/** Emits a parent-resolved, idempotent `INSERT INTO EntityIndexField` guarded by `(EntityIndexID, Sequence)`. */
+function buildGuardedFieldInsertSQL(
+   dialect: SQLDialect,
+   indexTable: string,
+   fieldTable: string,
+   parentWhereClause: string,
+   field: DesiredEntityIndexField,
+   newId: () => string,
+): string {
+   const q = (name: string) => dialect.QuoteIdentifier(name);
+   return (
+      `INSERT INTO ${fieldTable} ` +
+      `(${q('ID')}, ${q('EntityIndexID')}, ${q('EntityFieldID')}, ${q('Expression')}, ${q('Sequence')}, ${q('Role')}, ${q('SortDirection')}) ` +
+      `SELECT ${dialect.QuoteStringLiteral(newId())}, ei.${q('ID')}, ` +
+      `${field.EntityFieldID === null ? 'NULL' : dialect.QuoteStringLiteral(field.EntityFieldID)}, ` +
+      `${stringLiteral(dialect, field.Expression)}, ${field.Sequence}, ` +
+      `${dialect.QuoteStringLiteral(field.Role)}, ${dialect.QuoteStringLiteral(field.SortDirection)} ` +
+      `FROM ${indexTable} ei ` +
+      `WHERE ${parentWhereClause} ` +
+      `AND NOT EXISTS (SELECT 1 FROM ${fieldTable} existingField WHERE existingField.${q('EntityIndexID')} = ei.${q('ID')} AND existingField.${q('Sequence')} = ${field.Sequence})`
+   );
+}
+
+function buildNamedFieldInsertSQL(
+   dialect: SQLDialect,
+   indexTable: string,
+   fieldTable: string,
+   entityID: string,
+   indexName: string,
+   field: DesiredEntityIndexField,
+   newId: () => string,
+): string {
+   const q = (name: string) => dialect.QuoteIdentifier(name);
+   const parentWhere = `ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(entityID)} AND ei.${q('Name')} = ${stringLiteral(dialect, indexName)}`;
+   return buildGuardedFieldInsertSQL(dialect, indexTable, fieldTable, parentWhere, field, newId);
+}
+
+function buildSystemNamedFieldInsertSQL(
+   dialect: SQLDialect,
+   indexTable: string,
+   fieldTable: string,
+   idx: DesiredEntityIndex,
+   field: DesiredEntityIndexField,
+   newId: () => string,
+): string {
+   const q = (name: string) => dialect.QuoteIdentifier(name);
+   let parentWhere: string;
+   if (idx.SchemaName && idx.BaseTable) {
+      const cat = buildSystemNamedCatalogParts(dialect, idx);
+      const nameSubquery = `${cat.SelectPrefix} ${cat.NameExpr} ${cat.FromWhereClause} ${cat.OrderLimitClause}`;
+      parentWhere = `ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} AND ei.${q('Name')} = (${nameSubquery})`;
+   } else {
+      parentWhere = buildSystemNamedStoredWhereClause(dialect, fieldTable, 'ei', idx.EntityID, idx.IsPrimaryKey, idx.IsUnique, idx.Name);
+   }
+   return buildGuardedFieldInsertSQL(dialect, indexTable, fieldTable, parentWhere, field, newId);
+}
+
+/**
+ * Emits a host-catalog-resolved `INSERT INTO EntityIndex (...) SELECT ...` for an index whose
+ * database name was system-generated (`PK__...__<hex>` / `UQ__...__<hex>`), so the literal random
+ * suffix from the build machine NEVER appears in a CodeGen run log and every host resolves its own
+ * constraint name at apply time (Findings 261, 288).
+ */
+function buildSystemNamedIndexInsertSQL(
+   dialect: SQLDialect,
+   indexTable: string,
+   indexID: string,
+   ins: DesiredEntityIndex,
+): string {
+   const q = (name: string) => dialect.QuoteIdentifier(name);
+   const cat = buildSystemNamedCatalogParts(dialect, ins);
    return (
       `INSERT INTO ${indexTable} ` +
       `(${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('IndexType')}, ${q('NativeType')}, ` +
       `${q('IsUnique')}, ${q('IsPrimaryKey')}, ${q('IsClustered')}, ${q('FilterDefinition')}, ` +
       `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}) ` +
-      `SELECT TOP (1) ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
-      `i.name, ${dialect.QuoteStringLiteral(ins.IndexType)}, ${stringLiteral(dialect, ins.NativeType)}, ` +
+      `${cat.SelectPrefix} ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
+      `${cat.NameExpr}, ${dialect.QuoteStringLiteral(ins.IndexType)}, ${stringLiteral(dialect, ins.NativeType)}, ` +
       `${dialect.BooleanLiteral(ins.IsUnique)}, ${dialect.BooleanLiteral(ins.IsPrimaryKey)}, ` +
       `${dialect.BooleanLiteral(ins.IsClustered)}, ${stringLiteral(dialect, ins.FilterDefinition)}, ` +
       `${dialect.BooleanLiteral(ins.HasExpressions)}, ${dialect.QuoteStringLiteral(ins.Source)}, ` +
       `${dialect.QuoteStringLiteral(ins.Status)} ` +
-      `FROM sys.indexes i ` +
-      `INNER JOIN sys.tables t ON t.object_id = i.object_id ` +
-      `INNER JOIN sys.schemas s ON s.schema_id = t.schema_id ` +
-      `WHERE s.name = ${schemaLit} AND t.name = ${tableLit} ` +
-      `AND i.type > 0 AND i.is_disabled = 0 AND i.is_hypothetical = 0 ` +
-      `AND i.is_primary_key = ${dialect.BooleanLiteral(ins.IsPrimaryKey)} ` +
-      `AND i.is_unique = ${dialect.BooleanLiteral(ins.IsUnique)} ` +
-      `AND (SELECT COUNT(*) FROM sys.index_columns icCount WHERE icCount.object_id = i.object_id AND icCount.index_id = i.index_id AND icCount.is_included_column = 0) = ${keyFields.length}` +
-      (colPredicates ? ` AND ${colPredicates}` : '') +
-      ` AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = i.name) ` +
-      `ORDER BY i.index_id`
+      `${cat.FromWhereClause} ` +
+      `AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = ${cat.NameExpr}) ` +
+      `${cat.OrderLimitClause}`
    );
 }
 
@@ -666,8 +802,13 @@ function buildSystemNamedIndexInsertSQL(
  * Emits dialect-aware SQL statements to apply {@link EntityIndexSyncChanges} in safe order:
  * deletes first (cascading to `EntityIndexField`), then updates, then inserts.
  *
- * System-generated PK/UQ names (`PK__...__<hex>`, `UQ__...__<hex>`) are resolved from the host's
- * catalog at apply time and NEVER emitted as string literals (Finding 261).
+ * Host-portability guarantees (Findings 261, 282, 283, 288):
+ * - NEVER addresses existing rows by build-machine `EntityIndex.ID`; named rows are addressed by
+ *   `(EntityID, Name)` and system-named rows (`PK__...__<hex>`, `UQ__...__<hex>`) by structure /
+ *   host-catalog lookup.
+ * - System-generated PK/UQ names are NEVER emitted as string literals.
+ * - Every `EntityIndex` and `EntityIndexField` INSERT is guarded with `NOT EXISTS` so re-runs and
+ *   Open App upgrades apply idempotently across hosts whose seeded IDs differ from the build DB.
  */
 export function BuildEntityIndexSyncSQL(
    dialect: SQLDialect,
@@ -681,14 +822,36 @@ export function BuildEntityIndexSyncSQL(
    const statements: string[] = [];
 
    for (const d of changes.Deletes) {
-      statements.push(`DELETE FROM ${indexTable} WHERE ${q('ID')} = ${dialect.QuoteStringLiteral(d.ID)}`);
+      if (IsSystemGeneratedIndexName(d.Name)) {
+         const structWhere = buildSystemNamedStoredWhereClause(
+            dialect,
+            fieldTable,
+            'ei',
+            d.EntityID,
+            d.IsPrimaryKey,
+            d.IsUnique,
+            d.Name,
+            d.Fields,
+         );
+         statements.push(
+            `DELETE FROM ${indexTable} WHERE ${q('ID')} IN (SELECT ei.${q('ID')} FROM ${indexTable} ei WHERE ${structWhere})`,
+         );
+      } else {
+         statements.push(
+            `DELETE FROM ${indexTable} WHERE ${q('EntityID')} = ${dialect.QuoteStringLiteral(d.EntityID)} AND ${q('Name')} = ${stringLiteral(dialect, d.Name)}`,
+         );
+      }
    }
 
    for (const u of changes.Updates) {
       const idx = u.Desired;
+      const previousName = u.PreviousName ?? idx.Name;
+      const previousIsSystemNamed = IsSystemGeneratedIndexName(previousName);
+      const desiredIsSystemNamed = IsSystemGeneratedIndexName(idx.Name);
+
       if (u.HeaderChanged) {
          const setClauses: string[] = [];
-         if (!IsSystemGeneratedIndexName(idx.Name)) {
+         if (!desiredIsSystemNamed) {
             setClauses.push(`${q('Name')} = ${stringLiteral(dialect, idx.Name)}`);
          }
          setClauses.push(
@@ -702,14 +865,65 @@ export function BuildEntityIndexSyncSQL(
             `${q('Source')} = ${dialect.QuoteStringLiteral(idx.Source)}`,
             `${q('Status')} = ${dialect.QuoteStringLiteral(idx.Status)}`,
          );
-         statements.push(
-            `UPDATE ${indexTable} SET ${setClauses.join(', ')} WHERE ${q('ID')} = ${dialect.QuoteStringLiteral(u.ID)}`,
-         );
+
+         const renameGuard =
+            !desiredIsSystemNamed && previousName !== idx.Name
+               ? ` AND NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} AND existing.${q('Name')} = ${stringLiteral(dialect, idx.Name)})`
+               : '';
+
+         if (previousIsSystemNamed) {
+            const structWhere = buildSystemNamedStoredWhereClause(
+               dialect,
+               fieldTable,
+               'ei',
+               idx.EntityID,
+               idx.IsPrimaryKey,
+               idx.IsUnique,
+               previousName,
+               u.PreviousFields ?? idx.Fields,
+            );
+            statements.push(
+               `UPDATE ${indexTable} SET ${setClauses.join(', ')} WHERE ${q('ID')} IN (SELECT ei.${q('ID')} FROM ${indexTable} ei WHERE ${structWhere})${renameGuard}`,
+            );
+         } else {
+            statements.push(
+               `UPDATE ${indexTable} SET ${setClauses.join(', ')} ` +
+               `WHERE ${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} ` +
+               `AND ${q('Name')} = ${stringLiteral(dialect, previousName)}${renameGuard}`,
+            );
+         }
       }
+
       if (u.FieldsChanged) {
-         statements.push(`DELETE FROM ${fieldTable} WHERE ${q('EntityIndexID')} = ${dialect.QuoteStringLiteral(u.ID)}`);
-         for (const f of idx.Fields) {
-            statements.push(buildFieldInsertSQL(dialect, fieldTable, u.ID, f, newId));
+         const postHeaderIsSystemNamed = u.HeaderChanged ? desiredIsSystemNamed : previousIsSystemNamed;
+         if (postHeaderIsSystemNamed) {
+            const structWhere = buildSystemNamedStoredWhereClause(
+               dialect,
+               fieldTable,
+               'ei',
+               idx.EntityID,
+               idx.IsPrimaryKey,
+               idx.IsUnique,
+               previousName,
+               u.PreviousFields ?? idx.Fields,
+            );
+            statements.push(
+               `DELETE FROM ${fieldTable} WHERE ${q('EntityIndexID')} IN (SELECT ei.${q('ID')} FROM ${indexTable} ei WHERE ${structWhere})`,
+            );
+            for (const f of idx.Fields) {
+               statements.push(buildSystemNamedFieldInsertSQL(dialect, indexTable, fieldTable, idx, f, newId));
+            }
+         } else {
+            const postHeaderName = u.HeaderChanged ? idx.Name : previousName;
+            statements.push(
+               `DELETE FROM ${fieldTable} WHERE ${q('EntityIndexID')} IN (` +
+               `SELECT ei.${q('ID')} FROM ${indexTable} ei ` +
+               `WHERE ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(idx.EntityID)} ` +
+               `AND ei.${q('Name')} = ${stringLiteral(dialect, postHeaderName)})`,
+            );
+            for (const f of idx.Fields) {
+               statements.push(buildNamedFieldInsertSQL(dialect, indexTable, fieldTable, idx.EntityID, postHeaderName, f, newId));
+            }
          }
       }
    }
@@ -719,7 +933,7 @@ export function BuildEntityIndexSyncSQL(
       if (IsSystemGeneratedIndexName(ins.Name) && ins.SchemaName && ins.BaseTable) {
          statements.push(buildSystemNamedIndexInsertSQL(dialect, indexTable, indexID, ins));
          for (const f of ins.Fields) {
-            statements.push(buildFieldInsertSQL(dialect, fieldTable, indexID, f, newId, indexTable));
+            statements.push(buildSystemNamedFieldInsertSQL(dialect, indexTable, fieldTable, ins, f, newId));
          }
          continue;
       }
@@ -728,15 +942,16 @@ export function BuildEntityIndexSyncSQL(
          `(${q('ID')}, ${q('EntityID')}, ${q('Name')}, ${q('IndexType')}, ${q('NativeType')}, ` +
          `${q('IsUnique')}, ${q('IsPrimaryKey')}, ${q('IsClustered')}, ${q('FilterDefinition')}, ` +
          `${q('HasExpressions')}, ${q('Source')}, ${q('Status')}) ` +
-         `VALUES (${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
+         `SELECT ${dialect.QuoteStringLiteral(indexID)}, ${dialect.QuoteStringLiteral(ins.EntityID)}, ` +
          `${stringLiteral(dialect, ins.Name)}, ${dialect.QuoteStringLiteral(ins.IndexType)}, ` +
          `${stringLiteral(dialect, ins.NativeType)}, ${dialect.BooleanLiteral(ins.IsUnique)}, ` +
          `${dialect.BooleanLiteral(ins.IsPrimaryKey)}, ${dialect.BooleanLiteral(ins.IsClustered)}, ` +
          `${stringLiteral(dialect, ins.FilterDefinition)}, ${dialect.BooleanLiteral(ins.HasExpressions)}, ` +
-         `${dialect.QuoteStringLiteral(ins.Source)}, ${dialect.QuoteStringLiteral(ins.Status)})`,
+         `${dialect.QuoteStringLiteral(ins.Source)}, ${dialect.QuoteStringLiteral(ins.Status)} ` +
+         `WHERE NOT EXISTS (SELECT 1 FROM ${indexTable} existing WHERE existing.${q('EntityID')} = ${dialect.QuoteStringLiteral(ins.EntityID)} AND existing.${q('Name')} = ${stringLiteral(dialect, ins.Name)})`,
       );
       for (const f of ins.Fields) {
-         statements.push(buildFieldInsertSQL(dialect, fieldTable, indexID, f, newId));
+         statements.push(buildNamedFieldInsertSQL(dialect, indexTable, fieldTable, ins.EntityID, ins.Name, f, newId));
       }
    }
 

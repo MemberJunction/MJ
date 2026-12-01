@@ -4736,7 +4736,7 @@ GO
 --   system-generated PK/UQ names and Open App / client schemas) rather than build-machine state.
 --   Both this T-SQL block and its PostgreSQL mirror populate Active index metadata at apply time
 --   from the host's own catalog for every registered non-virtual entity in [${flyway:defaultSchema}].[Entity]
---   (covering core __mj, Open App, and client tables alike). Idempotent via NOT EXISTS guards.
+--   (covering the core schema, Open App, and client tables alike). Idempotent via NOT EXISTS guards.
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] (
     [EntityID],
     [Name],
@@ -4772,7 +4772,12 @@ SELECT
     CAST(CASE WHEN i.type IN (1, 5) THEN 1 ELSE 0 END AS BIT) AS [IsClustered],
     NULLIF(LTRIM(RTRIM(i.filter_definition)), N'') AS [FilterDefinition],
     CAST(0 AS BIT) AS [HasExpressions],
-    CASE WHEN UPPER(i.name) LIKE N'IDX_AUTO_MJ_FKEY_%' THEN N'CodeGen' ELSE N'Database' END AS [Source],
+    CASE
+        WHEN UPPER(i.name) LIKE N'IDX_AUTO_MJ_FKEY_%'
+          OR UPPER(i.name) LIKE N'IDX_AUTO_MJ_SOFTPK_%'
+          OR UPPER(i.name) LIKE N'IDX_FTS_%' THEN N'CodeGen'
+        ELSE N'Database'
+    END AS [Source],
     N'Active' AS [Status]
 FROM sys.indexes i
 INNER JOIN sys.tables t ON t.object_id = i.object_id
@@ -4819,7 +4824,8 @@ FROM (
                 CASE
                     WHEN ISNULL(ic.is_included_column, 0) = 0 THEN ISNULL(ic.key_ordinal, 0)
                     ELSE ISNULL(ic.index_column_id, 0)
-                END
+                END,
+                ISNULL(ic.index_column_id, 0)
         ) AS [Sequence],
         CASE WHEN ic.is_included_column = 1 THEN N'Include' ELSE N'Key' END AS [Role],
         CASE

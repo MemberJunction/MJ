@@ -9,11 +9,13 @@
 
 import {
   BaseEntity,
+  EntityIndexInfo,
   EntityInfo,
   IMetadataProvider,
+  LogError,
   UserInfo,
 } from '@memberjunction/core';
-import { NormalizeUUID } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { IndexProposal } from './IndexAdvisorTypes.js';
 
 /** Maximum identifier length for generated proposed index names (fits SQL Server 128-char limit). */
@@ -96,6 +98,7 @@ function resolveFieldIDs(entity: EntityInfo, columnNames: readonly string[]): st
 interface SaveProposedIndexOutcome {
   Success: boolean;
   Error?: string;
+  PersistedIndex?: EntityIndexInfo;
 }
 
 function formatEntitySaveError(entity: BaseEntity, fallback: string): string {
@@ -137,56 +140,134 @@ async function saveProposedIndex(
   }
 
   const indexID = String(indexEntity.PrimaryKey.GetValueByIndex(0));
-  const rollbackHeader = async (): Promise<void> => {
+  const rollbackHeader = async (): Promise<string | null> => {
     try {
-      await indexEntity.Delete();
-    } catch {
-      // Best-effort rollback of orphan header so we preserve the original field-save error.
+      const deleted = await indexEntity.Delete();
+      if (!deleted) {
+        const deleteErr = formatEntitySaveError(
+          indexEntity,
+          `Delete() returned false while rolling back orphan ${ENTITY_INDEXES_NAME} ${indexID}`,
+        );
+        LogError(`IndexProposalPersister: failed to roll back orphan ${ENTITY_INDEXES_NAME} "${proposedName}" (${indexID}): ${deleteErr}`);
+        return deleteErr;
+      }
+      return null;
+    } catch (rollbackErr) {
+      const msg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+      LogError(`IndexProposalPersister: rollback Delete() threw for orphan ${ENTITY_INDEXES_NAME} "${proposedName}" (${indexID}): ${msg}`);
+      return msg;
     }
   };
+
+  const persistedFieldRows: Array<Record<string, unknown>> = [];
 
   try {
     let sequence = 1;
     for (const fieldID of keyFieldIDs) {
       const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
       fieldEntity.NewRecord();
+      const seq = sequence++;
       await fieldEntity.LoadFromData({
         EntityIndexID: indexID,
         EntityFieldID: fieldID,
         Expression: null,
-        Sequence: sequence++,
+        Sequence: seq,
         Role: 'Key',
         SortDirection: 'ASC',
       });
       if (!(await fieldEntity.Save())) {
         const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} key field ${fieldID}`);
-        await rollbackHeader();
-        return { Success: false, Error: err };
+        const rollbackErr = await rollbackHeader();
+        return {
+          Success: false,
+          Error: rollbackErr ? `${err} (orphan header rollback also failed: ${rollbackErr})` : err,
+        };
       }
+      persistedFieldRows.push({
+        ID: String(fieldEntity.PrimaryKey.GetValueByIndex(0)),
+        EntityIndexID: indexID,
+        EntityFieldID: fieldID,
+        Expression: null,
+        Sequence: seq,
+        Role: 'Key',
+        SortDirection: 'ASC',
+      });
     }
     for (const fieldID of includeFieldIDs) {
       const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
       fieldEntity.NewRecord();
+      const seq = sequence++;
       await fieldEntity.LoadFromData({
         EntityIndexID: indexID,
         EntityFieldID: fieldID,
         Expression: null,
-        Sequence: sequence++,
+        Sequence: seq,
         Role: 'Include',
         SortDirection: 'ASC',
       });
       if (!(await fieldEntity.Save())) {
         const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} include field ${fieldID}`);
-        await rollbackHeader();
-        return { Success: false, Error: err };
+        const rollbackErr = await rollbackHeader();
+        return {
+          Success: false,
+          Error: rollbackErr ? `${err} (orphan header rollback also failed: ${rollbackErr})` : err,
+        };
       }
+      persistedFieldRows.push({
+        ID: String(fieldEntity.PrimaryKey.GetValueByIndex(0)),
+        EntityIndexID: indexID,
+        EntityFieldID: fieldID,
+        Expression: null,
+        Sequence: seq,
+        Role: 'Include',
+        SortDirection: 'ASC',
+      });
     }
   } catch (err) {
     await rollbackHeader();
     throw err;
   }
 
-  return { Success: true };
+  return {
+    Success: true,
+    PersistedIndex: new EntityIndexInfo({
+      ID: indexID,
+      EntityID: entity.ID,
+      Name: proposedName,
+      IndexType: 'BTree',
+      NativeType: '',
+      IsUnique: false,
+      IsPrimaryKey: false,
+      IsClustered: false,
+      FilterDefinition: null,
+      HasExpressions: false,
+      Source: 'DBAutoDoc',
+      Status: 'Proposed',
+      Description: proposal.Reason,
+      EntityIndexFields: persistedFieldRows,
+    }),
+  };
+}
+
+/**
+ * Merges a newly persisted proposed index into the in-memory `EntityInfo.Indexes` cache so
+ * callers (and subsequent proposals in the same batch) do not see stale metadata (Finding 285).
+ */
+function mergePersistedIndexIntoEntityCache(
+  provider: IMetadataProvider,
+  entity: EntityInfo,
+  persistedIndex: EntityIndexInfo,
+): void {
+  if (provider.EntityIndexesLoaded === false || typeof entity.SetIndexes !== 'function') {
+    return;
+  }
+  const lowerName = (persistedIndex.Name ?? '').trim().toLowerCase();
+  const retained = entity.Indexes.filter(
+    (idx) =>
+      !UUIDsEqual(idx.ID, persistedIndex.ID) &&
+      (idx.Name ?? '').trim().toLowerCase() !== lowerName,
+  );
+  entity.SetIndexes([...retained, persistedIndex]);
 }
 
 /**
@@ -256,6 +337,9 @@ export async function PersistIndexProposalsToMJMetadata(
         options.ContextUser,
       );
       if (outcome.Success) {
+        if (outcome.PersistedIndex) {
+          mergePersistedIndexIntoEntityCache(provider, entity, outcome.PersistedIndex);
+        }
         result.Persisted++;
       } else {
         const detail = outcome.Error ? `: ${outcome.Error}` : '';

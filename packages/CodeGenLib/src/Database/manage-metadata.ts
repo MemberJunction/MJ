@@ -7347,7 +7347,8 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
     * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
     * non-virtual entity outside `excludeSchemas`. Preserves `Proposed` and `Rejected` rows,
     * promotes `Proposed` rows to `Active` when they appear in the database, and tags
-    * `IDX_AUTO_MJ_FKEY_*` indexes with `Source = 'CodeGen'`. See entity-index-sync.ts.
+    * CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
+    * with `Source = 'CodeGen'`. See entity-index-sync.ts.
     */
    protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try {

@@ -86626,7 +86626,7 @@ export class MJGraphLinkEntity extends BaseEntity<MJGraphLinkEntityType> {
     /**
     * * Field Name: RecordID
     * * Display Name: Record ID
-    * * SQL Data Type: nvarchar(400)
+    * * SQL Data Type: nvarchar(700)
     * * Description: Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.
     */
     get RecordID(): string {

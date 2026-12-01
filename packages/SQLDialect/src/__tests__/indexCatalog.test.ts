@@ -129,6 +129,40 @@ describe('SQL Server index catalog', () => {
         expect(cci.IsClustered).toBe(true);
         expect(cci.Fields).toEqual([]);
     });
+
+    it('breaks key_ordinal = 0 ties deterministically by index_column_id for columnstore indexes (Finding 287)', () => {
+        const sql = BuildSQLServerIndexCatalogQuery();
+        expect(sql).toMatch(/ORDER BY[\s\S]*ISNULL\(ic\.index_column_id,\s*0\)\s*$/);
+
+        const rows: SQLServerIndexCatalogRow[] = [
+            {
+                SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
+                NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
+                FilterDefinition: null, ColumnName: 'Amount', IsIncludedColumn: false, IsDescendingKey: false,
+                KeyOrdinal: 0, IndexColumnID: 3,
+            },
+            {
+                SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
+                NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
+                FilterDefinition: null, ColumnName: 'OrderDate', IsIncludedColumn: false, IsDescendingKey: false,
+                KeyOrdinal: 0, IndexColumnID: 1,
+            },
+            {
+                SchemaName: 'analytics', TableName: 'FactSales', IndexName: 'NCCI_FactSales',
+                NativeType: 'NONCLUSTERED COLUMNSTORE', IsUnique: false, IsPrimaryKey: false, IsClustered: false,
+                FilterDefinition: null, ColumnName: 'CustomerID', IsIncludedColumn: false, IsDescendingKey: false,
+                KeyOrdinal: 0, IndexColumnID: 2,
+            },
+        ];
+
+        const [ncci] = MapSQLServerIndexCatalogRows(rows);
+        expect(ncci.IndexType).toBe('Columnstore');
+        expect(ncci.Fields.map((f) => ({ ColumnName: f.ColumnName, Sequence: f.Sequence }))).toEqual([
+            { ColumnName: 'OrderDate', Sequence: 1 },
+            { ColumnName: 'CustomerID', Sequence: 2 },
+            { ColumnName: 'Amount', Sequence: 3 },
+        ]);
+    });
 });
 
 describe('PostgreSQL index catalog', () => {

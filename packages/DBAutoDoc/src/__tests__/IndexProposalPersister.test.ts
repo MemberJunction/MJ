@@ -113,6 +113,20 @@ describe('IndexProposalPersister', () => {
         SortDirection: 'ASC',
       }),
     });
+
+    // Finding 285: persisted proposal is merged into cached EntityInfo.Indexes so callers see it immediately
+    expect(ordersEntity.Indexes).toHaveLength(1);
+    expect(ordersEntity.Indexes[0].ID).toBe('saved-1');
+    expect(ordersEntity.Indexes[0].Name).toBe('IX_Orders_CustomerID');
+    expect(ordersEntity.Indexes[0].Status).toBe('Proposed');
+    expect(ordersEntity.Indexes[0].Source).toBe('DBAutoDoc');
+    expect(ordersEntity.Indexes[0].KeyFields.map((f) => f.EntityFieldID)).toEqual([FIELD_CUSTOMER]);
+    expect(ordersEntity.Indexes[0].IncludeFields.map((f) => f.EntityFieldID)).toEqual([FIELD_TOTAL]);
+
+    // A second persistence pass with the same proposal skips it using the updated cache
+    const res2 = await PersistIndexProposalsToMJMetadata([PROPOSAL], { Provider: mockProvider });
+    expect(res2).toEqual({ Persisted: 0, Skipped: 1, Errors: [] });
+    expect(savedRecords).toHaveLength(3);
   });
 
   it('caps generated proposed index names at 128 characters', () => {
@@ -200,5 +214,72 @@ describe('IndexProposalPersister', () => {
     expect(headerDeleteSpy).toHaveBeenCalledTimes(1);
     expect(res.Errors).toHaveLength(1);
     expect(res.Errors[0]).toContain('FK_EntityIndexField_EntityField constraint error');
+  });
+
+  it('logs and surfaces rollback failure when orphan header Delete() returns false or throws (Finding 291)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (const mode of ['returns-false', 'throws'] as const) {
+        errorSpy.mockClear();
+        const ordersEntity = new EntityInfo({
+          ID: ENTITY_ID,
+          Name: 'Orders',
+          SchemaName: 'dbo',
+          BaseTable: 'Orders',
+          VirtualEntity: false,
+          EntityFields: [
+            { ID: FIELD_CUSTOMER, EntityID: ENTITY_ID, Name: 'CustomerID', Sequence: 1 },
+            { ID: FIELD_TOTAL, EntityID: ENTITY_ID, Name: 'Total', Sequence: 2 },
+          ],
+          EntityIndexes: [],
+        });
+
+        const headerDeleteSpy = vi.fn(async () => {
+          if (mode === 'throws') {
+            throw new Error('deadlock during rollback delete');
+          }
+          return false;
+        });
+
+        const mockProvider = {
+          Entities: [ordersEntity],
+          EntityByName: (name: string) =>
+            name === 'MJ: Entity Indices' || name === 'MJ: Entity Index Fields' ? ordersEntity : undefined,
+          GetEntityObject: vi.fn(async (entityName: string) => {
+            if (entityName === 'MJ: Entity Indices') {
+              return {
+                NewRecord: vi.fn(),
+                LoadFromData: vi.fn(async () => true),
+                Save: vi.fn(async () => true),
+                Delete: headerDeleteSpy,
+                LatestResult: { CompleteMessage: 'FK_Rollback_Denied' },
+                PrimaryKey: { GetValueByIndex: () => 'idx-orphan-2' },
+              };
+            }
+            return {
+              NewRecord: vi.fn(),
+              LoadFromData: vi.fn(async () => true),
+              Save: vi.fn(async () => false),
+              Delete: vi.fn(async () => true),
+              LatestResult: { CompleteMessage: 'field save failed' },
+              PrimaryKey: { GetValueByIndex: () => 'fld-fail-2' },
+            };
+          }),
+        } as unknown as IMetadataProvider;
+
+        const res = await PersistIndexProposalsToMJMetadata([PROPOSAL], { Provider: mockProvider });
+        expect(res.Persisted).toBe(0);
+        expect(headerDeleteSpy).toHaveBeenCalledTimes(1);
+        expect(res.Errors).toHaveLength(1);
+        expect(res.Errors[0]).toContain('field save failed');
+        expect(res.Errors[0]).toContain('orphan header rollback also failed');
+        expect(res.Errors[0]).toContain(mode === 'throws' ? 'deadlock during rollback delete' : 'FK_Rollback_Denied');
+        expect(errorSpy).toHaveBeenCalled();
+        // Failed persistence must NOT pollute cached EntityInfo.Indexes
+        expect(ordersEntity.Indexes).toHaveLength(0);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

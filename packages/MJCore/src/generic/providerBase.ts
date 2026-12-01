@@ -30,6 +30,7 @@ import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
+import { WellKnownUserSource } from "./wellKnownUserSource";
 
 
 
@@ -1072,9 +1073,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      */
     private _adoptedLoadsQueryMetadata: boolean | undefined;
 
+    /**
+     * Cooldown (ms) before retrying a failed {@link EnsureEntityIndexesLoaded} attempt within the
+     * same metadata generation, so callers do not trigger a retry storm on every request while
+     * still recovering automatically from transient backend errors (Finding 285).
+     */
+    public static EntityIndexesFailureCooldownMs: number = 30000;
+
     private _entityIndexesMetadataGeneration = 0;
     private _entityIndexesLoadedGeneration = -1;
     private _entityIndexesLoadPromise: Promise<void> | null = null;
+    private _entityIndexesLastFailedAt = 0;
+    private _entityIndexesLastFailedGeneration = -1;
+    private _entityIndexesSystemUserFallbackWarned = false;
 
     /**
      * True when `EntityInfo.Indexes` / `EntityInfo.ActiveIndexes` have been hydrated for the
@@ -1085,10 +1096,44 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     }
 
     /**
+     * Resolves the principal used to hydrate shared index metadata (Finding 285):
+     * - On server (`ProviderType.Database`) providers, loads as the MJ system user via
+     *   {@link WellKnownUserSource} so a restricted first caller can never cache a partial set
+     *   process-wide (falling back to `this.CurrentUser ?? contextUser` only if no system user
+     *   source is registered).
+     * - On client (`ProviderType.Network`) providers, uses `contextUser ?? this.CurrentUser`.
+     */
+    private async resolveEntityIndexLoadUser(contextUser?: UserInfo): Promise<UserInfo | undefined> {
+        if (this.ProviderType !== ProviderType.Database) {
+            return contextUser ?? this.CurrentUser;
+        }
+        let systemUser: UserInfo | null = null;
+        try {
+            const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
+            systemUser = (await source?.GetSystemUser(this)) ?? null;
+        } catch (e) {
+            LogError(`EnsureEntityIndexesLoaded: WellKnownUserSource.GetSystemUser threw: ${e instanceof Error ? e.message : String(e)}`);
+        }
+        if (systemUser) {
+            return systemUser;
+        }
+        if (!this._entityIndexesSystemUserFallbackWarned && contextUser && !this.CurrentUser) {
+            this._entityIndexesSystemUserFallbackWarned = true;
+            LogWarning(
+                'EnsureEntityIndexesLoaded: could not resolve the MJ system user for server-side index metadata loading — ' +
+                'falling back to the calling user. Index metadata is cached process-wide, so a restricted caller could leave incomplete data cached.',
+                'Cache',
+            );
+        }
+        return this.CurrentUser ?? contextUser;
+    }
+
+    /**
      * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
-     * and attaches them to each {@link EntityInfo} via {@link EntityInfo.SetIndexes} (Finding 267).
+     * and attaches them to each {@link EntityInfo} via {@link EntityInfo.SetIndexes} (Findings 267, 285).
      * Single-flight and zero-cost once hydrated; keeps `MJ_Metadata` boot payloads free of ~4,600–5,800
-     * index rows (~8–10% overhead).
+     * index rows (~8–10% overhead). Failed attempts back off for {@link EntityIndexesFailureCooldownMs}
+     * within the current metadata generation so callers do not retry-storm on every request.
      */
     public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<void> {
         if (this.EntityIndexesLoaded) {
@@ -1098,22 +1143,36 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             return this._entityIndexesLoadPromise;
         }
         const gen = this._entityIndexesMetadataGeneration;
+        if (
+            this._entityIndexesLastFailedGeneration === gen &&
+            ProviderBase.EntityIndexesFailureCooldownMs > 0 &&
+            (Date.now() - this._entityIndexesLastFailedAt) < ProviderBase.EntityIndexesFailureCooldownMs
+        ) {
+            return;
+        }
         const loadPromise = (async (): Promise<void> => {
             try {
                 if (!this.EntityByName('MJ: Entity Indices') || !this.EntityByName('MJ: Entity Index Fields')) {
                     if (this._entityIndexesMetadataGeneration === gen) {
                         this._entityIndexesLoadedGeneration = gen;
+                        this._entityIndexesLastFailedAt = 0;
+                        this._entityIndexesLastFailedGeneration = -1;
                     }
                     return;
                 }
+                const loadUser = await this.resolveEntityIndexLoadUser(contextUser);
                 const results = await this.RunViews<Record<string, unknown>>(
                     [
                         { EntityName: 'MJ: Entity Indices', ResultType: 'simple', IgnoreMaxRows: true },
                         { EntityName: 'MJ: Entity Index Fields', ResultType: 'simple', IgnoreMaxRows: true },
                     ],
-                    contextUser ?? this.CurrentUser,
+                    loadUser,
                 );
                 if (!results || results.length < 2 || !results[0].Success || !results[1].Success) {
+                    if (this._entityIndexesMetadataGeneration === gen) {
+                        this._entityIndexesLastFailedGeneration = gen;
+                        this._entityIndexesLastFailedAt = Date.now();
+                    }
                     LogError(
                         `EnsureEntityIndexesLoaded failed: ` +
                         `indices=${results?.[0]?.ErrorMessage ?? 'no result'}, ` +
@@ -1158,8 +1217,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 for (const entity of this.Entities) {
                     entity.SetIndexes(indexesByEntityId.get(NormalizeUUID(entity.ID)) ?? []);
                 }
+                this._entityIndexesLastFailedAt = 0;
+                this._entityIndexesLastFailedGeneration = -1;
                 this._entityIndexesLoadedGeneration = gen;
             } catch (e) {
+                if (this._entityIndexesMetadataGeneration === gen) {
+                    this._entityIndexesLastFailedGeneration = gen;
+                    this._entityIndexesLastFailedAt = Date.now();
+                }
                 LogError(`EnsureEntityIndexesLoaded threw: ${e instanceof Error ? e.message : String(e)}`);
             } finally {
                 if (this._entityIndexesLoadPromise === loadPromise) {
@@ -8924,7 +8989,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         this._localMetadata = res;
         this._entityIndexesMetadataGeneration++;
         this._entityIndexesLoadPromise = null;
-        if (res?.AllEntities?.some(e => e.Indexes.length > 0) ?? false) {
+        this._entityIndexesLastFailedAt = 0;
+        this._entityIndexesLastFailedGeneration = -1;
+        if (res?.AllEntities?.some(e => (e?.Indexes?.length ?? 0) > 0) ?? false) {
             this._entityIndexesLoadedGeneration = this._entityIndexesMetadataGeneration;
         }
         this.RebuildEntityMaps();
