@@ -60,11 +60,15 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public Description: string | null = null;
         public Attributes: string | null = null;
         public Origin: 'Declared' | 'Inferred' = 'Declared';
-        public Status: 'Approved' | 'Proposed' | 'Rejected' = 'Proposed';
+        public Status: 'Approved' | 'Provisional' | 'Proposed' | 'Rejected' = 'Proposed';
         public Confidence: number | null = null;
+        public ApprovalMode: 'Person' | 'Policy' | 'AI Reviewer' | null = null;
+        public ApprovedByUserID: string | null = null;
+        public ApprovedAt: Date | null = null;
         public IsSaved = false;
         public ContextCurrentUser: UserInfo | undefined;
         public ProviderToUse: object | undefined;
+        public TransactionGroup?: { Variables: Array<{ EntityObject: object; Type: string; FieldName: string }> };
         public FieldState: Record<string, { Dirty: boolean; OldValue: unknown }> = {};
         public GetFieldByName(name: string): { Dirty: boolean; OldValue: unknown } | undefined {
             return this.FieldState[name];
@@ -73,6 +77,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
             const r = new core.ValidationResult();
             r.Success = true;
             return r;
+        }
+        public SaveCalls = 0;
+        public async Save(): Promise<boolean> {
+            this.SaveCalls++;
+            return true;
         }
         public DeleteCalls = 0;
         public async Delete(): Promise<boolean> {
@@ -450,7 +459,7 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
 
     interface EdgeFields extends GraphEdgeValidationInput {
         Origin: 'Declared' | 'Inferred';
-        Status: 'Approved' | 'Proposed' | 'Rejected';
+        Status: 'Approved' | 'Provisional' | 'Proposed' | 'Rejected';
         IsSaved: boolean;
     }
 
@@ -675,6 +684,59 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         const result = await makeEdge({ Status: 'Proposed' }, staff, makeProvider({ CountsByEntity: { 'MJ: Queries': 0 } })).ValidateAsync();
         expect(result.Success).toBe(false);
         expect(result.Errors.some((e) => e.Source === 'TargetRecordID')).toBe(true);
+    });
+
+    it('enforces D42 approval stamps on edges: stamps Person/Policy on Approved/Provisional, clears on leaving, and refuses client spoofing', async () => {
+        const auths = makeApproveAuthorizations();
+
+        // 1. Curator approving a Proposed edge stamps Person + curator.ID + timestamp
+        for (const targetStatus of ['Approved', 'Provisional'] as const) {
+            const edge = makeEdge({ Status: targetStatus, IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+            markSaved(edge, 'Proposed');
+            const res = await edge.ValidateAsync();
+            expect(res.Success).toBe(true);
+            expect(edge.ApprovalMode).toBe('Person');
+            expect(edge.ApprovedByUserID).toBe(curator.ID);
+            expect(edge.ApprovedAt).toBeInstanceOf(Date);
+            // Repeat ValidateAsync succeeds without false client-tamper rejection
+            expect((await edge.ValidateAsync()).Success).toBe(true);
+        }
+
+        // 2. Pipeline policy-approved Inferred edge create stamps Policy with null ApprovedByUserID
+        const policyEdge = makeEdge({ Origin: 'Inferred', Status: 'Approved' }, staff, makeProvider({ Authorizations: auths }));
+        const policyRes = await inPipelineScope(staff, () => policyEdge.ValidateAsync());
+        expect(policyRes.Success).toBe(true);
+        expect(policyEdge.ApprovalMode).toBe('Policy');
+        expect(policyEdge.ApprovedByUserID).toBeNull();
+        expect(policyEdge.ApprovedAt).toBeInstanceOf(Date);
+
+        // 3. Leaving Approved or Provisional to Proposed/Rejected clears all three D42 stamp columns
+        for (const fromStatus of ['Approved', 'Provisional'] as const) {
+            for (const toStatus of ['Proposed', 'Rejected'] as const) {
+                const edge = makeEdge({ Status: toStatus, IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+                edge.ApprovalMode = 'Person';
+                edge.ApprovedByUserID = curator.ID;
+                edge.ApprovedAt = new Date('2026-11-28T00:00:00Z');
+                markSaved(edge, fromStatus);
+                const res = await edge.ValidateAsync();
+                expect(res.Success).toBe(true);
+                expect(edge.ApprovalMode).toBeNull();
+                expect(edge.ApprovedByUserID).toBeNull();
+                expect(edge.ApprovedAt).toBeNull();
+            }
+        }
+
+        // 4. Client spoofing any D42 column on create or update is refused for BOTH staff and curator
+        for (const actor of [staff, curator]) {
+            const forgedCreate = makeEdge({ Status: 'Proposed' }, actor, makeProvider({ Authorizations: auths }));
+            forgedCreate.ApprovalMode = 'Person';
+            expect((await forgedCreate.ValidateAsync()).Success).toBe(false);
+
+            const forgedUpdate = makeEdge({ Status: 'Approved', IsSaved: true }, actor, makeProvider({ Authorizations: auths }));
+            forgedUpdate.ApprovedByUserID = staff.ID;
+            markSaved(forgedUpdate, 'Approved', ['ApprovedByUserID']);
+            expect((await forgedUpdate.ValidateAsync()).Success).toBe(false);
+        }
     });
 });
 

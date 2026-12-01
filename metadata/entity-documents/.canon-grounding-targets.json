@@ -1,0 +1,125 @@
+[
+  {
+    "_comments": [
+      "Canon Grounding Target Entity Documents (D64/D65).",
+      "Separate from the host's existing Search Entity Documents so existing SVS/local search indexes are untouched.",
+      "VectorDatabaseID, VectorIndexID, and AIModelID are intentionally null and scheduling.enabled is false: nothing",
+      "hardcodes a vector vendor or embedding model in metadata, and with no Canon embedding configuration these documents",
+      "are not synced and nothing is spent. When Canon's writable vector index is configured, CanonVectorSyncService",
+      "vectorizes missing or updated grounding targets into Canon's shared vector space."
+    ],
+    "fields": {
+      "Name": "Canon Grounding — Entities",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entities",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-entities-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "467CA2BD-8119-4A35-9390-05B87D9CB1B3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Alternate Base Views",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Alternate Base Views",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-abv-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "3ED714DC-F725-4E48-86EF-EE0480B09F0B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Queries",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Queries",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-queries-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "F7B57E63-5FEB-4F7C-9A6B-EA6E4EDC1597"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Actions",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Actions",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-actions-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "075308C7-513F-4727-8992-EF935154055B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — AI Skills",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Skills",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-ai-skills-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "52B9AD7B-3ECA-4ED1-8970-B1BAA6688ED8"
+    }
+  }
+]

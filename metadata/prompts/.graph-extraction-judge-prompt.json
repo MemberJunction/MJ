@@ -1,0 +1,83 @@
+[
+  {
+    "fields": {
+      "Name": "Graph Extraction Judge",
+      "Description": "Cross-vendor D49 judged precision evaluator that verifies whether extracted graph concepts and edges are faithfully substantiated by the source document text.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/knowledge-hub/graph-extraction-judge.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "OutputType": "string",
+      "ValidationBehavior": "Warn",
+      "SelectionStrategy": "Specific",
+      "RequireSpecificModels": true,
+      "PowerPreference": "Balanced",
+      "ParallelizationMode": "None",
+      "MaxRetries": 2,
+      "RetryDelayMS": 1000,
+      "RetryStrategy": "Fixed",
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6.2 Sol",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Judge",
+            "Priority": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "EC37106C-C930-4B5C-8B89-2EBDEC8A88F2"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT 4o-mini",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Judge",
+            "Priority": 15,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7F40660E-9310-4F82-8BF2-FC4BFE56E8DA"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Opus 4.6",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Judge",
+            "Priority": 10,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "CFC938A2-FE1C-40D3-BE27-9C3363BFD56D"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "ConfigurationID": "@lookup:MJ: AI Configurations.Name=Canon Extraction Judge",
+            "Priority": 5,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1C126252-A07C-4FFB-8C37-BCCA350DB594"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2069B696-FD94-46A7-9EF8-FCE0B10CFCD5"
+    }
+  }
+]

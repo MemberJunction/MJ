@@ -940,4 +940,48 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(stateAfterProps.properties).toEqual([{ Name: 'Region', Type: 'string', Default: { Value: 'NA' } }]);
         expect(stateAfterProps.wires).toEqual([{ Panel: 'p-pipeline', Event: 'RegionSelected', Value: 'region', Property: 'Region' }]);
     });
+
+    it('toggles Standard vs Full Width in Personal Customize mode and persists to MJ: Dashboard User States', async () => {
+        const personalCtx = await setupEditor({
+            config: createCardGridConfig(),
+            canEdit: false,
+        });
+
+        Click(personalCtx.fixture, '.dashboard-editor-customize');
+        personalCtx.fixture.detectChanges();
+        expect(personalCtx.editor.ActiveLayoutWidth).toBe('standard');
+
+        Click(personalCtx.fixture, '.layer-width-btn[data-layout-width="full"]');
+        await flushMicrotasks();
+        personalCtx.fixture.detectChanges();
+
+        expect(personalCtx.editor.ActiveLayoutWidth).toBe('full');
+        expect(personalCtx.viewer.UserOverrides?.layoutWidth).toBe('full');
+        expect(personalCtx.userStates).toHaveLength(1);
+        expect(ParseCardGridUserStateJson(personalCtx.userStates[0].UserState).overlay.layoutWidth).toBe('full');
+        expect(personalCtx.dashboard.Save).not.toHaveBeenCalled();
+    });
+
+    it('toggles Standard vs Full Width in Admin Org Default mode and saves to UIConfigDetails', async () => {
+        const adminCtx = await setupEditor({
+            config: createCardGridConfig(),
+            canEdit: true,
+        });
+
+        Click(adminCtx.fixture, '.dashboard-editor-edit');
+        adminCtx.fixture.detectChanges();
+        expect(adminCtx.editor.EditTarget).toBe('global');
+        expect(adminCtx.editor.ActiveLayoutWidth).toBe('standard');
+
+        Click(adminCtx.fixture, '.layer-width-btn[data-layout-width="full"]');
+        await flushMicrotasks();
+        adminCtx.fixture.detectChanges();
+
+        expect(adminCtx.editor.ActiveLayoutWidth).toBe('full');
+        expect(adminCtx.editor.HasUnsavedChanges).toBe(true);
+        await adminCtx.editor.SaveDashboard();
+        const savedCfg = JSON.parse(adminCtx.dashboard.UIConfigDetails) as DashboardConfig;
+        expect(savedCfg.cardGrid?.layoutWidth).toBe('full');
+        expect(savedCfg.cardGrid?.globalLayout?.layoutWidth).toBe('full');
+    });
 });

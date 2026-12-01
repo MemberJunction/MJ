@@ -73,5 +73,38 @@
       "lastModified": "2026-01-02T20:31:43.502Z",
       "checksum": "a5b892c1aee808e9467c7e3fea98c3f0e34131f9c5b97bdcfb748069400381c2"
     }
+  },
+  {
+    "fields": {
+      "Name": "Canon Extraction Strong",
+      "Description": "Strong extraction tier for real use and full Canon evaluation (D57): Gemini 4 Neon at high effort via MJ: AI Prompt Models.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A8CF6699-BDE9-4F9C-85F6-EA1F6F9EA68D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Extraction Draft",
+      "Description": "Draft extraction tier for routine Canon extraction runs and spread measurement (D57): Gemini 4 Hydrogen at low effort via MJ: AI Prompt Models.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "AA044309-9DEA-434B-BE38-D261B100BF33"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Extraction Judge",
+      "Description": "Cross-vendor D49 judged precision configuration for Canon graph extractions, bound to non-Google models (OpenAI / Anthropic) strictly distinct from extraction models.",
+      "IsDefault": false,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "8AB014FB-C07A-4753-BB4B-17F8A1304D29"
+    }
   }
 ]

@@ -405,4 +405,82 @@ describe('Graph access policies', () => {
             expect(provider.ReadLog.filter((r) => r.EntityName === 'MJ: Entity Record Documents').every((r) => r.UserID === analyst.ID)).toBe(true);
         });
     });
+
+    describe('Finding 125: per-graph GraphPermissionProvider enforcement in FilterNodesForUser', () => {
+        const GRAPH_A = 'e5000000-0000-4000-8000-000000000001';
+        const GRAPH_B = 'e5000000-0000-4000-8000-000000000002';
+        const CONCEPT_A = 'e6000000-0000-4000-8000-000000000001';
+        const CONCEPT_B = 'e6000000-0000-4000-8000-000000000002';
+        const readerA = MakeUser('u-reader-a', ['Analyst']);
+        const readerB = MakeUser('u-reader-b', ['Analyst']);
+        const ownerUser = MakeUser('u-owner', ['Analyst'], 'Owner');
+
+        function graphPermSpecs(): FakeEntitySpec[] {
+            return [
+                ...provenanceSpecs(),
+                { ID: 'a0000000-0000-4000-8000-000000000099', Name: 'MJ: Graph Permissions' },
+            ];
+        }
+
+        function attachPermissionFiltering(provider: FakeGraphProvider): void {
+            const baseRunView = provider.RunView.bind(provider);
+            provider.RunView = async <T = FakeRow>(params: Parameters<FakeGraphProvider['RunView']>[0], user?: UserInfo) => {
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                    const userMatch = /UserID='([^']+)'/i.exec(filter);
+                    const roleInMatch = /RoleID IN \(([^)]*)\)/i.exec(filter);
+                    const wantedUserId = userMatch?.[1]?.toLowerCase() ?? null;
+                    const wantedRoleIds = new Set(
+                        roleInMatch ? Array.from(roleInMatch[1].matchAll(/'([^']*)'/g)).map((m) => m[1].toLowerCase()) : [],
+                    );
+                    const matched = (provider.Rows['MJ: Graph Permissions'] ?? []).filter((row) => {
+                        const u = typeof row['UserID'] === 'string' ? row['UserID'].toLowerCase() : null;
+                        const r = typeof row['RoleID'] === 'string' ? row['RoleID'].toLowerCase() : null;
+                        return (wantedUserId !== null && u === wantedUserId) || (r !== null && wantedRoleIds.has(r));
+                    });
+                    return {
+                        Success: true,
+                        Results: matched as T[],
+                        RowCount: matched.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return baseRunView(params, user);
+            };
+        }
+
+        it('isolates Graph A vs Graph B concepts per reader, enforces user-direct None deny, intersects AudienceReaders, and preserves Owner access', async () => {
+            const rows = provenanceRows();
+            rows['MJ: Graphs'] = [
+                ...rows['MJ: Graphs'],
+                { ID: GRAPH_A, Name: 'Graph A', GraphTypeID: IDS.GraphTypeCanon, GraphType: 'Canon', LoadMode: 'OnDemand', Status: 'Active' },
+                { ID: GRAPH_B, Name: 'Graph B', GraphTypeID: IDS.GraphTypeCanon, GraphType: 'Canon', LoadMode: 'OnDemand', Status: 'Active' },
+            ];
+            rows['MJ: Graph Concepts'] = [
+                ...rows['MJ: Graph Concepts'],
+                concept(CONCEPT_A, GRAPH_A, 'Approved', 'Graph A Secret', 'Declared'),
+                concept(CONCEPT_B, GRAPH_B, 'Approved', 'Graph B Secret', 'Declared'),
+            ];
+            rows['MJ: Graph Permissions'] = [
+                { ID: 'gp-1', GraphID: GRAPH_A, UserID: readerA.ID, RoleID: null, Graph: 'Graph A', PermissionLevel: 'Read' },
+                { ID: 'gp-2', GraphID: GRAPH_B, UserID: readerB.ID, RoleID: null, Graph: 'Graph B', PermissionLevel: 'Read' },
+                // Role grant on Graph A overridden by explicit user-direct None for readerB
+                { ID: 'gp-3', GraphID: GRAPH_A, UserID: null, RoleID: 'role-Analyst', Graph: 'Graph A', PermissionLevel: 'Read' },
+                { ID: 'gp-4', GraphID: GRAPH_A, UserID: readerB.ID, RoleID: null, Graph: 'Graph A', PermissionLevel: 'None' },
+            ];
+
+            const provider = sharedProvider.Reset(rows, graphPermSpecs());
+            attachPermissionFiltering(provider);
+            await GraphEngine.Instance.Config(true, ownerUser, provider as unknown as IMetadataProvider);
+            const allRefs = [conceptRef(CONCEPT_A), conceptRef(CONCEPT_B)];
+
+            expect(await visibleRecordIds(GraphEngine.Instance, allRefs, readerA)).toEqual([CONCEPT_A]);
+            expect(await visibleRecordIds(GraphEngine.Instance, allRefs, readerB)).toEqual([CONCEPT_B]);
+            expect((await GraphEngine.Instance.FilterNodesForUser(allRefs, readerA, [readerB])).size).toBe(0);
+            expect(await visibleRecordIds(GraphEngine.Instance, allRefs, ownerUser)).toEqual([CONCEPT_A, CONCEPT_B].sort());
+        });
+    });
 });

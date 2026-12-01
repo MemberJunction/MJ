@@ -96,6 +96,18 @@ export interface IRuntimeActionLimits {
 
     /** Max bridge calls per single execution. Default: 100. Prevents runaway loops. */
     maxBridgeCalls?: number;
+
+    /**
+     * Whether outbound `fetch()` is permitted inside the sandbox. Default: `false` (fail-closed).
+     * When `true`, `allowedNetworkHosts` must specify a non-empty hostname allowlist.
+     */
+    networkAccess?: boolean;
+
+    /**
+     * Explicit destination host allowlist (exact hostnames or `*.domain` wildcards) enforced
+     * when `networkAccess` is `true`. Required whenever `networkAccess` is enabled.
+     */
+    allowedNetworkHosts?: string[];
 }
 
 /**
