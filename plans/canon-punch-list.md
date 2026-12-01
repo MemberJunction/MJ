@@ -32,6 +32,7 @@ Earlier choices from the first night (the gold-label list as applied, D60 target
 
 | B4 | Scorer change (D73), stored predictions re-scored: concepts 23/46 (0.50) on both tiers, edges unchanged. The whole gain is one gold item from the arrow rule; the plural rule added no match. | 0.70 and 0.50 | Missed. |
 | B5 | First D72 prompt (before finding 214): strong tier concepts 25/46 (0.54), edges 11/24 (0.46). Draft tier, 5-run mean: concepts fell from 0.548 to 0.452, edges rose from 0.30 to about 0.40. Judged precision 82/100 (concepts 46/50, edges 36/50). These figures used the fitted cue words and are being re-run. | 0.70 and 0.50 | Missed; final figures follow the re-run. |
+| B6 | Final figures for wave 1b, on the prompt with the fitted words removed: strong tier concepts 25/46 (0.54), edges 11/24 (0.46). Draft tier, 5-run mean: concepts 0.452 (0.548 before the prompt change), edges 0.342 (0.300 before). Judged precision 81/100, not yet checked by a person. | 0.70 and 0.50; recall holds the final merge | Missed. Your choice at the end: waive or lower the target, or more prompt work at about $28 and two hours per strong-tier run. |
 
 ## C. Things only you can do or decide
 
