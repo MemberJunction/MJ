@@ -1,4 +1,5 @@
 import type { EntityInfo } from '@memberjunction/core';
+import { IsPlainObject } from '@memberjunction/global';
 import {
     FormatGraphNodeKey,
     NormalizeGraphEdgeTypeName,
@@ -10,10 +11,17 @@ import {
 import type { EntityReferenceAccessInfo, EntityReferenceAccessPath } from './providers/EntityMetadataEdgeProvider';
 
 /** Maximum number of alternative paths returned by {@link FindWeightedPaths} (MJ #6956). */
-export const MAX_WEIGHTED_PATHS = 5; // Top-k cap keeps prompt rendering compact and Yen's runtime bounded
+export const MAX_WEIGHTED_PATHS = 5; // Top-k cap keeps prompt rendering compact and search bounded
 
-/** Default per-hop additive physical penalty in weighted path search. */
-export const DEFAULT_WEIGHTED_HOP_PENALTY = 0.25; // Balances 2-hop indexed joins against 1-hop table scans
+/** Default per-hop additive meaning penalty in weighted path search. */
+export const DEFAULT_WEIGHTED_HOP_PENALTY = 0.25;
+
+/**
+ * Unified message returned when the start or end of a path search is either an inactive entity
+ * (`Deprecated`/`Disabled`) or unreadable by the caller/audience (Finding 277 — worded identically
+ * for both causes so nothing leaks).
+ */
+export const UNAVAILABLE_ENDPOINT_MESSAGE = 'The start or end is not an active entity you can read.';
 
 const ACCESS_PATH_BASE_COST: Record<EntityReferenceAccessPath, number> = {
     PrimaryKey: 0.05, // Clustered/PK lookup
@@ -21,6 +29,7 @@ const ACCESS_PATH_BASE_COST: Record<EntityReferenceAccessPath, number> = {
     IndexSeek: 0.2, // Non-unique leading-column seek
     FilteredIndex: 0.45, // Partial/filtered index seek (may miss unfiltered rows)
     TableScan: 1.0, // Full scan baseline before row-count scaling
+    Unknown: 0, // Missing index catalog rows: unknown access path carries zero physical penalty
 };
 
 const MIN_EDGE_WEIGHT_FOR_LOG = 1e-6; // Guard against -Math.log(0) = Infinity
@@ -59,6 +68,25 @@ export function IsActiveEntityForPathSearch(entity: Pick<EntityInfo, 'Status'> |
     return entity != null && entity.Status === 'Active';
 }
 
+/**
+ * Decision D45 (Finding 278): returns `true` only when a graph node's owning entity — and, when
+ * provided, any metadata-referenced entity (such as an `MJ: Entities` target or `MJ: Entity Fields`
+ * parent) — has `Status === 'Active'`. Ensures path search never crosses a data record belonging
+ * to a `Deprecated` or `Disabled` entity, nor a metadata node referencing one.
+ */
+export function IsActiveNodeEntityForPathSearch(
+    nodeEntity: Pick<EntityInfo, 'Status'> | null | undefined,
+    referencedEntity?: Pick<EntityInfo, 'Status'> | null,
+): boolean {
+    if (!IsActiveEntityForPathSearch(nodeEntity)) {
+        return false;
+    }
+    if (referencedEntity !== undefined && !IsActiveEntityForPathSearch(referencedEntity)) {
+        return false;
+    }
+    return true;
+}
+
 /** Clamp requested `MaxPaths` into `1..MAX_WEIGHTED_PATHS` (default `1`). */
 export function ClampMaxPaths(maxPaths?: number): number {
     if (maxPaths == null || !Number.isFinite(maxPaths)) {
@@ -67,7 +95,7 @@ export function ClampMaxPaths(maxPaths?: number): number {
     return Math.max(1, Math.min(MAX_WEIGHTED_PATHS, Math.floor(maxPaths)));
 }
 
-/** Directional physical access metadata extracted from a `References` edge's `Attributes`. */
+/** Directional physical access metadata extracted from a derived `References` edge's `Attributes`. */
 export interface ExtractedReferenceAccess {
     Access: EntityReferenceAccessInfo | null;
     ScannedRows: number | null;
@@ -76,17 +104,29 @@ export interface ExtractedReferenceAccess {
     TargetFieldName: string | null;
 }
 
+const EMPTY_REFERENCE_ACCESS: ExtractedReferenceAccess = {
+    Access: null,
+    ScannedRows: null,
+    EstimatedCardinality: null,
+    FieldName: null,
+    TargetFieldName: null,
+};
+
 /**
- * Safely reads directional physical join metadata from a `References` edge's `Attributes` bag
- * without unsafe casts.
+ * Safely reads directional physical join metadata from a **derived `References` edge's**
+ * `Attributes` bag without unsafe casts (Finding 275). Stored edges and non-`References` edges
+ * always return empty access facts so free-form stored attributes cannot influence physical
+ * ranking or inject text into prompts.
  */
 export function ExtractReferenceAccess(edge: GraphEdgeView, forward: boolean): ExtractedReferenceAccess {
-    const attrs = edge.Attributes;
-    if (!attrs || typeof attrs !== 'object') {
-        return { Access: null, ScannedRows: null, EstimatedCardinality: null, FieldName: null, TargetFieldName: null };
+    if (edge.Origin !== 'Derived' || NormalizeGraphEdgeTypeName(edge.TypeName) !== 'references') {
+        return EMPTY_REFERENCE_ACCESS;
     }
-    const rawAccess = forward ? attrs['ForwardAccess'] : attrs['ReverseAccess'];
-    const access = parseAccessInfo(rawAccess);
+    const attrs = edge.Attributes;
+    if (!attrs || !IsPlainObject(attrs)) {
+        return EMPTY_REFERENCE_ACCESS;
+    }
+    const access = parseAccessInfo(attrs, forward ? 'ForwardAccess' : 'ReverseAccess');
     const rawRows = forward ? attrs['TargetRowCount'] : attrs['SourceRowCount'];
     const scannedRows = typeof rawRows === 'number' && Number.isFinite(rawRows) && rawRows >= 0 ? rawRows : null;
     const rawCard = attrs['EstimatedCardinality'];
@@ -96,43 +136,48 @@ export function ExtractReferenceAccess(edge: GraphEdgeView, forward: boolean): E
     return { Access: access, ScannedRows: scannedRows, EstimatedCardinality: cardinality, FieldName: fieldName, TargetFieldName: targetFieldName };
 }
 
-function parseAccessInfo(value: unknown): EntityReferenceAccessInfo | null {
-    if (!value || typeof value !== 'object') {
+function parseAccessInfo(
+    attrs: NonNullable<GraphEdgeView['Attributes']>,
+    key: 'ForwardAccess' | 'ReverseAccess',
+): EntityReferenceAccessInfo | null {
+    const value = attrs[key];
+    if (!IsPlainObject(value)) {
         return null;
     }
-    const obj = value as Record<string, unknown>;
-    const ap = obj['AccessPath'];
+    const ap = value['AccessPath'];
     if (
         ap !== 'PrimaryKey' &&
         ap !== 'UniqueIndex' &&
         ap !== 'IndexSeek' &&
         ap !== 'FilteredIndex' &&
-        ap !== 'TableScan'
+        ap !== 'TableScan' &&
+        ap !== 'Unknown'
     ) {
         return null;
     }
-    const includeRaw = obj['IncludeColumns'];
+    const includeRaw = value['IncludeColumns'];
     const includeColumns = Array.isArray(includeRaw)
         ? includeRaw.filter((c): c is string => typeof c === 'string')
         : [];
     return {
         AccessPath: ap,
-        IndexName: typeof obj['IndexName'] === 'string' ? obj['IndexName'] : null,
-        IndexType: typeof obj['IndexType'] === 'string' ? obj['IndexType'] : null,
-        IsUnique: obj['IsUnique'] === true,
-        HasFilter: obj['HasFilter'] === true,
-        FilterDefinition: typeof obj['FilterDefinition'] === 'string' ? obj['FilterDefinition'] : null,
+        IndexName: typeof value['IndexName'] === 'string' ? value['IndexName'] : null,
+        IndexType: typeof value['IndexType'] === 'string' ? value['IndexType'] : null,
+        IsUnique: value['IsUnique'] === true,
+        HasFilter: value['HasFilter'] === true,
+        FilterDefinition: typeof value['FilterDefinition'] === 'string' ? value['FilterDefinition'] : null,
         IncludeColumns: includeColumns,
     };
 }
 
 /**
- * Computes the strictly positive additive physical join cost for traversing `edge` in `forward`
- * (`Source -> Target`) or reverse (`Target -> Source`) direction.
+ * Computes the non-negative additive physical join cost for traversing `edge` in `forward`
+ * (`Source -> Target`) or reverse (`Target -> Source`) direction. Returns `0` when access metadata
+ * is absent or `AccessPath === 'Unknown'` (Finding 275).
  */
 export function ComputeEdgePhysicalCost(edge: GraphEdgeView, forward: boolean): number {
     const info = ExtractReferenceAccess(edge, forward);
-    if (!info.Access) {
+    if (!info.Access || info.Access.AccessPath === 'Unknown') {
         return 0;
     }
     const base = ACCESS_PATH_BASE_COST[info.Access.AccessPath];
@@ -145,24 +190,36 @@ export function ComputeEdgePhysicalCost(edge: GraphEdgeView, forward: boolean): 
     return base + INDEXED_ROW_TIEBREAK_WEIGHT * Math.log10(Math.max(1, rows));
 }
 
-/** Computes the strictly non-negative additive cost for one hop in weighted path search. */
+/**
+ * Computes the separate additive meaning cost (`-ln(weight) + hopPenalty`) and physical access
+ * cost for one hop in weighted path search (Finding 272).
+ *
+ * Physical cost is NEVER added into `MeaningStepCost` / `TotalStepCost`; it is kept strictly as a
+ * separate lexicographic tie-breaker after `(SemanticTier, MeaningCost)`.
+ */
 export function ComputeHopTotalCost(
     edge: GraphEdgeView,
     forward: boolean,
     hopPenalty: number = DEFAULT_WEIGHTED_HOP_PENALTY,
-): { TotalStepCost: number; PhysicalStepCost: number } {
+): { MeaningStepCost: number; TotalStepCost: number; PhysicalStepCost: number } {
     const weight = Math.max(MIN_EDGE_WEIGHT_FOR_LOG, Math.min(1, Number.isFinite(edge.Weight) ? edge.Weight : 0.5));
-    const weightCost = -Math.log(weight);
+    const meaningStepCost = -Math.log(weight) + hopPenalty;
     const physicalCost = ComputeEdgePhysicalCost(edge, forward);
     return {
-        TotalStepCost: weightCost + hopPenalty + physicalCost,
+        MeaningStepCost: meaningStepCost,
+        TotalStepCost: meaningStepCost,
         PhysicalStepCost: physicalCost,
     };
 }
 
-/** True when `edge` carries Canon semantic meaning rather than a raw derived FK link. */
-export function IsEndorsedSemanticEdge(edge: GraphEdgeView): boolean {
-    if (edge.Status !== 'Approved') {
+/**
+ * True ONLY when `edge` is an **approved stored (`Origin !== 'Derived'`) semantic edge in a Canon
+ * graph** (`isCanonGraph === true`) (Finding 275). Derived edges (such as `Subsets` from
+ * `AlternateBaseViewEdgeProvider`) and edges in non-Canon graphs (such as `MJ Schema`) are never
+ * counted as Canon-endorsed.
+ */
+export function IsEndorsedSemanticEdge(edge: GraphEdgeView, isCanonGraph: boolean = false): boolean {
+    if (!isCanonGraph || edge.Status !== 'Approved' || edge.Origin === 'Derived') {
         return false;
     }
     const norm = NormalizeGraphEdgeTypeName(edge.TypeName);
@@ -172,7 +229,7 @@ export function IsEndorsedSemanticEdge(edge: GraphEdgeView): boolean {
     return edge.Origin === 'Declared' && norm !== 'references';
 }
 
-/** Input contract for {@link FindWeightedPaths}. */
+/** Input contract for {@link FindWeightedPathsDetailed} and {@link FindWeightedPaths}. */
 export interface WeightedPathSearchInput {
     From: GraphNodeRef;
     To: GraphNodeRef;
@@ -181,6 +238,10 @@ export interface WeightedPathSearchInput {
     MaxPaths: number;
     MinWeight: number;
     HopPenalty?: number;
+    /** Traversal direction (`'Out' | 'In' | 'Both'`, default `'Both'`; honored with `edge.IsDirected`, Finding 279). */
+    Direction?: 'Out' | 'In' | 'Both';
+    /** Whether the searched graph is a Canon graph (`GraphType.IsCanon = true`, default `false`, Finding 275). */
+    IsCanonGraph?: boolean;
     /** Canonical key resolver matching `GraphEngine.nodeKey`. */
     NodeKey: (ref: GraphNodeRef) => string;
     /** Batched edge loader for a frontier of nodes (applies permissions, direction, EdgeTypes, IncludeProposed). */
@@ -189,12 +250,31 @@ export interface WeightedPathSearchInput {
     ResolveVisibleNodes: (candidates: GraphNodeRef[]) => Promise<Map<string, GraphNodeView>>;
 }
 
+/** Detailed outcome of {@link FindWeightedPathsDetailed}, surfacing `MaxNodes` budget truncation (Finding 273). */
+export interface WeightedPathSearchResult {
+    Paths: GraphPath[];
+    /** `true` when frontier expansion stopped or dropped candidate nodes because `MaxNodes` was reached. */
+    LimitReached: boolean;
+    /** Number of visible nodes admitted into the bounded search subgraph. */
+    NodesExpanded: number;
+    /** `true` when `From` or `To` failed visibility or D45 active-entity admission (Finding 277). */
+    EndpointUnavailable: boolean;
+}
+
+/** Optional rendering flags for {@link DescribePathWithAnnotations} and {@link DescribePathsWithAnnotations}. */
+export interface DescribePathOptions {
+    /** When `true`, appends a note warning that the search stopped at the `MaxNodes` limit (Finding 273). */
+    LimitReached?: boolean;
+    /** Optional `MaxNodes` cap value to include in the truncation warning. */
+    MaxNodes?: number;
+}
+
 interface DirectedStep {
     FromKey: string;
     ToKey: string;
     Edge: GraphEdgeView;
     Forward: boolean;
-    TotalStepCost: number;
+    MeaningStepCost: number;
     PhysicalStepCost: number;
     IsEndorsed: boolean;
     IsProposed: boolean;
@@ -204,29 +284,68 @@ interface InternalPath {
     NodeKeys: string[];
     Steps: DirectedStep[];
     SemanticTier: number;
-    TotalCost: number;
+    MeaningCost: number;
     PhysicalCost: number;
     PathKey: string;
 }
 
+interface BackwardBounds {
+    /** Minimum meaning cost of any walk to target within `r` hops (`[r]` indexed `0..maxDepth`). */
+    Any: Map<string, number[]>;
+    /** Minimum meaning cost of a non-disfavored walk to target within `r` hops. */
+    Clean: Map<string, number[]>;
+    /** Minimum meaning cost of a non-disfavored walk with >= 1 endorsed edge to target within `r` hops. */
+    Endorsed: Map<string, number[]>;
+}
+
+interface SearchState {
+    NodeKey: string;
+    Hop: number;
+    HasEndorsed: boolean;
+    HasDisfavored: boolean;
+    MeaningCost: number;
+    PhysicalCost: number;
+    /** Admissible lower bound on final semantic tier (actual tier when `IsGoal`). */
+    TierLB: number;
+    /** Admissible lower bound on final meaning cost for `TierLB` (actual meaning cost when `IsGoal`). */
+    MeaningLB: number;
+    /** Admissible lower bound on final physical cost (`PhysicalCost` itself since physical steps >= 0). */
+    PhysicalLB: number;
+    IsGoal: boolean;
+    PathNodes: string[];
+    PathSteps: DirectedStep[];
+    PathKey: string;
+}
+
+function canTraverseEdge(edge: GraphEdgeView, forward: boolean, direction: 'Out' | 'In' | 'Both'): boolean {
+    if (!edge.IsDirected) {
+        return true;
+    }
+    return forward ? direction === 'Out' || direction === 'Both' : direction === 'In' || direction === 'Both';
+}
+
 /**
- * Exact additive-cost lexicographic weighted path search with Yen's Top-k loopless paths (MJ #6956).
+ * Exact additive-cost lexicographic top-k simple path search (MJ #6956, Findings 271–279),
+ * returning both the ranked paths and `MaxNodes` budget metadata (`LimitReached`, `NodesExpanded`).
  *
- * Ranking order (lexicographic):
+ * Exact lexicographic ranking order:
  *   1. `SemanticTier` (0 = Canon-endorsed, 1 = neutral schema FK, 2 = disfavored/superseded/proposed)
- *   2. `TotalCost` (strictly additive `-ln(weight) + hopPenalty + physicalCost`)
- *   3. `HopCount`
- *   4. Deterministic canonical `PathKey`
+ *   2. `MeaningCost` (strictly additive `-ln(weight) + hopPenalty`; NEVER includes `PhysicalCost`)
+ *   3. `PhysicalCost` (derived `References` index/row-count cost; strictly a tie-breaker on equal meaning)
+ *   4. `HopCount`
+ *   5. Deterministic canonical `PathKey`
  *
- * Meaning always wins; physical index/row-count cost only breaks ties within the same semantic tier.
- * All nodes and edges are loaded exclusively through the caller's permission-checked, D45-filtered
- * callbacks in at most `MaxDepth` batched frontier expansions.
+ * Uses admissible backward DP lower bounds `(TierLB, MeaningLB)` over `(node, remainingHops)` with
+ * a binary min-heap and NO unsound node-only dominance pruning, guaranteeing exact top-k loopless
+ * paths over the visible bounded subgraph.
  */
-export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise<GraphPath[]> {
+export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput): Promise<WeightedPathSearchResult> {
     const maxDepth = Math.max(1, Math.floor(input.MaxDepth));
     const maxNodes = Math.max(1, Math.floor(input.MaxNodes));
     const maxPaths = ClampMaxPaths(input.MaxPaths);
     const hopPenalty = input.HopPenalty ?? DEFAULT_WEIGHTED_HOP_PENALTY;
+    const direction = input.Direction ?? 'Both';
+    const isCanonGraph = input.IsCanonGraph === true;
     const startKey = input.NodeKey(input.From);
     const targetKey = input.NodeKey(input.To);
 
@@ -235,20 +354,25 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
     const startView = endpointVisible.get(startKey);
     const targetView = endpointVisible.get(targetKey);
     if (!startView || !targetView) {
-        return [];
+        return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: true };
     }
     if (startKey === targetKey) {
-        return [
-            {
-                Found: true,
-                Nodes: [{ ...startView, Hop: 0, PathWeight: 1, ParentKey: null, ViaEdgeID: null }],
-                Edges: [],
-                PathWeight: 1,
-                SemanticTier: SEMANTIC_TIER_ENDORSED,
-                TotalCost: 0,
-                PhysicalCost: 0,
-            },
-        ];
+        return {
+            Paths: [
+                {
+                    Found: true,
+                    Nodes: [{ ...startView, Hop: 0, PathWeight: 1, ParentKey: null, ViaEdgeID: null }],
+                    Edges: [],
+                    PathWeight: 1,
+                    SemanticTier: isCanonGraph ? SEMANTIC_TIER_ENDORSED : SEMANTIC_TIER_SCHEMA,
+                    TotalCost: 0,
+                    PhysicalCost: 0,
+                },
+            ],
+            LimitReached: false,
+            NodesExpanded: 1,
+            EndpointUnavailable: false,
+        };
     }
 
     // Collect bounded visible subgraph in at most MaxDepth batched frontier steps (zero N+1 queries).
@@ -261,10 +385,14 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
     let frontier: GraphNodeRef[] = [
         { EntityName: startView.EntityName, EntityID: startView.EntityID, RecordID: startView.RecordID },
     ];
+    let limitReached = false;
 
     for (let hop = 1; hop <= maxDepth && frontier.length > 0; hop++) {
+        const frontierKeys = new Set<string>();
         for (const f of frontier) {
-            expandedKeys.add(input.NodeKey(f));
+            const fKey = input.NodeKey(f);
+            frontierKeys.add(fKey);
+            expandedKeys.add(fKey);
         }
         const stepEdges = await input.GetEdgesForFrontier(frontier);
         const candidateRefs = new Map<string, { Ref: GraphNodeRef; BestPriority: number }>();
@@ -274,17 +402,26 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
                 continue;
             }
             edgesById.set(edge.ID, edge);
+            // On the final hop we only need edges into already-visible nodes (including targetKey);
+            // admitting new intermediate nodes at distance maxDepth cannot shorten or complete a path.
+            if (hop === maxDepth) {
+                continue;
+            }
             const sKey = input.NodeKey(edge.Source);
             const tKey = input.NodeKey(edge.Target);
-            for (const [neighborKey, neighborRef, forward] of [
-                [tKey, edge.Target, true] as const,
-                [sKey, edge.Source, false] as const,
-            ]) {
+            const neighborSteps: Array<[string, GraphNodeRef, boolean]> = [];
+            if (frontierKeys.has(sKey) && canTraverseEdge(edge, true, direction)) {
+                neighborSteps.push([tKey, edge.Target, true]);
+            }
+            if (frontierKeys.has(tKey) && canTraverseEdge(edge, false, direction)) {
+                neighborSteps.push([sKey, edge.Source, false]);
+            }
+            for (const [neighborKey, neighborRef, forward] of neighborSteps) {
                 if (visibleByKey.has(neighborKey) || expandedKeys.has(neighborKey)) {
                     continue;
                 }
-                const endorsedBonus = IsEndorsedSemanticEdge(edge) ? 0 : 10; // Keep Canon-endorsed neighbors ahead of FK neighbors if capped
-                const stepCost = ComputeHopTotalCost(edge, forward, hopPenalty).TotalStepCost;
+                const endorsedBonus = IsEndorsedSemanticEdge(edge, isCanonGraph) ? 0 : 10;
+                const stepCost = ComputeHopTotalCost(edge, forward, hopPenalty).MeaningStepCost;
                 const priority = endorsedBonus + stepCost;
                 const prev = candidateRefs.get(neighborKey);
                 if (!prev || priority < prev.BestPriority) {
@@ -293,13 +430,16 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
             }
         }
 
-        if (candidateRefs.size === 0) {
+        if (hop === maxDepth || candidateRefs.size === 0) {
             break;
         }
         const sortedCandidates = Array.from(candidateRefs.entries())
             .sort((a, b) => a[1].BestPriority - b[1].BestPriority || compareOrdinal(a[0], b[0]));
 
         const remainingBudget = Math.max(0, maxNodes - visibleByKey.size);
+        if (sortedCandidates.length > remainingBudget) {
+            limitReached = true;
+        }
         if (remainingBudget === 0) {
             break;
         }
@@ -325,7 +465,7 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
         }
     }
 
-    // Build adjacency list over visible nodes only.
+    // Build adjacency list over visible nodes only, honoring Direction and IsDirected (Finding 279).
     const adjacency = new Map<string, DirectedStep[]>();
     const addStep = (step: DirectedStep): void => {
         const list = adjacency.get(step.FromKey);
@@ -342,38 +482,59 @@ export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise
         if (sKey === tKey || !visibleByKey.has(sKey) || !visibleByKey.has(tKey)) {
             continue;
         }
-        const isEndorsed = IsEndorsedSemanticEdge(edge);
+        const isEndorsed = IsEndorsedSemanticEdge(edge, isCanonGraph);
         const isProposed = edge.Status === 'Proposed';
-        const fwdCost = ComputeHopTotalCost(edge, true, hopPenalty);
-        addStep({
-            FromKey: sKey,
-            ToKey: tKey,
-            Edge: edge,
-            Forward: true,
-            TotalStepCost: fwdCost.TotalStepCost,
-            PhysicalStepCost: fwdCost.PhysicalStepCost,
-            IsEndorsed: isEndorsed,
-            IsProposed: isProposed,
-        });
-        const revCost = ComputeHopTotalCost(edge, false, hopPenalty);
-        addStep({
-            FromKey: tKey,
-            ToKey: sKey,
-            Edge: edge,
-            Forward: false,
-            TotalStepCost: revCost.TotalStepCost,
-            PhysicalStepCost: revCost.PhysicalStepCost,
-            IsEndorsed: isEndorsed,
-            IsProposed: isProposed,
-        });
+        if (canTraverseEdge(edge, true, direction)) {
+            const fwdCost = ComputeHopTotalCost(edge, true, hopPenalty);
+            addStep({
+                FromKey: sKey,
+                ToKey: tKey,
+                Edge: edge,
+                Forward: true,
+                MeaningStepCost: fwdCost.MeaningStepCost,
+                PhysicalStepCost: fwdCost.PhysicalStepCost,
+                IsEndorsed: isEndorsed,
+                IsProposed: isProposed,
+            });
+        }
+        if (canTraverseEdge(edge, false, direction)) {
+            const revCost = ComputeHopTotalCost(edge, false, hopPenalty);
+            addStep({
+                FromKey: tKey,
+                ToKey: sKey,
+                Edge: edge,
+                Forward: false,
+                MeaningStepCost: revCost.MeaningStepCost,
+                PhysicalStepCost: revCost.PhysicalStepCost,
+                IsEndorsed: isEndorsed,
+                IsProposed: isProposed,
+            });
+        }
     }
 
     for (const list of adjacency.values()) {
         list.sort((a, b) => compareOrdinal(a.Edge.ID, b.Edge.ID) || (a.Forward === b.Forward ? 0 : a.Forward ? -1 : 1));
     }
 
-    const foundPaths = yenTopKPaths(startKey, targetKey, maxDepth, maxPaths, adjacency, disfavoredNodeKeys);
-    return foundPaths.map((p) => materializeGraphPath(p, visibleByKey));
+    const foundPaths = exactTopKPaths(startKey, targetKey, maxDepth, maxPaths, adjacency, disfavoredNodeKeys);
+    const limitMessage = limitReached
+        ? `Search stopped at the ${maxNodes}-node limit; the returned path${foundPaths.length === 1 ? '' : 's'} may not be optimal.`
+        : undefined;
+    const materialized = foundPaths.map((p) => materializeGraphPath(p, visibleByKey, limitMessage));
+    return {
+        Paths: materialized,
+        LimitReached: limitReached,
+        NodesExpanded: visibleByKey.size,
+        EndpointUnavailable: false,
+    };
+}
+
+/**
+ * Convenience wrapper around {@link FindWeightedPathsDetailed} returning only the ranked paths array.
+ */
+export async function FindWeightedPaths(input: WeightedPathSearchInput): Promise<GraphPath[]> {
+    const detailed = await FindWeightedPathsDetailed(input);
+    return detailed.Paths;
 }
 
 function computeSemanticTier(hasEndorsed: boolean, hasDisfavored: boolean): number {
@@ -383,21 +544,30 @@ function computeSemanticTier(hasEndorsed: boolean, hasDisfavored: boolean): numb
     return hasEndorsed ? SEMANTIC_TIER_ENDORSED : SEMANTIC_TIER_SCHEMA;
 }
 
-function compareTuple(
+/**
+ * Exact 5-tuple lexicographic path comparison (Finding 272):
+ * `(SemanticTier, MeaningCost, PhysicalCost, Hops, PathKey)`.
+ */
+function compareRankTuple(
     tierA: number,
-    costA: number,
+    meaningA: number,
+    physicalA: number,
     hopsA: number,
     keyA: string,
     tierB: number,
-    costB: number,
+    meaningB: number,
+    physicalB: number,
     hopsB: number,
     keyB: string,
 ): number {
     if (tierA !== tierB) {
         return tierA - tierB;
     }
-    if (Math.abs(costA - costB) > COST_TIE_EPSILON) {
-        return costA - costB;
+    if (Math.abs(meaningA - meaningB) > COST_TIE_EPSILON) {
+        return meaningA - meaningB;
+    }
+    if (Math.abs(physicalA - physicalB) > COST_TIE_EPSILON) {
+        return physicalA - physicalB;
     }
     if (hopsA !== hopsB) {
         return hopsA - hopsB;
@@ -405,112 +575,369 @@ function compareTuple(
     return compareOrdinal(keyA, keyB);
 }
 
-interface DijkstraState {
-    NodeKey: string;
-    Hop: number;
-    HasEndorsed: boolean;
-    HasDisfavored: boolean;
-    TotalCost: number;
-    PhysicalCost: number;
-    PathNodes: string[];
-    PathSteps: DirectedStep[];
-    PathKey: string;
+function compareInternalPaths(a: InternalPath, b: InternalPath): number {
+    return compareRankTuple(
+        a.SemanticTier,
+        a.MeaningCost,
+        a.PhysicalCost,
+        a.Steps.length,
+        a.PathKey,
+        b.SemanticTier,
+        b.MeaningCost,
+        b.PhysicalCost,
+        b.Steps.length,
+        b.PathKey,
+    );
+}
+
+/** Strict weak ordering for binary min-heap (no epsilon so heap ordering is strictly transitive). */
+function compareSearchStates(a: SearchState, b: SearchState): number {
+    if (a.TierLB !== b.TierLB) {
+        return a.TierLB - b.TierLB;
+    }
+    if (a.MeaningLB !== b.MeaningLB) {
+        return a.MeaningLB - b.MeaningLB;
+    }
+    if (a.PhysicalLB !== b.PhysicalLB) {
+        return a.PhysicalLB - b.PhysicalLB;
+    }
+    if (a.Hop !== b.Hop) {
+        return a.Hop - b.Hop;
+    }
+    return compareOrdinal(a.PathKey, b.PathKey);
 }
 
 /**
- * Exact additive-cost lexicographic Dijkstra over `(nodeKey, hop, hasEndorsed, hasDisfavored)`
- * returning the best loopless path within `maxDepth` respecting banned nodes/edges (for Yen's algorithm).
+ * Computes exact admissible backward lower bounds from every visible node to `targetKey` for
+ * `0..maxDepth` remaining hops via O(maxDepth * |E|) dynamic programming.
  */
-function shortestPathDijkstra(
+function computeBackwardBounds(
     startKey: string,
     targetKey: string,
     maxDepth: number,
     adjacency: Map<string, DirectedStep[]>,
     disfavoredNodeKeys: Set<string>,
-    bannedNodes: Set<string>,
-    bannedEdgeKeys: Set<string>,
-    initialHasEndorsed = false,
-    initialHasDisfavored = false,
-): InternalPath | null {
-    if (bannedNodes.has(startKey) || bannedNodes.has(targetKey)) {
+): BackwardBounds {
+    const nodeKeys = new Set<string>([startKey, targetKey]);
+    for (const [u, steps] of adjacency) {
+        nodeKeys.add(u);
+        for (const s of steps) {
+            nodeKeys.add(s.ToKey);
+        }
+    }
+
+    const any = new Map<string, number[]>();
+    const clean = new Map<string, number[]>();
+    const endorsed = new Map<string, number[]>();
+    for (const key of nodeKeys) {
+        any.set(key, new Array<number>(maxDepth + 1).fill(Infinity));
+        clean.set(key, new Array<number>(maxDepth + 1).fill(Infinity));
+        endorsed.set(key, new Array<number>(maxDepth + 1).fill(Infinity));
+    }
+
+    const targetAny = any.get(targetKey);
+    const targetClean = clean.get(targetKey);
+    if (targetAny) {
+        targetAny[0] = 0;
+    }
+    if (targetClean && !disfavoredNodeKeys.has(targetKey)) {
+        targetClean[0] = 0;
+    }
+
+    for (let r = 1; r <= maxDepth; r++) {
+        for (const key of nodeKeys) {
+            const aArr = any.get(key);
+            const cArr = clean.get(key);
+            const eArr = endorsed.get(key);
+            if (aArr) {
+                aArr[r] = aArr[r - 1];
+            }
+            if (cArr) {
+                cArr[r] = cArr[r - 1];
+            }
+            if (eArr) {
+                eArr[r] = eArr[r - 1];
+            }
+        }
+        for (const [u, steps] of adjacency) {
+            if (u === targetKey) {
+                continue;
+            }
+            const uAny = any.get(u);
+            const uClean = clean.get(u);
+            const uEndorsed = endorsed.get(u);
+            if (!uAny || !uClean || !uEndorsed) {
+                continue;
+            }
+            const uDisfavored = disfavoredNodeKeys.has(u);
+            for (const step of steps) {
+                // A simple path starting at startKey can never revisit startKey.
+                if (step.ToKey === startKey) {
+                    continue;
+                }
+                const vAny = any.get(step.ToKey)?.[r - 1] ?? Infinity;
+                if (Number.isFinite(vAny)) {
+                    const candAny = step.MeaningStepCost + vAny;
+                    if (candAny < uAny[r]) {
+                        uAny[r] = candAny;
+                    }
+                }
+                if (!uDisfavored && !step.IsProposed && !disfavoredNodeKeys.has(step.ToKey)) {
+                    const vClean = clean.get(step.ToKey)?.[r - 1] ?? Infinity;
+                    if (Number.isFinite(vClean)) {
+                        const candClean = step.MeaningStepCost + vClean;
+                        if (candClean < uClean[r]) {
+                            uClean[r] = candClean;
+                        }
+                        if (step.IsEndorsed && candClean < uEndorsed[r]) {
+                            uEndorsed[r] = candClean;
+                        }
+                    }
+                    if (!step.IsEndorsed) {
+                        const vEndorsed = endorsed.get(step.ToKey)?.[r - 1] ?? Infinity;
+                        if (Number.isFinite(vEndorsed)) {
+                            const candEndorsed = step.MeaningStepCost + vEndorsed;
+                            if (candEndorsed < uEndorsed[r]) {
+                                uEndorsed[r] = candEndorsed;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return { Any: any, Clean: clean, Endorsed: endorsed };
+}
+
+/**
+ * Evaluates the exact admissible `(TierLB, hMeaning)` lower bound for reaching `targetKey` from
+ * non-goal node `nodeKey` within `remHops` remaining hops given current flags. Returns `null` when
+ * `targetKey` is unreachable within `remHops`.
+ */
+function evalNodeLowerBound(
+    nodeKey: string,
+    remHops: number,
+    hasEndorsed: boolean,
+    hasDisfavored: boolean,
+    bounds: BackwardBounds,
+): { TierLB: number; HMeaning: number } | null {
+    if (remHops <= 0) {
         return null;
     }
-    const startDisfavored = initialHasDisfavored || disfavoredNodeKeys.has(startKey);
-    const initial: DijkstraState = {
+    if (!hasDisfavored) {
+        if (hasEndorsed) {
+            const hClean = bounds.Clean.get(nodeKey)?.[remHops] ?? Infinity;
+            if (Number.isFinite(hClean)) {
+                return { TierLB: SEMANTIC_TIER_ENDORSED, HMeaning: hClean };
+            }
+        } else {
+            const hEndorsed = bounds.Endorsed.get(nodeKey)?.[remHops] ?? Infinity;
+            if (Number.isFinite(hEndorsed)) {
+                return { TierLB: SEMANTIC_TIER_ENDORSED, HMeaning: hEndorsed };
+            }
+            const hClean = bounds.Clean.get(nodeKey)?.[remHops] ?? Infinity;
+            if (Number.isFinite(hClean)) {
+                return { TierLB: SEMANTIC_TIER_SCHEMA, HMeaning: hClean };
+            }
+        }
+    }
+    const hAny = bounds.Any.get(nodeKey)?.[remHops] ?? Infinity;
+    if (Number.isFinite(hAny)) {
+        return { TierLB: SEMANTIC_TIER_DISFAVORED, HMeaning: hAny };
+    }
+    return null;
+}
+
+/**
+ * Conservative admissibility check: returns `false` ONLY when no completion of a state with
+ * `(tierLB, meaningLB, physicalLB, hop, isGoal)` can possibly beat `worst` under `compareRankTuple`.
+ */
+function canBeatWorst(
+    tierLB: number,
+    meaningLB: number,
+    physicalLB: number,
+    hop: number,
+    isGoal: boolean,
+    worst: InternalPath,
+): boolean {
+    if (tierLB > worst.SemanticTier) {
+        return false;
+    }
+    if (tierLB < worst.SemanticTier) {
+        return true;
+    }
+    if (meaningLB > worst.MeaningCost + COST_TIE_EPSILON) {
+        return false;
+    }
+    if (meaningLB < worst.MeaningCost - COST_TIE_EPSILON) {
+        return true;
+    }
+    if (physicalLB > worst.PhysicalCost + COST_TIE_EPSILON) {
+        return false;
+    }
+    if (physicalLB < worst.PhysicalCost - COST_TIE_EPSILON) {
+        return true;
+    }
+    if (!isGoal && hop >= worst.Steps.length) {
+        return false;
+    }
+    if (isGoal && hop > worst.Steps.length) {
+        return false;
+    }
+    return true;
+}
+
+class BinaryMinHeap<T> {
+    private readonly items: T[] = [];
+
+    constructor(private readonly compare: (a: T, b: T) => number) {}
+
+    public get Size(): number {
+        return this.items.length;
+    }
+
+    public Push(item: T): void {
+        this.items.push(item);
+        this.siftUp(this.items.length - 1);
+    }
+
+    public Pop(): T | undefined {
+        if (this.items.length === 0) {
+            return undefined;
+        }
+        const top = this.items[0];
+        const last = this.items.pop();
+        if (this.items.length > 0 && last !== undefined) {
+            this.items[0] = last;
+            this.siftDown(0);
+        }
+        return top;
+    }
+
+    private siftUp(index: number): void {
+        let i = index;
+        while (i > 0) {
+            const parent = (i - 1) >> 1;
+            if (this.compare(this.items[i], this.items[parent]) < 0) {
+                const tmp = this.items[i];
+                this.items[i] = this.items[parent];
+                this.items[parent] = tmp;
+                i = parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    private siftDown(index: number): void {
+        let i = index;
+        const len = this.items.length;
+        while (true) {
+            const left = (i << 1) + 1;
+            const right = left + 1;
+            let smallest = i;
+            if (left < len && this.compare(this.items[left], this.items[smallest]) < 0) {
+                smallest = left;
+            }
+            if (right < len && this.compare(this.items[right], this.items[smallest]) < 0) {
+                smallest = right;
+            }
+            if (smallest !== i) {
+                const tmp = this.items[i];
+                this.items[i] = this.items[smallest];
+                this.items[smallest] = tmp;
+                i = smallest;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/**
+ * Exact best-first A* search returning the top-k loopless paths sorted strictly by
+ * `(SemanticTier, MeaningCost, PhysicalCost, Hops, PathKey)` (Findings 271 & 272).
+ *
+ * Uses exact admissible backward lower bounds `(TierLB, MeaningLB)` and performs NO node-only
+ * dominance pruning, so:
+ * - A worse-tier cheap goal NEVER prunes a partial path that can still reach a better tier ahead.
+ * - A cheaper prefix through node X NEVER blocks a loopless continuation through X.
+ * - Parallel edges between the same node pair remain distinct and accurately ranked.
+ */
+function exactTopKPaths(
+    startKey: string,
+    targetKey: string,
+    maxDepth: number,
+    k: number,
+    adjacency: Map<string, DirectedStep[]>,
+    disfavoredNodeKeys: Set<string>,
+): InternalPath[] {
+    const bounds = computeBackwardBounds(startKey, targetKey, maxDepth, adjacency, disfavoredNodeKeys);
+    const startDisfavored = disfavoredNodeKeys.has(startKey);
+    const startLB = evalNodeLowerBound(startKey, maxDepth, false, startDisfavored, bounds);
+    if (!startLB) {
+        return [];
+    }
+
+    const heap = new BinaryMinHeap<SearchState>(compareSearchStates);
+    heap.Push({
         NodeKey: startKey,
         Hop: 0,
-        HasEndorsed: initialHasEndorsed,
+        HasEndorsed: false,
         HasDisfavored: startDisfavored,
-        TotalCost: 0,
+        MeaningCost: 0,
         PhysicalCost: 0,
+        TierLB: startLB.TierLB,
+        MeaningLB: startLB.HMeaning,
+        PhysicalLB: 0,
+        IsGoal: false,
         PathNodes: [startKey],
         PathSteps: [],
         PathKey: startKey,
-    };
+    });
 
-    const queue: DijkstraState[] = [initial];
-    const bestByState = new Map<string, number>();
-    bestByState.set(stateKey(startKey, 0, initialHasEndorsed, startDisfavored), 0);
+    const acceptedGoals: InternalPath[] = [];
+    const acceptedKeys = new Set<string>();
 
-    let bestGoal: InternalPath | null = null;
+    while (heap.Size > 0) {
+        const cur = heap.Pop();
+        if (!cur) {
+            break;
+        }
 
-    while (queue.length > 0) {
-        // Pick minimum lexicographic state (priority queue extraction over small bounded subgraph)
-        let bestIdx = 0;
-        for (let i = 1; i < queue.length; i++) {
-            const a = queue[i];
-            const b = queue[bestIdx];
+        if (acceptedGoals.length === k) {
+            const worst = acceptedGoals[k - 1];
+            // Heap is ordered by (TierLB, MeaningLB, ...), so once the minimum state exceeds
+            // worst's tier or worst's meaning cost by more than COST_TIE_EPSILON, no remaining
+            // state in the heap can ever beat worst.
             if (
-                compareTuple(
-                    computeSemanticTier(a.HasEndorsed, a.HasDisfavored),
-                    a.TotalCost,
-                    a.Hop,
-                    a.PathKey,
-                    computeSemanticTier(b.HasEndorsed, b.HasDisfavored),
-                    b.TotalCost,
-                    b.Hop,
-                    b.PathKey,
-                ) < 0
+                cur.TierLB > worst.SemanticTier ||
+                (cur.TierLB === worst.SemanticTier && cur.MeaningLB > worst.MeaningCost + COST_TIE_EPSILON)
             ) {
-                bestIdx = i;
+                break;
+            }
+            if (!canBeatWorst(cur.TierLB, cur.MeaningLB, cur.PhysicalLB, cur.Hop, cur.IsGoal, worst)) {
+                continue;
             }
         }
-        const cur = queue[bestIdx];
-        queue[bestIdx] = queue[queue.length - 1];
-        queue.pop();
 
-        const curTier = computeSemanticTier(cur.HasEndorsed, cur.HasDisfavored);
-        if (
-            bestGoal &&
-            compareTuple(
-                curTier,
-                cur.TotalCost,
-                cur.Hop,
-                cur.PathKey,
-                bestGoal.SemanticTier,
-                bestGoal.TotalCost,
-                bestGoal.Steps.length,
-                bestGoal.PathKey,
-            ) >= 0
-        ) {
-            continue;
-        }
-
-        const curStateKey = stateKey(cur.NodeKey, cur.Hop, cur.HasEndorsed, cur.HasDisfavored);
-        const recorded = bestByState.get(curStateKey);
-        if (recorded !== undefined && cur.TotalCost > recorded + COST_TIE_EPSILON) {
-            continue;
-        }
-
-        if (cur.NodeKey === targetKey) {
-            bestGoal = {
-                NodeKeys: cur.PathNodes,
-                Steps: cur.PathSteps,
-                SemanticTier: curTier,
-                TotalCost: cur.TotalCost,
-                PhysicalCost: cur.PhysicalCost,
-                PathKey: cur.PathKey,
-            };
+        if (cur.IsGoal) {
+            if (!acceptedKeys.has(cur.PathKey)) {
+                acceptedKeys.add(cur.PathKey);
+                acceptedGoals.push({
+                    NodeKeys: cur.PathNodes,
+                    Steps: cur.PathSteps,
+                    SemanticTier: cur.TierLB,
+                    MeaningCost: cur.MeaningCost,
+                    PhysicalCost: cur.PhysicalCost,
+                    PathKey: cur.PathKey,
+                });
+                acceptedGoals.sort(compareInternalPaths);
+                if (acceptedGoals.length > k) {
+                    acceptedGoals.pop();
+                }
+            }
             continue;
         }
 
@@ -520,12 +947,6 @@ function shortestPathDijkstra(
 
         const steps = adjacency.get(cur.NodeKey) ?? [];
         for (const step of steps) {
-            if (bannedNodes.has(step.ToKey)) {
-                continue;
-            }
-            if (bannedEdgeKeys.has(directedEdgeKey(step.FromKey, step.ToKey, step.Edge.ID))) {
-                continue;
-            }
             // Enforce loopless simple paths
             if (cur.PathNodes.includes(step.ToKey)) {
                 continue;
@@ -533,21 +954,43 @@ function shortestPathDijkstra(
             const nextHop = cur.Hop + 1;
             const nextEndorsed = cur.HasEndorsed || step.IsEndorsed;
             const nextDisfavored = cur.HasDisfavored || step.IsProposed || disfavoredNodeKeys.has(step.ToKey);
-            const nextCost = cur.TotalCost + step.TotalStepCost;
-            const nextPhys = cur.PhysicalCost + step.PhysicalStepCost;
-            const nextStateKey = stateKey(step.ToKey, nextHop, nextEndorsed, nextDisfavored);
-            const prevBest = bestByState.get(nextStateKey);
-            if (prevBest !== undefined && nextCost >= prevBest - COST_TIE_EPSILON) {
+            const nextMeaning = cur.MeaningCost + step.MeaningStepCost;
+            const nextPhysical = cur.PhysicalCost + step.PhysicalStepCost;
+            const isGoal = step.ToKey === targetKey;
+
+            let tierLB: number;
+            let meaningLB: number;
+            if (isGoal) {
+                tierLB = computeSemanticTier(nextEndorsed, nextDisfavored);
+                meaningLB = nextMeaning;
+            } else {
+                const remHops = maxDepth - nextHop;
+                const lb = evalNodeLowerBound(step.ToKey, remHops, nextEndorsed, nextDisfavored, bounds);
+                if (!lb) {
+                    continue;
+                }
+                tierLB = lb.TierLB;
+                meaningLB = nextMeaning + lb.HMeaning;
+            }
+
+            if (
+                acceptedGoals.length === k &&
+                !canBeatWorst(tierLB, meaningLB, nextPhysical, nextHop, isGoal, acceptedGoals[k - 1])
+            ) {
                 continue;
             }
-            bestByState.set(nextStateKey, nextCost);
-            queue.push({
+
+            heap.Push({
                 NodeKey: step.ToKey,
                 Hop: nextHop,
                 HasEndorsed: nextEndorsed,
                 HasDisfavored: nextDisfavored,
-                TotalCost: nextCost,
-                PhysicalCost: nextPhys,
+                MeaningCost: nextMeaning,
+                PhysicalCost: nextPhysical,
+                TierLB: tierLB,
+                MeaningLB: meaningLB,
+                PhysicalLB: nextPhysical,
+                IsGoal: isGoal,
                 PathNodes: [...cur.PathNodes, step.ToKey],
                 PathSteps: [...cur.PathSteps, step],
                 PathKey: `${cur.PathKey}>${step.Edge.ID}>${step.ToKey}`,
@@ -555,120 +998,15 @@ function shortestPathDijkstra(
         }
     }
 
-    return bestGoal;
+    acceptedGoals.sort(compareInternalPaths);
+    return acceptedGoals;
 }
 
-/** Yen's Top-k loopless shortest paths using exact lexicographic Dijkstra. */
-function yenTopKPaths(
-    startKey: string,
-    targetKey: string,
-    maxDepth: number,
-    k: number,
-    adjacency: Map<string, DirectedStep[]>,
-    disfavoredNodeKeys: Set<string>,
-): InternalPath[] {
-    const first = shortestPathDijkstra(startKey, targetKey, maxDepth, adjacency, disfavoredNodeKeys, new Set(), new Set());
-    if (!first) {
-        return [];
-    }
-    const accepted: InternalPath[] = [first];
-    if (k <= 1) {
-        return accepted;
-    }
-
-    const acceptedKeys = new Set<string>([first.PathKey]);
-    const candidates = new Map<string, InternalPath>();
-
-    for (let pathIdx = 1; pathIdx < k; pathIdx++) {
-        const prevPath = accepted[pathIdx - 1];
-        for (let spurIdx = 0; spurIdx < prevPath.Steps.length; spurIdx++) {
-            const spurNode = prevPath.NodeKeys[spurIdx];
-            const rootNodes = prevPath.NodeKeys.slice(0, spurIdx + 1);
-            const rootSteps = prevPath.Steps.slice(0, spurIdx);
-            const remainingDepth = maxDepth - rootSteps.length;
-            if (remainingDepth <= 0) {
-                continue;
-            }
-
-            const bannedNodes = new Set<string>(rootNodes.slice(0, -1));
-            const bannedEdges = new Set<string>();
-            for (const existing of accepted) {
-                if (existing.Steps.length > spurIdx && prefixMatches(existing.NodeKeys, rootNodes)) {
-                    const edgeStep = existing.Steps[spurIdx];
-                    bannedEdges.add(directedEdgeKey(edgeStep.FromKey, edgeStep.ToKey, edgeStep.Edge.ID));
-                }
-            }
-
-            let rootEndorsed = false;
-            let rootDisfavored = disfavoredNodeKeys.has(rootNodes[0]);
-            let rootTotalCost = 0;
-            let rootPhysicalCost = 0;
-            for (let i = 0; i < rootSteps.length; i++) {
-                const s = rootSteps[i];
-                rootEndorsed = rootEndorsed || s.IsEndorsed;
-                rootDisfavored = rootDisfavored || s.IsProposed || disfavoredNodeKeys.has(s.ToKey);
-                rootTotalCost += s.TotalStepCost;
-                rootPhysicalCost += s.PhysicalStepCost;
-            }
-
-            const spurPath = shortestPathDijkstra(
-                spurNode,
-                targetKey,
-                remainingDepth,
-                adjacency,
-                disfavoredNodeKeys,
-                bannedNodes,
-                bannedEdges,
-                rootEndorsed,
-                rootDisfavored,
-            );
-            if (!spurPath) {
-                continue;
-            }
-
-            const combinedNodes = [...rootNodes.slice(0, -1), ...spurPath.NodeKeys];
-            const combinedSteps = [...rootSteps, ...spurPath.Steps];
-            const combinedTotalCost = rootTotalCost + spurPath.TotalCost;
-            const combinedPhysicalCost = rootPhysicalCost + spurPath.PhysicalCost;
-            const combinedKey = buildPathKey(combinedNodes, combinedSteps);
-            if (acceptedKeys.has(combinedKey) || candidates.has(combinedKey)) {
-                continue;
-            }
-            candidates.set(combinedKey, {
-                NodeKeys: combinedNodes,
-                Steps: combinedSteps,
-                SemanticTier: spurPath.SemanticTier,
-                TotalCost: combinedTotalCost,
-                PhysicalCost: combinedPhysicalCost,
-                PathKey: combinedKey,
-            });
-        }
-
-        if (candidates.size === 0) {
-            break;
-        }
-        const sorted = Array.from(candidates.values()).sort((a, b) =>
-            compareTuple(
-                a.SemanticTier,
-                a.TotalCost,
-                a.Steps.length,
-                a.PathKey,
-                b.SemanticTier,
-                b.TotalCost,
-                b.Steps.length,
-                b.PathKey,
-            ),
-        );
-        const nextBest = sorted[0];
-        candidates.delete(nextBest.PathKey);
-        accepted.push(nextBest);
-        acceptedKeys.add(nextBest.PathKey);
-    }
-
-    return accepted;
-}
-
-function materializeGraphPath(internal: InternalPath, visibleByKey: Map<string, GraphNodeView>): GraphPath {
+function materializeGraphPath(
+    internal: InternalPath,
+    visibleByKey: Map<string, GraphNodeView>,
+    limitMessage?: string,
+): GraphPath {
     const nodes: GraphNodeView[] = [];
     const edges: GraphEdgeView[] = [];
     let runningWeight = 1;
@@ -693,26 +1031,32 @@ function materializeGraphPath(internal: InternalPath, visibleByKey: Map<string, 
         });
     }
 
-    // Map additive total cost into a monotonic (0, 1] display weight for backwards compatibility.
-    const pathWeight = Math.exp(-internal.TotalCost);
+    // Map additive meaning cost into a monotonic (0, 1] display weight for backwards compatibility.
+    const pathWeight = Math.exp(-internal.MeaningCost);
     return {
         Found: true,
         Nodes: nodes,
         Edges: edges,
         PathWeight: pathWeight,
         SemanticTier: internal.SemanticTier,
-        TotalCost: internal.TotalCost,
+        TotalCost: internal.MeaningCost,
         PhysicalCost: internal.PhysicalCost,
+        ...(limitMessage ? { Message: limitMessage } : {}),
     };
 }
 
-/** Formats a compact physical-access annotation badge for a `References` edge hop, if present. */
+/**
+ * Formats a compact physical-access annotation badge for a derived `References` edge hop, if
+ * present (Finding 275). Never reads attributes from stored edges, never prints `FilterDefinition`
+ * (which can hold literal SQL values), and reports `[Index Unknown]` rather than `[TableScan]` when
+ * index metadata is absent.
+ */
 export function FormatReferenceAccessBadge(edge: GraphEdgeView, forward: boolean): string | null {
     const info = ExtractReferenceAccess(edge, forward);
     if (!info.Access) {
         return null;
     }
-    const { AccessPath, IndexName, FilterDefinition } = info.Access;
+    const { AccessPath, IndexName } = info.Access;
     switch (AccessPath) {
         case 'PrimaryKey':
             return IndexName ? `[PK Seek: ${IndexName}]` : '[PK Seek]';
@@ -720,14 +1064,14 @@ export function FormatReferenceAccessBadge(edge: GraphEdgeView, forward: boolean
             return IndexName ? `[UniqueIndex: ${IndexName}]` : '[UniqueIndex]';
         case 'IndexSeek':
             return IndexName ? `[IndexSeek: ${IndexName}]` : '[IndexSeek]';
-        case 'FilteredIndex': {
-            const filterPart = FilterDefinition ? ` ${FilterDefinition}` : '';
-            return IndexName ? `[FILTERED: ${IndexName}${filterPart}]` : `[FILTERED${filterPart}]`;
-        }
+        case 'FilteredIndex':
+            return IndexName ? `[FILTERED: ${IndexName}]` : '[FILTERED]';
         case 'TableScan': {
             const rowPart = info.ScannedRows != null ? ` ~${formatRowCount(info.ScannedRows)} rows` : '';
             return `[TableScan${rowPart}]`;
         }
+        case 'Unknown':
+            return '[Index Unknown]';
     }
 }
 
@@ -742,13 +1086,26 @@ export function FormatSemanticTierBadge(tier: number | undefined): string {
     return 'Schema Path';
 }
 
+function formatNodeLimitNotice(hasPaths: boolean, pathCount: number, maxNodes?: number): string {
+    const budgetPart = maxNodes != null ? ` ${maxNodes}-node` : ' node';
+    if (hasPaths) {
+        return `Note: Search stopped at the${budgetPart} limit; the returned path${pathCount === 1 ? '' : 's'} may not be optimal.`;
+    }
+    return `Search stopped at the${budgetPart} limit; a path may exist beyond the node budget.`;
+}
+
 /** Renders a single {@link GraphPath} as compact Markdown with optional semantic & physical access annotations. */
 export function DescribePathWithAnnotations(
     path: GraphPath,
     nodeKeyFn: (ref: GraphNodeRef) => string,
     rankIndex?: number,
+    options?: DescribePathOptions,
 ): string {
+    const limitReached = options?.LimitReached === true;
     if (!path.Found || path.Nodes.length === 0) {
+        if (limitReached) {
+            return `No graph path found. ${formatNodeLimitNotice(false, 0, options?.MaxNodes)}`;
+        }
         return path.Message ? `No graph path found. ${path.Message}` : 'No graph path found.';
     }
     const hopLabel = `${path.Edges.length} hop${path.Edges.length === 1 ? '' : 's'}`;
@@ -774,6 +1131,9 @@ export function DescribePathWithAnnotations(
         const desc = edge.Description ? ` (${edge.Description})` : '';
         lines.push(`  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${badgePart}${desc} **[${next.EntityName}] ${next.Label}**`);
     }
+    if (limitReached) {
+        lines.push('', `> ${formatNodeLimitNotice(true, 1, options?.MaxNodes)}`);
+    }
     return lines.join('\n');
 }
 
@@ -781,17 +1141,26 @@ export function DescribePathWithAnnotations(
 export function DescribePathsWithAnnotations(
     paths: readonly GraphPath[],
     nodeKeyFn: (ref: GraphNodeRef) => string,
+    options?: DescribePathOptions,
 ): string {
+    const limitReached = options?.LimitReached === true;
     const found = paths.filter((p) => p.Found && p.Nodes.length > 0);
     if (found.length === 0) {
+        if (limitReached) {
+            return `No graph path found. ${formatNodeLimitNotice(false, 0, options?.MaxNodes)}`;
+        }
         const msg = paths[0]?.Message;
         return msg ? `No graph path found. ${msg}` : 'No graph path found.';
     }
     if (found.length === 1) {
-        return DescribePathWithAnnotations(found[0], nodeKeyFn);
+        return DescribePathWithAnnotations(found[0], nodeKeyFn, undefined, options);
     }
     const sections = found.map((p, idx) => DescribePathWithAnnotations(p, nodeKeyFn, idx));
-    return `### Top ${found.length} Graph Paths\n${sections.join('\n\n')}`;
+    const body = `### Top ${found.length} Graph Paths\n${sections.join('\n\n')}`;
+    if (limitReached) {
+        return `${body}\n\n> ${formatNodeLimitNotice(true, found.length, options?.MaxNodes)}`;
+    }
+    return body;
 }
 
 function formatRowCount(rows: number): string {
@@ -802,34 +1171,6 @@ function formatRowCount(rows: number): string {
         return `${(rows / 1_000).toFixed(1)}k`;
     }
     return String(Math.round(rows));
-}
-
-function stateKey(nodeKey: string, hop: number, hasEndorsed: boolean, hasDisfavored: boolean): string {
-    return `${nodeKey}|${hop}|${hasEndorsed ? 1 : 0}|${hasDisfavored ? 1 : 0}`;
-}
-
-function directedEdgeKey(fromKey: string, toKey: string, edgeId: string): string {
-    return `${fromKey}|${toKey}|${edgeId}`;
-}
-
-function prefixMatches(fullNodes: readonly string[], prefix: readonly string[]): boolean {
-    if (fullNodes.length < prefix.length) {
-        return false;
-    }
-    for (let i = 0; i < prefix.length; i++) {
-        if (fullNodes[i] !== prefix[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-function buildPathKey(nodeKeys: readonly string[], steps: readonly DirectedStep[]): string {
-    let key = nodeKeys[0] ?? '';
-    for (let i = 0; i < steps.length; i++) {
-        key += `>${steps[i].Edge.ID}>${nodeKeys[i + 1] ?? ''}`;
-    }
-    return key;
 }
 
 function compareOrdinal(a: string, b: string): number {

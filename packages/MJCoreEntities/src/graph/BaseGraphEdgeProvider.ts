@@ -190,6 +190,10 @@ export interface GraphPath {
     TotalCost?: number;
     /** Physical access-path cost component in `Weighted` mode (breaks ties within the same semantic tier). */
     PhysicalCost?: number;
+    /** `true` when frontier expansion stopped or dropped candidates because `MaxNodes` was reached (Finding 273). */
+    LimitReached?: boolean;
+    /** `true` when `From` or `To` was unavailable (inactive entity or unreadable to caller/audience, Finding 277). */
+    EndpointUnavailable?: boolean;
 }
 
 /**

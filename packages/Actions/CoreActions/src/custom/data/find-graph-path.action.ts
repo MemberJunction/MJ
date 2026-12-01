@@ -5,6 +5,7 @@ import {
     CanonGraphEngine,
     ClampMaxPaths,
     GraphEngine,
+    UNAVAILABLE_ENDPOINT_MESSAGE,
     type ConceptMatch,
     type GraphEndpointInput,
     type GraphPath,
@@ -33,9 +34,27 @@ export interface FindGraphPathActionResult extends ActionResultSimple {
     Paths?: GraphPath[];
     PromptText?: string;
     HopCount?: number;
+    /** Effective `MaxPaths` used after clamping into `1..5` (Finding 276). */
+    MaxPathsUsed?: number;
     /** The concepts an endpoint fits about equally well, each with its graph, when `ResultCode` is `AMBIGUOUS_ENDPOINT`. */
     Candidates?: ConceptMatch[];
 }
+
+/**
+ * Extended view of {@link GraphPathRequestResult} supporting optional node-limit and
+ * unavailable-endpoint signals surfaced by `GraphEngine` / `CanonGraphEngine` (Findings 273, 277).
+ */
+interface ExtendedGraphPathRequestResult extends Omit<GraphPathRequestResult, 'Status'> {
+    Status: GraphPathRequestResult['Status'] | 'NodeLimitReached' | 'EndpointUnavailable';
+    LimitReached?: boolean;
+}
+
+interface ExtendedGraphPath extends GraphPath {
+    LimitReached?: boolean;
+    EndpointUnavailable?: boolean;
+}
+
+const NODE_LIMIT_MESSAGE_PATTERN = /stopped at the \d+-node limit|stopped at the node limit/i;
 
 /**
  * Action `Find Graph Path`: how two things are connected in the requested graphs (`GraphName` / `GraphNames`;
@@ -43,16 +62,21 @@ export interface FindGraphPathActionResult extends ActionResultSimple {
  *
  * `From` and `To` are each a record (`{ EntityName, RecordID }`) or a concept (its name, a synonym, or
  * its ID). Each endpoint is resolved once across all the requested graphs through
- * {@link CanonGraphEngine.FindPathAcrossGraphs}; the fewest-hop path the caller may see is returned as JSON
- * and as prompt text.
+ * {@link CanonGraphEngine.FindPathAcrossGraphs}; the best path (or top-k ranked paths up to 5 in
+ * `'Weighted'` mode; `MaxPaths` is clamped to `1..5` and reported in `MaxPathsUsed`) the caller may
+ * see is returned as JSON and as prompt text.
  *
  * Result codes:
- * - `SUCCESS`: a path was found.
- * - `NO_PATH`: no connection the caller may see within the limits. An answer, not an error; a
- *   record the caller cannot see gives this same answer.
+ * - `SUCCESS`: a path was found within all limits.
+ * - `NODE_LIMIT_REACHED`: the search stopped at the `MaxNodes` limit; any returned path(s) may not
+ *   be optimal, or a path may exist beyond the node budget.
+ * - `NO_PATH`: no connection the caller may see within the limits.
+ * - `ENDPOINT_UNAVAILABLE`: the start or end is not an active entity you can read (worded identically
+ *   for inactive entities and unreadable records so nothing leaks).
  * - `AMBIGUOUS_ENDPOINT`: an endpoint names several concepts about equally well, or a name found in more
  *   than one graph; `Candidates` lists them with their graphs so the agent can ask which one is meant.
  * - `ENDPOINT_NOT_FOUND`: an endpoint names no concept the caller may see.
+ * - `INVALID_PARAMETER`: an invalid Strategy or unsupported combination (`Strategy='HopFirst'` with `MaxPaths > 1`).
  */
 @RegisterClass(BaseAction, 'Find Graph Path')
 export class FindGraphPathAction extends BaseAction {
@@ -125,7 +149,7 @@ export class FindGraphPathAction extends BaseAction {
     ): Promise<FindGraphPathActionResult> {
         const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(graphNames, from, to, traversalOptions, contextUser, params.Provider);
         const explicitLabel = explicit && graphNames ? graphNames.join(', ') : undefined;
-        return this.buildResult(params, explicitLabel, result);
+        return this.buildResult(params, explicitLabel, result, traversalOptions);
     }
 
     private buildTraversalOptions(
@@ -151,7 +175,18 @@ export class FindGraphPathAction extends BaseAction {
                 };
             }
         }
-        const maxPaths = ClampMaxPaths(GetGraphActionNumber(params, 'MaxPaths', 1));
+        const rawMaxPaths = GetGraphActionNumber(params, 'MaxPaths', 1);
+        const maxPaths = ClampMaxPaths(rawMaxPaths);
+        // Finding 280: reject Strategy='HopFirst' combined with MaxPaths > 1 rather than silently running Weighted.
+        if (strategy === 'HopFirst' && maxPaths > 1) {
+            return {
+                Failure: {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `MaxPaths > 1 is not supported with Strategy 'HopFirst' (received MaxPaths=${Math.floor(rawMaxPaths)}). Use Strategy 'Weighted' to return multiple ranked paths, or set MaxPaths to 1.`,
+                },
+            };
+        }
         return {
             Options: {
                 Depth: Math.max(1, Math.min(FindGraphPathAction.MAX_DEPTH, Math.floor(depth))),
@@ -167,14 +202,22 @@ export class FindGraphPathAction extends BaseAction {
     }
 
     /** Map the engine's outcome to the result code an agent reads. */
-    private buildResult(params: RunActionParams, explicitGraphLabel: string | undefined, result: GraphPathRequestResult): FindGraphPathActionResult {
-        const path = result.Path;
+    private buildResult(
+        params: RunActionParams,
+        explicitGraphLabel: string | undefined,
+        result: ExtendedGraphPathRequestResult,
+        traversalOptions: GraphTraversalOptions,
+    ): FindGraphPathActionResult {
+        const path: ExtendedGraphPath = result.Path;
+        const maxPathsUsed = ClampMaxPaths(traversalOptions.MaxPaths);
+        SetGraphActionOutput(params, 'MaxPathsUsed', maxPathsUsed);
         switch (result.Status) {
             case 'GraphNotFound':
                 return {
                     Success: false,
                     ResultCode: 'GRAPH_NOT_FOUND',
                     Message: explicitGraphLabel ? `Graph '${explicitGraphLabel}' was not found or is not active.` : 'No active graph was found.',
+                    MaxPathsUsed: maxPathsUsed,
                 };
             case 'AmbiguousEndpoint': {
                 const names = result.Candidates.map((c) => `"${c.Node.Label}"`).join(', ');
@@ -184,13 +227,64 @@ export class FindGraphPathAction extends BaseAction {
                     ResultCode: 'AMBIGUOUS_ENDPOINT',
                     Message: `${result.Endpoint} fits several concepts about equally well: ${names}. Ask which one is meant, then call again with ${result.Endpoint} set to the chosen candidate's concept ID (RecordID) or specify GraphName.`,
                     Candidates: result.Candidates,
+                    MaxPathsUsed: maxPathsUsed,
                 };
             }
             case 'EndpointNotFound':
-                return { Success: false, ResultCode: 'ENDPOINT_NOT_FOUND', Message: `${result.Endpoint ?? 'An endpoint'} does not name a concept that you can see.` };
-            default:
-                return this.pathResult(params, explicitGraphLabel, result.GraphName, path, result.AlternativePaths);
+                return {
+                    Success: false,
+                    ResultCode: 'ENDPOINT_NOT_FOUND',
+                    Message: `${result.Endpoint ?? 'An endpoint'} does not name a concept that you can see.`,
+                    MaxPathsUsed: maxPathsUsed,
+                };
+            case 'EndpointUnavailable':
+                return this.endpointUnavailableResult(params, path, maxPathsUsed);
+            default: {
+                if (path.EndpointUnavailable === true || path.Message === UNAVAILABLE_ENDPOINT_MESSAGE) {
+                    return this.endpointUnavailableResult(params, path, maxPathsUsed);
+                }
+                const limitReached =
+                    result.Status === 'NodeLimitReached' ||
+                    result.LimitReached === true ||
+                    path.LimitReached === true ||
+                    (typeof path.Message === 'string' && NODE_LIMIT_MESSAGE_PATTERN.test(path.Message));
+                return this.pathResult(
+                    params,
+                    explicitGraphLabel,
+                    result.GraphName,
+                    path,
+                    result.AlternativePaths,
+                    maxPathsUsed,
+                    limitReached,
+                    traversalOptions.MaxNodes,
+                );
+            }
         }
+    }
+
+    /**
+     * Finding 277: unified result for an inactive or unreadable start/end entity, worded identically
+     * for both causes so nothing leaks.
+     */
+    private endpointUnavailableResult(
+        params: RunActionParams,
+        path: GraphPath,
+        maxPathsUsed: number,
+    ): FindGraphPathActionResult {
+        SetGraphActionOutput(params, 'Path', path);
+        SetGraphActionOutput(params, 'Paths', []);
+        SetGraphActionOutput(params, 'PromptText', UNAVAILABLE_ENDPOINT_MESSAGE);
+        SetGraphActionOutput(params, 'HopCount', 0);
+        return {
+            Success: false,
+            ResultCode: 'ENDPOINT_UNAVAILABLE',
+            Message: UNAVAILABLE_ENDPOINT_MESSAGE,
+            Path: path,
+            Paths: [],
+            PromptText: UNAVAILABLE_ENDPOINT_MESSAGE,
+            HopCount: 0,
+            MaxPathsUsed: maxPathsUsed,
+        };
     }
 
     private pathResult(
@@ -198,18 +292,44 @@ export class FindGraphPathAction extends BaseAction {
         explicitGraphLabel: string | undefined,
         searchedGraphName: string | undefined,
         path: GraphPath,
-        alternativePaths?: GraphPath[],
+        alternativePaths: GraphPath[] | undefined,
+        maxPathsUsed: number,
+        limitReached: boolean,
+        maxNodes: number | undefined,
     ): FindGraphPathActionResult {
         const allPaths: GraphPath[] = path.Found ? [path, ...(alternativePaths ?? [])] : [];
-        const promptText =
+        let promptText =
             allPaths.length > 1
                 ? GraphEngine.Instance.DescribePathsForPrompt(allPaths, params.Provider)
                 : GraphEngine.Instance.DescribePathForPrompt(path, params.Provider);
+        if (limitReached && !NODE_LIMIT_MESSAGE_PATTERN.test(promptText)) {
+            const budgetPart = maxNodes != null ? ` ${maxNodes}-node` : ' node';
+            const notice = path.Found
+                ? `Note: Search stopped at the${budgetPart} limit; the returned path${allPaths.length === 1 ? '' : 's'} may not be optimal.`
+                : `Search stopped at the${budgetPart} limit; a path may exist beyond the node budget.`;
+            promptText = path.Found ? `${promptText}\n\n> ${notice}` : `${promptText} ${notice}`.trim();
+        }
         const hopCount = path.Found ? path.Edges.length : 0;
         SetGraphActionOutput(params, 'Path', path);
         SetGraphActionOutput(params, 'Paths', allPaths);
         SetGraphActionOutput(params, 'PromptText', promptText);
         SetGraphActionOutput(params, 'HopCount', hopCount);
+        if (limitReached) {
+            const budgetPart = maxNodes != null ? ` ${maxNodes}-node` : ' node';
+            const message = path.Found
+                ? promptText
+                : `No connection found${explicitGraphLabel ? ` in '${searchedGraphName ?? explicitGraphLabel}'` : ''} because the search stopped at the${budgetPart} limit; a path may exist beyond the node budget.`;
+            return {
+                Success: true,
+                ResultCode: 'NODE_LIMIT_REACHED',
+                Message: message,
+                Path: path,
+                Paths: allPaths,
+                PromptText: promptText,
+                HopCount: hopCount,
+                MaxPathsUsed: maxPathsUsed,
+            };
+        }
         if (!path.Found) {
             const scopeSuffix = explicitGraphLabel ? ` in '${searchedGraphName ?? explicitGraphLabel}'` : '';
             const detail = path.Message ? ` ${path.Message}` : '';
@@ -221,6 +341,7 @@ export class FindGraphPathAction extends BaseAction {
                 Paths: [],
                 PromptText: promptText,
                 HopCount: 0,
+                MaxPathsUsed: maxPathsUsed,
             };
         }
         return {
@@ -231,6 +352,7 @@ export class FindGraphPathAction extends BaseAction {
             Paths: allPaths,
             PromptText: promptText,
             HopCount: hopCount,
+            MaxPathsUsed: maxPathsUsed,
         };
     }
 }

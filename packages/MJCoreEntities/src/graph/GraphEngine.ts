@@ -77,8 +77,11 @@ import {
     ClampMaxPaths,
     DescribePathsWithAnnotations,
     DescribePathWithAnnotations,
-    FindWeightedPaths,
+    FindWeightedPathsDetailed,
     IsActiveEntityForPathSearch,
+    IsActiveNodeEntityForPathSearch,
+    UNAVAILABLE_ENDPOINT_MESSAGE,
+    type WeightedPathSearchResult,
 } from './WeightedPathFinder';
 
 /** Depth used when the caller gives none. */
@@ -1122,16 +1125,27 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider?: IMetadataProvider,
     ): Promise<GraphPath> {
         if (options.Strategy === 'Weighted') {
-            const paths = await this.FindPaths(graphName, from, to, { ...options, MaxPaths: 1 }, user, provider);
-            if (paths.length > 0 && paths[0].Found) {
-                return paths[0];
-            }
             const graph = this.GetGraph(graphName);
             if (!graph) {
                 return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
             }
+            if (!user || !from || !to) {
+                return notFoundPath('Both a start node and an end node are required.');
+            }
             const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
-            return notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}.`);
+            const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
+            const detailed = await this.FindPathsDetailed(graphName, from, to, { ...options, MaxPaths: 1 }, user, provider);
+            if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
+                return detailed.Paths[0];
+            }
+            if (detailed.EndpointUnavailable) {
+                return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
+            }
+            const limit = detailed.LimitReached ? ` (the search stopped at the ${maxNodes}-node limit)` : '';
+            return {
+                ...notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}${limit}.`),
+                ...(detailed.LimitReached ? { LimitReached: true } : {}),
+            };
         }
         const graph = this.GetGraph(graphName);
         if (!graph) {
@@ -1140,49 +1154,75 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!user || !from || !to) {
             return notFoundPath('Both a start node and an end node are required.');
         }
+        const dataProvider = this.graphProvider(provider);
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
         const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
-        const stopAtKey = this.nodeKey(this.normalizeNodeRef(to, this.graphProvider(provider)), this.graphProvider(provider));
+        const normalizedFrom = this.normalizeNodeRef(from, dataProvider);
+        const normalizedTo = this.normalizeNodeRef(to, dataProvider);
+        const startKey = this.nodeKey(normalizedFrom, dataProvider);
+        const stopAtKey = this.nodeKey(normalizedTo, dataProvider);
         const run = await this.traverse(
             graph,
-            [from],
+            [normalizedFrom],
             options,
             { MaxDepth: maxDepth, MaxNodes: maxNodes, StopAtKey: stopAtKey, ActiveEntitiesOnly: true },
             user,
             provider,
         );
-        if (!run.discovered.has(stopAtKey)) {
-            const limit = run.capped ? ` (the search stopped at the ${maxNodes}-node limit)` : '';
-            return notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}${limit}.`);
+        if (!run.visibleByKey.has(startKey)) {
+            return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
         }
-        return this.buildPath(stopAtKey, run);
+        if (!run.discovered.has(stopAtKey)) {
+            const targetVisible = await this.resolveVisibleNodes(
+                [normalizedTo],
+                run.principals,
+                run.dataProvider,
+                options.IncludeProposed === true,
+                ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy),
+                ResolveEffectiveAsOfDate(options.AsOfDate),
+                true,
+            );
+            if (!targetVisible.has(stopAtKey)) {
+                return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
+            }
+            const limit = run.capped ? ` (the search stopped at the ${maxNodes}-node limit)` : '';
+            return {
+                ...notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}${limit}.`),
+                ...(run.capped ? { LimitReached: true } : {}),
+            };
+        }
+        const path = this.buildPath(stopAtKey, run);
+        return run.capped ? { ...path, LimitReached: true } : path;
     }
 
     /**
-     * Find up to `options.MaxPaths` (`1..5`, default `1`) loopless paths from `from` to `to` in
-     * `graphName` that the caller (and every `options.AudienceReaders`) may see, enforcing Decision
-     * D45 (never crossing an entity whose `Status` is not `'Active'`).
-     *
-     * When `options.Strategy === 'Weighted'` (MJ #6956), runs exact additive-cost lexicographic
-     * Dijkstra + Yen's Top-k ranking where Canon semantic meaning always wins and physical index /
-     * row-count cost only breaks ties within the same semantic tier.
+     * Detailed top-k path search surfacing `LimitReached` and `EndpointUnavailable` signals
+     * even when zero paths are returned (Findings 273, 277, 279, 280).
      */
-    public async FindPaths(
+    public async FindPathsDetailed(
         graphName: string,
         from: GraphNodeRef,
         to: GraphNodeRef,
         options: GraphTraversalOptions,
         user: UserInfo,
         provider?: IMetadataProvider,
-    ): Promise<GraphPath[]> {
+    ): Promise<WeightedPathSearchResult> {
         const graph = this.GetGraph(graphName);
         if (!graph || !user || !from || !to) {
-            return [];
+            return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
         }
         const maxPaths = ClampMaxPaths(options.MaxPaths);
-        if (options.Strategy !== 'Weighted' && maxPaths === 1) {
+        if (options.Strategy !== 'Weighted') {
+            if (maxPaths > 1) {
+                return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
+            }
             const single = await this.FindPath(graphName, from, to, { ...options, Strategy: 'HopFirst' }, user, provider);
-            return single.Found ? [single] : [];
+            return {
+                Paths: single.Found ? [single] : [],
+                LimitReached: single.LimitReached === true,
+                NodesExpanded: single.Nodes.length,
+                EndpointUnavailable: single.EndpointUnavailable === true,
+            };
         }
         const dataProvider = this.graphProvider(provider);
         const principals = this.principals(user, options.AudienceReaders);
@@ -1196,19 +1236,49 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const normalizedFrom = this.normalizeNodeRef(from, dataProvider);
         const normalizedTo = this.normalizeNodeRef(to, dataProvider);
 
-        return FindWeightedPaths({
+        const detailed = await FindWeightedPathsDetailed({
             From: normalizedFrom,
             To: normalizedTo,
             MaxDepth: maxDepth,
             MaxNodes: maxNodes,
             MaxPaths: maxPaths,
             MinWeight: minWeight,
+            Direction: options.Direction ?? 'Both',
+            IsCanonGraph: this.isCanonGraphID(graph.ID),
             NodeKey: (ref) => this.nodeKey(this.normalizeNodeRef(ref, dataProvider), dataProvider),
             GetEdgesForFrontier: (frontier) =>
                 this.getEdgesForFrontier(graph, frontier, effectiveOptions, principals, dataProvider),
             ResolveVisibleNodes: (candidates) =>
                 this.resolveVisibleNodes(candidates, principals, dataProvider, includeProposed, stalePolicy, asOfDate, true),
         });
+        if (detailed.LimitReached) {
+            return {
+                ...detailed,
+                Paths: detailed.Paths.map((p) => ({ ...p, LimitReached: true })),
+            };
+        }
+        return detailed;
+    }
+
+    /**
+     * Find up to `options.MaxPaths` (`1..5`, default `1`) loopless paths from `from` to `to` in
+     * `graphName` that the caller (and every `options.AudienceReaders`) may see, enforcing Decision
+     * D45 (never crossing an entity whose `Status` is not `'Active'`).
+     *
+     * When `options.Strategy === 'Weighted'` (MJ #6956), runs exact best-first A* Top-k ranking
+     * where Canon semantic meaning always wins and physical index / row-count cost only breaks
+     * ties within the same semantic tier.
+     */
+    public async FindPaths(
+        graphName: string,
+        from: GraphNodeRef,
+        to: GraphNodeRef,
+        options: GraphTraversalOptions,
+        user: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<GraphPath[]> {
+        const detailed = await this.FindPathsDetailed(graphName, from, to, options, user, provider);
+        return detailed.Paths;
     }
 
     /**
@@ -1218,7 +1288,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      */
     public DescribePathForPrompt(path: GraphPath, provider?: IMetadataProvider): string {
         const resolvedProvider = this.graphProvider(provider);
-        return DescribePathWithAnnotations(path, (ref) => this.nodeKey(ref, resolvedProvider));
+        return DescribePathWithAnnotations(
+            path,
+            (ref) => this.nodeKey(ref, resolvedProvider),
+            undefined,
+            { LimitReached: path.LimitReached },
+        );
     }
 
     /**
@@ -1227,7 +1302,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      */
     public DescribePathsForPrompt(paths: readonly GraphPath[], provider?: IMetadataProvider): string {
         const resolvedProvider = this.graphProvider(provider);
-        return DescribePathsWithAnnotations(paths, (ref) => this.nodeKey(ref, resolvedProvider));
+        return DescribePathsWithAnnotations(
+            paths,
+            (ref) => this.nodeKey(ref, resolvedProvider),
+            { LimitReached: paths.some((p) => p.LimitReached === true) },
+        );
     }
 
     /**
@@ -2071,6 +2150,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             }
             const entity = provider.EntityByName(node.EntityName);
             if (!entity) {
+                continue;
+            }
+            if (activeEntitiesOnly && !IsActiveNodeEntityForPathSearch(entity)) {
                 continue;
             }
             const policy = GraphAccessPolicyRegistry.GetNodePolicy(entity.Name);

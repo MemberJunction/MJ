@@ -81,12 +81,16 @@ export function TraversalOptionsOf(input: GraphFindPathInput): GraphTraversalOpt
 
 /** The wire form of an engine path result. */
 export function FindPathOutputOf(result: GraphPathRequestResult, provider?: IMetadataProvider): GraphFindPathOutput {
+    const wireStatus: GraphFindPathOutput['Status'] =
+        result.Status === 'NodeLimitReached' || result.Status === 'EndpointUnavailable'
+            ? 'NoPath'
+            : result.Status;
     return {
-        Status: result.Status,
+        Status: wireStatus,
         Nodes: result.Path.Nodes.map(nodeOf),
         Edges: result.Path.Edges.map(edgeOf),
         PathWeight: result.Path.PathWeight,
-        PromptText: result.Status === 'Found' || result.Status === 'NoPath' ? GraphEngine.Instance.DescribePathForPrompt(result.Path, provider) : '',
+        PromptText: wireStatus === 'Found' || wireStatus === 'NoPath' ? GraphEngine.Instance.DescribePathForPrompt(result.Path, provider) : '',
         Endpoint: result.Endpoint,
         Candidates: result.Candidates.map((c) => ({
             Name: c.Node.Label,

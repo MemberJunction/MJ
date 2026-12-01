@@ -5,14 +5,20 @@ import { FormatGraphNodeKey } from '../../graph/BaseGraphEdgeProvider';
 import {
     EntityMetadataEdgeProvider,
     EvaluateEntityColumnAccess,
+    type EntityReferenceAccessPath,
     type EntityReferenceEdgeAttributes,
 } from '../../graph/providers/EntityMetadataEdgeProvider';
 import {
     ComputeEdgePhysicalCost,
     DefaultGraphNodeKey,
     DescribePathsWithAnnotations,
+    ExtractReferenceAccess,
     FindWeightedPaths,
+    FindWeightedPathsDetailed,
+    FormatReferenceAccessBadge,
     IsActiveEntityForPathSearch,
+    IsActiveNodeEntityForPathSearch,
+    IsEndorsedSemanticEdge,
     SEMANTIC_TIER_DISFAVORED,
     SEMANTIC_TIER_ENDORSED,
     SEMANTIC_TIER_SCHEMA,
@@ -26,6 +32,14 @@ const INVOICES_ID = 'E1000000-0000-4000-8000-000000000003';
 const LEGACY_BRIDGE_ID = 'E1000000-0000-4000-8000-000000000004';
 const ACTIVE_BRIDGE_ID = 'E1000000-0000-4000-8000-000000000005';
 const CANON_VIEW_ID = 'E1000000-0000-4000-8000-000000000006';
+const NODE_A = 'E2000000-0000-4000-8000-000000000001';
+const NODE_B = 'E2000000-0000-4000-8000-000000000002';
+const NODE_C = 'E2000000-0000-4000-8000-000000000003';
+const NODE_D = 'E2000000-0000-4000-8000-000000000004';
+const NODE_T = 'E2000000-0000-4000-8000-000000000005';
+const NODE_X = 'E2000000-0000-4000-8000-000000000006';
+const NODE_Y = 'E2000000-0000-4000-8000-000000000007';
+const NODE_Z = 'E2000000-0000-4000-8000-000000000008';
 
 interface MockIndexSpec {
     ID: string;
@@ -151,6 +165,124 @@ function viewNode(id: string, label: string): GraphNodeView {
     };
 }
 
+function makeNodeMap(entries: Array<[string, string]>): Map<string, GraphNodeView> {
+    return new Map(entries.map(([id, label]) => [DefaultGraphNodeKey(refNode(id)), viewNode(id, label)]));
+}
+
+function makeGraphCallbacks(
+    nodes: Map<string, GraphNodeView>,
+    edges: GraphEdgeView[],
+): {
+    GetEdgesForFrontier: (frontier: GraphNodeRef[]) => Promise<GraphEdgeView[]>;
+    ResolveVisibleNodes: (candidates: GraphNodeRef[]) => Promise<Map<string, GraphNodeView>>;
+} {
+    return {
+        GetEdgesForFrontier: async (frontier) => {
+            const keys = new Set(frontier.map(DefaultGraphNodeKey));
+            return edges.filter((e) => keys.has(DefaultGraphNodeKey(e.Source)) || keys.has(DefaultGraphNodeKey(e.Target)));
+        },
+        ResolveVisibleNodes: async (candidates) => {
+            const out = new Map<string, GraphNodeView>();
+            for (const c of candidates) {
+                const k = DefaultGraphNodeKey(c);
+                const v = nodes.get(k);
+                if (v) {
+                    out.set(k, v);
+                }
+            }
+            return out;
+        },
+    };
+}
+
+function makeRefEdge(opts: {
+    id: string;
+    fromId: string;
+    toId: string;
+    forwardPath: EntityReferenceAccessPath;
+    reversePath?: EntityReferenceAccessPath;
+    targetRows?: number;
+    sourceRows?: number;
+    indexName?: string | null;
+    filterDefinition?: string | null;
+    weight?: number;
+    isDirected?: boolean;
+    graphName?: string;
+    origin?: GraphEdgeView['Origin'];
+}): GraphEdgeView {
+    const revPath = opts.reversePath ?? opts.forwardPath;
+    return {
+        ID: opts.id,
+        GraphName: opts.graphName ?? 'MJ Schema',
+        TypeName: 'References',
+        InverseTypeName: 'Referenced By',
+        Source: refNode(opts.fromId),
+        Target: refNode(opts.toId),
+        IsDirected: opts.isDirected ?? true,
+        Weight: opts.weight ?? 0.6,
+        Description: `${opts.fromId} -> ${opts.toId}`,
+        Attributes: {
+            FieldName: 'RefID',
+            FieldID: 'F1',
+            TargetFieldName: 'ID',
+            SourceRowCount: opts.sourceRows ?? 1000,
+            TargetRowCount: opts.targetRows ?? 1000,
+            SourceStatus: 'Active',
+            TargetStatus: 'Active',
+            EstimatedCardinality: 'ManyToOne',
+            ForwardAccess: {
+                AccessPath: opts.forwardPath,
+                IndexName: opts.indexName ?? null,
+                IndexType: opts.forwardPath === 'TableScan' || opts.forwardPath === 'Unknown' ? null : 'BTree',
+                IsUnique: opts.forwardPath === 'PrimaryKey' || opts.forwardPath === 'UniqueIndex',
+                HasFilter: opts.forwardPath === 'FilteredIndex',
+                FilterDefinition: opts.filterDefinition ?? (opts.forwardPath === 'FilteredIndex' ? "([TenantSecret] = 'SENSITIVE-42')" : null),
+                IncludeColumns: [],
+            },
+            ReverseAccess: {
+                AccessPath: revPath,
+                IndexName: opts.indexName ?? null,
+                IndexType: revPath === 'TableScan' || revPath === 'Unknown' ? null : 'BTree',
+                IsUnique: revPath === 'PrimaryKey' || revPath === 'UniqueIndex',
+                HasFilter: revPath === 'FilteredIndex',
+                FilterDefinition: null,
+                IncludeColumns: [],
+            },
+        },
+        Origin: opts.origin ?? 'Derived',
+        Status: 'Approved',
+        Confidence: null,
+    };
+}
+
+function makeSemanticEdge(opts: {
+    id: string;
+    fromId: string;
+    toId: string;
+    typeName?: string;
+    weight?: number;
+    origin?: GraphEdgeView['Origin'];
+    status?: GraphEdgeView['Status'];
+    isDirected?: boolean;
+    graphName?: string;
+    attributes?: GraphEdgeView['Attributes'];
+}): GraphEdgeView {
+    return {
+        ID: opts.id,
+        GraphName: opts.graphName ?? 'MJ Canon',
+        TypeName: opts.typeName ?? 'Defines',
+        Source: refNode(opts.fromId),
+        Target: refNode(opts.toId),
+        IsDirected: opts.isDirected ?? true,
+        Weight: opts.weight ?? 0.9,
+        Description: `${opts.typeName ?? 'Defines'} edge`,
+        Attributes: opts.attributes ?? null,
+        Origin: opts.origin ?? 'Declared',
+        Status: opts.status ?? 'Approved',
+        Confidence: 1,
+    };
+}
+
 describe('EntityMetadataEdgeProvider index & cardinality enrichment (MJ #6956)', () => {
     it('attaches directional index access, include columns, row counts, status, and cardinality on References edges with zero new edge types', async () => {
         const metaEntity = makeEntity({ ID: ENTITIES_META_ID, Name: 'MJ: Entities', Fields: [{ ID: 'F0', Name: 'ID', IsPrimaryKey: true }] });
@@ -210,9 +342,53 @@ describe('EntityMetadataEdgeProvider index & cardinality enrichment (MJ #6956)',
         expect(byField.get('FilteredCustomerID')?.ReverseAccess.AccessPath).toBe('FilteredIndex');
         expect(byField.get('FilteredCustomerID')?.ReverseAccess.HasFilter).toBe(true);
 
-        // Proposed index must NOT count as an Active index seek
+        // Proposed index must NOT count as an Active index seek when active indexes exist on the entity
         expect(byField.get('UnindexedCustomerID')?.ReverseAccess.AccessPath).toBe('TableScan');
         expect(EvaluateEntityColumnAccess(orders, 'UnindexedCustomerID').AccessPath).toBe('TableScan');
+    });
+
+    it('reports Unknown with zero physical penalty when an entity has no active index rows (Finding 275)', async () => {
+        const metaEntity = makeEntity({ ID: ENTITIES_META_ID, Name: 'MJ: Entities', Fields: [{ ID: 'F0', Name: 'ID', IsPrimaryKey: true }] });
+        const customers = makeEntity({
+            ID: CUSTOMERS_ID,
+            Name: 'Customers',
+            RowCount: 5000,
+            Fields: [{ ID: 'FC1', Name: 'ID', IsPrimaryKey: true }],
+            Indexes: [],
+        });
+        const noIdxOrders = makeEntity({
+            ID: ORDERS_ID,
+            Name: 'NoIndexOrders',
+            RowCount: 900_000,
+            Fields: [
+                { ID: 'FO1', Name: 'ID', IsPrimaryKey: true },
+                { ID: 'FO2', Name: 'CustomerID', RelatedEntityID: CUSTOMERS_ID, RelatedEntity: 'Customers', RelatedEntityFieldName: 'ID' },
+            ],
+            Indexes: [{ ID: 'IXP', Name: 'IX_ProposedOnly', Status: 'Proposed', KeyColumns: ['CustomerID'] }],
+        });
+
+        expect(EvaluateEntityColumnAccess(noIdxOrders, 'CustomerID').AccessPath).toBe('Unknown');
+        // PK fallback still identifies PrimaryKey even when ActiveIndexes is empty
+        expect(EvaluateEntityColumnAccess(customers, 'ID').AccessPath).toBe('PrimaryKey');
+
+        const provider = makeMockProvider([metaEntity, customers, noIdxOrders]);
+        const edgeProvider = new EntityMetadataEdgeProvider();
+        const edges = await edgeProvider.GetEdges(
+            { Nodes: [refNode(ORDERS_ID)], Direction: 'Out' },
+            {
+                Graph: { Name: 'MJ Schema' } as MJGraphEntity,
+                Config: { Include: ['References'] },
+                User: new UserInfo(undefined, { ID: 'U1' }),
+                Provider: provider,
+            },
+        );
+        expect(edges).toHaveLength(1);
+        const attrs = edges[0].Attributes as EntityReferenceEdgeAttributes;
+        expect(attrs.ReverseAccess.AccessPath).toBe('Unknown');
+        expect(ComputeEdgePhysicalCost(edges[0], false)).toBe(0);
+        const reverseBadge = FormatReferenceAccessBadge(edges[0], false);
+        expect(reverseBadge).toBe('[Index Unknown]');
+        expect(reverseBadge).not.toContain('TableScan');
     });
 
     it('treats leading column of a composite unique index as IndexSeek and ManyToOne even when legacy EntityField.IsUnique is true', async () => {
@@ -254,74 +430,98 @@ describe('EntityMetadataEdgeProvider index & cardinality enrichment (MJ #6956)',
     });
 });
 
-describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D45)', () => {
-    function makeRefEdge(opts: {
-        id: string;
-        fromId: string;
-        toId: string;
-        forwardPath: 'PrimaryKey' | 'UniqueIndex' | 'IndexSeek' | 'FilteredIndex' | 'TableScan';
-        reversePath?: 'PrimaryKey' | 'UniqueIndex' | 'IndexSeek' | 'FilteredIndex' | 'TableScan';
-        targetRows?: number;
-        sourceRows?: number;
-        indexName?: string | null;
-        weight?: number;
-    }): GraphEdgeView {
-        return {
-            ID: opts.id,
-            GraphName: 'MJ Schema',
-            TypeName: 'References',
-            InverseTypeName: 'Referenced By',
-            Source: refNode(opts.fromId),
-            Target: refNode(opts.toId),
-            IsDirected: true,
-            Weight: opts.weight ?? 0.6,
-            Description: `${opts.fromId} -> ${opts.toId}`,
-            Attributes: {
-                FieldName: 'RefID',
-                FieldID: 'F1',
-                TargetFieldName: 'ID',
-                SourceRowCount: opts.sourceRows ?? 1000,
-                TargetRowCount: opts.targetRows ?? 1000,
-                SourceStatus: 'Active',
-                TargetStatus: 'Active',
-                EstimatedCardinality: 'ManyToOne',
-                ForwardAccess: {
-                    AccessPath: opts.forwardPath,
-                    IndexName: opts.indexName ?? null,
-                    IndexType: opts.forwardPath === 'TableScan' ? null : 'BTree',
-                    IsUnique: opts.forwardPath === 'PrimaryKey' || opts.forwardPath === 'UniqueIndex',
-                    HasFilter: opts.forwardPath === 'FilteredIndex',
-                    FilterDefinition: opts.forwardPath === 'FilteredIndex' ? '([Active] = 1)' : null,
-                    IncludeColumns: [],
-                },
-                ReverseAccess: {
-                    AccessPath: opts.reversePath ?? opts.forwardPath,
-                    IndexName: opts.indexName ?? null,
-                    IndexType: (opts.reversePath ?? opts.forwardPath) === 'TableScan' ? null : 'BTree',
-                    IsUnique: false,
-                    HasFilter: false,
-                    FilterDefinition: null,
-                    IncludeColumns: [],
-                },
-            },
-            Origin: 'Derived',
-            Status: 'Approved',
-            Confidence: null,
-        };
-    }
+describe('WeightedPathFinder truthful facts & labels (Finding 275)', () => {
+    it('counts ONLY approved stored semantic edges in a Canon graph as Canon-endorsed', () => {
+        const derivedSubsets = makeSemanticEdge({
+            id: 'e-derived-subsets',
+            fromId: NODE_A,
+            toId: NODE_B,
+            typeName: 'Subsets',
+            origin: 'Derived',
+            status: 'Approved',
+            graphName: 'MJ Schema',
+        });
+        const storedDefines = makeSemanticEdge({
+            id: 'e-stored-defines',
+            fromId: NODE_A,
+            toId: NODE_B,
+            typeName: 'Defines',
+            origin: 'Declared',
+            status: 'Approved',
+        });
+        const proposedDefines = makeSemanticEdge({
+            id: 'e-proposed-defines',
+            fromId: NODE_A,
+            toId: NODE_B,
+            typeName: 'Defines',
+            origin: 'Declared',
+            status: 'Proposed',
+        });
 
-    it('ranks a 2-hop indexed seek path ahead of a 1-hop 1M-row table scan when meaning is tied', async () => {
-        const nodes = new Map<string, GraphNodeView>([
-            [DefaultGraphNodeKey(refNode(CUSTOMERS_ID)), viewNode(CUSTOMERS_ID, 'Customers')],
-            [DefaultGraphNodeKey(refNode(ORDERS_ID)), viewNode(ORDERS_ID, 'Orders')],
-            [DefaultGraphNodeKey(refNode(INVOICES_ID)), viewNode(INVOICES_ID, 'Invoices')],
+        expect(IsEndorsedSemanticEdge(derivedSubsets, false)).toBe(false);
+        expect(IsEndorsedSemanticEdge(derivedSubsets, true)).toBe(false);
+        expect(IsEndorsedSemanticEdge(storedDefines, false)).toBe(false);
+        expect(IsEndorsedSemanticEdge(storedDefines)).toBe(false);
+        expect(IsEndorsedSemanticEdge(storedDefines, true)).toBe(true);
+        expect(IsEndorsedSemanticEdge(proposedDefines, true)).toBe(false);
+    });
+
+    it('reads ForwardAccess/ReverseAccess ONLY from derived References edges and never prints FilterDefinition', () => {
+        const spoofedStoredRef = makeRefEdge({
+            id: 'e-spoofed-stored',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'TableScan',
+            targetRows: 9_000_000,
+            origin: 'Declared',
+        });
+        expect(ExtractReferenceAccess(spoofedStoredRef, true).Access).toBeNull();
+        expect(ComputeEdgePhysicalCost(spoofedStoredRef, true)).toBe(0);
+        expect(FormatReferenceAccessBadge(spoofedStoredRef, true)).toBeNull();
+
+        const spoofedNonRef = makeSemanticEdge({
+            id: 'e-spoofed-defines',
+            fromId: NODE_A,
+            toId: NODE_B,
+            origin: 'Derived',
+            typeName: 'Subsets',
+            attributes: {
+                ForwardAccess: { AccessPath: 'TableScan', IndexName: 'INJECTED', IndexType: null, IsUnique: false, HasFilter: false, FilterDefinition: null, IncludeColumns: [] },
+            },
+        });
+        expect(ExtractReferenceAccess(spoofedNonRef, true).Access).toBeNull();
+        expect(FormatReferenceAccessBadge(spoofedNonRef, true)).toBeNull();
+
+        const filteredDerivedRef = makeRefEdge({
+            id: 'e-filtered',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'FilteredIndex',
+            indexName: 'IX_Orders_Active',
+            filterDefinition: "([TenantSecret] = 'SECRET-VALUE-99')",
+        });
+        const badge = FormatReferenceAccessBadge(filteredDerivedRef, true);
+        expect(badge).toBe('[FILTERED: IX_Orders_Active]');
+        expect(badge).not.toContain('SECRET-VALUE-99');
+        expect(badge).not.toContain('TenantSecret');
+    });
+});
+
+describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direction, D45)', () => {
+    it('breaks a true meaning tie using physical access cost (indexed seek beats table scan on equal meaning)', async () => {
+        const nodes = makeNodeMap([
+            [CUSTOMERS_ID, 'Customers'],
+            [ORDERS_ID, 'Orders'],
+            [ACTIVE_BRIDGE_ID, 'IndexedBridge'],
+            [INVOICES_ID, 'Invoices'],
         ]);
         const edges: GraphEdgeView[] = [
-            // 1-hop unindexed table scan over 1,000,000 rows
-            makeRefEdge({ id: 'e-direct-scan', fromId: CUSTOMERS_ID, toId: INVOICES_ID, forwardPath: 'TableScan', targetRows: 1_000_000 }),
-            // 2-hop indexed route: Customers -> Orders -> Invoices
-            makeRefEdge({ id: 'e-hop1-idx', fromId: CUSTOMERS_ID, toId: ORDERS_ID, forwardPath: 'IndexSeek', indexName: 'IX_Orders_CustomerID', targetRows: 5000 }),
-            makeRefEdge({ id: 'e-hop2-pk', fromId: ORDERS_ID, toId: INVOICES_ID, forwardPath: 'PrimaryKey', indexName: 'PK_Invoices', targetRows: 5000 }),
+            // 2-hop route via unindexed 1M-row table scan
+            makeRefEdge({ id: 'e-scan-1', fromId: CUSTOMERS_ID, toId: ORDERS_ID, forwardPath: 'TableScan', targetRows: 1_000_000 }),
+            makeRefEdge({ id: 'e-scan-2', fromId: ORDERS_ID, toId: INVOICES_ID, forwardPath: 'PrimaryKey', indexName: 'PK_Invoices', targetRows: 5000 }),
+            // Equal-meaning 2-hop route via indexed seek + PK
+            makeRefEdge({ id: 'e-idx-1', fromId: CUSTOMERS_ID, toId: ACTIVE_BRIDGE_ID, forwardPath: 'IndexSeek', indexName: 'IX_Bridge_CustomerID', targetRows: 5000 }),
+            makeRefEdge({ id: 'e-idx-2', fromId: ACTIVE_BRIDGE_ID, toId: INVOICES_ID, forwardPath: 'PrimaryKey', indexName: 'PK_Invoices', targetRows: 5000 }),
         ];
 
         const paths = await FindWeightedPaths({
@@ -332,59 +532,410 @@ describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D
             MaxPaths: 3,
             MinWeight: 0,
             NodeKey: DefaultGraphNodeKey,
-            GetEdgesForFrontier: async (frontier) => {
-                const keys = new Set(frontier.map(DefaultGraphNodeKey));
-                return edges.filter((e) => keys.has(DefaultGraphNodeKey(e.Source)) || keys.has(DefaultGraphNodeKey(e.Target)));
-            },
-            ResolveVisibleNodes: async (candidates) => {
-                const out = new Map<string, GraphNodeView>();
-                for (const c of candidates) {
-                    const k = DefaultGraphNodeKey(c);
-                    const v = nodes.get(k);
-                    if (v) out.set(k, v);
-                }
-                return out;
-            },
+            ...makeGraphCallbacks(nodes, edges),
         });
 
         expect(paths).toHaveLength(2);
         expect(paths[0].SemanticTier).toBe(SEMANTIC_TIER_SCHEMA);
-        expect(paths[0].Edges.map((e) => e.ID)).toEqual(['e-hop1-idx', 'e-hop2-pk']);
-        expect(paths[1].Edges.map((e) => e.ID)).toEqual(['e-direct-scan']);
-        expect(paths[0].TotalCost!).toBeLessThan(paths[1].TotalCost!);
-        expect(ComputeEdgePhysicalCost(edges[0], true)).toBeGreaterThan(ComputeEdgePhysicalCost(edges[1], true));
+        expect(paths[0].Edges.map((e) => e.ID)).toEqual(['e-idx-1', 'e-idx-2']);
+        expect(paths[1].Edges.map((e) => e.ID)).toEqual(['e-scan-1', 'e-scan-2']);
+        // Meaning cost (TotalCost) is tied; PhysicalCost strictly breaks the tie
+        expect(paths[0].TotalCost!).toBeCloseTo(paths[1].TotalCost!, 9);
+        expect(paths[0].PhysicalCost!).toBeLessThan(paths[1].PhysicalCost!);
+        expect(ComputeEdgePhysicalCost(edges[0], true)).toBeGreaterThan(ComputeEdgePhysicalCost(edges[2], true));
 
         const rendered = DescribePathsWithAnnotations(paths, DefaultGraphNodeKey);
         expect(rendered).toContain('Top 2 Graph Paths');
-        expect(rendered).toContain('[IndexSeek: IX_Orders_CustomerID]');
+        expect(rendered).toContain('[IndexSeek: IX_Bridge_CustomerID]');
         expect(rendered).toContain('[PK Seek: PK_Invoices]');
         expect(rendered).toContain('[TableScan ~1.0M rows]');
     });
 
-    it('always ranks a Canon-endorsed path above a faster raw FK shortcut (meaning wins; physical cost only breaks ties)', async () => {
-        const nodes = new Map<string, GraphNodeView>([
-            [DefaultGraphNodeKey(refNode(CUSTOMERS_ID)), viewNode(CUSTOMERS_ID, 'Customers')],
-            [DefaultGraphNodeKey(refNode(CANON_VIEW_ID)), viewNode(CANON_VIEW_ID, 'ActiveRevenueView')],
-            [DefaultGraphNodeKey(refNode(INVOICES_ID)), viewNode(INVOICES_ID, 'Invoices')],
+    it('lets stronger meaning with a 10M-row table scan beat weaker meaning with a PK seek, while physical cost still breaks a true tie (Finding 272 / 274e)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B_StrongScan'],
+            [NODE_C, 'C_WeakPK'],
+            [NODE_D, 'D_StrongPK'],
+            [NODE_T, 'T'],
+        ]);
+        const baseEdges: GraphEdgeView[] = [
+            // Stronger meaning (Defines 0.9) + 10M-row TableScan
+            makeSemanticEdge({ id: 'e-strong-scan-1', fromId: NODE_A, toId: NODE_B, weight: 0.9 }),
+            makeRefEdge({ id: 'e-strong-scan-2', fromId: NODE_B, toId: NODE_T, forwardPath: 'TableScan', targetRows: 10_000_000, weight: 0.6 }),
+            // Weaker meaning (Defines 0.4) + PrimaryKey seek on 100 rows
+            makeSemanticEdge({ id: 'e-weak-pk-1', fromId: NODE_A, toId: NODE_C, weight: 0.4 }),
+            makeRefEdge({ id: 'e-weak-pk-2', fromId: NODE_C, toId: NODE_T, forwardPath: 'PrimaryKey', indexName: 'PK_T', targetRows: 100, weight: 0.6 }),
+        ];
+
+        const twoPaths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 4,
+            MaxNodes: 50,
+            MaxPaths: 2,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, baseEdges),
+        });
+
+        expect(twoPaths).toHaveLength(2);
+        expect(twoPaths[0].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        expect(twoPaths[1].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        // Stronger meaning MUST win despite 10M-row table scan
+        expect(twoPaths[0].Edges.map((e) => e.ID)).toEqual(['e-strong-scan-1', 'e-strong-scan-2']);
+        expect(twoPaths[1].Edges.map((e) => e.ID)).toEqual(['e-weak-pk-1', 'e-weak-pk-2']);
+        expect(twoPaths[0].TotalCost!).toBeLessThan(twoPaths[1].TotalCost!);
+        expect(twoPaths[0].PhysicalCost!).toBeGreaterThan(twoPaths[1].PhysicalCost!);
+
+        // Now add a 3rd path with IDENTICAL meaning (Defines 0.9 + Ref 0.6) and a PK seek: physical cost breaks the tie!
+        const withTie = [
+            ...baseEdges,
+            makeSemanticEdge({ id: 'e-strong-pk-1', fromId: NODE_A, toId: NODE_D, weight: 0.9 }),
+            makeRefEdge({ id: 'e-strong-pk-2', fromId: NODE_D, toId: NODE_T, forwardPath: 'PrimaryKey', indexName: 'PK_T', targetRows: 100, weight: 0.6 }),
+        ];
+        const threePaths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 4,
+            MaxNodes: 50,
+            MaxPaths: 3,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, withTie),
+        });
+
+        expect(threePaths.map((p) => p.Edges.map((e) => e.ID))).toEqual([
+            ['e-strong-pk-1', 'e-strong-pk-2'],
+            ['e-strong-scan-1', 'e-strong-scan-2'],
+            ['e-weak-pk-1', 'e-weak-pk-2'],
+        ]);
+        expect(threePaths[0].TotalCost!).toBeCloseTo(threePaths[1].TotalCost!, 9);
+        expect(threePaths[0].PhysicalCost!).toBeLessThan(threePaths[1].PhysicalCost!);
+    });
+
+    it('finds a deeper Tier 0 path when a cheaper Tier 1 direct goal exists (tier improves late, Finding 271 / 274a)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+            [NODE_C, 'C'],
+            [NODE_T, 'T'],
         ]);
         const edges: GraphEdgeView[] = [
-            // Fast 1-hop raw PK FK shortcut
+            // Cheap 1-hop Tier 1 direct FK shortcut
+            makeRefEdge({ id: 'e-direct-ref', fromId: NODE_A, toId: NODE_T, forwardPath: 'PrimaryKey', targetRows: 10, weight: 0.9 }),
+            // 3-hop path whose endorsed Defines edge appears ONLY on the final hop
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek', weight: 0.6 }),
+            makeRefEdge({ id: 'e-bc', fromId: NODE_B, toId: NODE_C, forwardPath: 'IndexSeek', weight: 0.6 }),
+            makeSemanticEdge({ id: 'e-ct-defines', fromId: NODE_C, toId: NODE_T, typeName: 'Defines', weight: 0.5 }),
+        ];
+
+        const topOne = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 4,
+            MaxNodes: 50,
+            MaxPaths: 1,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(topOne).toHaveLength(1);
+        expect(topOne[0].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        expect(topOne[0].Edges.map((e) => e.ID)).toEqual(['e-ab', 'e-bc', 'e-ct-defines']);
+
+        const topTwo = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 4,
+            MaxNodes: 50,
+            MaxPaths: 2,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(topTwo).toHaveLength(2);
+        expect(topTwo[0].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        expect(topTwo[1].SemanticTier).toBe(SEMANTIC_TIER_SCHEMA);
+        expect(topTwo[0].TotalCost!).toBeGreaterThan(topTwo[1].TotalCost!);
+    });
+
+    it('returns top 5 paths in strict lexicographic order across Tier 0, Tier 1, and Tier 2 (Finding 271 / 274b)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B_Tier0_Cheap'],
+            [NODE_C, 'C_Tier0_Expensive'],
+            [NODE_D, 'D_Tier1_Idx'],
+            [NODE_X, 'X_Tier1_Scan'],
+            [NODE_Y, 'Y_Tier2_Proposed'],
+            [NODE_Z, 'Z_Tier2_Disfavored'],
+            [NODE_T, 'T'],
+        ]);
+        const edges: GraphEdgeView[] = [
+            // Tier 0 cheap (Defines 0.9 + Ref 0.8)
+            makeSemanticEdge({ id: 't0-cheap-1', fromId: NODE_A, toId: NODE_B, weight: 0.9 }),
+            makeRefEdge({ id: 't0-cheap-2', fromId: NODE_B, toId: NODE_T, forwardPath: 'PrimaryKey', weight: 0.8 }),
+            // Tier 0 more expensive (Ref 0.5 + Defines 0.4) — endorsed on 2nd hop
+            makeRefEdge({ id: 't0-exp-1', fromId: NODE_A, toId: NODE_C, forwardPath: 'PrimaryKey', weight: 0.5 }),
+            makeSemanticEdge({ id: 't0-exp-2', fromId: NODE_C, toId: NODE_T, weight: 0.4 }),
+            // Tier 1 tied meaning (Ref 0.6 + Ref 0.6), indexed
+            makeRefEdge({ id: 't1-idx-1', fromId: NODE_A, toId: NODE_D, forwardPath: 'PrimaryKey', targetRows: 100, weight: 0.6 }),
+            makeRefEdge({ id: 't1-idx-2', fromId: NODE_D, toId: NODE_T, forwardPath: 'PrimaryKey', targetRows: 100, weight: 0.6 }),
+            // Tier 1 tied meaning (Ref 0.6 + Ref 0.6), table scan
+            makeRefEdge({ id: 't1-scan-1', fromId: NODE_A, toId: NODE_X, forwardPath: 'TableScan', targetRows: 500_000, weight: 0.6 }),
+            makeRefEdge({ id: 't1-scan-2', fromId: NODE_X, toId: NODE_T, forwardPath: 'TableScan', targetRows: 500_000, weight: 0.6 }),
+            // Tier 2 (Proposed edge, very high weight)
+            makeSemanticEdge({ id: 't2-prop-1', fromId: NODE_A, toId: NODE_Y, weight: 1.0, status: 'Proposed' }),
+            makeRefEdge({ id: 't2-prop-2', fromId: NODE_Y, toId: NODE_T, forwardPath: 'PrimaryKey', weight: 1.0 }),
+            // Tier 2 (Disfavored node via Preferred Over, lower weight so ranks 6th and dropped by MaxPaths=5)
+            makeSemanticEdge({ id: 'e-pref-disfavor', fromId: NODE_D, toId: NODE_Z, typeName: 'Preferred Over', weight: 1.0 }),
+            makeRefEdge({ id: 't2-dis-1', fromId: NODE_A, toId: NODE_Z, forwardPath: 'PrimaryKey', weight: 0.3 }),
+            makeRefEdge({ id: 't2-dis-2', fromId: NODE_Z, toId: NODE_T, forwardPath: 'PrimaryKey', weight: 0.3 }),
+        ];
+
+        const paths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 2,
+            MaxNodes: 50,
+            MaxPaths: 5,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(paths).toHaveLength(5);
+        expect(paths.map((p) => p.SemanticTier)).toEqual([
+            SEMANTIC_TIER_ENDORSED,
+            SEMANTIC_TIER_ENDORSED,
+            SEMANTIC_TIER_SCHEMA,
+            SEMANTIC_TIER_SCHEMA,
+            SEMANTIC_TIER_DISFAVORED,
+        ]);
+        expect(paths.map((p) => p.Edges.map((e) => e.ID))).toEqual([
+            ['t0-cheap-1', 't0-cheap-2'],
+            ['t0-exp-1', 't0-exp-2'],
+            ['t1-idx-1', 't1-idx-2'],
+            ['t1-scan-1', 't1-scan-2'],
+            ['t2-prop-1', 't2-prop-2'],
+        ]);
+    });
+
+    it('never lets a cheaper prefix through node X block the only loopless continuation through X (Finding 271 / 274c)', async () => {
+        // A -> Y -> X is much cheaper than A -> Z -> X, but the ONLY endorsed path to T is
+        // X -[Defines]-> Y -> T. Prefix A -> Y -> X already visited Y, so A -> Z -> X MUST survive
+        // and produce the loopless Tier 0 path A -> Z -> X -> Y -> T.
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_Y, 'Y'],
+            [NODE_Z, 'Z'],
+            [NODE_X, 'X'],
+            [NODE_T, 'T'],
+        ]);
+        const edges: GraphEdgeView[] = [
+            makeRefEdge({ id: 'e-ay', fromId: NODE_A, toId: NODE_Y, forwardPath: 'PrimaryKey', weight: 0.99 }),
+            makeRefEdge({ id: 'e-yx', fromId: NODE_Y, toId: NODE_X, forwardPath: 'PrimaryKey', weight: 0.99 }),
+            makeRefEdge({ id: 'e-az', fromId: NODE_A, toId: NODE_Z, forwardPath: 'PrimaryKey', weight: 0.4 }),
+            makeRefEdge({ id: 'e-zx', fromId: NODE_Z, toId: NODE_X, forwardPath: 'PrimaryKey', weight: 0.4 }),
+            makeSemanticEdge({ id: 'e-xy-defines', fromId: NODE_X, toId: NODE_Y, typeName: 'Defines', weight: 0.9 }),
+            makeRefEdge({ id: 'e-yt', fromId: NODE_Y, toId: NODE_T, forwardPath: 'PrimaryKey', weight: 0.9 }),
+        ];
+
+        const paths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 4,
+            MaxNodes: 50,
+            MaxPaths: 2,
+            MinWeight: 0,
+            Direction: 'Out',
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(paths.length).toBeGreaterThanOrEqual(2);
+        expect(paths[0].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        expect(paths[0].Edges.map((e) => e.ID)).toEqual(['e-az', 'e-zx', 'e-xy-defines', 'e-yt']);
+        expect(paths[1].SemanticTier).toBe(SEMANTIC_TIER_SCHEMA);
+        expect(paths[1].Edges.map((e) => e.ID)).toEqual(['e-ay', 'e-yt']);
+    });
+
+    it('ranks parallel edges between the same pair of nodes accurately and distinctly (Finding 274d)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_T, 'T'],
+        ]);
+        const edges: GraphEdgeView[] = [
+            makeRefEdge({ id: 'e-parallel-scan', fromId: NODE_A, toId: NODE_T, forwardPath: 'TableScan', targetRows: 1_000_000, weight: 0.6 }),
+            makeRefEdge({ id: 'e-parallel-pk', fromId: NODE_A, toId: NODE_T, forwardPath: 'PrimaryKey', indexName: 'PK_T', targetRows: 100, weight: 0.6 }),
+            makeSemanticEdge({ id: 'e-parallel-defines', fromId: NODE_A, toId: NODE_T, typeName: 'Defines', weight: 0.5 }),
+        ];
+
+        const paths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 2,
+            MaxNodes: 50,
+            MaxPaths: 3,
+            MinWeight: 0,
+            IsCanonGraph: true,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(paths).toHaveLength(3);
+        expect(paths.map((p) => p.Edges.map((e) => e.ID))).toEqual([
+            ['e-parallel-defines'],
+            ['e-parallel-pk'],
+            ['e-parallel-scan'],
+        ]);
+        expect(paths[0].SemanticTier).toBe(SEMANTIC_TIER_ENDORSED);
+        expect(paths[1].SemanticTier).toBe(SEMANTIC_TIER_SCHEMA);
+        expect(paths[2].SemanticTier).toBe(SEMANTIC_TIER_SCHEMA);
+    });
+
+    it('surfaces LimitReached and NodesExpanded when MaxNodes budget truncates frontier expansion (Finding 273 / 274f)', async () => {
+        const fanNodes = [NODE_B, NODE_C, NODE_D, NODE_X, NODE_Y];
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_T, 'T'],
+            ...fanNodes.map((id, i): [string, string] => [id, `Mid_${i}`]),
+        ]);
+        const edges: GraphEdgeView[] = fanNodes.flatMap((mid, i) => [
+            makeRefEdge({ id: `e-a-${i}`, fromId: NODE_A, toId: mid, forwardPath: 'PrimaryKey', weight: 0.6 }),
+            makeRefEdge({ id: `e-${i}-t`, fromId: mid, toId: NODE_T, forwardPath: 'PrimaryKey', weight: 0.6 }),
+        ]);
+
+        // MaxNodes = 4 fits start + target + at most 2 of the 5 middle nodes
+        const detailed = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 2,
+            MaxNodes: 4,
+            MaxPaths: 3,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(detailed.LimitReached).toBe(true);
+        expect(detailed.NodesExpanded).toBeLessThanOrEqual(4);
+        expect(detailed.EndpointUnavailable).toBe(false);
+        expect(detailed.Paths.length).toBeGreaterThanOrEqual(1);
+        expect(detailed.Paths[0].Message).toContain('4-node limit');
+
+        const prompt = DescribePathsWithAnnotations(detailed.Paths, DefaultGraphNodeKey, {
+            LimitReached: detailed.LimitReached,
+            MaxNodes: 4,
+        });
+        expect(prompt).toContain('4-node limit');
+        expect(prompt).toContain('may not be optimal');
+    });
+
+    it('honors Direction (Out, In, Both) and edge.IsDirected (Finding 279)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+        ]);
+        const directedEdge = makeRefEdge({ id: 'e-dir', fromId: NODE_A, toId: NODE_B, forwardPath: 'PrimaryKey', isDirected: true });
+        const undirectedEdge = makeRefEdge({ id: 'e-undir', fromId: NODE_A, toId: NODE_B, forwardPath: 'PrimaryKey', isDirected: false });
+
+        // Directed edge A -> B with Direction='Out'
+        const outAB = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_B),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'Out',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [directedEdge]),
+        });
+        const outBA = await FindWeightedPaths({
+            From: refNode(NODE_B),
+            To: refNode(NODE_A),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'Out',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [directedEdge]),
+        });
+        expect(outAB).toHaveLength(1);
+        expect(outBA).toHaveLength(0);
+
+        // Directed edge A -> B with Direction='In' (traverses incoming edges: B -> A allowed, A -> B blocked)
+        const inBA = await FindWeightedPaths({
+            From: refNode(NODE_B),
+            To: refNode(NODE_A),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'In',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [directedEdge]),
+        });
+        const inAB = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_B),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'In',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [directedEdge]),
+        });
+        expect(inBA).toHaveLength(1);
+        expect(inAB).toHaveLength(0);
+
+        // Undirected edge A <-> B can be traversed either way even with Direction='Out' or 'In'
+        const undirOutBA = await FindWeightedPaths({
+            From: refNode(NODE_B),
+            To: refNode(NODE_A),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'Out',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [undirectedEdge]),
+        });
+        const undirInAB = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_B),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            Direction: 'In',
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, [undirectedEdge]),
+        });
+        expect(undirOutBA).toHaveLength(1);
+        expect(undirInAB).toHaveLength(1);
+    });
+
+    it('always ranks a Canon-endorsed path above a faster raw FK shortcut in a Canon graph', async () => {
+        const nodes = makeNodeMap([
+            [CUSTOMERS_ID, 'Customers'],
+            [CANON_VIEW_ID, 'ActiveRevenueView'],
+            [INVOICES_ID, 'Invoices'],
+        ]);
+        const edges: GraphEdgeView[] = [
             makeRefEdge({ id: 'e-raw-pk', fromId: CUSTOMERS_ID, toId: INVOICES_ID, forwardPath: 'PrimaryKey', indexName: 'PK_Invoices', targetRows: 100 }),
-            // 2-hop Canon-endorsed semantic path (Defines + TableScan FK)
-            {
-                ID: 'e-canon-defines',
-                GraphName: 'MJ Schema',
-                TypeName: 'Defines',
-                Source: refNode(CUSTOMERS_ID),
-                Target: refNode(CANON_VIEW_ID),
-                IsDirected: true,
-                Weight: 0.9,
-                Description: 'Canon endorsed view',
-                Attributes: null,
-                Origin: 'Declared',
-                Status: 'Approved',
-                Confidence: 1,
-            },
+            makeSemanticEdge({ id: 'e-canon-defines', fromId: CUSTOMERS_ID, toId: CANON_VIEW_ID, typeName: 'Defines', weight: 0.9 }),
             makeRefEdge({ id: 'e-canon-to-inv', fromId: CANON_VIEW_ID, toId: INVOICES_ID, forwardPath: 'TableScan', targetRows: 5_000_000 }),
         ];
 
@@ -395,20 +946,9 @@ describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D
             MaxNodes: 50,
             MaxPaths: 2,
             MinWeight: 0,
+            IsCanonGraph: true,
             NodeKey: DefaultGraphNodeKey,
-            GetEdgesForFrontier: async (frontier) => {
-                const keys = new Set(frontier.map(DefaultGraphNodeKey));
-                return edges.filter((e) => keys.has(DefaultGraphNodeKey(e.Source)) || keys.has(DefaultGraphNodeKey(e.Target)));
-            },
-            ResolveVisibleNodes: async (candidates) => {
-                const out = new Map<string, GraphNodeView>();
-                for (const c of candidates) {
-                    const k = DefaultGraphNodeKey(c);
-                    const v = nodes.get(k);
-                    if (v) out.set(k, v);
-                }
-                return out;
-            },
+            ...makeGraphCallbacks(nodes, edges),
         });
 
         expect(paths).toHaveLength(2);
@@ -419,32 +959,16 @@ describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D
     });
 
     it('demotes paths crossing a Preferred Over target into SEMANTIC_TIER_DISFAVORED', async () => {
-        const nodes = new Map<string, GraphNodeView>([
-            [DefaultGraphNodeKey(refNode(CUSTOMERS_ID)), viewNode(CUSTOMERS_ID, 'Customers')],
-            [DefaultGraphNodeKey(refNode(LEGACY_BRIDGE_ID)), viewNode(LEGACY_BRIDGE_ID, 'LegacyBridge')],
-            [DefaultGraphNodeKey(refNode(ACTIVE_BRIDGE_ID)), viewNode(ACTIVE_BRIDGE_ID, 'ActiveBridge')],
-            [DefaultGraphNodeKey(refNode(INVOICES_ID)), viewNode(INVOICES_ID, 'Invoices')],
+        const nodes = makeNodeMap([
+            [CUSTOMERS_ID, 'Customers'],
+            [LEGACY_BRIDGE_ID, 'LegacyBridge'],
+            [ACTIVE_BRIDGE_ID, 'ActiveBridge'],
+            [INVOICES_ID, 'Invoices'],
         ]);
         const edges: GraphEdgeView[] = [
-            // ActiveBridge Preferred Over LegacyBridge
-            {
-                ID: 'e-pref',
-                GraphName: 'MJ Schema',
-                TypeName: 'Preferred Over',
-                Source: refNode(ACTIVE_BRIDGE_ID),
-                Target: refNode(LEGACY_BRIDGE_ID),
-                IsDirected: true,
-                Weight: 1,
-                Description: 'ActiveBridge preferred over LegacyBridge',
-                Attributes: null,
-                Origin: 'Declared',
-                Status: 'Approved',
-                Confidence: 1,
-            },
-            // Fast path through LegacyBridge
+            makeSemanticEdge({ id: 'e-pref', fromId: ACTIVE_BRIDGE_ID, toId: LEGACY_BRIDGE_ID, typeName: 'Preferred Over', weight: 1 }),
             makeRefEdge({ id: 'e-leg-1', fromId: CUSTOMERS_ID, toId: LEGACY_BRIDGE_ID, forwardPath: 'PrimaryKey', targetRows: 10 }),
             makeRefEdge({ id: 'e-leg-2', fromId: LEGACY_BRIDGE_ID, toId: INVOICES_ID, forwardPath: 'PrimaryKey', targetRows: 10 }),
-            // Slower path through ActiveBridge
             makeRefEdge({ id: 'e-act-1', fromId: CUSTOMERS_ID, toId: ACTIVE_BRIDGE_ID, forwardPath: 'TableScan', targetRows: 500_000 }),
             makeRefEdge({ id: 'e-act-2', fromId: ACTIVE_BRIDGE_ID, toId: INVOICES_ID, forwardPath: 'TableScan', targetRows: 500_000 }),
         ];
@@ -457,19 +981,7 @@ describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D
             MaxPaths: 2,
             MinWeight: 0,
             NodeKey: DefaultGraphNodeKey,
-            GetEdgesForFrontier: async (frontier) => {
-                const keys = new Set(frontier.map(DefaultGraphNodeKey));
-                return edges.filter((e) => keys.has(DefaultGraphNodeKey(e.Source)) || keys.has(DefaultGraphNodeKey(e.Target)));
-            },
-            ResolveVisibleNodes: async (candidates) => {
-                const out = new Map<string, GraphNodeView>();
-                for (const c of candidates) {
-                    const k = DefaultGraphNodeKey(c);
-                    const v = nodes.get(k);
-                    if (v) out.set(k, v);
-                }
-                return out;
-            },
+            ...makeGraphCallbacks(nodes, edges),
         });
 
         expect(paths.length).toBeGreaterThanOrEqual(2);
@@ -479,10 +991,17 @@ describe('WeightedPathFinder (exact additive Dijkstra, Canon-first, Yen top-k, D
         expect(paths[1].SemanticTier).toBe(SEMANTIC_TIER_DISFAVORED);
     });
 
-    it('enforces D45 IsActiveEntityForPathSearch for Active vs Deprecated/Disabled entities', () => {
+    it('enforces D45 IsActiveEntityForPathSearch and IsActiveNodeEntityForPathSearch (Finding 278)', () => {
         expect(IsActiveEntityForPathSearch({ Status: 'Active' })).toBe(true);
         expect(IsActiveEntityForPathSearch({ Status: 'Deprecated' })).toBe(false);
         expect(IsActiveEntityForPathSearch({ Status: 'Disabled' })).toBe(false);
         expect(IsActiveEntityForPathSearch(undefined)).toBe(false);
+
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' })).toBe(true);
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Deprecated' })).toBe(false);
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Disabled' })).toBe(false);
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, { Status: 'Active' })).toBe(true);
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, { Status: 'Deprecated' })).toBe(false);
+        expect(IsActiveNodeEntityForPathSearch({ Status: 'Active' }, null)).toBe(false);
     });
 });

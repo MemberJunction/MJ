@@ -6,6 +6,7 @@ import {
     GraphEngine,
     SEMANTIC_TIER_ENDORSED,
     SEMANTIC_TIER_SCHEMA,
+    UNAVAILABLE_ENDPOINT_MESSAGE,
     type GraphPath,
     type GraphPathRequestResult,
 } from '@memberjunction/core-entities';
@@ -26,6 +27,7 @@ function runParams(inputs: Record<string, unknown>): RunActionParams {
         { Name: 'Paths', Value: null, Type: 'Output' },
         { Name: 'PromptText', Value: null, Type: 'Output' },
         { Name: 'HopCount', Value: null, Type: 'Output' },
+        { Name: 'MaxPathsUsed', Value: null, Type: 'Output' },
     );
     return {
         Action: { ID: 'A1', Name: 'Find Graph Path' } as RunActionParams['Action'],
@@ -35,7 +37,7 @@ function runParams(inputs: Record<string, unknown>): RunActionParams {
     };
 }
 
-describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => {
+describe('FindGraphPathAction weighted strategy, MaxPaths, node-limit, and endpoint handling (MJ #6956)', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
@@ -58,9 +60,38 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
         expect(res.ResultCode).toBe('INVALID_PARAMETER');
     });
 
-    it('forwards Strategy=Weighted and clamped MaxPaths and returns top-k Paths with multi-path PromptText', async () => {
+    it('rejects Strategy=HopFirst (explicit or default) combined with MaxPaths > 1 with INVALID_PARAMETER (Finding 280)', async () => {
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+
+        const action = new FindGraphPathAction();
+        const explicitRes = await action.Run(
+            runParams({
+                GraphName: 'MJ Schema',
+                From: { EntityName: 'MJ: Entities', RecordID: 'E1' },
+                To: { EntityName: 'MJ: Entities', RecordID: 'E2' },
+                Strategy: 'HopFirst',
+                MaxPaths: 3,
+            }),
+        );
+        expect(explicitRes.Success).toBe(false);
+        expect(explicitRes.ResultCode).toBe('INVALID_PARAMETER');
+
+        const defaultRes = await action.Run(
+            runParams({
+                GraphName: 'MJ Schema',
+                From: { EntityName: 'MJ: Entities', RecordID: 'E1' },
+                To: { EntityName: 'MJ: Entities', RecordID: 'E2' },
+                MaxPaths: 2,
+            }),
+        );
+        expect(defaultRes.Success).toBe(false);
+        expect(defaultRes.ResultCode).toBe('INVALID_PARAMETER');
+    });
+
+    it('forwards Strategy=Weighted and clamped MaxPaths, returns MaxPathsUsed=5 and top-k Paths with multi-path PromptText (Finding 276)', async () => {
+        vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Canon', Status: 'Active' } as never);
 
         const path1: GraphPath = {
             Found: true,
@@ -71,7 +102,7 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
             Edges: [
                 {
                     ID: 'edge-1',
-                    GraphName: 'MJ Schema',
+                    GraphName: 'MJ Canon',
                     TypeName: 'Defines',
                     Source: { EntityName: 'MJ: Entities', RecordID: '1' },
                     Target: { EntityName: 'MJ: Entities', RecordID: '2' },
@@ -99,7 +130,7 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
 
         const spy = vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
             Status: 'Found',
-            GraphName: 'MJ Schema',
+            GraphName: 'MJ Canon',
             Path: path1,
             AlternativePaths: [path2],
             Candidates: [],
@@ -108,7 +139,7 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
 
         const action = new FindGraphPathAction();
         const params = runParams({
-            GraphName: 'MJ Schema',
+            GraphName: 'MJ Canon',
             From: { EntityName: 'MJ: Entities', RecordID: '1' },
             To: { EntityName: 'MJ: Entities', RecordID: '2' },
             Strategy: 'Weighted',
@@ -119,7 +150,7 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
         expect(res.Success).toBe(true);
         expect(res.ResultCode).toBe('SUCCESS');
         expect(spy).toHaveBeenCalledWith(
-            ['MJ Schema'],
+            ['MJ Canon'],
             { EntityName: 'MJ: Entities', RecordID: '1' },
             { EntityName: 'MJ: Entities', RecordID: '2' },
             expect.objectContaining({ Strategy: 'Weighted', MaxPaths: 5 }),
@@ -128,7 +159,75 @@ describe('FindGraphPathAction weighted strategy and MaxPaths (MJ #6956)', () => 
         );
         const pathsOut = params.Params.find((p) => p.Name === 'Paths')?.Value as GraphPath[] | undefined;
         const promptOut = params.Params.find((p) => p.Name === 'PromptText')?.Value;
+        const maxPathsUsedOut = params.Params.find((p) => p.Name === 'MaxPathsUsed')?.Value;
         expect(pathsOut).toHaveLength(2);
         expect(promptOut).toBe('### Top 2 Graph Paths');
+        expect(maxPathsUsedOut).toBe(5);
+    });
+
+    it('returns NODE_LIMIT_REACHED and notes truncation in PromptText when the node budget is hit (Finding 273)', async () => {
+        vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+
+        const truncatedPath: GraphPath = {
+            Found: true,
+            Nodes: [
+                { Key: 'e|1', EntityName: 'MJ: Entities', RecordID: '1', Label: 'Orders', Icon: null, Description: null },
+                { Key: 'e|2', EntityName: 'MJ: Entities', RecordID: '2', Label: 'Customers', Icon: null, Description: null },
+            ],
+            Edges: [],
+            PathWeight: 0.5,
+            Message: 'Search stopped at the 10-node limit; the returned path may not be optimal.',
+        };
+        vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
+            Status: 'Found',
+            GraphName: 'MJ Schema',
+            Path: truncatedPath,
+            AlternativePaths: [],
+            Candidates: [],
+        } as GraphPathRequestResult);
+        vi.spyOn(GraphEngine.Instance, 'DescribePathForPrompt').mockReturnValue('### Graph Path');
+
+        const action = new FindGraphPathAction();
+        const params = runParams({
+            GraphName: 'MJ Schema',
+            From: { EntityName: 'MJ: Entities', RecordID: '1' },
+            To: { EntityName: 'MJ: Entities', RecordID: '2' },
+            Strategy: 'Weighted',
+            MaxNodes: 10,
+        });
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(true);
+        expect(res.ResultCode).toBe('NODE_LIMIT_REACHED');
+        const promptOut = String(params.Params.find((p) => p.Name === 'PromptText')?.Value ?? '');
+        expect(promptOut).toContain('10-node limit');
+        expect(promptOut).toContain('may not be optimal');
+    });
+
+    it('returns ENDPOINT_UNAVAILABLE with the unified message when start or end is inactive or unreadable (Finding 277)', async () => {
+        vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+        vi.spyOn(GraphEngine.Instance, 'GetGraph').mockReturnValue({ ID: 'G1', Name: 'MJ Schema', Status: 'Active' } as never);
+
+        vi.spyOn(CanonGraphEngine.Instance, 'FindPathAcrossGraphs').mockResolvedValue({
+            Status: 'NoPath',
+            GraphName: 'MJ Schema',
+            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: UNAVAILABLE_ENDPOINT_MESSAGE },
+            Candidates: [],
+        } as GraphPathRequestResult);
+
+        const action = new FindGraphPathAction();
+        const params = runParams({
+            GraphName: 'MJ Schema',
+            From: { EntityName: 'MJ: Entities', RecordID: '1' },
+            To: { EntityName: 'MJ: Entities', RecordID: '2' },
+            Strategy: 'Weighted',
+        });
+        const res = await action.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('ENDPOINT_UNAVAILABLE');
+        expect(res.Message).toBe(UNAVAILABLE_ENDPOINT_MESSAGE);
+        expect(params.Params.find((p) => p.Name === 'PromptText')?.Value).toBe(UNAVAILABLE_ENDPOINT_MESSAGE);
     });
 });

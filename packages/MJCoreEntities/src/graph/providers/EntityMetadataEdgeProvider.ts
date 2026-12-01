@@ -23,7 +23,8 @@ export type EntityReferenceAccessPath =
     | 'UniqueIndex'
     | 'IndexSeek'
     | 'FilteredIndex'
-    | 'TableScan';
+    | 'TableScan'
+    | 'Unknown';
 
 /** Directional physical index access facts attached to `References` edges (MJ #6956). */
 export interface EntityReferenceAccessInfo {
@@ -56,6 +57,7 @@ const ACCESS_PATH_RANK: Record<EntityReferenceAccessPath, number> = {
     IndexSeek: 2,
     FilteredIndex: 3,
     TableScan: 4,
+    Unknown: 5,
 };
 
 function resolveIndexFieldName(
@@ -84,12 +86,23 @@ function buildEntityFieldNameMap(entity: EntityInfo): UUIDMap<string> {
 /**
  * Evaluates the best physical access path for looking up `columnName` on `entity` using loaded
  * `EntityInfo.ActiveIndexes` metadata (from MJ #6932), with fallback to `PrimaryKeys` and
- * `UniqueKeySets` when index catalog rows are absent. Zero database queries.
+ * `UniqueKeySets` when index catalog rows are absent. When an entity has no active index rows
+ * and the column is neither a primary key nor a unique key set, reports `'Unknown'` (never
+ * fabricating a `'TableScan'`). Zero database queries.
  */
 export function EvaluateEntityColumnAccess(
     entity: EntityInfo | null | undefined,
     columnName: string | null | undefined,
 ): EntityReferenceAccessInfo {
+    const unknownAccess: EntityReferenceAccessInfo = {
+        AccessPath: 'Unknown',
+        IndexName: null,
+        IndexType: null,
+        IsUnique: false,
+        HasFilter: false,
+        FilterDefinition: null,
+        IncludeColumns: [],
+    };
     const tableScan: EntityReferenceAccessInfo = {
         AccessPath: 'TableScan',
         IndexName: null,
@@ -100,7 +113,7 @@ export function EvaluateEntityColumnAccess(
         IncludeColumns: [],
     };
     if (!entity || !columnName || columnName.trim().length === 0) {
-        return tableScan;
+        return unknownAccess;
     }
     const targetCol = columnName.trim().toLowerCase();
     const activeIndexes: readonly EntityIndexInfo[] = Array.isArray(entity.ActiveIndexes) ? entity.ActiveIndexes : [];
@@ -176,7 +189,8 @@ export function EvaluateEntityColumnAccess(
             IncludeColumns: [],
         };
     }
-    return tableScan;
+    // Without active index catalog rows, we do not know whether an index exists on this column.
+    return activeIndexes.length === 0 ? unknownAccess : tableScan;
 }
 
 function estimateReferenceCardinality(entity: EntityInfo, field: EntityFieldInfo): 'OneToOne' | 'ManyToOne' {

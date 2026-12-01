@@ -31,6 +31,7 @@ import {
     type ResolveSourceAuthorityParams,
 } from '../graph/ConceptAuthorityResolver';
 import { ProposeEntityDomains, type DomainProposal, type ProposeEntityDomainsOptions } from '../graph/DomainClustering';
+import { UNAVAILABLE_ENDPOINT_MESSAGE } from '../graph/WeightedPathFinder';
 import type {
     GraphExpandedEdge,
     GraphExpandedNode,
@@ -150,9 +151,18 @@ export interface GraphEndpointResolution {
  * - `GraphNotFound`: the graph is unknown or not active.
  */
 export interface GraphPathRequestResult {
-    Status: 'Found' | 'NoPath' | 'AmbiguousEndpoint' | 'EndpointNotFound' | 'GraphNotFound';
+    Status:
+        | 'Found'
+        | 'NoPath'
+        | 'NodeLimitReached'
+        | 'EndpointUnavailable'
+        | 'AmbiguousEndpoint'
+        | 'EndpointNotFound'
+        | 'GraphNotFound';
     Path: GraphPath;
     Endpoint?: 'From' | 'To';
+    /** `true` when frontier expansion stopped at `MaxNodes` (Finding 273). */
+    LimitReached?: boolean;
     Candidates: ConceptMatch[];
     /** The graph the path was searched in, when a search ran (set by {@link CanonGraphEngine.FindPathAcrossGraphs}). */
     GraphName?: string;
@@ -561,14 +571,53 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Status: 'EndpointNotFound', Path: emptyPath(undefined), Candidates: [] };
         }
         if (options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1)) {
-            const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
-            if (paths.length > 0 && paths[0].Found) {
-                return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [] };
+            const detailed = await GraphEngine.Instance.FindPathsDetailed(
+                graph.Name,
+                start.Node,
+                end.Node,
+                effectiveOptions,
+                user,
+                provider,
+            );
+            if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
+                return {
+                    Status: 'Found',
+                    Path: detailed.Paths[0],
+                    AlternativePaths: detailed.Paths.slice(1),
+                    LimitReached: detailed.LimitReached || undefined,
+                    Candidates: [],
+                };
+            }
+            if (detailed.EndpointUnavailable) {
+                return {
+                    Status: 'EndpointUnavailable',
+                    Path: { ...emptyPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true },
+                    AlternativePaths: [],
+                    Candidates: [],
+                };
+            }
+            if (detailed.LimitReached) {
+                return {
+                    Status: 'NodeLimitReached',
+                    Path: { ...emptyPath('No path found (the search stopped at the node limit).'), LimitReached: true },
+                    AlternativePaths: [],
+                    LimitReached: true,
+                    Candidates: [],
+                };
             }
             return { Status: 'NoPath', Path: emptyPath(undefined), AlternativePaths: [], Candidates: [] };
         }
         const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
-        return { Status: path.Found ? 'Found' : 'NoPath', Path: path, Candidates: [] };
+        if (path.Found) {
+            return { Status: 'Found', Path: path, LimitReached: path.LimitReached || undefined, Candidates: [] };
+        }
+        if (path.EndpointUnavailable) {
+            return { Status: 'EndpointUnavailable', Path: path, Candidates: [] };
+        }
+        if (path.LimitReached) {
+            return { Status: 'NodeLimitReached', Path: path, LimitReached: true, Candidates: [] };
+        }
+        return { Status: 'NoPath', Path: path, Candidates: [] };
     }
 
     /**
@@ -634,28 +683,69 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Status: 'NoPath', Path: emptyPath('The two endpoints are not in a common graph.'), Candidates: [] };
         }
         const useMultiPath = options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1);
-        let firstNoPath: { GraphName: string; Path: GraphPath } | null = null;
+        let firstNoPath: { GraphName: string; Path: GraphPath; Status: 'NoPath' | 'NodeLimitReached' | 'EndpointUnavailable' } | null = null;
         for (const graph of shared) {
             if (useMultiPath) {
-                const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
-                if (paths.length > 0 && paths[0].Found) {
-                    return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [], GraphName: graph.Name };
+                const detailed = await GraphEngine.Instance.FindPathsDetailed(
+                    graph.Name,
+                    start.Node,
+                    end.Node,
+                    effectiveOptions,
+                    user,
+                    provider,
+                );
+                if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
+                    return {
+                        Status: 'Found',
+                        Path: detailed.Paths[0],
+                        AlternativePaths: detailed.Paths.slice(1),
+                        LimitReached: detailed.LimitReached || undefined,
+                        Candidates: [],
+                        GraphName: graph.Name,
+                    };
                 }
-                if (!firstNoPath) {
-                    firstNoPath = { GraphName: graph.Name, Path: emptyPath(undefined) };
+                const missStatus = detailed.EndpointUnavailable
+                    ? 'EndpointUnavailable'
+                    : detailed.LimitReached
+                      ? 'NodeLimitReached'
+                      : 'NoPath';
+                const missPath: GraphPath = detailed.EndpointUnavailable
+                    ? { ...emptyPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true }
+                    : detailed.LimitReached
+                      ? { ...emptyPath('No path found (the search stopped at the node limit).'), LimitReached: true }
+                      : emptyPath(undefined);
+                if (!firstNoPath || (firstNoPath.Status === 'NoPath' && missStatus !== 'NoPath')) {
+                    firstNoPath = { GraphName: graph.Name, Path: missPath, Status: missStatus };
                 }
                 continue;
             }
             const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
             if (path.Found) {
-                return { Status: 'Found', Path: path, Candidates: [], GraphName: graph.Name };
+                return {
+                    Status: 'Found',
+                    Path: path,
+                    LimitReached: path.LimitReached || undefined,
+                    Candidates: [],
+                    GraphName: graph.Name,
+                };
             }
-            if (!firstNoPath) {
-                firstNoPath = { GraphName: graph.Name, Path: path };
+            const missStatus = path.EndpointUnavailable
+                ? 'EndpointUnavailable'
+                : path.LimitReached
+                  ? 'NodeLimitReached'
+                  : 'NoPath';
+            if (!firstNoPath || (firstNoPath.Status === 'NoPath' && missStatus !== 'NoPath')) {
+                firstNoPath = { GraphName: graph.Name, Path: path, Status: missStatus };
             }
         }
         if (firstNoPath) {
-            return { Status: 'NoPath', Path: firstNoPath.Path, Candidates: [], GraphName: firstNoPath.GraphName };
+            return {
+                Status: firstNoPath.Status,
+                Path: firstNoPath.Path,
+                LimitReached: firstNoPath.Status === 'NodeLimitReached' ? true : undefined,
+                Candidates: [],
+                GraphName: firstNoPath.GraphName,
+            };
         }
         return { Status: 'NoPath', Path: emptyPath(undefined), Candidates: [] };
     }
