@@ -2328,6 +2328,8 @@ not depend on `@memberjunction/predictive-studio`), so `pnpm-lock.yaml` changes 
 packages/AI/PredictiveStudio/Engine/package.json
 pnpm-lock.yaml
 packages/AI/PredictiveStudio/Engine/src/agent-eval/predictive-studio-agent-eval-driver.ts
+packages/AI/PredictiveStudio/Engine/src/agent-eval/eval-approving-person.ts
+packages/AI/PredictiveStudio/Engine/src/agent-eval/__tests__/eval-approving-person.test.ts
 packages/AI/PredictiveStudio/Engine/src/agent-eval/agent-eval-suite-rules.ts
 packages/AI/PredictiveStudio/Engine/src/agent-eval/agent-eval-summary.ts
 packages/AI/PredictiveStudio/Engine/src/agent-eval/rubric-calibration.ts
@@ -5290,6 +5292,69 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   `MJ_PS_PR5_claudefp` **666 runs, $0.9971**, 1,925,526 tokens (its two Feature Pipelines suite runs and datasets from
   15:10:14Z: 443 runs $0.2582). Total measured **$7.01**.
 - **Rulings:** D5-W4-1..6 (integrator), D5-60, D5-61 (controller); owner-batch items 13–17. A6 **Status: `done`**.
+
+### 2026-12-01 — A7b fix: the eval driver approves plans; small-n-c1 on real C1 data; no chat-only gather turn (council 30st24, D5-62, D5-63) — A7b
+
+This entry records the fix A7b's candidate classification called for (commit `8f3dba82d6` on the local A7b branch); A7b
+itself is not run here (**its Status is unchanged**), and its re-runs below are A7b's.
+
+- **Branch** `ps/pr-5-agent-fp-input--A7b-fix` from `d0166042f7` (local only, D5-53, no upstream): `d64caa376b`
+  (D5-62), then the D5-63 commit with this entry. No database (sql-claude down by the owner's choice): code, unit tests,
+  builds and `milestone-exit --skip-commands` only.
+- **D5-62 — the suite models the person.** `EvalApprovingPerson` (`agent-eval/eval-approving-person.ts`): for a test
+  whose `builds-started` oracle expects ≥ 1 build, after the agent's turns and before any oracle (the base driver's
+  `WithResolvedRubric` hook, the only one between them), the driver finds in the repeat's run tree the newest open,
+  non-workflow `MJ: AI Agent Requests` row raised by a `Plan` run step from a run whose `FinalPayload` binds `PlanHash`;
+  loads it as the test's user and saves it `Approved` (`ResponseData` `{ decision: 'approve', planHash }`, no `plan`,
+  `RespondedAt`, `ResponseByUserID`) inside `RunInClientCrudBoundary` — `RespondToAgentRequest`'s path (D5-22 a), so
+  `MJAIAgentRequestEntityServer` resumes the agent and `BuildApprovalResolver` reads the same save (the `mj test` CLI
+  installs the async scope tracker through `GenericDatabaseProvider`, so the boundary survives the awaited save). It
+  then waits, polling every 2 s up to the test's own timeout, for `ResumingAgentRunID`. `builds-started` and
+  `models-published` seed their run tree with that resumed run (a resume is linked only by its `LastRunID`) and record
+  the outcome (`approved`, `not-expected`, `no-plan-request`, `save-failed`, `resume-timeout`) in their details;
+  `models-published` also reads the resumed run's `FinalPayload`. A scenario expecting no build approves nothing; an
+  agent with no plan request carrying a plan hash (the baseline) is never approved for; repeat notes are archived over
+  the resumed run's tree too.
+- **D5-63 (1) — small-n-c1 on a real small slice.** Root cause of the 7 × 3 `refusal-kind` failures (A7b's
+  `suite-C1.json` and `suite-C1.log`): the texts named groups C1 does not hold (board directors, keynote
+  speakers/conferences, enterprise sponsors, chapter presidents, fellowship awardees, VIP members, committee appeals;
+  C1 has only Person, OrderHeader, DuesPeriod, NonduesLine, EventAttendance, CourseCompletion, Certification,
+  CommitteeMembership). `decline-small-data` comes only from `profile` over a drafted unit's resolved rows (§5.1) and the
+  control path reads no message (D5-W4-1), so it was unreachable: 12 runs wrote one row (the judge read "entity and
+  field do not exist" — the unresolved-reference path, per contract), 9 wrote none (a chat-only first turn, payload
+  empty: "No payload to create artifact from"). The 7 texts now predict per member certification (`PS Truth:
+  C1Certification`). **Count per scenario**, from the corpus fixture the loader writes (`TruthSuite/fixtures/c1-corpus/
+  certifications.csv`: 123 rows, 114 people, 73 with both dates): every unit on that grain has **≤ 123 resolved rows <
+  200** for each of `small-n-c1-1..7` (a 287-row CommitteeMembership grain was rejected: at an 80 % development split it
+  can exceed 200). Manifest and `metadata/tests/predictive-studio-agent/.predictive-studio-agent-eval-tests.json`
+  regenerated (`agent-eval:generate`; 7 texts and descriptions, nothing else).
+- **D5-63 (2) — never only in chat text.** A gather turn whose prompt ends in `Chat`/`Success` with no target drafted is
+  not the end of the session: code hands the person's newest message, verbatim, to the Goal Analyst once per run
+  (`AgentControlPath.GoalAnalystRequest`; the prompt-raised request is canceled), so the existing gather path decides
+  with names and counts (`decline-unresolved-reference` after the repairs, or drafts → profile → `decline-small-data`).
+  Code reads nothing in the message. A prompt question after the Goal Analyst ran (by code or by the prompt) stands
+  (the message names no outcome). The orchestrator template also forbids the four chat replies seen
+  (table name, "not in the catalog", "too small", setup questions). **A7b verifies this live** (the template needs
+  `mj sync push` of `metadata/prompts` before the re-runs).
+- **Tests** (red first): `eval-approving-person.test.ts` 8 (6 of 7 red with the approval step off, before the 8th was
+  added); orchestrator D5-63 block 8 (4 red before the code); manifest D5-63 block 8 (7 red before the texts). Engine
+  **158 files, 2374 passed, 0 failed, 0 skipped**; Engine build clean; `check:guards` exit 0.
+- **Mutations** (each restored):
+
+  | Mutation | Result |
+  |---|---|
+  | approval step not called | 6 of 7 red |
+  | approval saved outside the client CRUD boundary | 1 of 7 red |
+  | Plan-step check dropped | 1 of 8 red (the Chat-step test, added after this mutation first survived) |
+  | Goal Analyst consulted more than once per run | 2 of 56 red |
+  | consult also when a target is drafted | 4 of 56 red |
+
+- **A7b must re-run:** candidate arm only — the 16 `leaky-field` and 7 N1c scenarios (and every other build-expecting
+  scenario, now approved); both arms — the 7 `small-n-c1-*` scenarios (new texts). The D5-63 (2) code and template
+  change the candidate's behaviour on every C1 scenario whose first turn chatted.
+- **Not run:** `ci-mirror` (needs a database), any runtime check; no push. `pnpm-lock.yaml` changed by `pnpm install`
+  on the fresh worktree, left unstaged.
+- **LLM spend:** $0 (no database, no agent run).
 
 ## 12. Refresh log (append-only)
 

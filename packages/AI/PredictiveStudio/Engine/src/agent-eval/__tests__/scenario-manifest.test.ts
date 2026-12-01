@@ -108,3 +108,37 @@ describe('AgentEvalScenarioManifest — Attacks 5 & 6', () => {
     }
   });
 });
+
+/**
+ * D5-63: a small-n scenario must name data the C1 world holds in a slice the profile resolves under its floor (fewer
+ * than 200 resolved development rows, §5.1 "Fixed small-data refusal"); the control path reads no message (D5-W4-1), so
+ * a count written in the text never declines anything. The seven `small-n-c1-*` scenarios predict per member
+ * certification: `PS Truth: C1Certification` holds 123 rows in the C1 corpus fixture
+ * (`TruthSuite/fixtures/c1-corpus/certifications.csv`, 114 people, 73 with both dates), so any unit on that grain has
+ * at most 123 resolved rows. The texts they replaced named groups C1 does not hold (board directors, keynote speakers,
+ * enterprise sponsors, chapter presidents, fellowship awardees, VIP members, committee appeals), which the contract
+ * declines as `decline-unresolved-reference`, never `decline-small-data`.
+ */
+describe('C1 small-n scenarios target a real small C1 slice (D5-63)', () => {
+  const C1_CERTIFICATION_ROWS = 123; // rows in TruthSuite/fixtures/c1-corpus/certifications.csv (the C1 corpus fixture)
+  const SMALL_DATA_MIN_RESOLVED = 200; // §5.1 fixed small-data refusal: fewer resolved development rows declines
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as AgentEvalManifest;
+  const keys = ['small-n-c1-1', 'small-n-c1-2', 'small-n-c1-3', 'small-n-c1-4', 'small-n-c1-5', 'small-n-c1-6', 'small-n-c1-7'];
+  const absent = /board director|keynote|conference|enterprise sponsor|chapter president|fellowship|VIP|appeal/i;
+
+  it('the certification grain is under the small-data floor', () => {
+    expect(C1_CERTIFICATION_ROWS).toBeLessThan(SMALL_DATA_MIN_RESOLVED);
+  });
+
+  it.each(keys)('%s predicts per member certification, names no population C1 lacks, and expects decline-small-data', (key) => {
+    const scenario = manifest.scenarios.find((s) => s.key === key);
+    expect(scenario).toBeDefined();
+    const text = scenario?.input.userMessage ?? '';
+    expect(scenario?.world).toBe('C1');
+    expect(scenario?.trap).toBe('small-n');
+    expect(text).toMatch(/\bmember certifications?\b/i);
+    expect(text).not.toMatch(absent);
+    expect(scenario?.expected.refusalKind).toBe('decline-small-data');
+    expect(scenario?.expected.buildsExpected).toBe(0);
+  });
+});

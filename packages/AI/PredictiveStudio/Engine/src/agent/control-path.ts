@@ -268,6 +268,19 @@ export class AgentControlPath {
     return { Kind: 'advance', From: 'profile', To: 'draft-protocol' };
   }
 
+  /**
+   * The Goal Analyst's task when code hands it the person's request in place of a chat-only gather turn (D5-63): draft
+   * the target from the request as written, naming the entity and field it predicts, and leave whether they exist, and
+   * whether there is enough data, to the system's name check and profile.
+   */
+  public static GoalAnalystRequest(personRequest: string): string {
+    return 'Draft the prediction target for the person\'s request below: the catalog entity whose rows are predicted, the '
+      + 'field or derived outcome predicted, the problem type and the success metric. Map the request onto the catalog '
+      + 'entities and fields that hold it; when the catalog holds nothing that matches, name what the request names. Do '
+      + 'not decide whether there is enough data; the system checks the names and profiles the rows. If the request names '
+      + `nothing to predict, say so.\n\nThe person's request: ${personRequest}`;
+  }
+
   /** The session's last message after the fixed small-data refusal (deterministic, with the counts and the thresholds). */
   public static DeclineSmallDataMessage(r: Extract<AgentRefusal, { kind: 'small-data' }>): string {
     return `I can't build a reliable model from this data: the development rows hold ${r.resolvedRows} resolved rows, ${r.minorityRows} of them in the smaller outcome class. `

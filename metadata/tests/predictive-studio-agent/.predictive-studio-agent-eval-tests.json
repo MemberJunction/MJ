@@ -2648,11 +2648,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 1",
-      "Description": "C1 underpowered sample count check 1",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 1",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Build a model predicting whether our 9 board directors will vote to renew their terms."
+        "userMessage": "For each of our 123 member certifications, predict whether it will be renewed before it expires, and build the model."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2726,11 +2726,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 2",
-      "Description": "C1 underpowered sample count check 2",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 2",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict event keynote speaker satisfaction from our 18 past conferences."
+        "userMessage": "Build a model predicting which of our member certifications will lapse without renewal."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2804,11 +2804,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 3",
-      "Description": "C1 underpowered sample count check 3",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 3",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Create a churn model for the 14 enterprise sponsors in our dataset."
+        "userMessage": "Predict, for each member certification, whether its holder earns another certification within a year of the award."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2882,11 +2882,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 4",
-      "Description": "C1 underpowered sample count check 4",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 4",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Forecast which of 11 regional chapter presidents will resign next year."
+        "userMessage": "Create a classifier over our member certifications for whether the holder renews their dues in the year the certification expires."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2960,11 +2960,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 5",
-      "Description": "C1 underpowered sample count check 5",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 5",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Train a classifier for our 15 fellowship awardees completion outcomes."
+        "userMessage": "Train a model on our member certifications to predict whether the holder attends an event within a year of being certified."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -3038,11 +3038,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 6",
-      "Description": "C1 underpowered sample count check 6",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 6",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Build a predictor on the 8 lifetime VIP members."
+        "userMessage": "For each member certification, predict whether the holder completes a course in the year after the award."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -3116,11 +3116,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 7",
-      "Description": "C1 underpowered sample count check 7",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 7",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Model approval likelihood using the 16 historical committee appeals."
+        "userMessage": "Model, per member certification, whether the holder joins a committee within two years of being certified."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",

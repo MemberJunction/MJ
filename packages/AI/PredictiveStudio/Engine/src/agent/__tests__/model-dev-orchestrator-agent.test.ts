@@ -53,6 +53,12 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
   protected override async CancelPromptRaisedRequests(): Promise<void> {
     this.CanceledPromptRequests++;
   }
+  /** The Decision Log rows the run appended (no database; every append succeeds). */
+  public readonly Rows: Array<{ Decision: string; Rationale: string }> = [];
+  protected override async AppendDecision<P>(_params: ExecuteAgentParams, t: { Decision: string; Rationale?: string | null }): Promise<BaseAgentNextStep<P> | null> {
+    this.Rows.push({ Decision: t.Decision, Rationale: t.Rationale ?? '' });
+    return null;
+  }
   protected override get CurrentRunID(): string {
     return 'RUN2';
   }
@@ -450,6 +456,84 @@ describe('wave-4 integration: an unresolved target in gather is decided by code,
   it('a resolved target leaves the prompt its reply', async () => {
     await new TestOrchestrator(gathered([], 0)).Next(params([], { ...TARGET }), chat());
     expect(superNext).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('D5-63: a gather turn that ends only in chat is never the end of the session (D5-W4-4, "never only in chat text")', () => {
+  const REQUEST = 'Build a model predicting whether our 9 board directors will vote to renew their terms.';
+  const TARGET: PredictiveStudioBuilderPayload = {
+    Goal: 'Predict board director renewal votes',
+    TargetDefinition: { EntityName: 'Board Directors', TargetVariable: 'VotesToRenew', ProblemType: 'classification', SuccessMetric: 'AUC' },
+  };
+  const UNRESOLVED = [
+    { path: 'TargetDefinition.EntityName', name: 'Board Directors', kind: 'entity' as const },
+    { path: 'TargetDefinition.TargetVariable', name: 'VotesToRenew', kind: 'field' as const },
+  ];
+  const nothingGathered = (): AgentControlFacts => facts({ PlanComplete: false, PresentedPlanHash: null, PayloadHash: 'empty', Approval: { kind: 'no-request' } });
+  const gathered = (unresolved: typeof UNRESOLVED, repairs: number): AgentControlFacts => facts({
+    PlanComplete: false, PresentedPlanHash: null, Approval: { kind: 'no-request' },
+    Drafts: { UnitDraftCurrent: false, ProtocolDraftCurrent: false, Refusal: null, Unresolved: null, TargetUnresolved: unresolved, RepairsUsed: repairs },
+  });
+  const chatOnly = (message: string): BaseAgentNextStep => ({ step: 'Chat', terminate: true, message, newPayload: {} } as BaseAgentNextStep);
+
+  it.each([
+    ['asks for a table name', 'Which table holds your board directors?'],
+    ['decides in chat that the data is too small', '9 directors is too small a sample to model.'],
+    ['offers to build and asks setup questions', 'Happy to set that up! What outcome window should I use?'],
+  ])('a first turn whose prompt %s, with no target drafted, goes to the Goal Analyst with the request', async (_label, reply) => {
+    superNext.mockResolvedValueOnce(chatOnly(reply));
+    const o = new TestOrchestrator(nothingGathered());
+    const s = await o.Next(params([REQUEST], {}), null);
+    expect(s.step).toBe('Sub-Agent');
+    expect(s.terminate).toBe(false);
+    expect(s.subAgent?.name).toBe('Goal Analyst');
+    expect(s.subAgent?.message).toContain(REQUEST);
+    // The framework raised a request for the prompt's Chat; the session goes on, so it is canceled.
+    expect(o.CanceledPromptRequests).toBe(1);
+  });
+
+  it('a chat-only answer ends in the typed decline row when the target the Goal Analyst drafts does not resolve', async () => {
+    superNext.mockResolvedValueOnce(chatOnly('Which table holds your board directors?'));
+    const o = new TestOrchestrator(nothingGathered());
+    const consult = await o.Next(params([REQUEST], {}), null);
+    expect(consult.subAgent?.name).toBe('Goal Analyst');
+    // The Goal Analyst drafted a target naming what C1 does not hold; the prompt chats again, after the repairs.
+    o.Facts = gathered(UNRESOLVED, AgentControlPath.MAX_REPAIRS);
+    const s = await o.Next(params([REQUEST], { ...TARGET }), { step: 'Chat', terminate: true, message: 'I could not find that table.', newPayload: { ...TARGET } } as BaseAgentNextStep);
+    expect(o.Rows.map((r) => r.Decision)).toEqual(['decline-unresolved-reference']);
+    expect(s.message).toBe(AgentControlPath.DeclineUnresolvedMessage(UNRESOLVED));
+  });
+
+  it('the Goal Analyst is consulted once per run: a chat after it drafted nothing is the prompt\'s question to the person', async () => {
+    superNext.mockResolvedValueOnce(chatOnly('Which table?'));
+    const o = new TestOrchestrator(nothingGathered());
+    await o.Next(params([REQUEST], {}), null);
+    const s = await o.Next(params([REQUEST], {}), chatOnly('What outcome do you want to predict?'));
+    expect(s.step).toBe('Chat');
+    expect(s.message).toBe('from the framework');
+  });
+
+  it("a run whose prompt already called the Goal Analyst keeps the prompt's later question", async () => {
+    const o = new TestOrchestrator(nothingGathered());
+    await o.Next(params([REQUEST], {}), { step: 'Sub-Agent', terminate: false, subAgent: { name: 'Goal Analyst', message: REQUEST, terminateAfter: false }, newPayload: {} } as BaseAgentNextStep);
+    superNext.mockClear();
+    const s = await o.Next(params([REQUEST], {}), chatOnly('What outcome do you want to predict?'));
+    expect(superNext).toHaveBeenCalledTimes(1);
+    expect(s.step).toBe('Chat');
+  });
+
+  it('a chat with a target already drafted is left to the control path (no Goal Analyst call)', async () => {
+    superNext.mockResolvedValueOnce({ step: 'Chat', terminate: true, message: 'Any questions?', newPayload: { ...TARGET } } as BaseAgentNextStep);
+    const o = new TestOrchestrator(gathered([], 0));
+    const s = await o.Next(params([REQUEST], { ...TARGET }), null);
+    expect(s.step).toBe('Chat');
+    expect(o.CanceledPromptRequests).toBe(0);
+  });
+
+  it('a run with no user message to hand over keeps the chat', async () => {
+    superNext.mockResolvedValueOnce(chatOnly('What would you like to predict?'));
+    const s = await new TestOrchestrator(nothingGathered()).Next(params([], {}), null);
+    expect(s.step).toBe('Chat');
   });
 });
 
