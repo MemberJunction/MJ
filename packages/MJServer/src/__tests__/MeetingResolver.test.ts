@@ -389,6 +389,37 @@ describe('MeetingResolver', () => {
       expect(mocks.startAgentRoomSession).not.toHaveBeenCalled();
     });
 
+    it('only rejoins a meeting that is already Live: no second agents, no second recording (#7091)', async () => {
+      const m = new MockMeetingEntity();
+      m.ID = 'mtg-already-live';
+      m.HostUserID = 'user-host-1';
+      m.RoomName = 'mj-mtg-already-live';
+      m.Status = 'Live';
+      m.RecordingPolicy = 'Automatic';
+      const startedAt = new Date('2026-12-01T10:00:00Z');
+      m.StartedAt = startedAt;
+      const save = vi.spyOn(m, 'Save');
+
+      vi.spyOn(resolver as unknown as { loadMeetingEntity: Function }, 'loadMeetingEntity').mockResolvedValue(m);
+      vi.spyOn(resolver as unknown as { isUserHostOrCoHost: Function }, 'isUserHostOrCoHost').mockResolvedValue(true);
+      vi.spyOn(resolver as unknown as { loadParticipants: Function }, 'loadParticipants').mockResolvedValue([
+        { ID: 'p-1', MeetingID: m.ID, Role: 'Agent', AgentID: 'agent-co-1', InviteStatus: 'Accepted' },
+      ]);
+      const createSession = vi.spyOn((resolver as unknown as { sessionManager: { CreateSession: Function } }).sessionManager, 'CreateSession');
+
+      const result = await resolver.StartMeeting(m.ID, ctx);
+
+      expect(result.Success).toBe(true);
+      expect(result.RoomName).toBe('mj-mtg-already-live');
+      expect(result.ClientToken).toBeDefined();
+      expect(save).not.toHaveBeenCalled();
+      expect(m.StartedAt).toBe(startedAt);
+      expect(createSession).not.toHaveBeenCalled();
+      expect(mocks.startAgentRoomSession).not.toHaveBeenCalled();
+      expect(mocks.startRoomRecording).not.toHaveBeenCalled();
+      expect(resolver.mockInteractions).toHaveLength(0);
+    });
+
     it('ends meeting, stops agents in room, and marks status Ended', async () => {
       const m = new MockMeetingEntity();
       m.ID = 'mtg-live-1';

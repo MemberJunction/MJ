@@ -339,6 +339,9 @@ export async function ExecuteUpdateMeeting(
  * each agent participant in the room under an agent session created for it, starts an automatic recording, and mints the
  * caller's client token. An agent that fails to start doesn't fail the meeting; the session created for it is closed
  * (`Error`). When LiveKit is not configured it fails before it writes anything.
+ *
+ * A meeting that is already `Live` is only rejoined: the caller gets a token and nothing else starts. A second host's
+ * join, or a second tab, must not bring a second copy of every agent into the room or start a second recording.
  */
 export async function ExecuteStartMeeting(
   provider: IMetadataProvider,
@@ -367,6 +370,11 @@ export async function ExecuteStartMeeting(
     // fails there would leave the meeting 'Live', its Interaction created and its agent sessions opened and closed (#7091).
     const tokenService = new LiveKitTokenService();
     tokenService.AssertConfigured();
+
+    if (meeting.Status === 'Live') {
+      const liveParticipants = await h.LoadParticipants(meeting.ID, user, provider);
+      return await mintStartMeetingResult(tokenService, meeting, liveParticipants, user, h);
+    }
 
     const now = new Date();
     meeting.Status = 'Live';
@@ -433,20 +441,30 @@ export async function ExecuteStartMeeting(
     }
 
     // 4. Mint LiveKit client token for the caller
-    const identity = LiveKitUserIdentity(user.ID);
-    const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
-
-    return {
-      Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
-      RoomName: meeting.RoomName,
-      ClientToken: mintedToken.Token,
-    };
+    return await mintStartMeetingResult(tokenService, meeting, participants, user, h);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] StartMeeting exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
+}
+
+/** Mints the caller's client token for the meeting's room and builds the successful `StartMeeting` result. */
+async function mintStartMeetingResult(
+  tokenService: LiveKitTokenService,
+  meeting: MJMeetingEntity,
+  participants: Awaited<ReturnType<MeetingHelpers['LoadParticipants']>>,
+  user: UserInfo,
+  h: MeetingHelpers,
+): Promise<StartMeetingResult> {
+  const identity = LiveKitUserIdentity(user.ID);
+  const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
+  return {
+    Success: true,
+    Meeting: h.MapMeetingToType(meeting, participants),
+    RoomName: meeting.RoomName,
+    ClientToken: mintedToken.Token,
+  };
 }
 
 export async function ExecuteEndMeeting(
