@@ -223,6 +223,8 @@ export function ApplyShellChromeVisibilityToFlags(
         searchPreview: flags.searchPreview && visibility.showGlobalSearch,
         notifications: flags.notifications && visibility.showNotifications,
         appSwitcher: flags.appSwitcher && visibility.showAppSwitcher,
+        // Header app buttons switch apps too, so whoever may not switch apps loses them as well.
+        navBarApps: flags.navBarApps && visibility.showAppSwitcher,
         chatOverlay: flags.chatOverlay && visibility.showFloatingChat,
     };
 }

@@ -84,6 +84,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
 
         expect(shell.ShowSearchBar).toBe(true);
         expect(shell.ShowAppSwitcher).toBe(true);
+        expect(shell.ShowNavBarApps).toBe(true);
         expect(shell.ShowNotifications).toBe(true);
         expect(shell.ShowAdminMenuItems).toBe(true);
         expect(shell.ShowCommandPalette).toBe(true);
@@ -115,6 +116,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
 
         expect(shell.ShowSearchBar).toBe(false);
         expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(false);
         expect(shell.ShowNotifications).toBe(false);
         expect(shell.ShowAdminMenuItems).toBe(false);
         expect(shell.ShowCommandPalette).toBe(false);
@@ -122,6 +124,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
         expect(shell.ChromeFlags.chatOverlay).toBe(false);
         expect(shell.ChromeFlags.searchBar).toBe(false);
         expect(shell.ChromeFlags.appSwitcher).toBe(false);
+        expect(shell.ChromeFlags.navBarApps).toBe(false);
         expect(shell.ChromeFlags.notifications).toBe(false);
 
         const slashEvent = makeKeyboardEvent('/');
@@ -293,9 +296,12 @@ describe('ShellComponent Template — Angular 21 @if/@for Scoping Hygiene', () =
         const html = readFileSync(join(__dirname, 'shell.component.html'), 'utf8');
         expect(html).not.toContain('*ngIf');
         expect(html).not.toContain('*ngFor');
-        expect(html).toContain('@if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher)');
+        // Header app buttons have their own gate, so a host can hide the switcher and keep them.
+        expect(html).toContain('@if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowNavBarApps)');
         expect(html).toContain('@if (!appSwitchingLocked && ShowAppSwitcher)');
-        expect(html).toContain('@if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher)');
+        expect(html).toContain('@if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowNavBarApps)');
+        expect(html).not.toContain('leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher');
+        expect(html).not.toContain('leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher');
         expect(html).toContain('@if (ShowSearchBar)');
         expect(html).toContain('@if (ShowNotifications)');
         expect(html).toContain('@if (ShowCommandPalette)');

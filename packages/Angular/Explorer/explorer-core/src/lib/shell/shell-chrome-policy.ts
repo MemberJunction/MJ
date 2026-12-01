@@ -14,6 +14,14 @@ export interface ShellChromeFlags {
   notifications: boolean;
   appSwitcher: boolean;
   appSwitcherStyle: AppSwitcherStyle;
+  /**
+   * The header icon buttons for applications whose `TopNavLocation` puts them in the header
+   * ('Left of App Switcher' / 'Left of User Menu'). Separate from {@link appSwitcher} so a host
+   * can hide the switcher (the full app list) and still give users the app buttons it chose for
+   * them, e.g. a two-app product toggling between its member and admin views. There is no
+   * Instance Config key: each application opts in through its own `TopNavLocation`.
+   */
+  navBarApps: boolean;
   appNav: boolean;
   /**
    * The floating chat overlay bubble explorer-app renders over the shell. Baselined from
@@ -80,6 +88,9 @@ export function ApplyShellChromePolicy(baseline: ShellChromeFlags, policy: BaseS
     notifications: baseline.notifications && answer.notifications,
     appSwitcher: baseline.appSwitcher && answer.appSwitcher,
     appSwitcherStyle: answer.appSwitcherStyle ?? baseline.appSwitcherStyle,
+    // A policy written before this flag existed may build its answer without it; only an
+    // explicit `false` narrows, so such a policy keeps the app buttons it always had.
+    navBarApps: baseline.navBarApps && answer.navBarApps !== false,
     appNav: baseline.appNav && answer.appNav,
     chatOverlay: baseline.chatOverlay && answer.chatOverlay,
     recordOpenStyle: baseline.recordOpenStyle,

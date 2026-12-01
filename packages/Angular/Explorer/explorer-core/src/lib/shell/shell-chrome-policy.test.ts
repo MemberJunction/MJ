@@ -16,7 +16,7 @@ import { ShellComponent } from './shell.component';
 
 const allOn: ShellChromeFlags = {
   searchBar: true, searchPreview: true, notifications: true, appSwitcher: true,
-  appSwitcherStyle: 'auto', appNav: true, chatOverlay: true, recordOpenStyle: 'records'
+  appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay: true, recordOpenStyle: 'records'
 };
 
 class NoSearchPolicy extends BaseShellChromePolicy {
@@ -64,6 +64,53 @@ describe('BaseShellChromePolicy', () => {
     expect(flags.searchBar).toBe(true);
     expect(flags.notifications).toBe(true);
     expect(flags.appSwitcher).toBe(true);
+  });
+
+  it('hiding the app switcher keeps the header app buttons — a two-app product toggling member and admin views', () => {
+    class NoSwitcherPolicy extends BaseShellChromePolicy {
+      public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+        return { ...flags, appSwitcher: false };
+      }
+    }
+    const flags = ApplyShellChromePolicy(allOn, new NoSwitcherPolicy());
+    expect(flags.appSwitcher).toBe(false);
+    expect(flags.navBarApps).toBe(true);
+  });
+
+  it('a host policy can hide the header app buttons on their own', () => {
+    class NoNavBarAppsPolicy extends BaseShellChromePolicy {
+      public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+        return { ...flags, navBarApps: false };
+      }
+    }
+    const flags = ApplyShellChromePolicy(allOn, new NoNavBarAppsPolicy());
+    expect(flags.navBarApps).toBe(false);
+    expect(flags.appSwitcher).toBe(true);
+  });
+
+  it('a policy written before navBarApps existed keeps the header app buttons', () => {
+    // A host compiled against the older interface builds its answer without the field; at runtime
+    // that is simply a missing key.
+    class OlderPolicy extends BaseShellChromePolicy {
+      public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+        const answer: ShellChromeFlags = { ...flags, appSwitcher: false };
+        Reflect.deleteProperty(answer, 'navBarApps');
+        return answer;
+      }
+    }
+    const flags = ApplyShellChromePolicy(allOn, new OlderPolicy());
+    expect(flags.appSwitcher).toBe(false);
+    expect(flags.navBarApps).toBe(true);
+  });
+
+  it('a policy cannot turn the header app buttons back on past the baseline', () => {
+    class WidenNavBarAppsPolicy extends BaseShellChromePolicy {
+      public override Resolve(flags: ShellChromeFlags): ShellChromeFlags {
+        return { ...flags, navBarApps: true };
+      }
+    }
+    const flags = ApplyShellChromePolicy({ ...allOn, navBarApps: false }, new WidenNavBarAppsPolicy());
+    expect(flags.navBarApps).toBe(false);
   });
 
   it('recordOpenStyle is not the policy\'s to change; appSwitcherStyle is', () => {
