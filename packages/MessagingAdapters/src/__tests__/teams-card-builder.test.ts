@@ -861,22 +861,23 @@ describe('data preview', () => {
         );
     }
 
-    it('shows the title, the row count, the first 25 rows in a table and the SQL behind a "Show SQL" button', () => {
+    /** The Action.ToggleVisibility button with this title. */
+    function toggleTitled(card: CardElement, title: string): CardElement | undefined {
+        return findAll(card.body, 'Action.ToggleVisibility').find((toggle) => toggle.title === title);
+    }
+
+    it('shows the title, the row count, the first rows in a table and the SQL behind a "Show SQL" button', () => {
         const card = buildCard(dataPreview());
 
         expect(card.version).toBe('1.5');
-        const tables = findAll(card.body, 'Table');
-        expect(tables).toHaveLength(1);
-        const rows = tables[0].rows as CardElement[];
-        expect(rows).toHaveLength(26);
+        const rows = findAll(card.body, 'Table')[0].rows as CardElement[];
         expect(cellTexts(rows[0])).toEqual(['Action', 'Parameters']);
         expect(cellTexts(rows[1])).toEqual(['Action 1', '40']);
         const body = JSON.stringify(card.body);
         expect(body).toContain('Actions with more than 7 parameters');
         expect(body).toContain('First 25 of 361 rows');
 
-        const [toggle] = findAll(card.body, 'Action.ToggleVisibility');
-        expect(toggle.title).toBe('Show SQL');
+        const toggle = toggleTitled(card, 'Show SQL')!;
         const sqlId = (toggle.targetElements as string[])[0];
         const sqlContainer = findAll(card.body, 'Container').find((c) => c.id === sqlId);
         expect(sqlContainer?.isVisible).toBe(false);
@@ -887,21 +888,48 @@ describe('data preview', () => {
         }));
     });
 
+    it('uses the full width of the message', () => {
+        const card = buildCard(dataPreview());
+
+        expect(card.msteams).toEqual({ width: 'Full' });
+    });
+
+    it('shows the first 10 rows and puts the other rows behind a "Show 15 more rows" button', () => {
+        const card = buildCard(dataPreview());
+
+        const [visibleTable, moreTable] = findAll(card.body, 'Table');
+        const visibleRows = visibleTable.rows as CardElement[];
+        expect(visibleRows.slice(1).map(cellTexts)).toEqual(Array.from({ length: 10 }, (_, i) => [`Action ${i + 1}`, String(40 - i)]));
+        const moreRows = moreTable.rows as CardElement[];
+        expect(moreRows.map(cellTexts)).toEqual(Array.from({ length: 15 }, (_, i) => [`Action ${i + 11}`, String(30 - i)]));
+        expect(moreTable.columns).toEqual(visibleTable.columns);
+
+        const moreContainer = findAll(card.body, 'Container').find((c) => (c.items as CardElement[]).includes(moreTable))!;
+        expect(moreContainer.isVisible).toBe(false);
+        const showMore = toggleTitled(card, 'Show 15 more rows')!;
+        const showFewer = toggleTitled(card, 'Show fewer rows')!;
+        expect(showMore.targetElements).toContain(moreContainer.id);
+        expect(showFewer.targetElements).toEqual(showMore.targetElements);
+        const fewerButtons = findAll(card.body, 'ActionSet').find((set) => (set.actions as CardElement[]).includes(showFewer))!;
+        expect(fewerButtons.isVisible).toBe(false);
+    });
+
     it('shows fewer rows when 25 rows do not fit in the card size limit', () => {
-        const wideValue = 'v'.repeat(100);
+        const wideValue = 'v'.repeat(300);
         const card = buildCard(dataPreview({
-            Columns: Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`),
-            Rows: Array.from({ length: 25 }, () => Array.from({ length: 8 }, () => wideValue)),
+            Columns: Array.from({ length: 5 }, (_, i) => `Column ${i + 1}`),
+            Rows: Array.from({ length: 25 }, () => Array.from({ length: 5 }, () => wideValue)),
         }));
 
         expect(JSON.stringify(card).length).toBeLessThanOrEqual(24_000);
-        const shown = (findAll(card.body, 'Table')[0].rows as CardElement[]).length - 1;
+        const tableRows = findAll(card.body, 'Table').reduce((sum, table) => sum + (table.rows as CardElement[]).length, 0);
+        const shown = tableRows - 1;
         expect(shown).toBeGreaterThan(0);
         expect(shown).toBeLessThan(25);
         expect(JSON.stringify(card.body)).toContain(`First ${shown} of 361 rows`);
     });
 
-    it('shows at most 8 columns and says how many columns it leaves out', () => {
+    it('shows at most 5 columns and says how many columns it leaves out', () => {
         const card = buildCard(dataPreview({
             Columns: Array.from({ length: 11 }, (_, i) => `Column ${i + 1}`),
             Rows: [Array.from({ length: 11 }, (_, i) => `value ${i + 1}`)],
@@ -909,7 +937,33 @@ describe('data preview', () => {
         }));
 
         const header = (findAll(card.body, 'Table')[0].rows as CardElement[])[0];
-        expect(cellTexts(header)).toEqual(Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`));
-        expect(JSON.stringify(card.body)).toContain('3 more columns');
+        expect(cellTexts(header)).toEqual(Array.from({ length: 5 }, (_, i) => `Column ${i + 1}`));
+        expect(JSON.stringify(card.body)).toContain('6 more columns');
+    });
+
+    it('makes each column as wide as its longest value or header word, up to a limit', () => {
+        const card = buildCard(dataPreview({
+            Columns: ['Action Name', 'Type', 'Total Parameters', 'Description', 'Notes'],
+            Rows: [
+                ['HubSpot - Search Contact', 'Custom', '31', 'd'.repeat(100), 'n'.repeat(40)],
+                ['HubSpot - Get', 'Custom', '28', 'short', 'short'],
+            ],
+        }));
+
+        const [name, type, parameters, description, notes] = (findAll(card.body, 'Table')[0].columns as CardElement[]).map((c) => c.width as number);
+        // "HubSpot - Search Contact" is longer than the header word "Parameters", which is longer than "Custom".
+        expect(name).toBeGreaterThan(parameters);
+        expect(parameters).toBeGreaterThan(type);
+        // Very long values do not take all the width.
+        expect(description).toBe(notes);
+        expect(description).toBeGreaterThan(name);
+    });
+
+    it('aligns number columns to the right', () => {
+        const card = buildCard(dataPreview());
+
+        const [action, parameters] = findAll(card.body, 'Table')[0].columns as CardElement[];
+        expect(action.horizontalCellContentAlignment).toBeUndefined();
+        expect(parameters.horizontalCellContentAlignment).toBe('Right');
     });
 });

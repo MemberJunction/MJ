@@ -5,7 +5,7 @@
  */
 
 import { DataTable, LogError, NormalizeToTables, UserInfo } from '@memberjunction/core';
-import { SafeJSONParse } from '@memberjunction/global';
+import { IsValidUUID, SafeJSONParse } from '@memberjunction/global';
 import { FirstText, LatestArtifact, LoadLatestArtifact, ResolveViewerDriverClass } from './artifact-source.js';
 import { ArtifactPreview, DataPreview } from './types.js';
 
@@ -77,15 +77,33 @@ function buildDataPreview(latest: LatestArtifact): DataPreview | null {
         return null;
     }
     const columns = previewColumns(table);
+    const rows = table.rows.slice(0, PREVIEW_MAX_ROWS).map((row) => columns.map((column) => displayValue(row[column.Field])));
+    const order = idColumnsLast(rows, columns.length);
     return {
         Kind: 'data',
         Title: FirstText(content.title, latest.Version.Name, latest.Artifact.Name) ?? 'Data',
         TotalRowCount: table.metadata?.totalAvailableRows ?? table.metadata?.rowCount ?? table.rows.length,
         SQL: FirstText(table.metadata?.sql),
-        Columns: columns.map((column) => column.Name),
-        Rows: table.rows.slice(0, PREVIEW_MAX_ROWS).map((row) => columns.map((column) => displayValue(row[column.Field]))),
+        Columns: order.map((index) => columns[index].Name),
+        Rows: rows.map((row) => order.map((index) => row[index])),
         MoreTableCount: otherTables.length,
     };
+}
+
+/**
+ * Column positions in display order: columns whose values are all IDs go last. A chat reply
+ * leaves out columns from the end first, and an ID tells the reader little.
+ */
+function idColumnsLast(rows: string[][], columnCount: number): number[] {
+    const positions = Array.from({ length: columnCount }, (_, index) => index);
+    const idColumns = new Set(positions.filter((index) => holdsOnlyIds(rows.map((row) => row[index]))));
+    return [...positions.filter((index) => !idColumns.has(index)), ...positions.filter((index) => idColumns.has(index))];
+}
+
+/** True when the values hold at least one ID and nothing else, empty values aside. */
+function holdsOnlyIds(values: string[]): boolean {
+    const filled = values.filter((value) => value !== '');
+    return filled.length > 0 && filled.every((value) => IsValidUUID(value));
 }
 
 /** The table's columns, or the first row's fields when the table describes no columns. */

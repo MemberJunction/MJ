@@ -96,6 +96,29 @@ describe('LoadArtifactPreview', () => {
         expect(longValue.endsWith('…')).toBe(true);
     });
 
+    it('puts columns that hold only IDs after the other columns', async () => {
+        const actionId = '8AC7433E-F36B-1410-8DB6-00021F8B792E';
+        state.version!.Content = JSON.stringify({
+            columns: [
+                { field: 'ActionID', displayName: 'Action ID' },
+                { field: 'ActionName', displayName: 'Action Name' },
+                { field: 'ParamCount', displayName: 'Parameters' },
+            ],
+            rows: [
+                { ActionID: actionId, ActionName: 'HubSpot - Search Contact', ParamCount: 31 },
+                { ActionID: null, ActionName: 'HubSpot - Get Contact', ParamCount: 28 },
+            ],
+        });
+
+        const preview = await LoadArtifactPreview('art-1', sender);
+
+        expect(preview?.Columns).toEqual(['Action Name', 'Parameters', 'Action ID']);
+        expect(preview?.Rows).toEqual([
+            ['HubSpot - Search Contact', '31', actionId],
+            ['HubSpot - Get Contact', '28', ''],
+        ]);
+    });
+
     it('previews the first table of an artifact with many tables and counts the others', async () => {
         state.version!.Content = JSON.stringify({
             title: 'Sales',

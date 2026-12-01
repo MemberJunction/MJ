@@ -37,14 +37,35 @@ const ADAPTIVE_CARD_VERSION = '1.4';
 /** Adaptive Card version for a card with a data preview. The Table element needs schema 1.5. */
 const ADAPTIVE_CARD_TABLE_VERSION = '1.5';
 
-/** Columns a data preview table shows. More columns are too narrow to read in a chat card. */
-const DATA_PREVIEW_MAX_COLUMNS = 8;
+/** Columns a data preview table shows. More columns are too narrow to read in a full-width chat card. */
+const DATA_PREVIEW_MAX_COLUMNS = 5;
+
+/** Rows a data preview shows before the "Show more rows" button, so the card stays short. */
+const DATA_PREVIEW_VISIBLE_ROWS = 10;
+
+/** Characters that set a column's width at most. A longer value wraps, so it does not take all the width. */
+const DATA_PREVIEW_MAX_COLUMN_CHARS = 30;
+
+/** Space around a cell's text, in characters, so a short column keeps room for its text. */
+const DATA_PREVIEW_CELL_PADDING_CHARS = 2;
+
+/** A value that is a plain number. Number columns align to the right. */
+const NUMBER_TEXT = /^-?\d+(\.\d+)?$/;
 
 /** Characters of SQL a data preview shows, so the rows keep most of the card size limit. */
 const DATA_PREVIEW_MAX_SQL_CHARS = 4_000;
 
 /** ID of the hidden container that holds a data preview's SQL. */
 const DATA_PREVIEW_SQL_ID = 'mj-data-preview-sql';
+
+/** ID of the hidden container that holds the rows after the first {@link DATA_PREVIEW_VISIBLE_ROWS}. */
+const DATA_PREVIEW_MORE_ROWS_ID = 'mj-data-preview-more-rows';
+
+/** ID of the "Show more rows" button set. */
+const DATA_PREVIEW_SHOW_MORE_ID = 'mj-data-preview-show-more';
+
+/** ID of the "Show fewer rows" button set. */
+const DATA_PREVIEW_SHOW_FEWER_ID = 'mj-data-preview-show-fewer';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -441,8 +462,9 @@ export function BuildReportSummary(report: ReportSummary): Record<string, unknow
 }
 
 /**
- * Build a data preview: the title and row count, the first rows in a table, a note that tells
- * what the card leaves out, and the SQL behind a "Show SQL" button.
+ * Build a data preview: the title and row count, the first rows in a table with the other rows
+ * behind a "Show more rows" button, a note that tells what the card leaves out, and the SQL behind
+ * a "Show SQL" button.
  *
  * @param rowCount - Rows to show, from the start of the preview's rows.
  */
@@ -456,7 +478,7 @@ export function BuildDataPreview(preview: DataPreview, rowCount: number): Record
         wrap: true,
     }];
     if (shownRows > 0 && columnCount > 0) {
-        items.push(buildPreviewTable(preview, shownRows, columnCount));
+        items.push(...buildPreviewRows(preview, shownRows, columnCount));
     }
     const limits = DescribeDataPreviewLimits(preview, shownRows, columnCount);
     if (limits) {
@@ -468,22 +490,81 @@ export function BuildDataPreview(preview: DataPreview, rowCount: number): Record
     return { type: 'Container', spacing: 'Medium', items };
 }
 
-/** A Table with a header row and the first `rowCount` rows, cut to `columnCount` columns. */
-function buildPreviewTable(preview: DataPreview, rowCount: number, columnCount: number): Record<string, unknown> {
+/**
+ * The first `rowCount` rows: a table with the header and the first {@link DATA_PREVIEW_VISIBLE_ROWS}
+ * rows, then the other rows in a hidden table with the same columns and the buttons that show and
+ * hide it.
+ */
+function buildPreviewRows(preview: DataPreview, rowCount: number, columnCount: number): Record<string, unknown>[] {
+    const columns = previewColumnDefinitions(preview, columnCount);
+    const visibleCount = Math.min(rowCount, DATA_PREVIEW_VISIBLE_ROWS);
+    const visibleTable = previewTable(columns, [preview.Columns, ...preview.Rows.slice(0, visibleCount)], true);
+    const moreRows = preview.Rows.slice(visibleCount, rowCount);
+    if (moreRows.length === 0) {
+        return [visibleTable];
+    }
+    return [visibleTable, ...buildMoreRows(previewTable(columns, moreRows, false), moreRows.length)];
+}
+
+/**
+ * Column widths and alignment. Each column's width is its longest value or header word, in
+ * characters, so text columns get more space than number columns and header words do not break.
+ */
+function previewColumnDefinitions(preview: DataPreview, columnCount: number): Record<string, unknown>[] {
+    return Array.from({ length: columnCount }, (_, index) => {
+        const values = preview.Rows.map((row) => row[index] ?? '');
+        const filled = values.filter((value) => value !== '');
+        const isNumberColumn = filled.length > 0 && filled.every((value) => NUMBER_TEXT.test(value));
+        return {
+            width: previewColumnWidth(preview.Columns[index], values),
+            ...(isNumberColumn ? { horizontalCellContentAlignment: 'Right' } : {}),
+        };
+    });
+}
+
+/** A column's relative width: its longest header word or value, up to {@link DATA_PREVIEW_MAX_COLUMN_CHARS}. */
+function previewColumnWidth(header: string, values: string[]): number {
+    const longestHeaderWord = Math.max(0, ...header.split(/\s+/).map((word) => word.length));
+    const longestValue = Math.max(0, ...values.map((value) => value.length));
+    return Math.min(Math.max(longestHeaderWord, longestValue), DATA_PREVIEW_MAX_COLUMN_CHARS) + DATA_PREVIEW_CELL_PADDING_CHARS;
+}
+
+/** A Table with these rows, cut to the defined columns. With `hasHeader`, the first row is the bold header. */
+function previewTable(columns: Record<string, unknown>[], rows: string[][], hasHeader: boolean): Record<string, unknown> {
     const tableRow = (values: string[], isHeader: boolean): Record<string, unknown> => ({
         type: 'TableRow',
-        cells: values.slice(0, columnCount).map((value) => ({
+        cells: values.slice(0, columns.length).map((value) => ({
             type: 'TableCell',
             items: [{ type: 'TextBlock', text: escapeCardMarkdown(value), wrap: true, ...(isHeader ? { weight: 'Bolder' } : {}) }],
         })),
     });
     return {
         type: 'Table',
-        firstRowAsHeader: true,
+        firstRowAsHeader: hasHeader,
         gridStyle: 'accent',
-        columns: Array.from({ length: columnCount }, () => ({ width: 1 })),
-        rows: [tableRow(preview.Columns, true), ...preview.Rows.slice(0, rowCount).map((row) => tableRow(row, false))],
+        columns,
+        rows: rows.map((row, index) => tableRow(row, hasHeader && index === 0)),
     };
+}
+
+/**
+ * The hidden table of more rows, a "Show N more rows" button, and a hidden "Show fewer rows"
+ * button. Each button shows or hides the table and swaps itself with the other button.
+ */
+function buildMoreRows(moreTable: Record<string, unknown>, count: number): Record<string, unknown>[] {
+    const targets = [DATA_PREVIEW_MORE_ROWS_ID, DATA_PREVIEW_SHOW_MORE_ID, DATA_PREVIEW_SHOW_FEWER_ID];
+    const toggleButtons = (id: string, title: string, isVisible: boolean): Record<string, unknown> => ({
+        type: 'ActionSet',
+        id,
+        spacing: 'Small',
+        ...(isVisible ? {} : { isVisible: false }),
+        actions: [{ type: 'Action.ToggleVisibility', title, targetElements: targets }],
+    });
+    return [
+        { type: 'Container', id: DATA_PREVIEW_MORE_ROWS_ID, isVisible: false, spacing: 'None', items: [moreTable] },
+        toggleButtons(DATA_PREVIEW_SHOW_MORE_ID, `Show ${count} more ${count === 1 ? 'row' : 'rows'}`, true),
+        toggleButtons(DATA_PREVIEW_SHOW_FEWER_ID, 'Show fewer rows', false),
+    ];
 }
 
 /** A "Show SQL" button and the hidden container it shows. */
@@ -506,6 +587,7 @@ function buildSqlToggle(sql: string): Record<string, unknown>[] {
 
 /**
  * Puts the data preview into the body at `index`, with as many rows as fit in the card size limit.
+ * The card uses the full width of the message, so the table has room for its columns.
  */
 function fitDataPreview(
     body: Record<string, unknown>[],
@@ -513,11 +595,14 @@ function fitDataPreview(
     actions: Record<string, unknown>[],
     preview: DataPreview
 ): Record<string, unknown> {
-    const cardWithRows = (rowCount: number): Record<string, unknown> => assembleCard(
-        [...body.slice(0, index), BuildDataPreview(preview, rowCount), ...body.slice(index)],
-        actions,
-        ADAPTIVE_CARD_TABLE_VERSION
-    );
+    const cardWithRows = (rowCount: number): Record<string, unknown> => ({
+        ...assembleCard(
+            [...body.slice(0, index), BuildDataPreview(preview, rowCount), ...body.slice(index)],
+            actions,
+            ADAPTIVE_CARD_TABLE_VERSION
+        ),
+        msteams: { width: 'Full' },
+    });
     let rowCount = preview.Rows.length;
     let card = cardWithRows(rowCount);
     while (rowCount > 0 && JSON.stringify(card).length > TEAMS_MAX_PAYLOAD_BYTES) {
