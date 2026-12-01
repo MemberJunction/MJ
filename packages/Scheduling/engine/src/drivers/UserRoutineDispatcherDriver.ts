@@ -33,11 +33,10 @@ import {
     MJAIPromptEntityExtended,
     AIPromptParams,
     ConversationUtility,
-    MentionContent,
-    SpecialContentToken,
 } from '@memberjunction/ai-core-plus';
 import {
     AgentRunner,
+    AgentWakeTriggerService,
     BuildPolicyPairKey,
     BuildUserAppWakeKey,
     CheckActivePoliciesForBatch,
@@ -155,68 +154,6 @@ function persistedRunStatus(run: MJUserRoutineRunEntity): MJUserRoutineRunEntity
 
 /** Name of the metadata-seeded default notification template (resolved BY NAME, never hardcoded ID). */
 const DEFAULT_NOTIFICATION_TEMPLATE_NAME = 'User Routine Notification - Default';
-
-function isRecordMentionToken(token: SpecialContentToken): token is SpecialContentToken & { content: MentionContent } {
-    return token.mode === 'mention' && 'type' in token.content && token.content.type === 'record';
-}
-
-/**
- * Visible label for a `record` mention token, matching `ConversationUtility`'s fallback rules.
- */
-export function ResolveRecordLinkLabel(content: MentionContent): string {
-    const explicitName = (content.name ?? '').trim();
-    return explicitName || content.entityName || 'record';
-}
-
-function endsWithRecordTitle(prefix: string, label: string): boolean {
-    if (!label) {
-        return false;
-    }
-    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const trailingTitlePattern = new RegExp(`(?:^|[\\s(\\[\\"'*_\`>:])${escapedLabel}[*_\`"'\\]]*[ \\t]*$`, 'i');
-    return trailingTitlePattern.test(prefix);
-}
-
-/**
- * Converts `@{"_mode":...}` tokens in a routine result summary into clean plain text via
- * `ConversationUtility.ToPlainText`, omitting duplicate `record` mention pills that
- * immediately follow the same record title (e.g. `Northwind @{...}` -> `Northwind` rather
- * than `Northwind Northwind`).
- */
-export function FormatRoutinePlainResultSummary(
-    summary: string,
-    recordLinkLabel: (content: MentionContent) => string = ResolveRecordLinkLabel
-): string {
-    if (!summary) {
-        return '';
-    }
-    const tokens = ConversationUtility.ParseSpecialContent(summary);
-    if (tokens.length === 0) {
-        return ConversationUtility.ToPlainText(summary);
-    }
-
-    let deduplicated = '';
-    let cursor = 0;
-    for (const token of tokens) {
-        deduplicated += summary.slice(cursor, token.startIndex);
-        cursor = token.endIndex;
-
-        if (isRecordMentionToken(token)) {
-            const label = recordLinkLabel(token.content);
-            if (endsWithRecordTitle(deduplicated, label)) {
-                const nextChar = summary[token.endIndex] ?? '';
-                if (nextChar === '' || /^[\s.,;:!?)\]}'"]/.test(nextChar)) {
-                    deduplicated = deduplicated.replace(/[ \t]+$/, '');
-                }
-                continue;
-            }
-        }
-        deduplicated += token.originalText;
-    }
-    deduplicated += summary.slice(cursor);
-
-    return ConversationUtility.ToPlainText(deduplicated);
-}
 
 /** Name of the metadata-seeded `MJ: User Notification Types` row used for in-app delivery. */
 const NOTIFICATION_TYPE_NAME = 'User Routine';
@@ -1322,6 +1259,37 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
      * When no conversation can be resolved, the run falls back to standalone `RunAgent`
      * — identical outcome recording, just no conversation thread.
      */
+    /**
+     * Resolves a routine's agent `TargetID` to the user's active primary derived instance
+     * (`IsPrimaryInstance = 1`) when `TargetID` points to a root/template agent such as
+     * `Chief of Staff` (`InstantiationMode = 'Required'`). Leaves concrete derived instances
+     * and non-instantiated targets untouched.
+     */
+    private async resolveRoutineTargetAgentId(
+        targetAgentId: string,
+        userId: string | null | undefined,
+        contextUser: UserInfo
+    ): Promise<string> {
+        if (!targetAgentId || !userId) {
+            return targetAgentId;
+        }
+        try {
+            if (typeof AgentWakeTriggerService?.Instance?.ResolvePrimaryUserAgentInstance === 'function') {
+                const resolved = await AgentWakeTriggerService.Instance.ResolvePrimaryUserAgentInstance(
+                    targetAgentId,
+                    userId,
+                    contextUser
+                );
+                if (resolved?.ID) {
+                    return resolved.ID;
+                }
+            }
+        } catch {
+            // Graceful fallback to original targetAgentId when service is unavailable in isolated tests
+        }
+        return targetAgentId;
+    }
+
     private async executeAgentTarget(
         routine: MJUserRoutineEntity,
         contextUser: UserInfo,
@@ -1329,9 +1297,14 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         gateResult?: WakeGateEvaluationResult
     ): Promise<RoutineTargetOutcome> {
         const md = getEntityMetadataAccessor();
+        const effectiveAgentId = await this.resolveRoutineTargetAgentId(
+            routine.TargetID,
+            routine.UserID ?? contextUser.ID,
+            contextUser
+        );
         const agent = await md.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', contextUser);
-        if (!await agent.Load(routine.TargetID)) {
-            throw new Error(`Agent ${routine.TargetID} not found for routine "${routine.Name}"`);
+        if (!await agent.Load(effectiveAgentId)) {
+            throw new Error(`Agent ${effectiveAgentId} not found for routine "${routine.Name}"`);
         }
 
         const wakeConfig = routine.WakeConfigurationObject ??
@@ -1432,7 +1405,11 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             conversation.ApplicationScope = 'Application';
             conversation.ApplicationID = app.ID;
             if (routine.TargetType === 'Agent') {
-                conversation.DefaultAgentID = routine.TargetID;
+                conversation.DefaultAgentID = await this.resolveRoutineTargetAgentId(
+                    routine.TargetID,
+                    routine.UserID ?? owner.ID,
+                    owner
+                );
             }
             const routineEntity = md.EntityByName('MJ: User Routines');
             if (routineEntity) {
@@ -1656,7 +1633,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
             }
             const isHtml = content.Type?.trim().toLowerCase() === 'html';
             const rawSummary = run.ResultSummary ?? '';
-            const resultSummary = isHtml ? rawSummary : FormatRoutinePlainResultSummary(rawSummary);
+            const resultSummary = ConversationUtility.CleanMentions(rawSummary);
             // BaseEntity getters are not spreadable — GetAll() yields plain objects for the renderer.
             const data = {
                 routine: routine.GetAll(),
@@ -1673,7 +1650,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
                 { ContextUser: contextUser, autoescape: isHtml }
             );
             if (rendered.Success && rendered.Output) {
-                return rendered.Output;
+                return isHtml ? ConversationUtility.CleanHtmlMentions(rendered.Output) : rendered.Output;
             }
             this.logError(`Template render failed for routine "${routine.Name}": ${rendered.Message ?? 'unknown'} — using plain-text fallback`);
             return this.buildPlainTextMessage(routine, run);
@@ -1701,7 +1678,7 @@ export class UserRoutineDispatcherDriver extends BaseScheduledJob {
         const statusLine = run.Status === 'Success'
             ? `completed successfully at ${when}.`
             : `failed at ${when}.${run.ErrorMessage ? `\nError: ${run.ErrorMessage}` : ''}`;
-        const formattedSummary = run.ResultSummary ? FormatRoutinePlainResultSummary(run.ResultSummary) : '';
+        const formattedSummary = run.ResultSummary ? ConversationUtility.CleanMentions(run.ResultSummary) : '';
         const summary = formattedSummary ? `\n\n${formattedSummary}` : '';
         return `Routine "${routine.Name}" ${statusLine}${summary}`;
     }

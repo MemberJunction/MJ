@@ -1283,6 +1283,9 @@ describe('AIDecisionRunner', () => {
 
     expect(result.success).toBe(false);
     expect(result.cancelled).toBe(true);
+    expect(result.promptRun?.Status).toBe('Cancelled');
+    expect(result.promptRun?.Cancelled).toBe(true);
+    expect(result.promptRun?.CancellationReason).toBe('user_requested');
   });
 
   describe('13b. a driver that throws when its call is aborted', () => {

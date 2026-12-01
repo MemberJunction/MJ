@@ -1,7 +1,9 @@
 @if (Dashboard; as dashboard) {
-  <header class="dashboard-editor-header" [class.is-editing]="IsEditing">
+  <header class="dashboard-editor-header" [class.is-editing]="IsEditing || IsCustomizingPersonal">
     @if (IsEditing) {
       <mj-stat-badge class="dashboard-editor-badge" Variant="info" Icon="fa-solid fa-pen" Label="Editing"></mj-stat-badge>
+    } @else if (IsCustomizingPersonal) {
+      <mj-stat-badge class="dashboard-editor-badge" Variant="info" Icon="fa-solid fa-sliders" Label="Customizing"></mj-stat-badge>
     }
 
     <div class="dashboard-editor-namewrap">
@@ -31,7 +33,7 @@
 
     <div class="dashboard-editor-actions">
       <ng-content select="[headerTools]"></ng-content>
-      @if (!IsEditing) {
+      @if (!IsEditing && !IsCustomizingPersonal) {
         @if (ShowFavorite) {
           <button type="button" mjButton Variant="icon" Size="sm" class="dashboard-editor-favorite" [class.is-favorite]="IsFavorite"
                   [title]="IsFavorite ? 'Remove from favorites' : 'Add to favorites'"
@@ -45,15 +47,54 @@
             <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open in Dashboards
           </button>
         }
+        @if (IsCardGridMode) {
+          <button
+            type="button"
+            mjButton
+            Variant="secondary"
+            Size="sm"
+            class="dashboard-editor-customize"
+            [class.has-overrides]="OverrideBreakdown.HasCustomizations"
+            [title]="CustomizeButtonTooltip"
+            [attr.aria-label]="CustomizeButtonTooltip"
+            [disabled]="IsSaving"
+            (click)="TogglePersonalCustomizeMode()">
+            <span class="customize-icon-wrap" aria-hidden="true">
+              <i class="fa-solid fa-sliders"></i>
+              @if (OverrideBreakdown.HasCustomizations) {
+                <span class="customize-active-dot"></span>
+              }
+            </span>
+            <span>Customize</span>
+            @if (OverrideBreakdown.HasCustomizations) {
+              <span class="customize-count-pill">{{ OverrideBreakdown.TotalCount }}</span>
+            }
+          </button>
+        }
         @if (CanEdit) {
           <span class="dashboard-editor-divider" aria-hidden="true"></span>
           <button type="button" mjButton Variant="primary" Size="sm" class="dashboard-editor-edit" [disabled]="IsSaving" (click)="EnterEditMode()">
             <i class="fa-solid fa-pen" aria-hidden="true"></i> Edit
           </button>
         }
+      } @else if (IsCustomizingPersonal && !IsEditing) {
+        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget dashboard-editor-add-part"
+                [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
+          <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add part' }}
+        </button>
+        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-properties" [disabled]="IsSaving" (click)="OpenPropertiesDialog()">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i> Properties
+        </button>
+        <span class="dashboard-editor-divider" aria-hidden="true"></span>
+        <button type="button" mjButton Variant="primary" Size="sm" class="dashboard-editor-done-customize" [disabled]="IsSaving" (click)="TogglePersonalCustomizeMode()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i> Done
+        </button>
       } @else {
-        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-part" [disabled]="IsSaving" (click)="OpenAddPartDialog()">
-          <i class="fa-solid fa-plus" aria-hidden="true"></i> Add part
+        <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-add-widget dashboard-editor-add-part"
+                [attr.aria-expanded]="WidgetGalleryOpen" [disabled]="IsSaving" (click)="ToggleWidgetGallery()">
+          <i [class]="WidgetGalleryOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          {{ WidgetGalleryOpen ? 'Close Gallery' : 'Add part' }}
         </button>
         <button type="button" mjButton Variant="secondary" Size="sm" class="dashboard-editor-properties" [disabled]="IsSaving" (click)="OpenPropertiesDialog()">
           <i class="fa-solid fa-sliders" aria-hidden="true"></i> Properties
@@ -67,6 +108,284 @@
       }
     </div>
   </header>
+
+  <!-- Layout Mode Bar (shown in Edit mode for admins/owners to switch between Golden Layout and Card Grid Canvas) -->
+  @if (IsEditing && CanEdit) {
+    <div class="dashboard-editor-mode-bar" role="region" aria-label="Dashboard layout mode">
+      <span class="mode-bar-label">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        Canvas Mode:
+      </span>
+      <div class="mode-bar-segments" role="radiogroup" aria-label="Layout engine mode">
+        <button
+          type="button"
+          role="radio"
+          class="mode-bar-btn"
+          data-layout-mode="golden-layout"
+          [class.is-active]="!IsCardGridMode"
+          [attr.aria-checked]="!IsCardGridMode"
+          [disabled]="IsSaving"
+          (click)="SwitchLayoutMode('golden-layout')">
+          <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+          Golden Layout
+        </button>
+        <button
+          type="button"
+          role="radio"
+          class="mode-bar-btn"
+          data-layout-mode="card-grid"
+          [class.is-active]="IsCardGridMode"
+          [attr.aria-checked]="IsCardGridMode"
+          [disabled]="IsSaving"
+          (click)="SwitchLayoutMode('card-grid')">
+          <i class="fa-solid fa-grip" aria-hidden="true"></i>
+          Card Grid Canvas
+        </button>
+      </div>
+      @if (!IsCardGridMode) {
+        <span class="mode-bar-hint">Switch to Card Grid Canvas for drag-and-drop widgets, role layouts, and personal user layers.</span>
+      }
+    </div>
+  }
+
+  <!-- Customize-Only Layer & Saved Versions Bar (hidden in normal View Mode for quiet header) -->
+  @if (IsCardGridInteractiveEdit) {
+    <mj-dashboard-layer-bar
+      #layerBar
+      Mode="edit"
+      [CanEditLayers]="CanEdit && IsEditing"
+      [BaseScope]="BaseScope"
+      [BaseRoleName]="BaseRoleName"
+      [OverrideBreakdown]="OverrideBreakdown"
+      [EditTarget]="IsEditing && CanEdit ? EditTarget : 'personal'"
+      [AvailableRoles]="AvailableRoles"
+      [SelectedRoleId]="SelectedRoleId"
+      [SelectedRoleName]="SelectedRoleName"
+      [SelectedRolePriority]="SelectedRolePriority"
+      [SelectedRoleHasLayout]="SelectedRoleHasLayout"
+      [RolesLoading]="RolesLoading"
+      [LayerPlacements]="LayerPlacements"
+      [SavedVersions]="SavedVersions"
+      [ActiveVersionId]="ActiveVersionId"
+      [IsSaving]="IsSaving"
+      (EditTargetChange)="OnEditTargetChange($event)"
+      (RoleSelected)="OnRoleSelected($event)"
+      (CreateRoleLayoutRequested)="OnCreateRoleLayout($event)"
+      (DeleteRoleLayoutRequested)="OnDeleteRoleLayout($event)"
+      (RolePriorityChanged)="OnRolePriorityChanged($event)"
+      (ResetPersonalOverridesRequested)="ResetPersonalOverrides($event)"
+      (SaveVersionRequested)="OnSaveVersionRequested($event)"
+      (RestoreVersionRequested)="OnRestoreVersionRequested($event)"
+      (DeleteVersionRequested)="OnDeleteVersionRequested($event)"
+      (TogglePlacementLockRequested)="OnTogglePlacementLock($event)"
+      (RestoreHiddenPlacementRequested)="RestoreHiddenPlacement($event)">
+    </mj-dashboard-layer-bar>
+  }
+
+  <!-- Unified Part Gallery Modal Overlay (BOTH Card Grid & Golden Layout; Escape or backdrop click closes) -->
+  @if ((IsEditing || IsCustomizingPersonal) && WidgetGalleryOpen) {
+    <div class="gallery-modal-backdrop" (click)="ToggleWidgetGallery(false)">
+      <section
+        class="dashboard-editor-gallery"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Part Gallery"
+        (click)="$event.stopPropagation()">
+        <div class="gallery-modal-top">
+          <div class="gallery-header">
+            <div class="gallery-title-group">
+              <h3 class="gallery-title">
+                <i class="fa-solid fa-cubes" aria-hidden="true"></i>
+                Part Gallery
+              </h3>
+              <span class="gallery-count">{{ TotalFilteredGalleryCount }} available</span>
+            </div>
+            <button
+              type="button"
+              class="gallery-close-btn"
+              aria-label="Close Part Gallery"
+              title="Close (Esc)"
+              (click)="ToggleWidgetGallery(false)">
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          <div class="gallery-controls">
+            <div class="gallery-search-row">
+              <div class="gallery-search">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input
+                  type="search"
+                  class="gallery-search-input"
+                  placeholder="Search parts by name, app, or description..."
+                  aria-label="Search parts"
+                  [value]="WidgetGallerySearch"
+                  (input)="OnWidgetGallerySearchChange(ReadInputValue($event))" />
+              </div>
+              <button
+                type="button"
+                class="gallery-advanced-btn"
+                [class.is-active]="WidgetGalleryAdvancedOpen || WidgetGalleryFilter !== 'all'"
+                [attr.aria-expanded]="WidgetGalleryAdvancedOpen"
+                aria-label="Advanced filters"
+                title="Advanced filters"
+                (click)="ToggleWidgetGalleryAdvanced()">
+                <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+              </button>
+            </div>
+
+            <div class="gallery-tabs gallery-app-pills" role="tablist" aria-label="Filter parts by application">
+              @for (pill of GalleryAppPills; track pill.Key) {
+                <button
+                  type="button"
+                  role="tab"
+                  class="gallery-tab gallery-app-pill"
+                  [class.is-active]="WidgetGalleryAppFilter === pill.Key"
+                  [attr.aria-selected]="WidgetGalleryAppFilter === pill.Key"
+                  [attr.data-app-key]="pill.Key"
+                  (click)="SetWidgetGalleryAppFilter(pill.Key)">
+                  <i [class]="pill.Icon" aria-hidden="true"></i>
+                  <span class="gallery-pill-label">{{ pill.Label }}</span>
+                  <span class="gallery-pill-count">{{ pill.Count }}</span>
+                </button>
+              }
+            </div>
+
+            @if (WidgetGalleryAdvancedOpen) {
+              <div class="gallery-advanced-row" role="group" aria-label="Advanced part type filter">
+                <span class="gallery-advanced-label">Type</span>
+                <div class="gallery-advanced-pills">
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'all'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'all'"
+                    data-type-filter="all"
+                    (click)="SetWidgetGalleryFilter('all')">
+                    All Types
+                  </button>
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'compiled-angular'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'compiled-angular'"
+                    data-type-filter="compiled-angular"
+                    (click)="SetWidgetGalleryFilter('compiled-angular')">
+                    Compiled
+                  </button>
+                  <button
+                    type="button"
+                    class="gallery-type-pill"
+                    [class.is-active]="WidgetGalleryFilter === 'runtime-spec'"
+                    [attr.aria-pressed]="WidgetGalleryFilter === 'runtime-spec'"
+                    data-type-filter="runtime-spec"
+                    (click)="SetWidgetGalleryFilter('runtime-spec')">
+                    Runtime
+                  </button>
+                </div>
+              </div>
+            }
+          </div>
+        </div>
+
+        <div class="gallery-body">
+          @if (WidgetGalleryLoading && TotalFilteredGalleryCount === 0) {
+            <div class="gallery-empty">
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              Loading parts...
+            </div>
+          } @else if (TotalFilteredGalleryCount === 0) {
+            <div class="gallery-empty">No matching parts found for this dashboard surface.</div>
+          } @else {
+            <div class="gallery-grid">
+              @for (item of FilteredDataViewItems; track item.Key) {
+                <div
+                  class="gallery-card gallery-card--data-view"
+                  data-part-kind="data-view"
+                  [attr.data-part-type]="item.PartTypeName"
+                  [attr.data-app-key]="item.AppKey">
+                  <div class="gallery-card-icon">
+                    <i [class]="item.Icon" aria-hidden="true"></i>
+                  </div>
+                  <div class="gallery-card-body">
+                    <div class="gallery-card-title">{{ item.Title }}</div>
+                    <div class="gallery-card-meta">
+                      <span class="gallery-app-badge">
+                        <i [class]="item.AppIcon" aria-hidden="true"></i>
+                        <span>{{ item.AppLabel }}</span>
+                      </span>
+                      <span class="gallery-category-chip">{{ item.Category }}</span>
+                    </div>
+                    <div class="gallery-card-desc">{{ item.Description }}</div>
+                  </div>
+                  <button
+                    type="button"
+                    mjButton
+                    Variant="primary"
+                    Size="sm"
+                    class="gallery-add-btn"
+                    [attr.aria-label]="'Add ' + item.Title"
+                    (click)="AddDataViewPartFromGallery(item)">
+                    <i class="fa-solid fa-plus" aria-hidden="true"></i> Add
+                  </button>
+                </div>
+              }
+              @for (widget of FilteredGalleryWidgets; track widget.WidgetId) {
+                <div
+                  class="gallery-card"
+                  [attr.data-widget-id]="widget.WidgetId"
+                  [attr.data-widget-kind]="widget.Kind"
+                  [attr.data-app-key]="GetGalleryPartAppKey(widget)">
+                  <div class="gallery-card-icon">
+                    <i [class]="widget.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                  </div>
+                  <div class="gallery-card-body">
+                    <div class="gallery-card-title">{{ widget.Title }}</div>
+                    <div class="gallery-card-meta">
+                      <span class="gallery-app-badge" [class.is-custom]="!widget.ApplicationID">
+                        <i [class]="GetGalleryPartAppIcon(widget)" aria-hidden="true"></i>
+                        <span>{{ GetGalleryPartAppLabel(widget) }}</span>
+                      </span>
+                      @if (widget.Category) {
+                        <span class="gallery-category-chip">{{ widget.Category }}</span>
+                      }
+                    </div>
+                    @if (widget.Description) {
+                      <div class="gallery-card-desc">{{ widget.Description }}</div>
+                    }
+                  </div>
+                  @if (IsWidgetAddedInActiveLayer(widget)) {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      class="gallery-add-btn gallery-added-btn"
+                      [attr.aria-label]="'Add another ' + widget.Title"
+                      title="Already added — click to add another instance"
+                      (click)="AddWidgetFromGallery(widget)">
+                      <i class="fa-solid fa-check" aria-hidden="true"></i> Added
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="primary"
+                      Size="sm"
+                      class="gallery-add-btn"
+                      [attr.aria-label]="'Add ' + widget.Title"
+                      (click)="AddWidgetFromGallery(widget)">
+                      <i class="fa-solid fa-plus" aria-hidden="true"></i> Add
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </div>
+      </section>
+    </div>
+  }
 }
 
 <div class="dashboard-editor-main" [class.is-card]="BodyStyle === 'card'">
@@ -75,15 +394,16 @@
   </div>
 </div>
 
-<!-- The part dialog belongs to one edit session -->
-@if (Dashboard && IsEditing && PartDialogMode) {
+<!-- Unified Part Configuration Dialog (BOTH Card Grid & Golden Layout) -->
+@if (Dashboard && (IsEditing || IsCustomizingPersonal) && PartDialogMode) {
   <mj-dashboard-part-dialog [Visible]="true" [Mode]="PartDialogMode" [PartTypes]="PartTypes"
-      [Panel]="EditPartPanel" [Provider]="Provider" [DashboardProperties]="DashboardProperties"
+      [Panel]="EditPartPanel" [InitialPartTypeName]="InitialPartDialogTypeName"
+      [Provider]="Provider" [DashboardProperties]="DashboardProperties"
       (Saved)="OnPartDialogSaved($event)" (Cancelled)="ClosePartDialog()"></mj-dashboard-part-dialog>
 }
 
-<!-- The Properties and wires dialog belongs to one edit session -->
-@if (Dashboard && IsEditing && PropertiesDialogOpen) {
+<!-- Unified Properties & Event Wires Dialog (BOTH Card Grid & Golden Layout) -->
+@if (Dashboard && (IsEditing || IsCustomizingPersonal) && PropertiesDialogOpen) {
   <mj-dashboard-properties-dialog [Visible]="true" [Properties]="DashboardProperties" [Wires]="DashboardWires"
       [Panels]="PropertiesDialogPanels" [Provider]="Provider"
       (Saved)="OnPropertiesDialogSaved($event)" (Cancelled)="ClosePartDialog()"></mj-dashboard-properties-dialog>

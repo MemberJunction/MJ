@@ -24,7 +24,42 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "DataExplorerEntitiesWidget",
+          "Namespace": "MJ/DataExplorer",
+          "Version": "1.0.0",
+          "Title": "Data Explorer Entities",
+          "Description": "Quick launcher for accessible record types and schemas in Data Explorer.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "DataExplorerEntitiesWidget",
+          "Icon": "fa-solid fa-database",
+          "Category": "Data",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "DataExplorerEntitiesWidget",
+            "namespace": "MJ/DataExplorer",
+            "version": "1.0.0",
+            "title": "Data Explorer Entities",
+            "description": "Quick launcher for accessible record types and schemas in Data Explorer.",
+            "type": "widget",
+            "driverClass": "DataExplorerEntitiesWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": ["home", "dashboard"],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "1B22EF90-056C-49B6-A994-2868D9BDE36B"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "867CB743-50F2-4239-AEE1-97F147C77B8F"

@@ -27,6 +27,7 @@ import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
+import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -323,16 +324,23 @@ export class AgentRunner {
             // Ensure AIEngine is configured
             await AIEngine.Instance.Config(false, params.contextUser);
             
+            // Resolve effective TypeID and DriverClass along the BaseAgentID inheritance chain when derived
+            const effectiveProps = typeof AIEngine.Instance.ResolveEffectiveAgentProperties === 'function'
+                ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
+                : null;
+            const effectiveTypeID = effectiveProps?.TypeID ?? params.agent.TypeID;
+
             // The agent must have a known type
-            const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, params.agent.TypeID));
+            const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, effectiveTypeID));
             if (!agentType) {
-                throw new Error(`Agent type not found for ID: ${params.agent.TypeID}`);
+                throw new Error(`Agent type not found for ID: ${effectiveTypeID}`);
             }
             
-            // The agent's own DriverClass, or the plain BaseAgent when it declares none. Never the
-            // agent type's DriverClass (a BaseAgentType key), and an unregistered key throws (#4112).
+            // The agent's own (or inherited) DriverClass, or the plain BaseAgent when neither declares one.
+            // Never the agent type's DriverClass (a BaseAgentType key), and an unregistered key throws (#4112).
+            const effectiveDriverClass = effectiveProps?.DriverClass?.trim() || params.agent.DriverClass?.trim() || 'BaseAgent';
             LogStatusEx({
-                message: `AgentRunner: Using driver class: ${params.agent.DriverClass?.trim() || 'BaseAgent'}`,
+                message: `AgentRunner: Using driver class: ${effectiveDriverClass}`,
                 verboseOnly: true,
                 isVerboseEnabled: () => params.verbose === true || IsVerboseLoggingEnabled()
             });
@@ -885,13 +893,17 @@ export class AgentRunner {
                     return [];
                 }
                 if (agentResult.success && agentResponseDetailId && agentResult.fileOutputs?.length) {
+                    const effectiveFileProps =
+                        typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
+                            ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
+                            : null;
                     return this.ProcessFileArtifacts(
                         agentResult.fileOutputs,
                         agentResponseDetailId,
                         contextUser,
                         agentResult.resolvedStorageAccountId,
                         md,
-                        params.agent.AcceptUnregisteredFiles
+                        effectiveFileProps?.AcceptUnregisteredFiles ?? params.agent.AcceptUnregisteredFiles
                     );
                 }
                 return [];
@@ -1915,30 +1927,20 @@ export class AgentRunner {
         await AIEngine.Instance.Config(false, contextUser);
         const agentsById = IndexByUUID(AIEngine.Instance.Agents);
         let agent = (agentRun?.AgentID ? agentsById.Get(agentRun.AgentID) : undefined) ?? fallbackAgent;
-        let creationMode = agent?.ArtifactCreationMode;
-
-        // When an orchestrator with ArtifactCreationMode='Never' or 'System Only' (or no
-        // DefaultArtifactTypeID, such as Sage) delegates a folded single-node task graph (or
-        // sub-agent step) to a specialist agent (such as Query Builder or Research Agent) that
-        // DOES produce user-visible artifacts, resolve the artifact creation mode and
-        // DefaultArtifactTypeID from the last completed Sub-Agent step's specialist agent so
-        // the specialist's deliverable artifact is persisted with the specialist's
-        // DefaultArtifactTypeID and visibility.
-        if ((creationMode === 'Never' || creationMode === 'System Only' || !agent?.DefaultArtifactTypeID) && agentRun?.Steps?.length) {
+        const initEff = agent ? SafeResolveEffectiveAgentProperties(agent) : undefined;
+        let creationMode = initEff?.ArtifactCreationMode ?? agent?.ArtifactCreationMode;
+        if ((creationMode === 'Never' || creationMode === 'System Only' || !(initEff?.DefaultArtifactTypeID ?? agent?.DefaultArtifactTypeID)) && agentRun?.Steps?.length) {
             for (let i = agentRun.Steps.length - 1; i >= 0; i--) {
                 const step = agentRun.Steps[i];
                 if (step.StepType === 'Sub-Agent' && step.Success && !AgentRunner.isRelatedSubAgentStep(step)) {
                     const subAgentId = step.TargetID || step.SubAgentRun?.AgentID;
-                    const delegatedAgent = subAgentId
-                        ? agentsById.Get(subAgentId)
-                        : undefined;
-                    if (
-                        delegatedAgent &&
-                        delegatedAgent.ArtifactCreationMode !== 'Never' &&
-                        (delegatedAgent.DefaultArtifactTypeID != null || delegatedAgent.ArtifactCreationMode === 'Always')
-                    ) {
+                    const delegatedAgent = subAgentId ? agentsById.Get(subAgentId) : undefined;
+                    const delEff = delegatedAgent ? SafeResolveEffectiveAgentProperties(delegatedAgent) : undefined;
+                    const delMode = delEff?.ArtifactCreationMode ?? delegatedAgent?.ArtifactCreationMode;
+                    const delTypeId = delEff?.DefaultArtifactTypeID ?? delegatedAgent?.DefaultArtifactTypeID;
+                    if (delegatedAgent && delMode !== 'Never' && (delTypeId != null || delMode === 'Always')) {
                         agent = delegatedAgent;
-                        creationMode = delegatedAgent.ArtifactCreationMode;
+                        creationMode = delMode;
                         break;
                     }
                 }
@@ -2843,7 +2845,7 @@ export class AgentRunner {
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
         artifact.TypeID = payloadArtifactTypeID
-            || agent?.DefaultArtifactTypeID
+            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
             || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
 
         artifact.UserID = contextUser.ID;

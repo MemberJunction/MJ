@@ -11,7 +11,7 @@
  * `EntityInfo` / the form-chrome ranker consume — `@memberjunction/core` cannot
  * import the generated entity package.
  *
- * NULL / `{}` / omitted keys = accordion until AutoLeftNavAt, then left-nav.
+ * NULL / `{}` / omitted keys = accordion until AutoLeftNavAt (default 2), then left-nav.
  * Related-role policy defaults to `'smart'`: a budgeted ranker over Auto
  * leftovers. L1 `inclusion: 'None'` never enters the ranker.
  *
@@ -19,7 +19,7 @@
  */
 import { SafeJSONParse } from '@memberjunction/global';
 
-export const DEFAULT_AUTO_LEFT_NAV_AT = 8;
+export const DEFAULT_AUTO_LEFT_NAV_AT = 2;
 export const DEFAULT_PRIMARY_RELATED_BUDGET = 6;
 
 export const RELATED_ROLE_SCORE = {

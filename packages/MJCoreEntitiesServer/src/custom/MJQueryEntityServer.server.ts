@@ -23,6 +23,13 @@ import {
     MJSQLDialectEntity,
     QueryDefinitionRows,
     QueryEngine,
+    QUERY_APPROVAL_REFUSAL,
+    QUERY_COMPOSITION_FIELD_NAMES,
+    QUERY_DEFINITION_FIELD_NAMES,
+    QUERY_DELETE_IN_USE_REFUSAL,
+    QUERY_OWNER_REFUSAL,
+    QUERY_VALIDATION_SQL_REFUSAL,
+    UserCanApproveQueries,
 } from "@memberjunction/core-entities";
 import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDsEqual } from "@memberjunction/global";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
@@ -57,6 +64,7 @@ import type {
     CompositionTargetRead,
 } from "./query-extraction";
 import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import type { ApproverRule } from "./approvalStamp";
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
@@ -242,8 +250,13 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
+            if (!options?.ReplayOnly) {
+                this.assertMayWriteValidationSQL();
+                this.applyOwnerRules();
+                this.returnEditedApprovalToPending();
+            }
             // Approving is a server act; a ReplayOnly save writes nothing, so it has nothing to stamp.
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status, this.approverRule);
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -260,6 +273,69 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.presetExtraction = null;
             this.refreshing = false;
         }
+    }
+
+    /**
+     * Who may approve a query: a holder of the `Queries: Approve` authorization (or an Owner). Anyone
+     * the role permissions let save a query can still save it as a draft.
+     */
+    private get approverRule(): ApproverRule {
+        return {
+            CanApprove: (user) => UserCanApproveQueries(user, this.extractionProvider),
+            Refusal: QUERY_APPROVAL_REFUSAL,
+        };
+    }
+
+    /**
+     * Refuses a save that sets `CacheValidationSQL` to text, unless the user this save runs as may
+     * approve queries. A client's cache check runs that SQL as written, with none of the checks the
+     * query's own SQL goes through, so writing it takes the same trust as approving. Clearing it is
+     * always allowed. A save with no context user is not checked, like the fingerprint stamp.
+     */
+    private assertMayWriteValidationSQL(): void {
+        // A new record writes every field it carries, so only a saved one can leave it unchanged.
+        if (!this.CacheValidationSQL?.trim() || (this.IsSaved && !this.FieldIsDirty('CacheValidationSQL'))) return;
+        const user = this.ContextCurrentUser;
+        if (user && !UserCanApproveQueries(user, this.extractionProvider)) {
+            throw new Error(QUERY_VALIDATION_SQL_REFUSAL);
+        }
+    }
+
+    /**
+     * Who owns the query. A new query is owned by the user saving it: one who does not hold
+     * `Queries: Approve` always owns what they create, and a holder may name another owner. An
+     * existing query's owner changes only for a holder. A save with no context user is not
+     * checked, like the approval rules.
+     */
+    private applyOwnerRules(): void {
+        const user = this.ContextCurrentUser;
+        if (!user) return;
+        const canApprove = (): boolean => UserCanApproveQueries(user, this.extractionProvider);
+        if (!this.IsSaved) {
+            if (!this.OwnerUserID || (!UUIDsEqual(this.OwnerUserID, user.ID) && !canApprove())) this.OwnerUserID = user.ID;
+            return;
+        }
+        if (this.FieldIsDirty('OwnerUserID') && !canApprove()) {
+            throw new Error(QUERY_OWNER_REFUSAL);
+        }
+    }
+
+    /**
+     * Saves a change to an Approved query's definition (its SQL, template flag or external source)
+     * as Pending when the user saving it does not hold `Queries: Approve`. The approval named the
+     * definition a holder approved; a new one needs a holder too. Until then every surface that lists
+     * Approved queries stops offering it, not only the runs that check the fingerprint. A change to
+     * the name, category or `Reusable` flag does the same, because other Approved queries compose
+     * this one by its path (see `QUERY_COMPOSITION_FIELD_NAMES`).
+     */
+    private returnEditedApprovalToPending(): void {
+        if (!this.IsSaved || this.Status !== 'Approved') return;
+        if (this.GetFieldByName('Status').OldValue !== 'Approved') return;
+        const edited = [...QUERY_DEFINITION_FIELD_NAMES, ...QUERY_COMPOSITION_FIELD_NAMES];
+        if (!edited.some(name => this.FieldIsDirty(name))) return;
+        const user = this.ContextCurrentUser;
+        if (!user || UserCanApproveQueries(user, this.extractionProvider)) return;
+        this.Status = 'Pending';
     }
 
     /** Whether this object saves through a network (client) provider rather than to a database. */
@@ -442,6 +518,11 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      * each refresh. On an approving save it also goes in `ApprovedFingerprint`; until that write
      * lands the approval is not current, so a failure here fails closed. Nothing is written when
      * neither value changed.
+     *
+     * The stamp is a second save, an update, so it is skipped for a user who may create queries but
+     * not update them (the UI role saving a draft). That user cannot approve, so only
+     * `DefinitionFingerprint` is lost, and it is left null: a list linked to the query computes the
+     * fingerprint live and treats a null stored one as unchanged.
      */
     private async stampFingerprintsAsync(options: EntitySaveOptions | undefined, approving: boolean): Promise<void> {
         try {
@@ -449,12 +530,19 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.DefinitionFingerprint = fingerprint;
             if (approving) this.ApprovedFingerprint = fingerprint;
             if (!this.Dirty) return;
+            if (!approving && !this.contextUserCanUpdate()) return;
             if (!await super.Save(options)) {
                 LogError(`[MJQueryEntityServer] Query "${this.Name}" saved, but its fingerprint was not: ${this.LatestResult?.CompleteMessage}`);
             }
         } catch (e) {
             LogError(`[MJQueryEntityServer] Query "${this.Name}" saved, but its fingerprint could not be computed: ${e instanceof Error ? e.message : String(e)}`);
         }
+    }
+
+    /** Whether the user this save runs as may update queries; true when there is no such user. */
+    private contextUserCanUpdate(): boolean {
+        const user = this.ContextCurrentUser;
+        return !user || this.EntityInfo.GetUserPermisions(user)?.CanUpdate === true;
     }
 
     /** This query's dialect and parameter rows as stored, bypassing every cache. */
@@ -474,12 +562,48 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
 
     override async Delete(options?: EntitySaveOptions): Promise<boolean> {
         try {
+            if (!options?.ReplayOnly && await this.deleteWouldChangeOthersRecordsAsync()) {
+                this.RegisterResultHistoryEntry(this.deleteRefusalResult(QUERY_DELETE_IN_USE_REFUSAL));
+                return false;
+            }
             return await super.Delete(options);
         } catch (e) {
             LogError('Failed to delete query:', e);
             this.LatestResult?.Errors.push(e);
             return false;
         }
+    }
+
+    /**
+     * Whether deleting this query would change records the deleting user does not own, when that
+     * user does not hold `Queries: Approve`. `spDeleteQuery` deletes the dependency rows of every
+     * query that composes this one and unlinks every list sourced from it, so a user who may delete
+     * only their own queries is refused when another query composes it or another user's list is
+     * sourced from it. Their own list sourced from it does not stop the delete (that is the cleanup
+     * of a list's unused draft). A delete with no context user is not checked, like the approval rules.
+     *
+     * The rows are read as the system user: the deleting user's own row filters may hide another
+     * user's list, and only a yes/no leaves this method.
+     */
+    private async deleteWouldChangeOthersRecordsAsync(): Promise<boolean> {
+        const user = this.ContextCurrentUser;
+        if (!user || UserCanApproveQueries(user, this.extractionProvider)) return false;
+        const id = EscapeSQLString(this.ID);
+        const [dependents, lists] = await this.RunViewProviderToUse.RunViews<{ ID: string }>([
+            { EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${id}' AND QueryID<>'${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${EscapeSQLString(user.ID)}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
+        ], UserCache.Instance?.GetSystemUser?.() ?? user);
+        if (!dependents?.Success || !lists?.Success) {
+            throw new Error(`could not check what uses the query: ${dependents?.ErrorMessage || lists?.ErrorMessage}`);
+        }
+        return dependents.Results.length > 0 || lists.Results.length > 0;
+    }
+
+    /** The result entry for a refused delete, carrying the reason. */
+    private deleteRefusalResult(reason: string): BaseEntityResult {
+        const result = this.refusalResult(reason);
+        result.Type = 'delete';
+        return result;
     }
 
     // ─── Extraction ──────────────────────────────────────────────────────────────

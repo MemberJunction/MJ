@@ -40,11 +40,12 @@ import buildApolloServer from './apolloServer/index.js';
 import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap } from './config.js';
 import { DescribeUserEmailMap } from './auth/loginEmailResolution.js';
 import { TranslateBracketsToPG } from './postgresqlCompat.js';
-import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig } from './postgresqlPoolSettings.js';
+import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials, ToPGPoolConfig, WarnIfPostgreSQLConnectionBudgetExceeded, ResolvePostgreSQLReadOnlyEndpoints } from './postgresqlPoolSettings.js';
 import { default as jwt } from 'jsonwebtoken';
 import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
 import { UserPayload } from './types.js';
 import { requireSystemUserDirective, publicDirective, ApplyBuiltInDirectivesTransformer } from './directives/index.js';
+import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
 import { ApplyRootVariablesLoggingMiddleware, variablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
 import { auditResolversForUndecoratedArgs } from './logging/bootAudit.js';
 import { StartupLogger } from './logging/StartupLogger.js';
@@ -82,6 +83,7 @@ import { ActionEngineServer } from '@memberjunction/actions';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
+import { RegisterUserNotificationPushBridge } from './generic/UserNotificationPushBridge.js';
 import { StartOrphanedConversationDetailReconciler } from './generic/OrphanedConversationDetailReconciler.js';
 import {
   HANDOFF_OFFER_FANOUT_CHANNEL,
@@ -97,6 +99,7 @@ import { IntegrationProgressEmitter, SweepInterruptedRuns } from '@memberjunctio
 import { PublishIntegrationProgress } from './resolvers/IntegrationProgressResolver.js';
 import { RegisterRSUProgressBridge } from './integration/RSUProgressBridge.js';
 import { ClientToolRequestManager, AgentRunWatchdog, InstallDefaultResumeContinuationDispatcher, SqlRealtimeRecordingLedger } from '@memberjunction/ai-agents';
+import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
@@ -104,6 +107,7 @@ import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkfl
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
+import { ConfigureCommsV2WorkQueue } from './services/CommsWorkQueueHandlers.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBroadcast } from './generic/CacheInvalidationResolver.js';
@@ -204,6 +208,8 @@ export {
 } from './auth/index.js';
 export * from './auth/APIKeyScopeAuth.js';
 export * from './auth/actingContextResolver.js';
+export * from './auth/impersonationGuard.js';
+export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`
 // publishes only "."; without this the example compiles here and cannot be reused anywhere else.
@@ -286,6 +292,7 @@ export * from './resolvers/MCPResolver.js';
 export * from './resolvers/ActionResolver.js';
 export * from './resolvers/CacheStatsResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
+export * from './operations/CommsAdminOperations.js';
 export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
@@ -321,6 +328,7 @@ export * from './resolvers/DuplicateEntryCheckResolver.js';
 export * from './resolvers/RunTestResolver.js';
 export * from './resolvers/SearchEntitiesResolver.js';
 export * from './resolvers/UserFavoriteResolver.js';
+export * from './resolvers/UserImpersonationResolver.js';
 export * from './resolvers/UserResolver.js';
 export * from './resolvers/UserViewResolver.js';
 export * from './resolvers/VersionHistoryResolver.js';
@@ -344,22 +352,33 @@ import { RegisterDataHook } from '@memberjunction/core';
 import { SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
+import {
+  CreateImpersonationHttpGuardMiddleware,
+  EnsureImpersonationDataHooksRegistered,
+  RegisterImpersonationWebSocket,
+  RunGraphQLOperationWithImpersonationSession,
+  RunWithImpersonationSession,
+  ValidateImpersonationWebSocketSubscribe,
+} from './auth/impersonationGuard.js';
 import { RegisterServerArtifactFileBytesLoader } from './resolvers/ArtifactFileResolver.js';
 export { RegisterArtifactPostRunViewProtectedEntities };
 
 RegisterArtifactPostRunViewProtectedEntities();
+EnsureImpersonationDataHooksRegistered();
 RegisterServerArtifactFileBytesLoader();
 import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
+import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadCommsAdminOperations();
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
-import type { GraphQLSchema } from 'graphql';
+import { execute, subscribe, type GraphQLSchema } from 'graphql';
 import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -638,13 +657,15 @@ const setupComplete$ = new ReplaySubject(1);
     startupLog.BeginPhase('Connecting to database');
     startupLog.LogIf('verbose', 'Database type: PostgreSQL');
     const pg = await import('pg');
-    const { PostgreSQLDataProvider, PostgreSQLProviderConfigData, MJPostgresTypes } = await import('@memberjunction/postgresql-dataprovider');
+    const { PostgreSQLDataProvider, PostgreSQLProviderConfigData, MJPostgresTypes, DescribePgSsl } = await import('@memberjunction/postgresql-dataprovider');
 
     const pgEndpoint = ResolvePostgreSQLEndpoint();
     const { Host: pgHost, Port: pgPort, User: pgUser, Database: pgDatabase } = pgEndpoint;
     // Every API pool carries the statement and idle-in-transaction timeouts from connection #1.
     const pgConnectionConfig = BuildPostgreSQLConnectionConfig(pgEndpoint, configInfo.databaseSettings, 'api');
-    const pgPool = new pg.default.Pool(ToPGPoolConfig(pgConnectionConfig));
+    // One API pool, shared by the provider and the MSSQL-compat wrapper below. It carries the
+    // provider's type parsers, since the provider runs its queries on it.
+    const pgPool = new pg.default.Pool({ ...ToPGPoolConfig(pgConnectionConfig), types: MJPostgresTypes });
     // An idle connection the server drops is emitted on the pool; without a listener Node exits.
     pgPool.on('error', (err) => console.error('[PostgreSQL pool] Idle connection error (connection evicted):', err.message));
 
@@ -652,7 +673,7 @@ const setupComplete$ = new ReplaySubject(1);
     const testClient = await pgPool.connect();
     await testClient.query('SELECT 1');
     testClient.release();
-    startupLog.LogIf('verbose', `PostgreSQL pool connected to ${pgHost}:${pgPort}/${pgDatabase}`);
+    startupLog.LogIf('verbose', `PostgreSQL pool connected to ${pgHost}:${pgPort}/${pgDatabase} (${DescribePgSsl(pgConnectionConfig.SSL)})`);
 
     // Two distinct read-only pools on the read-only login when configured:
     // 1. Application read-only pool ('read-only'): sized up to apiMax / connectionPool.readOnlyMax
@@ -661,10 +682,13 @@ const setupComplete$ = new ReplaySubject(1);
     //    for untrusted caller-supplied SQL (ExecuteAdhocQuery, TestQuerySQL, GetDataContextData).
     const pgReadOnlyCredentials = ResolvePostgreSQLReadOnlyCredentials(configInfo);
     if (pgReadOnlyCredentials) {
+      // Both pools use the read-only login; a configured read replica takes the ad-hoc pool (and,
+      // when asked, the application read-only pool).
+      const readOnlyEndpoints = ResolvePostgreSQLReadOnlyEndpoints({ ...pgEndpoint, ...pgReadOnlyCredentials }, configInfo.databaseSettings);
       // A pool a provider runs on must carry the provider's type parsers, so BIGINT and NUMERIC
       // come back as numbers here as they do on the provider's own pool.
       const readOnlyPgPool = new pg.default.Pool({
-        ...ToPGPoolConfig(BuildPostgreSQLConnectionConfig({ ...pgEndpoint, ...pgReadOnlyCredentials }, configInfo.databaseSettings, 'read-only')),
+        ...ToPGPoolConfig(BuildPostgreSQLConnectionConfig(readOnlyEndpoints.Application, configInfo.databaseSettings, 'read-only')),
         types: MJPostgresTypes,
       });
       readOnlyPgPool.on('error', (err) => console.error('[PostgreSQL read-only pool] Idle connection error (connection evicted):', err.message));
@@ -679,14 +703,18 @@ const setupComplete$ = new ReplaySubject(1);
       PostgreSQLReadOnlyPool.Instance.Pool = readOnlyPgPool;
 
       const adhocReadOnlyPgPool = new pg.default.Pool({
-        ...ToPGPoolConfig(BuildPostgreSQLConnectionConfig({ ...pgEndpoint, ...pgReadOnlyCredentials }, configInfo.databaseSettings, 'adhoc-read-only')),
+        ...ToPGPoolConfig(BuildPostgreSQLConnectionConfig(readOnlyEndpoints.Adhoc, configInfo.databaseSettings, 'adhoc-read-only')),
         types: MJPostgresTypes,
       });
       adhocReadOnlyPgPool.on('error', (err) => console.error('[PostgreSQL adhoc read-only pool] Idle connection error (connection evicted):', err.message));
       PostgreSQLReadOnlyPool.Instance.AdhocPool = adhocReadOnlyPgPool;
 
-      startupLog.LogIf('verbose', 'Read-only PostgreSQL pools (application & ad-hoc) have been initialized.');
+      startupLog.LogIf('verbose', `Read-only PostgreSQL pools initialized (application → ${readOnlyEndpoints.Application.Host}:${readOnlyEndpoints.Application.Port}, ad-hoc → ${readOnlyEndpoints.Adhoc.Host}:${readOnlyEndpoints.Adhoc.Port}).`);
     }
+    await WarnIfPostgreSQLConnectionBudgetExceeded(
+      pgPool, configInfo.databaseSettings, pgReadOnlyCredentials != null,
+      !!(process.env.CODEGEN_DB_USERNAME && process.env.CODEGEN_DB_PASSWORD), LogStatus,
+    );
 
     // Create a DataSourceInfo with a MSSQL-compatible wrapper around pg.Pool
     // This allows existing code (types, util, context) to work without changes
@@ -711,7 +739,10 @@ const setupComplete$ = new ReplaySubject(1);
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
     const provider = new PostgreSQLDataProvider();
-    await provider.Config(pgConfigData);
+    // Share the API pool rather than letting Config() open a second pool of the same size.
+    if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
+      throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
+    }
     SetProvider(provider);
 
     // Warm the user cache — dialect-neutral, same call the SQL Server path makes
@@ -794,7 +825,7 @@ const setupComplete$ = new ReplaySubject(1);
           configInfo.databaseSettings,
           'codegen',
         );
-        const codegenPgPool = new pg.default.Pool(ToPGPoolConfig(codegenPgConnectionConfig));
+        const codegenPgPool = new pg.default.Pool({ ...ToPGPoolConfig(codegenPgConnectionConfig), types: MJPostgresTypes });
         codegenPgPool.on('error', (err) => console.error('[PostgreSQL CodeGen pool] Idle connection error (connection evicted):', err.message));
         const codegenTestClient = await codegenPgPool.connect();
         await codegenTestClient.query('SELECT 1');
@@ -816,7 +847,11 @@ const setupComplete$ = new ReplaySubject(1);
           false,
         );
         const codegenPgProvider = new PostgreSQLDataProvider();
-        await codegenPgProvider.Config(codegenPgConfigData); // separate pool (per-instance manager); does NOT touch the global API provider
+        // Shares codegenPgPool (the CodeGen connection below uses it too) rather than opening a second
+        // CodeGen-sized pool. Still separate from the global API provider's pool.
+        if (!(await codegenPgProvider.ConfigWithSharedPool(codegenPgConfigData, codegenPgPool))) {
+          throw new Error('PostgreSQL CodeGen provider configuration failed; see the error logged above.');
+        }
         RuntimeSchemaManager.Instance.SetDDLProvider(codegenPgProvider);
         startupLog.LogIf('verbose', 'RSU DDL provider initialized with CodeGen credentials (PostgreSQL).');
 
@@ -1193,6 +1228,7 @@ const setupComplete$ = new ReplaySubject(1);
       RegisterDataHook('PreSave', mw.PreSave.bind(mw));
   }
   RegisterArtifactPostRunViewProtectedEntities();
+  EnsureImpersonationDataHooksRegistered();
   RegisterServerArtifactFileBytesLoader();
   // The restricted-field check runs in MJCoreEntitiesServer, which reads no config of its own.
   SetRestrictedFieldClassifierDecisionMode(configInfo.decisions?.restrictedFieldClassifier);
@@ -1229,6 +1265,12 @@ const setupComplete$ = new ReplaySubject(1);
     activePubSub = clusterBridge.Engine;
   }
   PubSubManager.Instance.SetPubSubEngine(activePubSub);
+
+  // Server-wide real-time push for newly created `MJ: User Notifications` records: publishes
+  // `type: 'notification', action: 'create'` onto `PUSH_STATUS_UPDATES` with `sessionId: '*'`
+  // and `ownerUserId: notification.UserID`, reaching every open tab of the recipient user
+  // across cluster replicas while StatusUpdatesFilter strictly isolates by authenticated user.
+  RegisterUserNotificationPushBridge();
 
   // Wire the ClientToolRequestManager so BaseAgent can publish client tool requests
   // via the same PubSub infrastructure used for pipeline progress and cache invalidation.
@@ -1350,6 +1392,13 @@ const setupComplete$ = new ReplaySubject(1);
     await new Promise<void>((res, rej) => profSession!.post('Profiler.start', (e) => (e ? rej(e) : res())));
   }
 
+  // Attach the scope-limited-principal guard to every root field marked
+  // @RefuseScopeLimitedPrincipals(). Every resolver module is imported by now (MJServer's own,
+  // the dynamic paths, and middleware-contributed ones), and buildSchemaSync reads middleware
+  // metadata, so this must run here.
+  ApplyScopeLimitedPrincipalGuards();
+  ApplyImpersonationRefusalGuards();
+
   const tBuild = performance.now();
   const builtSchema = buildSchemaSync({
     resolvers: allResolvers,
@@ -1453,8 +1502,9 @@ const setupComplete$ = new ReplaySubject(1);
   // conclude from the call site that no server-side heartbeat exists. Value unchanged.
   const WS_SERVER_KEEPALIVE_MS = 12_000;
 
-  // Track per-connection expiry timers so we can clean them up on close
+  // Track per-connection expiry timers and impersonation WS teardown hooks so we can clean them up on close or revocation
   const expiryTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+  const impersonationWsDisposers = new WeakMap<object, () => void>();
 
   const serverCleanup = useServer<Record<string, unknown>, { userPayload: UserPayload }>(
     {
@@ -1469,35 +1519,66 @@ const setupComplete$ = new ReplaySubject(1);
           // instead of the quiet, routine 'Missing token' path. A WS client that connects
           // before its auth handshake (extremely common) must land on the quiet path.
           const token = ctx.connectionParams?.Authorization ? String(ctx.connectionParams.Authorization) : '';
-          // Carry API keys from connectionParams so API-key / MCP / Node clients can authenticate the socket
-          // (validated the same way as the HTTP x-mj-api-key / x-mj-user-api-key headers).
+          // Carry API keys from connectionParams so API-key / MCP / Node / impersonated Explorer clients can authenticate the socket
+          // (validated the same way as the HTTP x-mj-api-key / x-api-key / x-mj-user-api-key headers).
           const systemApiKey = ctx.connectionParams?.['x-mj-api-key'] ? String(ctx.connectionParams['x-mj-api-key']) : undefined;
-          const userApiKey = ctx.connectionParams?.['x-mj-user-api-key'] ? String(ctx.connectionParams['x-mj-user-api-key']) : undefined;
+          const wsUserApiKeyPrimary = ctx.connectionParams?.['x-mj-user-api-key'] ? String(ctx.connectionParams['x-mj-user-api-key']).trim() : '';
+          const wsUserApiKeyAlt = ctx.connectionParams?.['x-api-key'] ? String(ctx.connectionParams['x-api-key']).trim() : '';
+          if (wsUserApiKeyPrimary && wsUserApiKeyAlt && wsUserApiKeyPrimary !== wsUserApiKeyAlt) {
+            throw new Error('Conflicting WebSocket user API key connectionParams');
+          }
+          const userApiKey = (wsUserApiKeyPrimary || wsUserApiKeyAlt) || undefined;
           const userPayload = await getUserPayload(token, undefined, dataSources, undefined, systemApiKey, userApiKey);
 
           // Store validated payload on the connection for use in context()
           ctx.extra.userPayload = userPayload;
 
-          // Schedule proactive socket close at token expiry so the client
-          // reconnects with a fresh token instead of spamming errors.
-          const decoded = jwt.decode(token.replace('Bearer ', ''));
-          if (decoded && typeof decoded !== 'string' && decoded.exp) {
-            const msUntilExpiry = decoded.exp * 1000 - Date.now();
-            if (msUntilExpiry > 0) {
-              const timer = setTimeout(() => {
-                console.log(`WebSocket token expiring — closing connection for ${userPayload.email}`);
-                // 4403 = Forbidden — retriable in graphql-ws, signals "get a new token"
-                // (4401 is reserved as fatal/"Unauthorized" in the graphql-ws protocol)
-                try {
-                  ctx.extra.socket.close(4403, 'Token expired');
-                } catch {
-                  // Socket may already be closed; benign
-                }
-              }, msUntilExpiry);
-              // Prevent the timer from keeping the process alive during shutdown
-              timer.unref();
-              expiryTimers.set(ctx, timer);
+          // Register active impersonation WebSocket so MJEndUserImpersonation closes it immediately.
+          if (userPayload.impersonationSession) {
+            const disposeWs = RegisterImpersonationWebSocket(userPayload.impersonationSession.apiKeyId, () => {
+              try {
+                ctx.extra.socket.close(4403, 'Impersonation session ended');
+              } catch {
+                // Socket may already be closed; benign
+              }
+            });
+            impersonationWsDisposers.set(ctx, disposeWs);
+          }
+
+          // Schedule proactive socket close at token OR expiring API key expiry so the client
+          // reconnects (or exits expired impersonation) instead of keeping stale subscriptions open.
+          const decoded = token ? jwt.decode(token.replace('Bearer ', '')) : null;
+          const jwtExpiresAtMs =
+            decoded && typeof decoded !== 'string' && typeof decoded.exp === 'number'
+              ? decoded.exp * 1000
+              : undefined;
+          const credentialExpiresAtMs =
+            jwtExpiresAtMs !== undefined && userPayload.apiKeyExpiresAtMs !== undefined
+              ? Math.min(jwtExpiresAtMs, userPayload.apiKeyExpiresAtMs)
+              : (jwtExpiresAtMs ?? userPayload.apiKeyExpiresAtMs);
+          if (credentialExpiresAtMs !== undefined) {
+            const msUntilExpiry = credentialExpiresAtMs - Date.now();
+            if (msUntilExpiry <= 0) {
+              const disposeEarly = impersonationWsDisposers.get(ctx);
+              if (disposeEarly) {
+                disposeEarly();
+                impersonationWsDisposers.delete(ctx);
+              }
+              return false;
             }
+            const timer = setTimeout(() => {
+              console.log(`WebSocket credential expiring — closing connection for ${userPayload.email}`);
+              // 4403 = Forbidden — retriable in graphql-ws, signals "get a new token"
+              // (4401 is reserved as fatal/"Unauthorized" in the graphql-ws protocol)
+              try {
+                ctx.extra.socket.close(4403, 'Token expired');
+              } catch {
+                // Socket may already be closed; benign
+              }
+            }, msUntilExpiry);
+            // Prevent the timer from keeping the process alive during shutdown
+            timer.unref();
+            expiryTimers.set(ctx, timer);
           }
 
           return true;
@@ -1509,6 +1590,17 @@ const setupComplete$ = new ReplaySubject(1);
           return false;
         }
       },
+      onSubscribe: async (ctx, msg) => {
+        return RunWithImpersonationSession(ctx.extra.userPayload?.impersonationSession, () =>
+          ValidateImpersonationWebSocketSubscribe(
+            ctx.extra.userPayload,
+            msg.payload?.query,
+            msg.payload?.operationName
+          )
+        );
+      },
+      execute: (args) => RunGraphQLOperationWithImpersonationSession(args, execute),
+      subscribe: (args) => RunGraphQLOperationWithImpersonationSession(args, subscribe),
       // context() now just reads the already-validated payload — no I/O, no logging
       context: async (ctx) => {
         // No RequestOrigin here: the upgrade request's Origin is not carried onto subscription contexts.
@@ -1520,6 +1612,11 @@ const setupComplete$ = new ReplaySubject(1);
         if (timer) {
           clearTimeout(timer);
           expiryTimers.delete(ctx);
+        }
+        const disposeWs = impersonationWsDisposers.get(ctx);
+        if (disposeWs) {
+          disposeWs();
+          impersonationWsDisposers.delete(ctx);
         }
       },
       onError: (_ctx, _message, errors) => {
@@ -1729,6 +1826,7 @@ const setupComplete$ = new ReplaySubject(1);
     console.warn(userEmailMapWarning);
   }
   app.use(CreateUnifiedAuthMiddleware(dataSources));
+  app.use(CreateImpersonationHttpGuardMiddleware(graphqlRootPath));
 
   // ─── Post-auth middleware from BaseServerMiddleware plugins ─────
   // Middleware here has access to the authenticated user via req.userPayload.
@@ -1872,6 +1970,31 @@ const setupComplete$ = new ReplaySubject(1);
   AgentRunWatchdog.Instance.Configure(configInfo.agentRunWatchdog);
   // Wire default fresh-worker continuation dispatcher for checkpoint-resumed paused runs (CR-14).
   InstallDefaultResumeContinuationDispatcher();
+  // Configure a scoped long-running fetch wrapper for AI provider SDK calls ONLY (reading
+  // Liveness.HttpHeadersTimeoutMs / HttpBodyTimeoutMs from LimitsConfigResolver) without
+  // mutating Node's process-global undici dispatcher (preserving ProxyAgent/mTLS and standard
+  // timeouts for OAuth, webhooks, and non-AI outbound traffic).
+  try {
+    if (!AITransportManager.Instance.IsConfigured()) {
+      await AITransportManager.Instance.PrimeNodeBuiltinUndici();
+      const livenessLimits = LimitsConfigResolver.Resolve().Limits.Liveness;
+      const longRunningFetchInstall = AITransportManager.Instance.Configure({
+        headersTimeoutMs: livenessLimits.HttpHeadersTimeoutMs,
+        bodyTimeoutMs: livenessLimits.HttpBodyTimeoutMs,
+      });
+      if (longRunningFetchInstall.Installed) {
+        LogStatus(
+          `[AI Transport] Configured AI-scoped long-running fetch dispatcher (headersTimeout=${longRunningFetchInstall.Options.headersTimeout}ms, bodyTimeout=${longRunningFetchInstall.Options.bodyTimeout}ms)`
+        );
+      } else if (longRunningFetchInstall.SkippedReason) {
+        LogStatus(`[AI Transport] Skipped custom AI fetch dispatcher: ${longRunningFetchInstall.SkippedReason}`);
+      }
+    } else {
+      LogStatus('[AI Transport] Preserving pre-configured host AI fetch dispatcher');
+    }
+  } catch (err) {
+    LogError(`[AI Transport] Failed to configure AI-scoped long-running fetch dispatcher (continuing with default fetch): ${err instanceof Error ? err.message : String(err)}`);
+  }
   // The handoff offer registry starts its own expiry sweep when it loads, on every role; apply the host's setting.
   ApplyHandoffOfferExpirySettings(configInfo.agentSessions.handoffOfferExpiry);
 
@@ -2050,6 +2173,9 @@ const setupComplete$ = new ReplaySubject(1);
   // re-plans on a timer, and self-registers with ShutdownRegistry, so gracefulShutdown's awaited
   // ShutdownAll() drains it (up to 2 × shutdownDrainMs) before the HTTP server closes.
   // Not awaited: a slow engine load must not delay readiness, and a failure never stops the API.
+  // Configure Comms V2 tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
+  ConfigureCommsV2WorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
+
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
@@ -2742,8 +2868,24 @@ export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';
 export const GetServerStartupSummary = () => StartupLogger.GetLastStartupSnapshot();
 export type { StartupSummarySnapshot } from './logging/StartupLogger.js';
+export { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
+export type { CommsActivityWorkPayload, CommsWebhookHandlerOptions } from './rest/CommsWebhookHandler.js';
+export { CommsTrackingEventBuffer } from './rest/CommsTrackingEventBuffer.js';
+export type { CommsTrackingEventBufferOptions } from './rest/CommsTrackingEventBuffer.js';
 
 export * from './generic/RedisClusterPubSubEngine.js';
+export {
+  USER_NOTIFICATIONS_ENTITY_NAME,
+  DEFAULT_TOAST_PREVIEW_MAX_LENGTH,
+  BuildNotificationToastPreview,
+  BuildUserNotificationPushPayload,
+  PublishUserNotificationCreated,
+  RegisterUserNotificationPushBridge,
+  type UserNotificationPushSource,
+  type UserNotificationPushPayload,
+  type BuiltUserNotificationPush,
+  type UserNotificationPushBridgeHandle,
+} from './generic/UserNotificationPushBridge.js';
 export { WrapSharedCacheWithL1 } from './sharedCache.js';
 export {
   BeginServerWakeStartupGuard,

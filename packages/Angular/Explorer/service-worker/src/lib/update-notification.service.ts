@@ -1,158 +1,108 @@
+import { DOCUMENT } from '@angular/common';
 import { Injectable, OnDestroy, inject } from '@angular/core';
-import { SwUpdate, VersionEvent, VersionReadyEvent } from '@angular/service-worker';
-import { BehaviorSubject, Observable, Subject, EMPTY } from 'rxjs';
-import { catchError, filter, takeUntil } from 'rxjs/operators';
+import { SwUpdate, VersionReadyEvent } from '@angular/service-worker';
+import type {
+    UpdateHostAdapter,
+    UpdatePlatform,
+    UpdateStateSnapshot,
+    UpdateUnsubscribe,
+} from '@memberjunction/interactive-component-types';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
+import { DEFAULT_CLIENT_VERSION, IsVersionBelowMinimum, SwUpdateHostAdapter } from './sw-update-host-adapter';
+import { UPDATE_HOST_ADAPTER_CONFIG } from './update-host-adapter.config';
+import { UPDATE_HOST_ADAPTER } from './update-host-adapter.tokens';
 
 /**
- * Coordinates notifying the user when a new app-shell version has been
- * downloaded by the service worker and is waiting to activate.
- *
- * Background — the Angular service worker downloads new versions silently in
- * the background; the currently-loaded page keeps using the old cached version
- * until a navigation reload activates the new one. This service watches for
- * `VERSION_READY` events from `SwUpdate` and exposes them via an observable
- * the shell can subscribe to (e.g. to render an "Update available" toast).
- *
- * Use in MJExplorer:
- *   1. Inject this service in `AppComponent` (or wherever the shell lives)
- *   2. Subscribe to `updateAvailable$` and render UI when it emits
- *   3. Call `applyUpdate()` when the user accepts the prompt — this performs
- *      a full page reload, which causes the SW to activate the new version
- *
- * **Dev note**: when the service worker is disabled (development builds, or
- * `enableServiceWorker = false` in the environment), `SwUpdate.isEnabled`
- * returns `false` and this service is effectively a no-op. The shell can
- * always subscribe; it just never receives an emission.
+ * How often (in ms) UpdateNotificationService should ask the host update
+ * adapter to check for a new version while the window/tab is visible.
+ * Checks are skipped while hidden and triggered when becoming visible again.
  */
-/**
- * How often (in ms) to ask the SW to check for a new manifest while the tab
- * is visible. 15 minutes balances responsiveness against pointless network
- * chatter on idle tabs. Checks are skipped while the tab is hidden (Page
- * Visibility API), and a check is also fired immediately when the tab becomes
- * visible after being backgrounded.
- *
- * Override via `MJServiceWorkerOptions.pollIntervalMs`.
- */
-const DEFAULT_POLL_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_POLL_INTERVAL_MS = 15 * 60 * 1000; // 15-minute polling interval balancing update responsiveness with network overhead
 
-/**
- * Window-attached debug handle. Type-safe accessor avoids polluting the global
- * namespace with `any`. Use from DevTools console:
- *   __mjUpdateNotificationService__.checkForUpdate()
- *   __mjUpdateNotificationService__.isUpdateAvailable
- */
 const WINDOW_DEBUG_KEY = '__mjUpdateNotificationService__';
 
+declare global {
+    interface Window {
+        __mjUpdateNotificationService__?: UpdateNotificationService;
+    }
+}
+
+/**
+ * Coordinates notifying the user when a new app version is available or when
+ * backend policy enforces a mandatory upgrade (`'store-upgrade-required'`).
+ *
+ * Delegates update lifecycle operations to the injected {@link UPDATE_HOST_ADAPTER}
+ * (defaulting to {@link SwUpdateHostAdapter} in web browsers; Desktop Electron and
+ * Mobile shells supply platform-specific adapters via DI). All browser DOM access
+ * flows exclusively through Angular's `inject(DOCUMENT)` for multi-window safety.
+ */
 @Injectable({ providedIn: 'root' })
 export class UpdateNotificationService implements OnDestroy {
+    private readonly doc = inject(DOCUMENT);
+    private readonly adapter: UpdateHostAdapter = inject(UPDATE_HOST_ADAPTER);
+    private readonly config = inject(UPDATE_HOST_ADAPTER_CONFIG, { optional: true });
+    private readonly swUpdate = inject(SwUpdate, { optional: true });
+
     private readonly _updateAvailable$ = new BehaviorSubject<boolean>(false);
+    private readonly _updateState$: BehaviorSubject<UpdateStateSnapshot>;
     private readonly _destroy$ = new Subject<void>();
-    private readonly _swUpdate = inject(SwUpdate);
 
-    /** Last `VERSION_READY` event captured (for diagnostics / tests). */
-    private _lastVersionEvent: VersionReadyEvent | null = null;
-
-    /** Handle from `setInterval` for the periodic poll; cleared in ngOnDestroy. */
-    private _pollHandle: ReturnType<typeof setInterval> | null = null;
-
-    /** Bound listener for `visibilitychange`; needs the same reference for removal. */
-    private _visibilityListener: (() => void) | null = null;
-
-    /** Effective poll interval — set in `startAutoCheck()`. */
-    private _pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
+    private adapterUnsubscribe: UpdateUnsubscribe | null = null;
+    private pollHandle: ReturnType<typeof setInterval> | null = null;
+    private visibilityListener: (() => void) | null = null;
+    private pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
+    private dismissedForSession = false;
+    private dismissedVersion: string | null = null;
 
     constructor() {
-        if (this._swUpdate.isEnabled) {
-            // Subscribe to all version events; filter to ones that mean a new
-            // version is fully downloaded and waiting to activate.
-            this._swUpdate.versionUpdates
-                .pipe(
-                    filter((e: VersionEvent): e is VersionReadyEvent => e.type === 'VERSION_READY'),
-                    catchError(err => {
-                        // Defensive — observable should never error in practice, but if the
-                        // SW connection breaks for any reason, swallow it. Caller can re-init
-                        // the service later if needed.
-                        // eslint-disable-next-line no-console
-                        console.warn('[UpdateNotificationService] versionUpdates errored:', err);
-                        return EMPTY;
-                    }),
-                    takeUntil(this._destroy$)
-                )
-                .subscribe((event: VersionReadyEvent) => {
-                    this._lastVersionEvent = event;
-                    this._updateAvailable$.next(true);
-                });
+        const initialSnapshot = this.resolveInitialSnapshot();
+        this._updateState$ = new BehaviorSubject<UpdateStateSnapshot>(initialSnapshot);
 
-            this.startAutoCheck(DEFAULT_POLL_INTERVAL_MS);
+        let receivedFirstSnapshot = false;
+        this.adapterUnsubscribe = this.adapter.subscribe((snapshot: UpdateStateSnapshot) => {
+            receivedFirstSnapshot = true;
+            this.handleAdapterSnapshot(snapshot);
+        });
+
+        if (!receivedFirstSnapshot) {
+            this.handleAdapterSnapshot(initialSnapshot);
+        }
+
+        if (this.isAdapterActive()) {
+            this.StartAutoCheck(DEFAULT_POLL_INTERVAL_MS);
             this.exposeDebugHandle();
         }
     }
 
-    /**
-     * Start a periodic update check on the given interval. Called automatically
-     * by the constructor with `DEFAULT_POLL_INTERVAL_MS`. Consumers may call
-     * this again with a different interval to retune at runtime — the previous
-     * timer is cleared first.
-     *
-     * Pass `0` (or any non-positive number) to disable periodic checking.
-     * Polling is automatically suspended while the tab is hidden and resumed
-     * (with an immediate check) when the tab becomes visible again.
-     */
-    public startAutoCheck(intervalMs: number): void {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
-        this.StopAutoCheck();
-        this._pollIntervalMs = intervalMs;
-        if (!this._swUpdate.isEnabled || intervalMs <= 0) return;
-
-        this._pollHandle = setInterval(() => {
-            // Only fire when visible. Hidden tabs catch up via the
-            // visibilitychange handler.
-            if (typeof document === 'undefined' || !document.hidden) {
-                void this.CheckForUpdate();
-            }
-        }, intervalMs);
-
-        if (typeof document !== 'undefined') {
-            this._visibilityListener = () => {
-                if (!document.hidden) void this.CheckForUpdate();
-            };
-            document.addEventListener('visibilitychange', this._visibilityListener);
-        }
+    /** Stream of full {@link UpdateStateSnapshot} transitions from the host adapter. */
+    public get UpdateState$(): Observable<UpdateStateSnapshot> {
+        return this._updateState$.asObservable();
     }
 
-    /** Stop the periodic poll started by `startAutoCheck()`. */
-    public StopAutoCheck(): void {
-        if (this._pollHandle !== null) {
-            clearInterval(this._pollHandle);
-            this._pollHandle = null;
-        }
-        if (this._visibilityListener && typeof document !== 'undefined') {
-            document.removeEventListener('visibilitychange', this._visibilityListener);
-            this._visibilityListener = null;
-        }
+    /** Synchronous accessor for the latest {@link UpdateStateSnapshot}. */
+    public get CurrentUpdateState(): UpdateStateSnapshot {
+        return this._updateState$.value;
     }
 
-    /** @deprecated Use {@link StopAutoCheck}. */
-    public stopAutoCheck(): void {
-        return this.StopAutoCheck();
+    /** True when backend version policy requires a non-dismissible client/store upgrade. */
+    public get IsStoreUpgradeRequired(): boolean {
+        return this._updateState$.value.status === 'store-upgrade-required';
+    }
+
+    /** True when the user has dismissed an optional `'ready-to-apply'` prompt for this session. */
+    public get IsSessionDismissed(): boolean {
+        return this.dismissedForSession;
+    }
+
+    /** Platform tag reported by the active {@link UpdateHostAdapter}, if any. */
+    public get AdapterPlatform(): UpdatePlatform | undefined {
+        return this._updateState$.value.platform ?? this.adapter.platform;
     }
 
     /**
-     * Attach this service to `window.__mjUpdateNotificationService__` so it can
-     * be poked from the DevTools console. Useful for ops/QA verification of the
-     * update-detection roundtrip without code changes.
-     *
-     * No-op in non-browser contexts.
-     */
-    private exposeDebugHandle(): void {
-        if (typeof window === 'undefined') return;
-        // Cast through unknown to avoid a global declaration just for the debug hook.
-        (window as unknown as Record<string, unknown>)[WINDOW_DEBUG_KEY] = this;
-    }
-
-    /**
-     * Emits `true` once a new SW-cached version is ready to activate.
-     * Stays `true` until either `applyUpdate()` (which reloads the page) or
-     * `dismissForSession()` (which resets the flag without reloading).
+     * Emits `true` when an update prompt should be displayed (`'ready-to-apply'`
+     * unless dismissed for this session, or `'store-upgrade-required'` which is
+     * never dismissible).
      */
     public get UpdateAvailable$(): Observable<boolean> {
         return this._updateAvailable$.asObservable();
@@ -163,7 +113,7 @@ export class UpdateNotificationService implements OnDestroy {
         return this.UpdateAvailable$;
     }
 
-    /** Synchronous accessor for current update-available state. */
+    /** Synchronous accessor for whether the update prompt is currently visible. */
     public get IsUpdateAvailable(): boolean {
         return this._updateAvailable$.value;
     }
@@ -173,9 +123,12 @@ export class UpdateNotificationService implements OnDestroy {
         return this.IsUpdateAvailable;
     }
 
-    /** True if the underlying SwUpdate API is active (SW registered + supported). */
+    /** True if the underlying `SwUpdate` API is active (SW registered + supported). */
     public get IsServiceWorkerEnabled(): boolean {
-        return this._swUpdate.isEnabled;
+        if (this.adapter instanceof SwUpdateHostAdapter) {
+            return this.adapter.IsEnabled;
+        }
+        return Boolean(this.swUpdate?.isEnabled);
     }
 
     /** @deprecated Use {@link IsServiceWorkerEnabled}. */
@@ -183,9 +136,12 @@ export class UpdateNotificationService implements OnDestroy {
         return this.IsServiceWorkerEnabled;
     }
 
-    /** The most recent `VERSION_READY` event, if any. Useful for diagnostics. */
+    /** The most recent `VERSION_READY` event from `SwUpdate`, if any. */
     public get LastVersionEvent(): VersionReadyEvent | null {
-        return this._lastVersionEvent;
+        if (this.adapter instanceof SwUpdateHostAdapter) {
+            return this.adapter.LastVersionEvent;
+        }
+        return null;
     }
 
     /** @deprecated Use {@link LastVersionEvent}. */
@@ -194,58 +150,120 @@ export class UpdateNotificationService implements OnDestroy {
     }
 
     /**
-     * Reload the page to activate the newly-downloaded SW version.
-     *
-     * Implementation note: the SW activates new versions on the next
-     * navigation, not via any in-process API. So we just reload — `SwUpdate`
-     * doesn't expose a non-reload way to swap the running JS without losing
-     * application state, and any such mechanism would be unsafe anyway.
-     *
-     * This method is split out (vs. inlining `location.reload()`) so consumers
-     * can be tested without actually reloading the page.
+     * Start a periodic update check on the given interval. Pass `0` or a
+     * non-positive value to disable periodic polling.
      */
-    public ApplyUpdate(): void {
-        // Hide the prompt before reloading so it doesn't briefly flash again
-        // on the new page if anything in the shell renders before the SW
-        // activates.
-        this._updateAvailable$.next(false);
-        this.performReload();
+    public StartAutoCheck(intervalMs: number): void {
+        this.StopAutoCheck();
+        this.pollIntervalMs = intervalMs;
+        if (!this.isAdapterActive() || intervalMs <= 0) {
+            return;
+        }
+
+        this.pollHandle = setInterval(() => {
+            if (!this.doc.hidden) {
+                void this.CheckForUpdate();
+            }
+        }, intervalMs);
+
+        this.visibilityListener = () => {
+            if (!this.doc.hidden) {
+                void this.CheckForUpdate();
+            }
+        };
+        this.doc.addEventListener('visibilitychange', this.visibilityListener);
+    }
+
+    /** @deprecated Use {@link StartAutoCheck}. */
+    public startAutoCheck(intervalMs: number): void {
+        this.StartAutoCheck(intervalMs);
+    }
+
+    /** Stop the periodic poll started by {@link StartAutoCheck}. */
+    public StopAutoCheck(): void {
+        if (this.pollHandle !== null) {
+            clearInterval(this.pollHandle);
+            this.pollHandle = null;
+        }
+        if (this.visibilityListener) {
+            this.doc.removeEventListener('visibilitychange', this.visibilityListener);
+            this.visibilityListener = null;
+        }
+    }
+
+    /** @deprecated Use {@link StopAutoCheck}. */
+    public stopAutoCheck(): void {
+        this.StopAutoCheck();
+    }
+
+    /**
+     * Apply the staged update via the active {@link UpdateHostAdapter}.
+     * For `'store-upgrade-required'`, keeps the mandatory banner visible while
+     * delegating to the adapter (e.g. for native store redirect on mobile/desktop).
+     */
+    public async ApplyUpdate(): Promise<void> {
+        if (this.IsStoreUpgradeRequired) {
+            try {
+                await this.adapter.applyUpdate();
+            } catch (err) {
+                // eslint-disable-next-line no-console
+                console.warn('[UpdateNotificationService] applyUpdate rejected during store-upgrade-required:', err);
+            }
+            return;
+        }
+
+        try {
+            await this.adapter.applyUpdate();
+            this.emitAvailabilityIfChanged(false);
+        } catch (err) {
+            // eslint-disable-next-line no-console
+            console.warn('[UpdateNotificationService] applyUpdate failed:', err);
+        }
     }
 
     /** @deprecated Use {@link ApplyUpdate}. */
-    public applyUpdate(): void {
+    public applyUpdate(): Promise<void> {
         return this.ApplyUpdate();
     }
 
     /**
-     * Dismiss the prompt for this session without reloading. The flag will
-     * re-fire on the next page load if the SW is still pointing at the
-     * pending version (which it will be, until something triggers a reload).
-     *
-     * Use case: a power user is in the middle of editing something and doesn't
-     * want to interrupt; they'll get prompted again on their next reload.
+     * Dismiss an optional `'ready-to-apply'` prompt for the current session
+     * strictly in memory (never persisted in browser storage).
+     * No-op when status is `'store-upgrade-required'`.
      */
     public DismissForSession(): void {
+        if (this.IsStoreUpgradeRequired) {
+            return;
+        }
+        this.dismissedForSession = true;
+        this.dismissedVersion =
+            this.CurrentUpdateState.targetVersion ?? this.CurrentUpdateState.currentVersion ?? null;
         this._updateAvailable$.next(false);
     }
 
     /** @deprecated Use {@link DismissForSession}. */
     public dismissForSession(): void {
-        return this.DismissForSession();
+        this.DismissForSession();
     }
 
     /**
-     * Manually nudge the SW to check for an update. The Angular SW polls
-     * automatically on a schedule, but consumers can call this to force an
-     * immediate check (e.g., from a "Check for updates" menu item).
-     *
-     * Returns `true` if a new version was found and downloaded; `false` if
-     * we're already on the latest. Resolves to `false` if the SW is disabled.
+     * Trigger an immediate update check through the active {@link UpdateHostAdapter}.
+     * Resolves to `true` when an update is ready, a store upgrade is required,
+     * or `SwUpdate` reported a new version; returns `false` otherwise.
      */
     public async CheckForUpdate(): Promise<boolean> {
-        if (!this._swUpdate.isEnabled) return false;
         try {
-            return await this._swUpdate.checkForUpdate();
+            const snapshot = await this.adapter.checkForUpdates();
+            if (snapshot !== this._updateState$.value) {
+                this.handleAdapterSnapshot(snapshot);
+            }
+            if (snapshot.status === 'ready-to-apply' || snapshot.status === 'store-upgrade-required') {
+                return true;
+            }
+            if (this.adapter instanceof SwUpdateHostAdapter) {
+                return this.adapter.LastCheckFoundUpdate;
+            }
+            return false;
         } catch (err) {
             // eslint-disable-next-line no-console
             console.warn('[UpdateNotificationService] checkForUpdate failed:', err);
@@ -254,28 +272,110 @@ export class UpdateNotificationService implements OnDestroy {
     }
 
     /** @deprecated Use {@link CheckForUpdate}. */
-    public async checkForUpdate(): Promise<boolean> {
+    public checkForUpdate(): Promise<boolean> {
         return this.CheckForUpdate();
     }
 
     /**
-     * Indirection for test injection — overriding `location.reload` directly
-     * is not possible in a JSDOM/happy-dom environment without warnings, and
-     * spying on `globalThis.location` is brittle. This wrapper lets tests
-     * mock the reload via a subclass / `vi.spyOn(service as any, 'performReload')`.
+     * Protected reload seam preserved for subclasses; delegates through
+     * `inject(DOCUMENT).defaultView?.location.reload()`.
      */
-    /* istanbul ignore next — exercised manually, hard to unit-test cleanly */
-    protected performReload(): void {
-        // Use document.location for cross-environment reliability. `window`
-        // can be shadowed in test environments; `document.location` is more
-        // consistently available.
-        document.location.reload();
+    protected PerformReload(): void {
+        const reload = this.doc.defaultView?.location?.reload;
+        if (typeof reload === 'function') {
+            reload.call(this.doc.defaultView?.location);
+            return;
+        }
+        this.doc.location?.reload();
     }
 
-    ngOnDestroy(): void {
+    /** @deprecated Use {@link PerformReload}. */
+    protected performReload(): void {
+        this.PerformReload();
+    }
+
+    public ngOnDestroy(): void {
         this.StopAutoCheck();
+        if (this.adapterUnsubscribe) {
+            this.adapterUnsubscribe();
+            this.adapterUnsubscribe = null;
+        }
+        const win = this.doc.defaultView;
+        if (win && win[WINDOW_DEBUG_KEY] === this) {
+            delete win[WINDOW_DEBUG_KEY];
+        }
         this._destroy$.next();
         this._destroy$.complete();
         this._updateAvailable$.complete();
+        this._updateState$.complete();
+    }
+
+    private resolveInitialSnapshot(): UpdateStateSnapshot {
+        if (this.adapter instanceof SwUpdateHostAdapter) {
+            return this.adapter.CurrentSnapshot;
+        }
+        const configuredVersion = this.config?.currentVersion?.trim();
+        const currentVersion =
+            configuredVersion && configuredVersion.length > 0 ? configuredVersion : DEFAULT_CLIENT_VERSION;
+        const minVersion = this.config?.minSupportedClientVersion?.trim();
+        const normalizedMinVersion = minVersion && minVersion.length > 0 ? minVersion : undefined;
+        const status: UpdateStateSnapshot['status'] = IsVersionBelowMinimum(currentVersion, normalizedMinVersion)
+            ? 'store-upgrade-required'
+            : 'idle';
+        return {
+            status,
+            currentVersion,
+            minSupportedClientVersion: normalizedMinVersion,
+            releaseNotesUrl: this.config?.releaseNotesUrl,
+            platform: this.adapter.platform,
+        };
+    }
+
+    private isAdapterActive(): boolean {
+        if (this.adapter instanceof SwUpdateHostAdapter) {
+            return this.adapter.IsEnabled;
+        }
+        return true;
+    }
+
+    private handleAdapterSnapshot(snapshot: UpdateStateSnapshot): void {
+        this._updateState$.next(snapshot);
+
+        if (snapshot.status === 'store-upgrade-required') {
+            this.dismissedForSession = false;
+            this.dismissedVersion = null;
+            this.emitAvailabilityIfChanged(true);
+            return;
+        }
+
+        if (snapshot.status === 'ready-to-apply') {
+            const candidateVersion = snapshot.targetVersion ?? snapshot.currentVersion;
+            const sameDismissedVersion =
+                this.dismissedVersion === null || this.dismissedVersion === candidateVersion;
+            if (this.dismissedForSession && sameDismissedVersion) {
+                this.emitAvailabilityIfChanged(false);
+                return;
+            }
+            this.dismissedForSession = false;
+            this.dismissedVersion = null;
+            this.emitAvailabilityIfChanged(true);
+            return;
+        }
+
+        this.emitAvailabilityIfChanged(false);
+    }
+
+    private emitAvailabilityIfChanged(available: boolean): void {
+        if (this._updateAvailable$.value !== available) {
+            this._updateAvailable$.next(available);
+        }
+    }
+
+    private exposeDebugHandle(): void {
+        const win = this.doc.defaultView;
+        if (!win) {
+            return;
+        }
+        win[WINDOW_DEBUG_KEY] = this;
     }
 }

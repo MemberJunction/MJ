@@ -53,6 +53,8 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(CODE_FALLBACK_LIMITS.ProgressDetector.AmbiguityLowScoreThreshold).toBeLessThan(
             CODE_FALLBACK_LIMITS.ProgressDetector.AmbiguityHighScoreThreshold,
         );
+        expect(CODE_FALLBACK_LIMITS.Isolation.DefaultIsolation).toBe('Worker');
+        expect(CODE_FALLBACK_LIMITS.Isolation.DraftDefaultIsolation).toBe('Worker');
         expect(DEFAULT_MJ_LIMITS_CONFIG).toBe(CODE_FALLBACK_LIMITS);
         expect(ValidateLimitsConfig(CODE_FALLBACK_LIMITS).Valid).toBe(true);
     });
@@ -507,5 +509,130 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(approved.Limits.MaxTasksPerGraph).toBe(80_000);
         expect(approved.Limits.AgentAbsoluteIterations).toBe(250_000);
         expect(approved.ClampedKeys).toEqual([]);
+    });
+
+    it('E2 (F1): clamps UserAgentPolicy attempts to raise or clear MjConfig org ceilings while allowing narrowing and admin overrides', () => {
+        const standardUser = {
+            ID: 'user-standard',
+            Name: 'Standard User',
+            Type: 'User',
+            UserRoles: [{ RoleID: 'role-ui', Role: 'UI' }],
+        } as Partial<UserInfo> as UserInfo;
+
+        const ownerUser = {
+            ID: 'user-owner',
+            Name: 'Org Owner',
+            Type: 'Owner',
+            UserRoles: [],
+        } as Partial<UserInfo> as UserInfo;
+
+        const layers = {
+            MjConfig: {
+                AgentAbsoluteIterations: 5_000,
+                Budgets: {
+                    PerRun: { MaxCostUsd: 10, MaxWallClockMs: 60_000 },
+                    PerUserPerDay: { MaxCostUsd: 50 },
+                },
+            },
+            UserAgentPolicy: {
+                // Attempts to raise iterations, raise PerRun cost, clear PerUserPerDay to unlimited (null),
+                // and narrow PerRun wall clock to 30s
+                AgentAbsoluteIterations: 50_000,
+                Budgets: {
+                    PerRun: { MaxCostUsd: 25, MaxWallClockMs: 30_000 },
+                    PerUserPerDay: { MaxCostUsd: null },
+                },
+            },
+            RunOverride: {
+                // Also tries to widen past MjConfig
+                Budgets: { PerRun: { MaxCostUsd: 99 } },
+            },
+        };
+
+        const clamped = LimitsConfigResolver.Resolve(layers, {
+            EnforceUserPolicyAsCeiling: true,
+            EnforceConfiguredCeilings: true,
+            AllowAuthorizedCeilingOverride: true,
+            ContextUser: standardUser,
+        });
+
+        expect(clamped.Limits.AgentAbsoluteIterations).toBe(5_000);
+        expect(clamped.Provenance.AgentAbsoluteIterations.SourceTier).toBe('MjConfig');
+        expect(clamped.Provenance.AgentAbsoluteIterations.WasClampedByPolicyCeiling).toBe(true);
+
+        expect(clamped.Limits.Budgets.PerRun.MaxCostUsd).toBe(10);
+        expect(clamped.Provenance['Budgets.PerRun.MaxCostUsd'].SourceTier).toBe('MjConfig');
+        expect(clamped.Provenance['Budgets.PerRun.MaxCostUsd'].WasClampedByPolicyCeiling).toBe(true);
+
+        expect(clamped.Limits.Budgets.PerUserPerDay.MaxCostUsd).toBe(50);
+        expect(clamped.Provenance['Budgets.PerUserPerDay.MaxCostUsd'].SourceTier).toBe('MjConfig');
+        expect(clamped.Provenance['Budgets.PerUserPerDay.MaxCostUsd'].WasClampedByPolicyCeiling).toBe(true);
+
+        // Narrowing below MjConfig is allowed
+        expect(clamped.Limits.Budgets.PerRun.MaxWallClockMs).toBe(30_000);
+        expect(clamped.Provenance['Budgets.PerRun.MaxWallClockMs'].SourceTier).toBe('UserAgentPolicy');
+        expect(clamped.Provenance['Budgets.PerRun.MaxWallClockMs'].WasClampedByPolicyCeiling).toBe(false);
+
+        // Authorized Owner can raise org ceilings when AllowAuthorizedCeilingOverride is enabled
+        const adminResolved = LimitsConfigResolver.Resolve(layers, {
+            EnforceUserPolicyAsCeiling: true,
+            EnforceConfiguredCeilings: true,
+            AllowAuthorizedCeilingOverride: true,
+            ContextUser: ownerUser,
+        });
+        expect(adminResolved.Limits.AgentAbsoluteIterations).toBe(50_000);
+        expect(adminResolved.Limits.Budgets.PerRun.MaxCostUsd).toBe(99);
+        expect(adminResolved.Limits.Budgets.PerUserPerDay.MaxCostUsd).toBeNull();
+        expect(adminResolved.ClampedKeys).toEqual([]);
+    });
+
+    it('resolves Liveness and StuckDetector defaults, camelCase normalization, and policy ceiling clamping', () => {
+        expect(CODE_FALLBACK_LIMITS.Liveness.Enabled).toBe(true);
+        expect(CODE_FALLBACK_LIMITS.Liveness.InactivityTimeoutMs).toBe(900_000);
+        expect(CODE_FALLBACK_LIMITS.Liveness.OuterMaxWallClockMs).toBe(259_200_000);
+        expect(CODE_FALLBACK_LIMITS.Liveness.HttpHeadersTimeoutMs).toBe(1_800_000);
+        expect(CODE_FALLBACK_LIMITS.Liveness.HttpBodyTimeoutMs).toBe(1_800_000);
+        expect(CODE_FALLBACK_LIMITS.StuckDetector.Enabled).toBe(true);
+        expect(CODE_FALLBACK_LIMITS.StuckDetector.WindowSize).toBe(10);
+        expect(CODE_FALLBACK_LIMITS.StuckDetector.IdenticalToolCallThreshold).toBe(3);
+        expect(CODE_FALLBACK_LIMITS.StuckDetector.ReadOnlyStepThreshold).toBe(30);
+        expect(CODE_FALLBACK_LIMITS.StuckDetector.ReadOnlyPostDirectiveGraceSteps).toBe(5);
+        expect(IsPolicyCeilingKey('Liveness.InactivityTimeoutMs')).toBe(true);
+        expect(IsPolicyCeilingKey('Liveness.OuterMaxWallClockMs')).toBe(true);
+        expect(IsPolicyCeilingKey('StuckDetector.ReadOnlyStepThreshold')).toBe(true);
+
+        const normalized = NormalizeLimitsInput({
+            liveness: {
+                livenessEnabled: true,
+                inactivityTimeoutMs: 600_000,
+                outerMaxWallClockMs: 86_400_000,
+                httpHeadersTimeoutMs: 0,
+                httpBodyTimeoutMs: 0,
+            },
+            stuckDetector: {
+                enabled: true,
+                windowSize: 12,
+                repeatedToolCallThreshold: 4,
+                readOnlySpiralThreshold: 25,
+                readOnlyPostDirectiveGraceSteps: 3,
+            },
+        });
+        expect(normalized.Liveness?.InactivityTimeoutMs).toBe(600_000);
+        expect(normalized.Liveness?.HttpHeadersTimeoutMs).toBe(0);
+        expect(normalized.StuckDetector?.IdenticalToolCallThreshold).toBe(4);
+        expect(normalized.StuckDetector?.ReadOnlyStepThreshold).toBe(25);
+
+        const resolved = LimitsConfigResolver.Resolve(
+            {
+                MjConfig: { Liveness: { InactivityTimeoutMs: 300_000 }, StuckDetector: { ReadOnlyStepThreshold: 20 } },
+                RunOverride: { Liveness: { InactivityTimeoutMs: 900_000 }, StuckDetector: { ReadOnlyStepThreshold: 50 } },
+            },
+            { EnforceConfiguredCeilings: true }
+        );
+        expect(resolved.Limits.Liveness.InactivityTimeoutMs).toBe(300_000);
+        expect(resolved.Limits.StuckDetector.ReadOnlyStepThreshold).toBe(20);
+        expect(resolved.Provenance['Liveness.InactivityTimeoutMs'].WasClampedByPolicyCeiling).toBe(true);
+        expect(resolved.Provenance['StuckDetector.ReadOnlyStepThreshold'].WasClampedByPolicyCeiling).toBe(true);
+        expect(ValidateLimitsConfig(resolved.Limits).Valid).toBe(true);
     });
 });

@@ -9,6 +9,7 @@ export * from './Scheduling/scheduling-dashboard.component';
 export * from './Testing/testing-dashboard.component';
 export * from './DataExplorer';
 export * from './Communication/communication-dashboard.component';
+export * from './Communications/communications-admin-dashboard.component';
 export * from './Credentials';
 export * from './SystemDiagnostics';
 export * from './ThemeStudio/theme-studio-dashboard.component';
@@ -132,6 +133,9 @@ export {
   CommunicationMonitorResourceComponent
 } from './Communication/communication-monitor-resource.component';
 export {
+  CommunicationComplianceAdminResourceComponent
+} from './Communications/communication-compliance-admin-resource.component';
+export {
   CommunicationLogsResourceComponent
 } from './Communication/communication-logs-resource.component';
 export {
@@ -175,9 +179,27 @@ export {
 export { DashboardsCategoriesResourceComponent, LoadDashboardsCategoriesResource } from './DashboardBrowser/dashboards-categories-resource.component';
 export * from './shared/dashboards-app.helpers';
 
-// Home Application and Dashboard
+// Home Application, Dashboard, Layered Card Grid & Compiled Default Widgets
 export { HomeApplication } from './Home/home-application';
 export { HomeDashboardComponent } from './Home/home-dashboard.component';
+export * from './Home/home-layered-layout';
+export {
+  HomeQuickAccessWidgetComponent,
+  HomeQuickAccessAppItem,
+  HomeQuickAccessRecentItem,
+  IsApplicationAccessibleForUser,
+  LoadHomeQuickAccessWidget,
+} from './Home/home-quick-access-widget.component';
+export {
+  HomePinnedShortcutsWidgetComponent,
+  HomePinnedShortcutSummary,
+  LoadHomePinnedShortcutsWidget,
+} from './Home/home-pinned-shortcuts-widget.component';
+export {
+  HomeNotificationsSummaryWidgetComponent,
+  HomeNotificationSummaryItem,
+  LoadHomeNotificationsSummaryWidget,
+} from './Home/home-notifications-summary-widget.component';
 
 // Application Roles
 export { ApplicationRolesResourceComponent, LoadApplicationRolesResource } from './ApplicationRoles/application-roles-resource.component';

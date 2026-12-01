@@ -98,6 +98,13 @@ mj-record-form-container {
   align-items: flex-start;
 }
 
+/* Persistent header slot rendered above .mj-forms-layout-row inside .mj-forms-panels-container */
+.mj-forms-panels-container > mj-form-panel-slot[data-form-slot="header"] > * > * {
+  flex-shrink: 0;
+  margin-bottom: var(--mj-space-3);
+  border-color: var(--mj-border-default);
+}
+
 .mj-forms-panels-container:has(.mj-forms-layout--left-nav) {
   padding: 16px 20px 24px;
   display: flex;
@@ -266,8 +273,10 @@ mj-record-form-container {
   min-width: 0;
 }
 
-/* Hide related entity panels in edit mode (variant host class on mj-collapsible-panel) */
-.mj-forms-panels--edit-mode .mj-panel--related-entity,
+/* Hide related entity panels in edit mode (variant host class on mj-collapsible-panel).
+   A panel holding a join grid stays: the grid is edited in place and queues its changes
+   into the form's own save, so edit mode is the only time it can be changed. */
+.mj-forms-panels--edit-mode .mj-panel--related-entity:not(:has(mj-join-grid)),
 .mj-forms-panels--edit-mode .mj-forms-more-overflow {
   display: none;
 }

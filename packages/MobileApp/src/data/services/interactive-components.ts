@@ -86,6 +86,14 @@ function buildSpec(parsed: Record<string, unknown>, name: string, code: string):
         version: view.version,
         libraries: view.libraries,
         dependencies: view.dependencies,
+        componentRole: view.componentRole,
+        dataRequirements: view.dataRequirements,
+        properties: view.properties,
+        events: view.events,
+        styleOverrides: view.styleOverrides,
+        language: view.language,
+        erasableSyntaxOnly: view.erasableSyntaxOnly,
+        tsxMetadata: view.tsxMetadata,
     };
 }
 

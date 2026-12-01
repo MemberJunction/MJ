@@ -142,7 +142,7 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJFeaturePipelineVersions', sectionName: 'Feature Pipeline Versions', isExpanded: false },
             { sectionKey: 'mJUserViewsApprovedByUserID', sectionName: 'User Views (Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJDashboardsApprovedByUserID', sectionName: 'Dashboards (Approved By User ID)', isExpanded: false },
-            { sectionKey: 'mJQueries', sectionName: 'Queries', isExpanded: false },
+            { sectionKey: 'mJQueriesApprovedByUserID', sectionName: 'Queries (Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJComponents', sectionName: 'Components', isExpanded: false },
             { sectionKey: 'mJAIBridgeAgentIdentities', sectionName: 'AI Bridge Agent Identities', isExpanded: false },
             { sectionKey: 'mJConversationsResolvedByUserID', sectionName: 'Conversations (Resolved By User)', isExpanded: false },
@@ -151,7 +151,16 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJDiagnosticBundlesCreatedByUserID', sectionName: 'Diagnostic Bundles (Created By User ID)', isExpanded: false },
             { sectionKey: 'mJDiagnosticBundlesApprovedByUserID', sectionName: 'Diagnostic Bundles (Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJAgentChannelParticipants', sectionName: 'Agent Channel Participants', isExpanded: false },
-            { sectionKey: 'mJAIAgentSuggestions', sectionName: 'AI Agent Suggestions', isExpanded: false }
+            { sectionKey: 'mJMLModelPublishRecords', sectionName: 'ML Model Publish Records', isExpanded: false },
+            { sectionKey: 'mJAIAgentSuggestions', sectionName: 'AI Agent Suggestions', isExpanded: false },
+            { sectionKey: 'mJMLScoringRuns', sectionName: 'ML Scoring Runs', isExpanded: false },
+            { sectionKey: 'mJCommunicationSenderPermissions', sectionName: 'Communication Sender Permissions', isExpanded: false },
+            { sectionKey: 'mJCommunicationPrincipalPreferences', sectionName: 'Communication Principal Preferences', isExpanded: false },
+            { sectionKey: 'mJCommunicationConsentAuditLogs', sectionName: 'Communication Consent Audit Logs', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressionsRevokedByUserID', sectionName: 'Communication Suppressions (Revoked By User ID)', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressionsCreatedByUserID', sectionName: 'Communication Suppressions (Created By User ID)', isExpanded: false },
+            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
+            { sectionKey: 'mJQueriesOwnerUserID', sectionName: 'Queries (Owner)', isExpanded: false }
         ]);
     }
 }
