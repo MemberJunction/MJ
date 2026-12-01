@@ -83,6 +83,7 @@ import {
 import { DeterministicBenchmarkPromptParams } from './deterministic-agent-run-data';
 import { CreatePB17MockL2 } from './pb17-mock-l2';
 import { PurgeBenchmarkRunTree, type BenchmarkPurgeOps, type BenchmarkPurgeStep } from './benchmark-run-purge';
+import { MedianOf } from './benchmark-stats';
 import {
     CalibrateEdgeLogitToConfidence,
     IsEdgePreDiscoveryHintConfident,
@@ -119,6 +120,8 @@ import {
 
 const BUNDLE = 'performance-benchmark';
 const SETTLE_MS = Number(process.env.AGENT_SETTLE_MS ?? 1500);
+/** PB15 times this many 100-delta batches per side of the PKMap-vs-linear ratio and reports each side's median. */
+const PKMAP_BATCHES = 7;
 
 /**
  * Every inference chat driver class that a prompt on Sage, Query Builder, or Research Agent
@@ -1646,28 +1649,36 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 );
             }
 
-            const tDelta0 = performance.now();
-            for (let i = 0; i < 100; i++) {
-                const idx = (i * 17) % 2000;
-                const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
-                const heldDeltaIndex = engineProto.getOrBuildHeldRowsDeltaIndex?.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    pkFields,
-                    isUuidPk,
-                    deltaSignature
-                );
-                heldRows = engineProto.mergeMaterializedDeltaRows.call(
-                    UserInfoEngine.Instance,
-                    heldRows,
-                    heldDeltaIndex,
-                    deltaSignature,
-                    emptyDeletes,
-                    [id],
-                    [{ ID: id, Name: `Updated_${i}` }]
-                );
+            // A 100-delta PKMap batch takes ~0.1-0.4 ms, so one sample is at the mercy of a single GC pause:
+            // on a host with a large live heap a 5 ms minor GC landing inside the window read as a 20-40x
+            // "regression" in the ratio (measured: the only slow batch in 300 overlapped a 5.04 ms GC). Both
+            // sides of the ratio are therefore the MEDIAN of PKMAP_BATCHES batches, measured the same way.
+            const pkMapBatchMs: number[] = [];
+            for (let b = 0; b < PKMAP_BATCHES; b++) {
+                const tDelta0 = performance.now();
+                for (let i = 0; i < 100; i++) {
+                    const idx = (i * 17) % 2000;
+                    const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
+                    const heldDeltaIndex = engineProto.getOrBuildHeldRowsDeltaIndex?.call(
+                        UserInfoEngine.Instance,
+                        heldRows,
+                        pkFields,
+                        isUuidPk,
+                        deltaSignature
+                    );
+                    heldRows = engineProto.mergeMaterializedDeltaRows.call(
+                        UserInfoEngine.Instance,
+                        heldRows,
+                        heldDeltaIndex,
+                        deltaSignature,
+                        emptyDeletes,
+                        [id],
+                        [{ ID: id, Name: `Updated_${b}_${i}` }]
+                    );
+                }
+                pkMapBatchMs.push(performance.now() - tDelta0);
             }
-            const pkMapDeltaMs = Math.max(0.05, Number((performance.now() - tDelta0).toFixed(2)));
+            const pkMapDeltaMs = Math.max(0.05, Number(MedianOf(pkMapBatchMs).toFixed(2)));
             fx.Primitives.BaseEnginePKMap100DeltasMs = pkMapDeltaMs;
 
             // Measure baseline linear O(N) rebuild + scan on the same runner for hardware-independent ratio
@@ -1675,22 +1686,26 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 ID: `00000000-0000-0000-0000-${String(i + 1).padStart(12, '0')}`,
                 Name: `Item_${i}`,
             }));
-            const tLinearDelta0 = performance.now();
-            for (let i = 0; i < 100; i++) {
-                const idx = (i * 17) % 2000;
-                const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
-                const rebuiltMap = new Map<string, number>();
-                for (let r = 0; r < linearRows.length; r++) {
-                    rebuiltMap.set(linearRows[r].ID.trim().toLowerCase(), r);
+            const linearBatchMs: number[] = [];
+            for (let b = 0; b < PKMAP_BATCHES; b++) {
+                const tLinearDelta0 = performance.now();
+                for (let i = 0; i < 100; i++) {
+                    const idx = (i * 17) % 2000;
+                    const id = `00000000-0000-0000-0000-${String(idx + 1).padStart(12, '0')}`;
+                    const rebuiltMap = new Map<string, number>();
+                    for (let r = 0; r < linearRows.length; r++) {
+                        rebuiltMap.set(linearRows[r].ID.trim().toLowerCase(), r);
+                    }
+                    const nextRows = linearRows.slice();
+                    const pos = rebuiltMap.get(id.toLowerCase());
+                    if (pos !== undefined) {
+                        nextRows[pos] = { ID: id, Name: `Updated_${b}_${i}` };
+                    }
+                    linearRows = nextRows;
                 }
-                const nextRows = linearRows.slice();
-                const pos = rebuiltMap.get(id.toLowerCase());
-                if (pos !== undefined) {
-                    nextRows[pos] = { ID: id, Name: `Updated_${i}` };
-                }
-                linearRows = nextRows;
+                linearBatchMs.push(performance.now() - tLinearDelta0);
             }
-            const linearDeltaMs = Number((performance.now() - tLinearDelta0).toFixed(2));
+            const linearDeltaMs = Number(MedianOf(linearBatchMs).toFixed(2));
             const pkMapSpeedup = Number((linearDeltaMs / pkMapDeltaMs).toFixed(1));
             fx.Primitives.BaseEngineLinearScan100DeltasMs = linearDeltaMs;
             fx.Primitives.BaseEnginePKMapSpeedupRatio = pkMapSpeedup;
