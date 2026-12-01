@@ -246,10 +246,12 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 }
 
                 // Prime the cached component read index BEFORE saving comp (raw SQL bypasses entity events),
+                // assert the primed index is non-null and does not yet hold comp (Finding 344),
                 // then save comp via BaseEntity and do NOT call InvalidateComponentReadIndex() — proving
                 // HandleIndividualBaseEntityEvent invalidates the cached index automatically (Finding 306).
                 GraphEngine.Instance.InvalidateComponentReadIndex();
-                await GraphEngine.Instance.GetComponentReadIndex(ctx.Provider, ctx.User);
+                const primedIndex = await GraphEngine.Instance.GetComponentReadIndex(ctx.Provider, ctx.User);
+                Assert(primedIndex !== null, 'Expected primed ComponentReadIndex to be non-null before saving probe component (Finding 344)');
 
                 const comp = await ctx.Provider.GetEntityObject<MJComponentEntity>('MJ: Components', ctx.User);
                 comp.NewRecord();
@@ -264,6 +266,10 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                     dataRequirements: { entities: [{ name: targetEntity!.Name }] },
                 });
                 Assert(await comp.Save(), `Failed saving approved component: ${comp.LatestResult?.CompleteMessage}`);
+                Assert(
+                    !(primedIndex!.ByEntityNameLower.get(targetEntity!.Name.toLowerCase())?.Has(comp.ID)),
+                    'Primed index prior to comp.Save() must not already contain the new component (Finding 344)',
+                );
                 cleanups.push(async () => { await comp.Delete(); });
 
                 // 3. Approved code-bearing Action (two-step approval by a second admin user per MJActionEntityServer)

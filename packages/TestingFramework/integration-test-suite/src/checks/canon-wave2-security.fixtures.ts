@@ -275,50 +275,82 @@ export async function EnableTemporaryFieldDenials(
     }> = [];
 
     cleanups.push(async () => {
+        // Finding 345: run EVERY teardown restore/delete step even if an earlier step fails,
+        // collecting all errors and throwing once at the end so FLS is always restored.
+        const teardownErrors: string[] = [];
         for (const prior of modifiedPreExisting) {
-            const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
-                'MJ: Entity Field Permissions',
-                ctx.User,
-            );
-            const loaded = await efp.InnerLoad(CompositeKey.FromID(prior.ID));
-            if (!loaded) {
-                throw new Error(`Cleanup failed loading pre-existing EntityFieldPermission '${prior.ID}' for restore`);
-            }
-            efp.ReadAccess = prior.ReadAccess;
-            efp.UpdateAccess = prior.UpdateAccess;
-            efp.CreateAccess = prior.CreateAccess;
-            const restored = await efp.Save();
-            if (!restored) {
-                throw new Error(
-                    `Cleanup failed restoring pre-existing EntityFieldPermission '${prior.ID}': ${efp.LatestResult?.CompleteMessage ?? 'Save() returned false'}`,
+            try {
+                const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
+                    'MJ: Entity Field Permissions',
+                    ctx.User,
+                );
+                const loaded = await efp.InnerLoad(CompositeKey.FromID(prior.ID));
+                if (!loaded) {
+                    teardownErrors.push(`Failed loading pre-existing EntityFieldPermission '${prior.ID}' for restore`);
+                    continue;
+                }
+                efp.ReadAccess = prior.ReadAccess;
+                efp.UpdateAccess = prior.UpdateAccess;
+                efp.CreateAccess = prior.CreateAccess;
+                const restored = await efp.Save();
+                if (!restored) {
+                    teardownErrors.push(
+                        `Failed restoring pre-existing EntityFieldPermission '${prior.ID}': ${efp.LatestResult?.CompleteMessage ?? 'Save() returned false'}`,
+                    );
+                }
+            } catch (err: unknown) {
+                teardownErrors.push(
+                    `Restore error for EntityFieldPermission '${prior.ID}': ${err instanceof Error ? err.message : String(err)}`,
                 );
             }
         }
         for (let i = createdPermissionIds.length - 1; i >= 0; i--) {
             const id = createdPermissionIds[i];
-            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Field Permissions', id);
-            const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
-                'MJ: Entity Field Permissions',
-                ctx.User,
-            );
-            const loaded = await efp.InnerLoad(CompositeKey.FromID(id));
-            if (!loaded) {
-                throw new Error(`Cleanup failed loading fixture-created EntityFieldPermission '${id}' for deletion`);
+            try {
+                await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Field Permissions', id);
+                const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
+                    'MJ: Entity Field Permissions',
+                    ctx.User,
+                );
+                const loaded = await efp.InnerLoad(CompositeKey.FromID(id));
+                if (!loaded) {
+                    teardownErrors.push(`Failed loading fixture-created EntityFieldPermission '${id}' for deletion`);
+                    continue;
+                }
+                await deleteOrThrow(efp, `MJ: Entity Field Permissions (${id})`);
+            } catch (err: unknown) {
+                teardownErrors.push(
+                    `Delete error for EntityFieldPermission '${id}': ${err instanceof Error ? err.message : String(err)}`,
+                );
             }
-            await deleteOrThrow(efp, `MJ: Entity Field Permissions (${id})`);
         }
         if (!wasAlreadyEnabled) {
-            await ExecDialectSQL(
-                ctx,
-                `UPDATE ${entityTable} SET ${flsCol} = ${boolFalse} WHERE ${idCol} = '${EscapeSQLString(entityId)}'`,
+            try {
+                await ExecDialectSQL(
+                    ctx,
+                    `UPDATE ${entityTable} SET ${flsCol} = ${boolFalse} WHERE ${idCol} = '${EscapeSQLString(entityId)}'`,
+                );
+            } catch (err: unknown) {
+                teardownErrors.push(
+                    `Failed resetting EnableFieldLevelSecurity on '${options.EntityName}': ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
+        }
+        try {
+            await ctx.Provider.Refresh();
+            if (!wasAlreadyEnabled) {
+                const postCleanup = ctx.Provider.EntityByName(options.EntityName);
+                if (postCleanup && postCleanup.EnableFieldLevelSecurity) {
+                    postCleanup.EnableFieldLevelSecurity = false;
+                }
+            }
+        } catch (err: unknown) {
+            teardownErrors.push(
+                `Failed refreshing provider after FLS cleanup: ${err instanceof Error ? err.message : String(err)}`,
             );
         }
-        await ctx.Provider.Refresh();
-        if (!wasAlreadyEnabled) {
-            const postCleanup = ctx.Provider.EntityByName(options.EntityName);
-            if (postCleanup && postCleanup.EnableFieldLevelSecurity) {
-                postCleanup.EnableFieldLevelSecurity = false;
-            }
+        if (teardownErrors.length > 0) {
+            throw new Error(`EnableTemporaryFieldDenials cleanup failed:\n${teardownErrors.join('\n')}`);
         }
     });
 

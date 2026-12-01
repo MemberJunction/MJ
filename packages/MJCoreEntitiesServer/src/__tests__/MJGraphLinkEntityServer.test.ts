@@ -11,6 +11,13 @@ import {
 } from '@memberjunction/core';
 import type { IMetadataProvider, PermissionAction, RunViewParams, RunViewResult } from '@memberjunction/core';
 import {
+    GraphAccessPolicyRegistry,
+    GraphEngine,
+    NeutralGraphNodeLabel,
+    type BaseGraphNodeAccessPolicy,
+    type GraphNodeView,
+} from '@memberjunction/core-entities';
+import {
     BuildGraphLinkTargetFilter,
     EvaluateGraphLinkWriteAccess,
     GRAPH_LINK_ACCESS_DENIED_MESSAGE,
@@ -353,6 +360,37 @@ describe('MJGraphLinkEntityServer invariants & access gate (D70, Findings 265, 2
             expect(await moveDenied.inst.Save()).toBe(false);
             expect(moveDenied.results[0].Message).toBe(GRAPH_LINK_ACCESS_DENIED_MESSAGE);
             expect(rvMock).toHaveBeenCalledTimes(1);
+
+            // 6. Node access policy returns a redacted view (neutral label, null description) -> refused (Finding 336)
+            rvMock.mockResolvedValueOnce({
+                Success: true,
+                Results: [{ ID: 'R-123' }],
+                UserViewRunID: '',
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            });
+            const stubPolicy = {} as BaseGraphNodeAccessPolicy;
+            const policySpy = vi.spyOn(GraphAccessPolicyRegistry, 'GetNodePolicy').mockReturnValue(stubPolicy);
+            const redactedView: GraphNodeView = {
+                EntityName: 'MJ: Roles',
+                EntityID: ENTITY_ID,
+                RecordID: 'R-123',
+                Label: NeutralGraphNodeLabel('MJ: Roles', 'R-123'),
+                Description: null,
+            };
+            const filterSpy = vi
+                .spyOn(GraphEngine.Instance, 'FilterNodesForUser')
+                .mockResolvedValueOnce(new Map([['mj: roles|r-123', redactedView]]));
+            try {
+                const redacted = createLink(provider, false, new Set(['EntityID', 'RecordID']));
+                expect(await redacted.inst.Save()).toBe(false);
+                expect(redacted.results[0].Message).toBe(GRAPH_LINK_ACCESS_DENIED_MESSAGE);
+            } finally {
+                policySpy.mockRestore();
+                filterSpy.mockRestore();
+            }
         } finally {
             saveSpy.mockRestore();
             fromMdSpy.mockRestore();

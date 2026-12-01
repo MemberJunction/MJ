@@ -94,6 +94,13 @@ export interface GraphEdgeView {
     Weight: number;
     Description: string | null;
     Attributes: Record<string, unknown> | null;
+    /**
+     * Explicit allow-list of top-level scalar attribute keys on a derived edge that are guaranteed
+     * never to reveal a hidden/redacted endpoint's name (Finding 340). When either endpoint is hidden
+     * or redacted, `GraphEdgeSanitizer` strips `Attributes` to `null` unless keys are explicitly
+     * allow-listed here and hold scalar values only.
+     */
+    SafeAttributeKeys?: readonly string[];
     Origin: 'Derived' | 'Declared' | 'Inferred';
     Status: MJGraphEdgeEntity['Status'];
     Confidence: number | null;

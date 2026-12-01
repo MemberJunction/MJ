@@ -621,11 +621,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         await this.SetupGlobalEventListener();
         const generation = this.componentReadIndexGeneration;
         const systemUser = await resolveSystemUserForIndex(provider);
+        // Finding 342: share the connection-keyed cache ONLY when built as the MJ system user.
+        // If system user resolution fails on a shared connection, record the cooldown so we do not
+        // retry on every hop or serve one reader's row-filtered view to other readers.
+        if (systemUser == null && cacheKey !== null) {
+            if (generation === this.componentReadIndexGeneration) {
+                setInCache(this.componentReadIndexFailedAt, cacheKey, provider, Date.now());
+            }
+        }
         const readUser = systemUser ?? this.ContextUser ?? provider.CurrentUser ?? fallbackUser;
-        // Share the connection-keyed cache only when built under a shared/engine identity (system user,
-        // engine ContextUser, or browser CurrentUser), never under an arbitrary caller's fallback scope.
-        const canCacheShared =
-            systemUser != null || this.ContextUser != null || provider.CurrentUser != null || cacheKey === null;
+        const canCacheShared = systemUser != null || cacheKey === null;
         const rv = RunView.FromMetadataProvider(provider);
 
         const byEntityNameLower = new Map<string, UUIDSet>();
@@ -1918,9 +1923,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const seenIds = new UUIDSet();
         let startRow = 0;
         while (true) {
+            // Finding 347: SkipTotalRowCount on every page to avoid an unused COUNT per principal per hop.
             const pageParams: RunViewParams =
                 startRow === 0
-                    ? baseParams
+                    ? { ...baseParams, SkipTotalRowCount: true }
                     : { ...baseParams, StartRow: startRow, SkipTotalRowCount: true };
             const res = await rv.RunView<StoredEdgeRow>(pageParams, principal);
             if (!res.Success) {
@@ -1937,7 +1943,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 collected.push(row);
                 addedInPage++;
             }
-            if (page.length < GRAPH_MAX_STORED_EDGES_PER_STEP || addedInPage === 0) {
+            if (page.length < GRAPH_MAX_STORED_EDGES_PER_STEP) {
+                break;
+            }
+            if (addedInPage === 0) {
+                LogError(
+                    `GraphEngine: stored-edge pagination for graph "${graphName}" stalled at StartRow=${startRow} (full page yielded 0 new edge IDs); stopping pagination.`,
+                );
                 break;
             }
             startRow += page.length;
@@ -1973,6 +1985,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 .filter((et) => MatchesEdgeTypeFilter(et.Name, options.EdgeTypes))
                 .map((et) => et.ID);
             if (matchedEdgeTypeIds.length === 0) {
+                LogStatus(
+                    `GraphEngine: requested EdgeTypes [${options.EdgeTypes.join(', ')}] matched none of the cached edge types for graph "${graph.Name}"; skipping stored-edge query.`,
+                );
                 return null;
             }
             edgeTypeFilterClause = ` AND ${BuildSqlInClause('EdgeTypeID', matchedEdgeTypeIds)}`;

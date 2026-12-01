@@ -15,7 +15,13 @@ import {
     ValidationResult,
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDSet } from '@memberjunction/global';
-import { GraphAccessPolicyRegistry, GraphEngine, GraphPermissionProvider, MJGraphLinkEntity } from '@memberjunction/core-entities';
+import {
+    GraphAccessPolicyRegistry,
+    GraphEngine,
+    GraphPermissionProvider,
+    MJGraphLinkEntity,
+    NeutralGraphNodeLabel,
+} from '@memberjunction/core-entities';
 import { IsGraphLinkMetadataProvider } from './graphRlsCacheInvalidation';
 export { IsGraphLinkMetadataProvider };
 
@@ -167,6 +173,8 @@ export function BuildGraphLinkTargetFilter(
     for (const pk of entity.PrimaryKeys) {
         pkNameByLower.set(pk.Name.trim().toLowerCase(), pk.Name);
     }
+    // SQL Server needs N'...' so Unicode keys are never coerced; PostgreSQL also accepts N'...'
+    // literals, so defaulting to 'N' when a custom provider omits PlatformKey is safe on both (Finding 349).
     const literalPrefix = platformKey === 'postgresql' ? '' : 'N';
     const predicates: string[] = [];
     for (const kv of compositeKey.KeyValuePairs) {
@@ -234,6 +242,13 @@ async function defaultCheckLinkedRecordReadable(
         );
         if (visible.size === 0) {
             return false;
+        }
+        // Also refuse when the node policy redacted the target (neutral label + null description)
+        // so redacted records cannot be linked either (Finding 336).
+        for (const view of visible.values()) {
+            if (view.Description === null && view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID)) {
+                return false;
+            }
         }
     }
     return true;

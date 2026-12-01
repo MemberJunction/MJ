@@ -621,6 +621,44 @@ describe('Graph access policies', () => {
             );
             expect(undefinedIsRestricted?.Size).toBe(0);
 
+            // 3b. Finding 341: FLS hiding BaseAgentID or OwnerUserID MUST fail closed so a private derived
+            //     agent with no grants can never look like an open root agent; same for skill CreatedByUserID.
+            const baseAgentFlsProvider = sharedProvider.Reset(rows, [
+                ...provenanceSpecs(),
+                { ID: AGENTS_ENT, Name: 'MJ: AI Agents', NameField: 'Name', Rule: { ReadRoles: 'all', DeniedReadFieldsByRole: { Analyst: ['BaseAgentID'] } } },
+                { ID: AGENT_PERMS_ENT, Name: 'MJ: AI Agent Permissions' },
+                { ID: SKILLS_ENT, Name: 'MJ: AI Skills', NameField: 'Name', Rule: { ReadRoles: 'all', DeniedReadFieldsByRole: { Analyst: ['CreatedByUserID'] } } },
+                { ID: SKILL_PERMS_ENT, Name: 'MJ: AI Skill Permissions' },
+            ]);
+            const derivedHiddenByBaseAgentFls = await FilterViewableAIAgentIds(
+                // With BaseAgentID stripped by FLS, the row arrives with BaseAgentID: null; must still fail closed!
+                [{ ID: AGENT_OPEN, OwnerUserID: null, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                baseAgentFlsProvider,
+            );
+            expect(derivedHiddenByBaseAgentFls?.Size).toBe(0);
+
+            const skillHiddenByFls = await FilterViewableAISkillIds(
+                [{ ID: SKILL_OPEN, CreatedByUserID: null }],
+                analyst,
+                baseAgentFlsProvider,
+            );
+            expect(skillHiddenByFls?.Size).toBe(0);
+
+            const ownerFlsProvider = sharedProvider.Reset(rows, [
+                ...provenanceSpecs(),
+                { ID: AGENTS_ENT, Name: 'MJ: AI Agents', NameField: 'Name', Rule: { ReadRoles: 'all', DeniedReadFieldsByRole: { Analyst: ['OwnerUserID'] } } },
+                { ID: AGENT_PERMS_ENT, Name: 'MJ: AI Agent Permissions' },
+                { ID: SKILLS_ENT, Name: 'MJ: AI Skills', NameField: 'Name' },
+                { ID: SKILL_PERMS_ENT, Name: 'MJ: AI Skill Permissions' },
+            ]);
+            const hiddenByOwnerFls = await FilterViewableAIAgentIds(
+                [{ ID: AGENT_OPEN, OwnerUserID: null, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                ownerFlsProvider,
+            );
+            expect(hiddenByOwnerFls?.Size).toBe(0);
+
             // 4. >250 candidate IDs & >5,000 ACL rows: batched IN (...) reads succeed with zero 5,000-row cap!
             const manyAgents = Array.from({ length: 210 }, (_, idx) => ({
                 ID: `ag100000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
@@ -782,7 +820,7 @@ describe('Graph access policies', () => {
             expect(weightedPaths).toHaveLength(1);
             expect(JSON.stringify(weightedPaths)).not.toContain('Linus');
 
-            // 5. FilterEdgesForUser (derived edge with name-bearing attributes + safe IDs)
+            // 5. FilterEdgesForUser (Findings 307 & 340: strict allow-list on derived edges; RecordLink metadata -> null)
             const derivedEdgeWithNames: GraphEdgeView = {
                 ID: 'derived:test:Reads:1',
                 GraphName: 'Member Network',
@@ -792,6 +830,7 @@ describe('Graph access policies', () => {
                 IsDirected: true,
                 Weight: 0.8,
                 Description: 'Reads Linus record',
+                SafeAttributeKeys: ['EntityID', 'StepID'],
                 Attributes: {
                     EntityID: IDS.Contacts,
                     EntityName: 'Linus Entity',
@@ -799,6 +838,7 @@ describe('Graph access policies', () => {
                     TagName: 'Linus Tag',
                     StepName: 'Linus Step',
                     StepID: 'step-1',
+                    Notes: 'Mentions Linus',
                 },
                 Origin: 'Derived',
                 Status: 'Approved',
@@ -809,6 +849,61 @@ describe('Graph access policies', () => {
             expect(filteredEdges[0].Description).toBeNull();
             expect(filteredEdges[0].Attributes).toEqual({ EntityID: IDS.Contacts, StepID: 'step-1' });
             expect(JSON.stringify(filteredEdges)).not.toContain('Linus');
+
+            // Finding 340: derived record-link edges declare NO SafeAttributeKeys, so free-form JSON
+            // (`Notes`), unparseable `RawMetadata`, and nested arrays (`people: [{ name: 'Linus' }]`)
+            // ALL sanitize strictly to `Attributes: null` on a hidden/redacted target.
+            const recordLinkEdges: GraphEdgeView[] = [
+                {
+                    ID: 'derived:RecordLinkEdgeProvider:RelatedTo:notes',
+                    GraphName: 'Member Network',
+                    TypeName: 'Related To',
+                    Source: { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                    Target: { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    IsDirected: true,
+                    Weight: 0.8,
+                    Description: 'Record Link',
+                    Attributes: { Notes: 'Linus confidential note' },
+                    Origin: 'Derived',
+                    Status: 'Approved',
+                    Confidence: null,
+                },
+                {
+                    ID: 'derived:RecordLinkEdgeProvider:RelatedTo:raw',
+                    GraphName: 'Member Network',
+                    TypeName: 'Related To',
+                    Source: { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                    Target: { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    IsDirected: true,
+                    Weight: 0.8,
+                    Description: 'Record Link',
+                    Attributes: { RawMetadata: '{unparseable Linus secret}' },
+                    Origin: 'Derived',
+                    Status: 'Approved',
+                    Confidence: null,
+                },
+                {
+                    ID: 'derived:RecordLinkEdgeProvider:RelatedTo:array',
+                    GraphName: 'Member Network',
+                    TypeName: 'Related To',
+                    Source: { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                    Target: { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    IsDirected: true,
+                    Weight: 0.8,
+                    Description: 'Record Link',
+                    Attributes: { people: [{ name: 'Linus' }] },
+                    Origin: 'Derived',
+                    Status: 'Approved',
+                    Confidence: null,
+                },
+            ];
+            const filteredRecordLinks = await engine.FilterEdgesForUser(recordLinkEdges, analyst, undefined, { Provider: provider });
+            expect(filteredRecordLinks).toHaveLength(3);
+            for (const rl of filteredRecordLinks) {
+                expect(rl.Description).toBeNull();
+                expect(rl.Attributes).toBeNull();
+            }
+            expect(JSON.stringify(filteredRecordLinks)).not.toContain('Linus');
 
             // 6. CanonDocumentRenderer (full render + subgraph render)
             const doc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {

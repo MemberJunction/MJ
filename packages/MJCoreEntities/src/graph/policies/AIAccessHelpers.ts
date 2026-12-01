@@ -212,11 +212,27 @@ export function EvaluateAISkillViewAccess(
     return ComputeDirectAISkillPermissions(skill, skillPermissions, principal, principalRoleIds).canView;
 }
 
+const AI_SKILLS_ENTITY = 'MJ: AI Skills';
+const AI_AGENT_DECISION_FIELDS = ['IsRestricted', 'BaseAgentID', 'OwnerUserID'] as const;
+const AI_SKILL_DECISION_FIELDS = ['CreatedByUserID'] as const;
+
+function areAllDecisionFieldsReadable(
+    entity: ReturnType<IMetadataProvider['EntityByName']>,
+    fieldNames: readonly string[],
+    principal: UserInfo,
+): boolean {
+    if (!entity || typeof entity.IsFieldReadableByUser !== 'function') {
+        return true;
+    }
+    return fieldNames.every((fieldName) => entity.IsFieldReadableByUser(fieldName, principal));
+}
+
 /**
  * Batch-evaluate `IsRestricted` + `MJ: AI Agent Permissions` (`CanView`) for a set of agents.
  *
- * Fail-closed guarantees (Finding 308):
- * - If FLS hides `IsRestricted` from `principal` (or `agent.IsRestricted !== false`), hides the agent.
+ * Fail-closed guarantees (Findings 308 & 341):
+ * - If FLS hides ANY field the access decision uses (`IsRestricted`, `BaseAgentID`, `OwnerUserID`)
+ *   from `principal` — or `agent.IsRestricted !== false` — hides the agent.
  * - Reads `MJ: AI Agent Permissions` strictly as the MJ system user in `IN (...)` batches with no
  *   silent row cap. When no system user is available (e.g. browser) or any batch read fails, returns
  *   `null` so callers fail closed and hide all affected agents.
@@ -231,11 +247,7 @@ export async function FilterViewableAIAgentIds(
         return viewable;
     }
     const agentEntity = provider.EntityByName(AI_AGENTS_ENTITY);
-    if (
-        agentEntity &&
-        typeof agentEntity.IsFieldReadableByUser === 'function' &&
-        !agentEntity.IsFieldReadableByUser('IsRestricted', principal)
-    ) {
+    if (!areAllDecisionFieldsReadable(agentEntity, AI_AGENT_DECISION_FIELDS, principal)) {
         return viewable;
     }
 
@@ -296,6 +308,10 @@ export async function FilterViewableAISkillIds(
 ): Promise<UUIDSet | null> {
     const viewable = new UUIDSet();
     if (skills.length === 0) {
+        return viewable;
+    }
+    const skillEntity = provider.EntityByName(AI_SKILLS_ENTITY);
+    if (!areAllDecisionFieldsReadable(skillEntity, AI_SKILL_DECISION_FIELDS, principal)) {
         return viewable;
     }
     const needAclIds: string[] = [];
