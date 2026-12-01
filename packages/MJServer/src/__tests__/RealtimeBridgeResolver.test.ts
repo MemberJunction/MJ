@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   })),
   startRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_ACTIVE' })),
   stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE' })),
+  authorizeRoomAccess: vi.fn(async (): Promise<{ Authorized: boolean; Reason?: string }> => ({ Authorized: true })),
 }));
 
 vi.mock('@memberjunction/livekit-room-server', () => ({
@@ -35,6 +36,11 @@ vi.mock('@memberjunction/ai-agents', () => ({
 
 // Mock the meeting-recording registration so the thin resolver is tested in isolation (no MJStorage /
 // core-entities graph). Its own behavior is covered by meetingRecordingRegistration.test.ts.
+// The room check has its own suite (roomAccess.test.ts); here it is a seam the resolver must honour.
+vi.mock('../resolvers/roomAccess', () => ({
+  AuthorizeRoomAccess: h.authorizeRoomAccess,
+}));
+
 vi.mock('../resolvers/meetingRecordingRegistration', () => ({
   registerMeetingRecordingFile: vi.fn(async () => ({ Success: true, RecordingFileID: 'file-1', ConversationID: 'conv-1' })),
   correlateRecordingStart: vi.fn(async () => true),
@@ -69,6 +75,17 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Token).toBe('jwt-user-u1');
       expect(result.RoomName).toBe('room-1');
       expect(h.mintClientToken).toHaveBeenCalledWith('room-1', 'user-u1', 'Amith');
+    });
+
+    it('mints no token when the room check refuses the caller', async () => {
+      h.authorizeRoomAccess.mockResolvedValueOnce({ Authorized: false, Reason: 'You are not a participant in this room.' });
+      h.mintClientToken.mockClear();
+      const input = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'room-1' });
+      const result = await resolver.MintLiveKitClientToken(input, ctx);
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toBe('You are not a participant in this room.');
+      expect(result.Token).toBe('');
+      expect(h.mintClientToken).not.toHaveBeenCalled();
     });
 
     it('fails cleanly when there is no authenticated user', async () => {
