@@ -99,7 +99,7 @@ export interface MJMetricContract {
   VisualRole?: 'metric' | (string & Record<never, never>);
 }
 export type MJMetricParts = 'delta' | 'label' | 'unit' | 'value';
-export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-xs-font-size';
+export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-lg-min-height' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-sm-min-height' | '--mj-metric-text' | '--mj-metric-xs-font-size' | '--mj-metric-xs-gap' | '--mj-metric-xs-min-height';
 
 /** Horizontal flex item primitive for list rows, nav rows, menu items, and picker options. */
 export interface MJRowContract {
@@ -165,7 +165,7 @@ export interface MJStatTileContract {
   VisualRole?: 'stat-tile' | (string & Record<never, never>);
 }
 export type MJStatTileParts = 'badge' | 'footer' | 'header' | 'icon' | 'metric' | 'sparkline';
-export type MJStatTileTokens = '--mj-stat-tile-bg' | '--mj-stat-tile-border' | '--mj-stat-tile-gap' | '--mj-stat-tile-min-height' | '--mj-stat-tile-padding' | '--mj-stat-tile-radius' | '--mj-stat-tile-shadow' | '--mj-stat-tile-text';
+export type MJStatTileTokens = '--mj-stat-tile-bg' | '--mj-stat-tile-border' | '--mj-stat-tile-gap' | '--mj-stat-tile-lg-gap' | '--mj-stat-tile-lg-min-height' | '--mj-stat-tile-lg-padding' | '--mj-stat-tile-min-height' | '--mj-stat-tile-padding' | '--mj-stat-tile-radius' | '--mj-stat-tile-shadow' | '--mj-stat-tile-sm-gap' | '--mj-stat-tile-sm-min-height' | '--mj-stat-tile-sm-padding' | '--mj-stat-tile-text' | '--mj-stat-tile-xs-gap' | '--mj-stat-tile-xs-min-height' | '--mj-stat-tile-xs-padding';
 
 /** Passive or interactive structural surface establishing a level and re-pointing child text/border tokens. */
 export interface MJSurfaceContract {

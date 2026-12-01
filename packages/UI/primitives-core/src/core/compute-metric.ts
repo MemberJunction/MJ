@@ -34,6 +34,12 @@ const METRIC_SIZE_VALUE_VAR_MAP: Readonly<Record<string, string>> = {
   lg: 'var(--mj-metric-lg-font-size, var(--mj-text-3xl))',
 };
 
+const METRIC_DENSITY_MIN_HEIGHT_VAR_MAP: Readonly<Record<string, string>> = {
+  xs: 'var(--mj-metric-xs-min-height, var(--mj-control-height-xs))',
+  sm: 'var(--mj-metric-sm-min-height, var(--mj-control-height-sm))',
+  lg: 'var(--mj-metric-lg-min-height, var(--mj-control-height-lg))',
+};
+
 const TREND_ICON_MAP: Readonly<Record<MetricTrend, 'arrow-up' | 'arrow-down' | 'minus'>> = {
   up: 'arrow-up',
   down: 'arrow-down',
@@ -86,10 +92,13 @@ function appendMetricSizeAndDensityVars(
       METRIC_SIZE_VALUE_VAR_MAP[safeSize] ?? `var(--mj-metric-${safeSize}-font-size, var(--mj-text-2xl))`;
   }
   if (safeDensity !== METRIC_DEFAULTS.Density || isCompact) {
-    vars['--_mj-metric-min-height'] = `var(--mj-control-height-${safeDensity})`;
+    const effectiveDensity = safeDensity !== METRIC_DEFAULTS.Density ? safeDensity : 'xs';
+    vars['--_mj-metric-min-height'] =
+      METRIC_DENSITY_MIN_HEIGHT_VAR_MAP[effectiveDensity] ??
+      `var(--mj-metric-${effectiveDensity}-min-height, var(--mj-control-height-${effectiveDensity}))`;
   }
   if (isCompact) {
-    vars['--_mj-metric-gap'] = 'var(--mj-space-0-5)';
+    vars['--_mj-metric-gap'] = 'var(--mj-metric-xs-gap, var(--mj-space-0-5))';
   }
 }
 

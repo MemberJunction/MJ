@@ -44,8 +44,8 @@ describe('ComputeMetricProps', () => {
     expect(up.TrendTone).toBe('success');
     expect(up.IsCompact).toBe(true);
     expect(up.Classes).toEqual(['mj-metric', 'mj-metric-lg', 'mj-metric-trend-up', 'mj-metric-compact']);
-    expect(up.CssVars['--_mj-metric-min-height']).toBe('var(--mj-control-height-xs)');
-    expect(up.CssVars['--_mj-metric-gap']).toBe('var(--mj-space-0-5)');
+    expect(up.CssVars['--_mj-metric-min-height']).toBe('var(--mj-metric-xs-min-height, var(--mj-control-height-xs))');
+    expect(up.CssVars['--_mj-metric-gap']).toBe('var(--mj-metric-xs-gap, var(--mj-space-0-5))');
     expect(up.CssVars['--_mj-metric-delta-color']).toBe('var(--mj-tone-success-text)');
     expect(up.CssVars['--_mj-visual-role-text']).toContain('--mj-visual-role-kpi-highlight-text');
     expect(up.AriaLabel).toBe('Monthly Revenue: 128400 USD, +14.2%');
@@ -63,6 +63,10 @@ describe('ComputeMetricProps', () => {
     expect(downXs.IsCompact).toBe(true);
     expect(downXs.AriaLabel).toBe('Custom Error Rate');
     expect(downXs.CssVars['--_mj-metric-value-size']).toBe('var(--mj-metric-xs-font-size, var(--mj-text-base))');
+    expect(downXs.CssVars['--_mj-metric-min-height']).toBe(
+      'var(--mj-metric-xs-min-height, var(--mj-control-height-xs))',
+    );
+    expect(downXs.CssVars['--_mj-metric-gap']).toBe('var(--mj-metric-xs-gap, var(--mj-space-0-5))');
   });
 
   it('handles non-finite numbers, blank strings, invalid trends, and custom size slugs safely', () => {
@@ -79,7 +83,14 @@ describe('ComputeMetricProps', () => {
     expect(fallback.SafeTrend).toBe('flat');
     expect(fallback.Classes).toContain('mj-metric-md');
     expect(fallback.CssVars['--_mj-metric-value-size']).toBe('var(--mj-metric-xxl-font-size, var(--mj-text-2xl))');
-    expect(fallback.CssVars['--_mj-metric-min-height']).toBe('var(--mj-control-height-sm)');
+    expect(fallback.CssVars['--_mj-metric-min-height']).toBe(
+      'var(--mj-metric-sm-min-height, var(--mj-control-height-sm))',
+    );
+
+    const lgDensity = ComputeMetricProps({ Density: 'lg' });
+    expect(lgDensity.CssVars['--_mj-metric-min-height']).toBe(
+      'var(--mj-metric-lg-min-height, var(--mj-control-height-lg))',
+    );
 
     const emptyStringVal = ComputeMetricProps({ Value: '   ', Trend: null });
     expect(emptyStringVal.FormattedValue).toBe('—');
