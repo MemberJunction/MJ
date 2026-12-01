@@ -30,6 +30,14 @@ Kept by the reviewer. On 2026-12-01 the sponsor asked the run to continue throug
 | A22 | A path never reaches a Deprecated or Disabled entity; a concept that describes one can still be crossed. | Finding 323 | You want such concepts skipped too, which needs a lookup per concept. |
 | A23 | On a hidden endpoint an edge keeps no attributes unless its provider declares the key safe; no provider declares any today. | Finding 340 | You want some attribute shown on edges to hidden records. |
 | A24 | An agent or skill is hidden when the reader cannot read any field its access decision uses. | Finding 341 | You want a different default when field security hides those fields. |
+| A25 | The delegated document permissions engine is the source `ResolveVisibility` uses for artifacts; that engine does not call `ResolveVisibility`. Slice 3.1 is reworded to say so. | Finding 355 | You want the artifact engine itself routed through `ResolveVisibility`. |
+| A26 | An explicit `None` for a user on a graph beats every grant, the all-graphs `Graph: Approve Edges` included. Only Owner is exempt. | Findings 362, 373 | You want the all-graphs grant to win over a direct `None`. |
+| A27 | Graphs MJ shipped before wave 3 keep the access they had (UI Read; Developer and Integration Use). A graph created from now on grants nothing to anyone except Approve to its creator. | Finding 363 | You want different defaults for shipped or new graphs. |
+| A28 | For wave 3, the tests that cannot be traded away are 1 to 6 and 10. Tests 7, 8, 9, 11 and 12 are due in waves 4 and 5. Slice 3.3 is reworded. | Second review of wave 3 | You expected all twelve in wave 3. |
+| A29 | Only a person with Approve on the graph, or Owner, may turn on `PublishNonHumanApprovals`. An agent run or a transaction variable may not. A caller with an API key counts as a person. | Finding 380 | You want it Owner-only, or want API-key callers refused. |
+| A30 | Wave 3 was merged only after CI was green on its final head, at your request for the edge build. Later waves go back to merging on a clean review without waiting, unless you say otherwise. | Your instruction, 2026-12-01 | You want every wave to wait for green CI. |
+| A31 | Every update and delete of an existing graph needs Approve on it, or Owner. After this release a Developer who is not Owner cannot rename, edit or delete a graph until granted Approve. | Finding 393 | That breaks a workflow you rely on. |
+| A32 | A redacted concept is left out of a result when it was matched on its text, and any filter, sort, search string or saved view on a concept read drops redacted rows, except an exact ID or graph ID lookup. Readers with partial access therefore see fewer rows in filtered lists than in unfiltered ones. | Findings 391, 392 | You prefer redacted rows to stay in filtered lists. |
 
 Earlier choices from the first night (the gold-label list as applied, D60 targets in configuration, the run gate records then compares, the judge from a different vendor, SG5 as a labelled replay, a metadata push counts as seeded content) are in the plan's change log under 2026-11-29 and 2026-11-30.
 
@@ -69,6 +77,10 @@ Earlier choices from the first night (the gold-label list as applied, D60 target
 
 - PostgreSQL: `vwEntities` omits `EnableFieldLevelSecurity`, so field-level security appears off on PostgreSQL (finding 310). Outside Canon; needs an MJ issue and a view fix.
 - Carried from wave 2 to wave 3: Record Changes for graph links (298), Supersedes and PreferredOver pre-load (319), browser result fields for node limit and unavailable endpoint (320), cache invalidation after commit (334), keyset paging for stored edges (347), and small items 313, 343, 346.
+
+- Carried from wave 3 to wave 4: a graph created in a transaction group gets no creator grant (382); permission reads cached per request (385); concept reads above 5,000 rows (386); legacy approvals with no approval mode count as a person's (387); audit writes inside a transaction (388); `IsRedacted` across audience readers (395); redacted concept hits on the vector and external-index lanes (396); change rows of graph edges (397); three silent `catch` blocks (398).
+- Release note owed for the build that carries wave 3 (399): Developers need Approve to rename, edit or delete an existing graph; shipped graphs keep UI Read and Developer and Integration Use; a new graph grants only Approve to its creator.
+- The performance gate `PB18` (agent framework overhead) failed on `next` after the wave 3 merge and on an unrelated test-only pull request before it, and passed on wave 3's own head. It looks like runner speed, not Canon; someone should look at its baseline.
 
 ### CI failures on the wave 2 branch that are not Canon's
 
