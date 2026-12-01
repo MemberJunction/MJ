@@ -248,24 +248,28 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (565 classes)
+// @memberjunction/core-entities (571 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AIAgentVisibilityRule,
     AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
     AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
+    AISkillVisibilityRule,
     AccessControlRuleProvider,
     ActionCanonMemberAdapter,
     ActionMetadataEdgeProvider,
     AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
+    ArtifactAccessPolicy,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
+    ArtifactVisibilityRule,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
     ComponentCanonMemberAdapter,
@@ -282,6 +286,7 @@ import {
     ForeignKeyEdgeProvider,
     GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
@@ -809,6 +814,7 @@ import {
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+    QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
@@ -1603,7 +1609,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (112 classes)
+// @memberjunction/core-entities-server (113 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1671,6 +1677,7 @@ import {
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
+    MJGraphEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
     MJInteractionEventEntityServer,
@@ -2196,18 +2203,22 @@ const CLASS_REGISTRATIONS_0: any[] = [
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AIAgentVisibilityRule,
     AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
     AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
+    AISkillVisibilityRule,
     AccessControlRuleProvider,
     ActionCanonMemberAdapter,
     ActionMetadataEdgeProvider,
     AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
+    ArtifactAccessPolicy,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
+    ArtifactVisibilityRule,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
     ComponentCanonMemberAdapter,
@@ -2224,6 +2235,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     ForeignKeyEdgeProvider,
     GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
@@ -2310,15 +2322,15 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
     MJAIVendorEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
     MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
@@ -2514,15 +2526,15 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExperimentSessionIterationEntity,
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJExternalDataSourceTypeEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
     MJFeatureValueEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJFieldSuggestionEntity,
     MJFileCategoryEntity,
     MJFileEntity,
@@ -2718,15 +2730,15 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
@@ -2763,6 +2775,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+    QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
@@ -2921,16 +2934,16 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TwitterGetMentionsAction,
     TwitterGetTimelineAction,
     TwitterScheduleTweetAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     TwitterSearchTweetsAction,
     YouTubeCreatePlaylistAction,
     YouTubeGetChannelAnalyticsAction,
     YouTubeGetChannelVideosAction,
     YouTubeGetCommentsAction,
     YouTubeGetVideoAnalyticsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     YouTubeScheduleVideoAction,
     YouTubeSearchVideosAction,
     YouTubeUpdateVideoMetadataAction,
@@ -3125,16 +3138,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
     ExcelToolLibrary,
     FailedStepHandler,
     FlowAgentType,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     ForEachStepHandler,
     GenericBinaryToolLibrary,
     HandoffStepHandler,
@@ -3321,6 +3334,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
+    MJGraphEntityServer,
     MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
     MJInteractionEventEntityServer,
@@ -3328,6 +3342,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJMLModelScoringBindingEntityServer,
     MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
@@ -3335,10 +3353,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJMLTrainingSnapshotEntityServer,
     MJMaterializedResultEntityServer,
     MJProjectEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
@@ -3532,6 +3546,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetRoutineRunResultsAction,
     GetSignatureStatusAction,
     GetSkillDetailsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     GetStockPriceAction,
     GetUploadUrlAction,
     GetWeatherAction,
@@ -3539,10 +3557,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubAddCommentAction,
     GitHubCommitFilesAndCreatePRAction,
     GitHubCommitFilesToBranchAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
@@ -3716,7 +3730,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1555;
+export const CLASS_REGISTRATIONS_COUNT = 1562;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -51,6 +51,8 @@ export interface SemanticConceptSearchResult {
     Ok: boolean;
     Hits: SemanticConceptSearchHit[];
     UnavailableReason?: string;
+    /** Optional computed query embedding returned so progressive widening retries reuse it without re-embedding (Finding 346). */
+    QueryVector?: readonly number[];
 }
 
 /**
@@ -65,6 +67,8 @@ export interface ISemanticConceptSearchProvider {
         MinScore: number;
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
+        /** Optional precomputed query embedding from an earlier attempt in the same widening loop (Finding 346). */
+        QueryVector?: readonly number[];
     }): Promise<SemanticConceptSearchResult>;
 }
 
@@ -224,6 +228,8 @@ export async function ExecuteSemanticConceptResolution(
     const activeGraphsById = IndexByUUID(input.ReadableGraphs);
     const cachedConceptsById = GraphEngine.Instance.ConceptsByID;
     let visibleMatches: ConceptMatch[] = [];
+    let cachedQueryVector: readonly number[] | undefined;
+    let ceilingReached = false;
 
     while (true) {
         let searchResult: SemanticConceptSearchResult;
@@ -235,6 +241,7 @@ export async function ExecuteSemanticConceptResolution(
                 MinScore: minScore,
                 ContextUser: input.ContextUser,
                 Provider: input.Provider,
+                ...(cachedQueryVector ? { QueryVector: cachedQueryVector } : {}),
             });
         } catch (error: unknown) {
             const reason = error instanceof Error ? error.message : String(error);
@@ -255,6 +262,10 @@ export async function ExecuteSemanticConceptResolution(
                 CoverageScore: 0,
                 UnavailableReason: searchResult.UnavailableReason ?? 'Semantic concept search is unavailable.',
             };
+        }
+
+        if (!cachedQueryVector && searchResult.QueryVector && searchResult.QueryVector.length > 0) {
+            cachedQueryVector = searchResult.QueryVector;
         }
 
         const dedupedHits = deduplicateScopedHits(searchResult.Hits, allowedGraphIds, minScore);
@@ -279,7 +290,8 @@ export async function ExecuteSemanticConceptResolution(
         for (const hit of dedupedHits) {
             const nodeKey = FormatGraphNodeKey(conceptEntity.ID, hit.ConceptID);
             const view = visible.get(nodeKey);
-            if (!view) {
+            // Finding 392: drop Redacted concepts matched by semantic meaning so searching hidden text cannot confirm them.
+            if (!view || view.IsRedacted) {
                 continue;
             }
             const owningGraph = activeGraphsById.Get(hit.GraphID);
@@ -301,7 +313,8 @@ export async function ExecuteSemanticConceptResolution(
             break;
         }
         if (currentTopK >= maxBudget) {
-            if (desiredBudget > maxBudget) {
+            if (desiredBudget > maxBudget && visibleMatches.length < topK) {
+                ceilingReached = true;
                 LogStatus(
                     `CanonSemanticSearch: vector candidate fetch reached the ${maxBudget}-hit ceiling ` +
                         `with ${visibleMatches.length}/${topK} visible in-effect concepts ` +
@@ -314,7 +327,13 @@ export async function ExecuteSemanticConceptResolution(
     }
 
     if (visibleMatches.length === 0) {
-        return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
+        return {
+            Status: 'NoMatch',
+            Matches: [],
+            Candidates: [],
+            CoverageScore: 0,
+            ...(ceilingReached ? { CeilingReached: true } : {}),
+        };
     }
 
     const classified = input.ClassifyMatches(visibleMatches);
@@ -322,6 +341,7 @@ export async function ExecuteSemanticConceptResolution(
     return {
         ...classified,
         CoverageScore: coverageScore,
+        ...(ceilingReached ? { CeilingReached: true } : {}),
     };
 }
 

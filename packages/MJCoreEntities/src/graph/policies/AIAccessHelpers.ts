@@ -221,7 +221,11 @@ function areAllDecisionFieldsReadable(
     fieldNames: readonly string[],
     principal: UserInfo,
 ): boolean {
-    if (!entity || typeof entity.IsFieldReadableByUser !== 'function') {
+    if (!entity) {
+        // Fail closed when the entity is absent from metadata (Wave 2 Review 18 note).
+        return false;
+    }
+    if (typeof entity.IsFieldReadableByUser !== 'function') {
         return true;
     }
     return fieldNames.every((fieldName) => entity.IsFieldReadableByUser(fieldName, principal));
