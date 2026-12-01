@@ -200,21 +200,28 @@ export class DataQualityRunner {
     this.cachedTableFindings.clear();
   }
 
+  /**
+   * Identifies everything the findings depend on besides the probe measurements: which columns are
+   * primary keys, every relationship edge, and every discovered key with its status. Counts alone are
+   * not enough; a primary key moving to another column keeps every count the same.
+   */
   private stateStamp(state: DatabaseDocumentation): string {
-    let edges = 0;
-    let pkCount = 0;
+    const parts: string[] = [];
     for (const s of state.schemas) {
       for (const t of s.tables) {
-        edges += t.dependsOn.length;
-        for (const c of t.columns) if (c.isPrimaryKey) pkCount++;
+        const pks = t.columns.filter(c => c.isPrimaryKey).map(c => c.name);
+        if (pks.length === 0 && t.dependsOn.length === 0) continue;
+        const edges = t.dependsOn.map(d => `${d.column}>${d.schema}.${d.table}.${d.referencedColumn}`);
+        parts.push(`${s.name}.${t.name}[${pks.join(',')}](${edges.join(',')})`);
       }
     }
-    const fks = state.phases.keyDetection?.discovered?.foreignKeys ?? [];
-    let rejected = 0;
-    for (const fk of fks) if (fk.status === 'rejected') rejected++;
+    for (const fk of state.phases.keyDetection?.discovered?.foreignKeys ?? []) {
+      parts.push(`${fk.schemaName}.${fk.sourceTable}.${fk.sourceColumn}>${fk.targetSchema}.${fk.targetTable}.${fk.targetColumn}:${fk.status}`);
+    }
     const relProbes = Object.keys(state.phases.dataQuality?.RelationshipProbes ?? {}).length;
     const tblProbes = Object.keys(state.phases.dataQuality?.TableProbes ?? {}).length;
-    return `${edges}:${pkCount}:${fks.length}:${rejected}:${tblProbes}:${relProbes}`;
+    parts.push(`${tblProbes}:${relProbes}`);
+    return parts.join('|');
   }
 
   private cachedFindingsForTable(state: DatabaseDocumentation, schemaName: string, table: TableDefinition): DataQualityFinding[] {

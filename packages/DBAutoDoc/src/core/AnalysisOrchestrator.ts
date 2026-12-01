@@ -47,7 +47,7 @@ export interface AnalysisOptions {
   maxIterations?: number;
   /** Skip table data sampling pass */
   skipSampling?: boolean;
-  /** Skip the data quality phase for this run (no new probes, no findings) */
+  /** Skip the data quality phase for this run: no new probes and no data quality report. Measurements already in a resumed state still inform FK pruning. */
   skipDataQuality?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
   /** Skip new SQL probes while keeping stored data quality measurements active for pruning and re-derivation */
   pruningOnly?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase

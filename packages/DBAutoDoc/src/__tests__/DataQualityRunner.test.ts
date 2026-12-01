@@ -335,6 +335,22 @@ describe('DataQualityRunner', () => {
     pruningOnlyRunner.DeriveAndStore(s);
     expect(s.dataQuality?.some((f) => f.Kind === 'OrphanedForeignKey')).toBe(false);
   });
+
+  it('re-derives cached table findings when a key moves to another column without changing any count', async () => {
+    const { Driver } = fakeDriver((sql) => ok([rowFor(sql, { rows_: 100, r0_checked: 100, r0_orphans: 80 })]));
+    const customers = table('Customer', 100, [col('Code', 'int', stats(100, 100, 0))]);
+    const orders = table('Order', 100, [col('CustomerId', 'int', stats(100, 50, 0), { isForeignKey: true })], {
+      dependsOn: [{ schema: 'dbo', table: 'Customer', column: 'CustomerId', referencedColumn: 'Id' }],
+    });
+    const s = state([customers, orders]);
+    const r = runner(undefined, Driver);
+    await r.RunMeasurementPass(s);
+    expect(r.TableFindings(s, 'dbo', orders).some((f) => f.Kind === 'OrphanedForeignKey')).toBe(true);
+
+    // Same number of edges, keys and probes; only the referenced column differs, and it was never probed.
+    orders.dependsOn = [{ schema: 'dbo', table: 'Customer', column: 'CustomerId', referencedColumn: 'Code' }];
+    expect(r.TableFindings(s, 'dbo', orders).some((f) => f.Kind === 'OrphanedForeignKey')).toBe(false);
+  });
 });
 
 describe('statistics normalisation', () => {
