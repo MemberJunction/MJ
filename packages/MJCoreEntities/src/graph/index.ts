@@ -4,6 +4,7 @@ export * from './GraphExpansion';
 export * from './GraphEngine';
 export * from './CanonDocumentRenderer';
 export * from './CanonSemanticSearch';
+export * from './ConceptAuthorityResolver';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './GraphAccessPolicy';

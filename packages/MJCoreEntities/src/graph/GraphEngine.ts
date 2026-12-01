@@ -183,6 +183,7 @@ type StoredEdgeRow = Pick<
     | 'Origin'
     | 'Status'
     | 'Confidence'
+    | 'AuthorityTierID'
 >;
 
 const STORED_EDGE_FIELDS: Array<keyof StoredEdgeRow> = [
@@ -203,6 +204,7 @@ const STORED_EDGE_FIELDS: Array<keyof StoredEdgeRow> = [
     'Origin',
     'Status',
     'Confidence',
+    'AuthorityTierID',
 ];
 
 /** One `Preload` graph's approved stored edges, indexed by incident node key. */
@@ -211,10 +213,11 @@ interface PreloadedGraphEdges {
     EdgeIds: UUIDSet;
 }
 
-/** Which stored-edge text columns every principal may read. */
+/** Which stored-edge text and authority columns every principal may read. */
 interface StoredEdgeTextReadability {
     Description: boolean;
     Attributes: boolean;
+    AuthorityTierID: boolean;
 }
 
 /** Options for {@link GraphEngine.FilterNodesForUser}. */
@@ -1055,9 +1058,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
         const storedRows = await this.loadStoredEdges(graph, normalizedFrontier, frontierKeys, options, principals, provider);
         const edgeTypesById = IndexByUUID(this.EdgeTypes);
+        const activeAuthorityTiersById = IndexByUUID(this.AuthorityTiers.filter((t) => t.Status === 'Active'));
         const textReadable = this.storedEdgeTextReadable(principals, provider);
         for (const row of storedRows) {
-            const view = this.toStoredEdgeView(row, graph, options, frontierKeys, provider, edgeTypesById, textReadable);
+            const view = this.toStoredEdgeView(
+                row,
+                graph,
+                options,
+                frontierKeys,
+                provider,
+                edgeTypesById,
+                activeAuthorityTiersById,
+                textReadable,
+            );
             if (view) {
                 results.set(view.ID, view);
             }
@@ -1156,6 +1169,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         frontierKeys: Set<string>,
         provider: GraphDataProvider,
         edgeTypesById: UUIDMap<MJGraphEdgeTypeEntity>,
+        activeAuthorityTiersById: UUIDMap<MJGraphAuthorityTierEntity>,
         textReadable: StoredEdgeTextReadability,
     ): GraphEdgeView | null {
         if (!UUIDsEqual(row.GraphID, graph.ID) || row.Status === 'Rejected') {
@@ -1189,6 +1203,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!this.touchesFrontier({ Source: source, Target: target, IsDirected: isDirected }, frontierKeys, options.Direction ?? 'Both', provider)) {
             return null;
         }
+        const rawAuthorityTierId = textReadable.AuthorityTierID ? (row.AuthorityTierID ?? null) : null;
+        const activeTier = rawAuthorityTierId ? activeAuthorityTiersById.Get(rawAuthorityTierId) : undefined;
         return {
             ID: row.ID,
             GraphName: graph.Name,
@@ -1203,19 +1219,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             Origin: row.Origin,
             Status: row.Status,
             Confidence: row.Confidence ?? null,
+            AuthorityTierID: activeTier?.ID ?? null,
+            AuthorityTier: activeTier?.Name ?? null,
+            AuthorityTierRank: activeTier?.Rank ?? null,
         };
     }
 
     /**
-     * Whether every principal may read a stored edge's `Description` and `Attributes`. A field-level
-     * denial still returns the row (only the column is dropped), and the preload cache holds every
-     * column, so an edge's text is shown only when no principal is denied it.
+     * Whether every principal may read a stored edge's `Description`, `Attributes`, and
+     * `AuthorityTierID`. A field-level denial still returns the row (only the column is dropped),
+     * and the preload cache holds every column, so an edge's text and authority tier are shown only
+     * when no principal is denied them.
      */
     private storedEdgeTextReadable(principals: UserInfo[], provider: GraphDataProvider): StoredEdgeTextReadability {
         const edgeEntity = provider.EntityByName(GRAPH_EDGES_ENTITY);
         return {
             Description: edgeEntity != null && IsFieldReadableByAll(edgeEntity, 'Description', principals),
             Attributes: edgeEntity != null && IsFieldReadableByAll(edgeEntity, 'Attributes', principals),
+            AuthorityTierID: edgeEntity != null && IsFieldReadableByAll(edgeEntity, 'AuthorityTierID', principals),
         };
     }
 
@@ -2127,7 +2148,27 @@ function sharedEdgeText(edge: GraphEdgeView, others: readonly GraphEdgeView[]): 
         }
         attributes = Object.keys(kept).length > 0 ? kept : null;
     }
-    return { ...edge, Description: description, Attributes: attributes };
+    const authorityTierID =
+        edge.AuthorityTierID != null &&
+        others.every((o) => o.AuthorityTierID != null && UUIDsEqual(o.AuthorityTierID, edge.AuthorityTierID))
+            ? edge.AuthorityTierID
+            : null;
+    const authorityTier =
+        authorityTierID != null && others.every((o) => (o.AuthorityTier ?? null) === (edge.AuthorityTier ?? null))
+            ? (edge.AuthorityTier ?? null)
+            : null;
+    const authorityTierRank =
+        authorityTierID != null && others.every((o) => (o.AuthorityTierRank ?? null) === (edge.AuthorityTierRank ?? null))
+            ? (edge.AuthorityTierRank ?? null)
+            : null;
+    return {
+        ...edge,
+        Description: description,
+        Attributes: attributes,
+        AuthorityTierID: authorityTierID,
+        AuthorityTier: authorityTier,
+        AuthorityTierRank: authorityTierRank,
+    };
 }
 
 /**

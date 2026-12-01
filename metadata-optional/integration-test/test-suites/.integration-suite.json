@@ -284,6 +284,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT207 - Canon Wave 2 Slice 2.2: Per-Concept Authority Overrides (AuthoritativeFor and AuthorityTierID)",
+            "Sequence": 51,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1700007-0000-4000-B000-000000000208"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"

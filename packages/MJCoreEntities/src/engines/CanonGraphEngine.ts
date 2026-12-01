@@ -21,6 +21,14 @@ import {
     type ISemanticConceptSearchProvider,
     type ResolveConceptsSemanticOptions,
 } from '../graph/CanonSemanticSearch';
+import {
+    RankSourcesForConcepts as rankSourcesForConceptsInGraph,
+    ResolveSourceAuthorityForConcept as resolveSourceAuthorityForConceptInGraph,
+    type ConceptSourceRanking,
+    type RankSourcesForConceptsParams,
+    type ResolvedConceptAuthority,
+    type ResolveSourceAuthorityParams,
+} from '../graph/ConceptAuthorityResolver';
 import { ProposeEntityDomains, type DomainProposal, type ProposeEntityDomainsOptions } from '../graph/DomainClustering';
 import type {
     GraphExpandedEdge,
@@ -1168,6 +1176,30 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 );
             },
         );
+    }
+
+    /**
+     * Resolve one source/item's evidentiary authority tier for a specific concept (MJ #6757, D17).
+     * When a source's default tier and an `AuthoritativeFor` edge's tier disagree, the edge tier wins.
+     */
+    public async ResolveAuthorityForConcept(
+        params: ResolveSourceAuthorityParams,
+        user: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ResolvedConceptAuthority> {
+        return resolveSourceAuthorityForConceptInGraph(params, user, provider);
+    }
+
+    /**
+     * Rank candidate sources independently for each concept (MJ #6757, D17), returning per-concept
+     * rankings with concept-qualified labels and no query-wide `max(rank)` flattening.
+     */
+    public async RankSourcesForConcepts(
+        params: RankSourcesForConceptsParams,
+        user: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ConceptSourceRanking[]> {
+        return rankSourcesForConceptsInGraph(params, user, provider);
     }
 
     /**

@@ -87,6 +87,12 @@ export interface GraphEdgeView {
     Status: MJGraphEdgeEntity['Status'];
     Confidence: number | null;
     InverseTypeName?: string | null;
+    /** Optional `MJ: Graph Authority Tiers` ID overriding the source default on this edge (D17). */
+    AuthorityTierID?: string | null;
+    /** Display name of the active `MJ: Graph Authority Tiers` row referenced by `AuthorityTierID`. */
+    AuthorityTier?: string | null;
+    /** Numeric evidentiary rank of the active `MJ: Graph Authority Tiers` row referenced by `AuthorityTierID`. */
+    AuthorityTierRank?: number | null;
 }
 
 /**
