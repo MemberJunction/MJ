@@ -4945,19 +4945,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
             }
             // The denylist alone cannot close the unquoted-format hole its own comment above
-            // describes: a term made of balanced parentheses and comparison operators carries no
-            // forbidden keyword yet still rewrites the predicate structure around `{0}`. When a
-            // format splices the term outside a string literal, refuse the characters that give
-            // SQL its STRUCTURE — parens, quotes, comparison operators, brackets, semicolons.
-            // Whitespace is refused too, so an unquoted term stays a single token.
-            // Ordinary single-token search text (words, numbers, emails, hyphens) is unaffected. A format that
-            // quotes its slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so
-            // those characters are data there and stay allowed.
-            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && /[\s()=<>;'"[\]`]/.test(safeUserSearchString)) {
+            // describes. Outside a string literal the only safe value is a plain number, so when a
+            // format splices the term unquoted, the term must be one. Anything else there would be
+            // read as SQL, not data (a word becomes a column reference). A format that quotes its
+            // slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
                 throw new Error(
                     `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
-                    `which splices the term directly into SQL unquoted, so structural SQL characters ` +
-                    `(whitespace, parentheses, quotes, comparison operators, brackets, semicolons) are not allowed in the term.`,
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
                 );
             }
             // The built-in predicates have no phrase syntax, so they search a quoted phrase without its

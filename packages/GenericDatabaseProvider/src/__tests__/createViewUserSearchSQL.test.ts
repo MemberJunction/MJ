@@ -460,14 +460,14 @@ describe('createViewUserSearchSQL — UserSearchParamFormatAPI still gets the fr
         });
     }
 
-    // An unquoted term must stay a single token.
-    for (const term of ['two words', 'two\twords', 'two\nwords']) {
-        it(`refuses whitespace in ${JSON.stringify(term)} when the format splices the term unquoted`, () => {
+    // An unquoted term must be a plain number.
+    for (const term of ['two words', 'two\twords', 'two\nwords', 'abc', '1+2', '1/2', '1e5', 'a$b', '0x1F', '1.']) {
+        it(`refuses the non-number ${JSON.stringify(term)} when the format splices the term unquoted`, () => {
             expect(() => provider.buildSQL(customFormatEntity(), term)).toThrow(/structural SQL characters/);
         });
     }
 
-    it('allows numbers, words and hyphens on an unquoted format', () => {
+    it('allows plain numbers on an unquoted format', () => {
         expect(provider.buildSQL(customFormatEntity(), '-2026.5')).toBe(`(([Year]  = -2026.5))`);
     });
 
