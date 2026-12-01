@@ -31,7 +31,7 @@ const SAME_AS_NORMALIZED_EDGE_TYPE = NormalizeGraphEdgeTypeName('Same As');
  */
 export type SurfaceNormalizationVersion = '1.3.0' | '1.4.0';
 
-/** Standard irregular English noun plurals mapped strictly to their singular lemma (domain-neutral, no derivational stemming). */
+/** Standard irregular English noun plurals and `-ie` / `-che` / `-s`-stem plurals mapped strictly to their singular lemma (domain-neutral, no derivational stemming). */
 const IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
     ['indices', 'index'],
     ['matrices', 'matrix'],
@@ -54,8 +54,11 @@ const IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
     ['shelves', 'shelf'],
     ['halves', 'half'],
     ['aliases', 'alias'],
+    ['atlases', 'atlas'],
     ['biases', 'bias'],
     ['canvases', 'canvas'],
+    ['gases', 'gas'],
+    ['lenses', 'lens'],
     ['statuses', 'status'],
     ['buses', 'bus'],
     ['viruses', 'virus'],
@@ -66,13 +69,72 @@ const IRREGULAR_PLURAL_TO_SINGULAR: ReadonlyMap<string, string> = new Map([
     ['caches', 'cache'],
     ['niches', 'niche'],
     ['avalanches', 'avalanche'],
+    ['psyches', 'psyche'],
+    ['quiches', 'quiche'],
+    ['pastiches', 'pastiche'],
+    ['cliches', 'cliche'],
+    ['movies', 'movie'],
+    ['cookies', 'cookie'],
+    ['zombies', 'zombie'],
+    ['calories', 'calorie'],
+    ['rookies', 'rookie'],
+    ['selfies', 'selfie'],
+    ['genies', 'genie'],
+    ['prairies', 'prairie'],
+    ['goodies', 'goodie'],
+    ['hoodies', 'hoodie'],
+    ['newbies', 'newbie'],
+    ['freebies', 'freebie'],
+    ['indies', 'indie'],
+    ['ties', 'tie'],
+    ['lies', 'lie'],
+    ['dies', 'die'],
+    ['pies', 'pie'],
 ]);
 
-/** Words ending in `s` whose singular and plural forms are invariant (never stripped). */
-const INVARIANT_S_TOKENS: ReadonlySet<string> = new Set([
+/** Singular / invariant English words ending in `s` that must never have `-s` stripped (Finding 206). */
+const INVARIANT_OR_SINGULAR_S_TOKENS: ReadonlySet<string> = new Set([
     'series',
     'species',
     'news',
+    'lens',
+    'gas',
+    'atlas',
+    'alias',
+    'bias',
+    'canvas',
+    'chaos',
+    'cosmos',
+    'ethos',
+    'pathos',
+    'macos',
+    'bios',
+    'axis',
+    'this',
+    'redis',
+    'status',
+    'corpus',
+    'focus',
+    'bus',
+    'plus',
+    'minus',
+    'consensus',
+    'radius',
+    'modulus',
+    'campus',
+    'versus',
+    'virus',
+    'bonus',
+    'nexus',
+    'census',
+    'surplus',
+    'hiatus',
+    'apparatus',
+    'stimulus',
+    'calculus',
+    'syllabus',
+    'nucleus',
+    'terminus',
     'always',
     'perhaps',
     'whereas',
@@ -91,10 +153,11 @@ const INVARIANT_S_TOKENS: ReadonlySet<string> = new Set([
 
 const ENGLISH_VOWELS: ReadonlySet<string> = new Set(['a', 'e', 'i', 'o', 'u']);
 const MIN_PLURAL_STRIP_TOKEN_LENGTH = 4; // Protects short non-plural tokens ending in 's' (is, as, us, vs, ops, rls, aws, dns, tls, css, has, was, its)
-const MIN_CONSONANT_IES_LENGTH = 5; // Consonant + 'ies' requires at least 5 chars (e.g. 'flies', 'rules'!='ries', 'entities')
+const MIN_CONSONANT_IES_LENGTH = 5; // Consonant + 'ies' requires at least 5 chars (e.g. 'entities')
+const MIN_ACHE_SUFFIX_LENGTH = 5; // 'aches' (5 chars) and compound '*aches' (e.g. 'headaches')
 
 /**
- * Conservatively folds an English plural noun token to its singular form (D73).
+ * Conservatively folds an English plural noun token to its singular form (D73 / Finding 206).
  *
  * Strictly inflectional (singular/plural only): NEVER strips derivational suffixes such as `-ing`,
  * `-ed`, `-er`, `-or`, `-ion`, `-tion`, `-ation`, `-ment`, `-ity`, `-ive`, `-al`, or `-ly`, so
@@ -102,7 +165,7 @@ const MIN_CONSONANT_IES_LENGTH = 5; // Consonant + 'ies' requires at least 5 cha
  * `Governance` vs `Governs`, `Caching` vs `Cache`) never collapse to the same token.
  */
 function singularizeEnglishToken(token: string): string {
-    if (token.length < MIN_PLURAL_STRIP_TOKEN_LENGTH || INVARIANT_S_TOKENS.has(token)) {
+    if (token.length < MIN_PLURAL_STRIP_TOKEN_LENGTH || INVARIANT_OR_SINGULAR_S_TOKENS.has(token)) {
         return token;
     }
     const irregular = IRREGULAR_PLURAL_TO_SINGULAR.get(token);
@@ -116,6 +179,16 @@ function singularizeEnglishToken(token: string): string {
     ) {
         return `${token.slice(0, -3)}y`;
     }
+    // Singular '-ache' nouns (aches, headaches, backaches, toothaches, etc.) strip only '-s',
+    // while '-each'/'-oach' nouns (beaches, approaches, coaches, reaches) strip '-es'.
+    if (
+        token.length >= MIN_ACHE_SUFFIX_LENGTH &&
+        token.endsWith('aches') &&
+        !token.endsWith('eaches') &&
+        !token.endsWith('oaches')
+    ) {
+        return token.slice(0, -1);
+    }
     if (
         token.endsWith('sses') ||
         token.endsWith('shes') ||
@@ -125,13 +198,10 @@ function singularizeEnglishToken(token: string): string {
     ) {
         return token.slice(0, -2);
     }
-    if (
-        token.endsWith('ss') ||
-        token.endsWith('us') ||
-        token.endsWith('is') ||
-        token.endsWith('as') ||
-        token.endsWith('os')
-    ) {
+    // Keep genuine singular '-ss' (class, process, access), '-sis' (analysis, basis, thesis),
+    // and '-ous' adjectives (continuous, previous, autonomous) intact while allowing vowel-stem
+    // plurals like APIs, KPIs, Schemas, Personas, Areas, Scenarios to singularize cleanly.
+    if (token.endsWith('ss') || token.endsWith('sis') || token.endsWith('ous')) {
         return token;
     }
     if (token.endsWith('s')) {

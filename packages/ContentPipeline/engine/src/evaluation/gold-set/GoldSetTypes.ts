@@ -288,9 +288,11 @@ export interface GoldSetScorerOptions {
     /** Optional list of provenance edge types (e.g. `SourcedFrom`, `Mentions`) excluded from semantic edge scoring. */
     readonly ExcludeProvenanceEdgeTypes?: readonly string[];
     /**
-     * Strictly for deterministic replay of historical `'1.3.0'` baseline snapshots without modifying
-     * their stored predictions or archived scores. Omit for all current scoring (runs `'1.4.0'`).
+     * Pins surface normalization strictly to a recorded scorer version (`'1.3.0'` or `'1.4.0'`) for
+     * deterministic replay of archived snapshots without drifting when future scorer versions ship (Finding 211).
      */
+    readonly PinnedScorerVersion?: '1.3.0' | '1.4.0';
+    /** @deprecated Alias for `PinnedScorerVersion: '1.3.0'`. */
     readonly LegacyScorerVersion?: '1.3.0';
 }
 

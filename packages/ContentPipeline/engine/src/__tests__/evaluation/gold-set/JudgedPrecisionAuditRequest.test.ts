@@ -625,6 +625,8 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             Passage: sectionGrace,
             MatchMethod: 'exact',
             MatchedTerm: 'Billing Guide | Dues Grace Period',
+            SourceEndpointMatch: { MatchMethod: 'exact', MatchedTerm: 'Billing Guide' },
+            TargetEndpointMatch: { MatchMethod: 'exact', MatchedTerm: 'Dues Grace Period' },
             MissingParts: [],
         });
 
@@ -783,7 +785,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(Date.now() - t0).toBeLessThan(100);
     });
 
-    it('displays SourcePassageMatchMethod & SourcePassageMatchedTerm clearly in audit RequestText and helpText, and succeeds cleanly on the real committed wave1b-judged-precision.json (Findings 173 & 189)', () => {
+    it('displays SourcePassageMatchMethod & structured SourceEndpointMatch/TargetEndpointMatch clearly in audit RequestText and helpText, and succeeds cleanly on the real committed wave1b-judged-precision.json (Findings 173, 189, 196)', () => {
         expect(FormatSourcePassageMatchNote('synonym', 'Derived Agent')).toBe('Matched via synonym: "Derived Agent"');
         expect(FormatSourcePassageMatchNote('entity-name', 'AIPromptRun')).toBe('Matched via entity name: "AIPromptRun"');
         expect(FormatSourcePassageMatchNote('extracted-section', '1. The mental model')).toBe(
@@ -791,14 +793,24 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         );
         expect(FormatSourcePassageMatchNote('exact', 'Dues Grace Period')).toBe('Name found: "Dues Grace Period"');
         expect(FormatSourcePassageMatchNote('exact')).toBe('Name found');
+        // Finding 196: structured endpoint fields handle terms containing '") + target (' without string scanning
         expect(
             FormatSourcePassageMatchNote(
                 'extracted-section',
-                'source (entity-name: "AIPromptRun") + target (extracted-section: "2. Cross-record invariants")',
+                undefined,
+                { MatchMethod: 'entity-name', MatchedTerm: 'AIPromptRun (") + target (literal)' },
+                { MatchMethod: 'extracted-section', MatchedTerm: '2. Cross-record invariants' },
             ),
-        ).toBe('Source: Matched via entity name: "AIPromptRun"; Target: Extracted from section: "2. Cross-record invariants"');
+        ).toBe(
+            'Source: Matched via entity name: "AIPromptRun (") + target (literal)"; Target: Extracted from section: "2. Cross-record invariants"',
+        );
         expect(
-            FormatSourcePassageMatchNote('entity-name', 'source (entity-name: "AIPromptRun") + target (exact: "Unpriced Runs")'),
+            FormatSourcePassageMatchNote(
+                'entity-name',
+                undefined,
+                { MatchMethod: 'entity-name', MatchedTerm: 'AIPromptRun' },
+                { MatchMethod: 'exact', MatchedTerm: 'Unpriced Runs' },
+            ),
         ).toBe('Source: Matched via entity name: "AIPromptRun"; Target: Name found: "Unpriced Runs"');
 
         const base = makeSnapshot();
@@ -807,7 +819,13 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
                 idx === 0
                     ? { ...v, SourcePassageMatchMethod: 'synonym' as const, SourcePassageMatchedTerm: 'Derived Agent' }
                     : idx === 2
-                      ? { ...v, SourcePassageMatchMethod: 'extracted-section' as const, SourcePassageMatchedTerm: 'source (entity-name: "BillingGuide") + target (extracted-section: "Billing Guide > Grace Period")' }
+                      ? {
+                            ...v,
+                            SourcePassageMatchMethod: 'extracted-section' as const,
+                            SourcePassageMatchedTerm: 'source (entity-name: "BillingGuide") + target (extracted-section: "Billing Guide > Grace Period")',
+                            SourceEndpointMatch: { MatchMethod: 'entity-name' as const, MatchedTerm: 'BillingGuide' },
+                            TargetEndpointMatch: { MatchMethod: 'extracted-section' as const, MatchedTerm: 'Billing Guide > Grace Period' },
+                        }
                       : v,
             ),
         });

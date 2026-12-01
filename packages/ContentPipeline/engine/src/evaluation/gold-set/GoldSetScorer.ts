@@ -141,9 +141,11 @@ export function ScoreGoldSetExtraction(
 ): GoldSetScoreReport {
     const resolvedOptions = ResolveGoldSetScorerOptions(options);
     const normalizationVersion: SurfaceNormalizationVersion =
-        options.LegacyScorerVersion === '1.3.0' ? '1.3.0' : '1.4.0';
+        options.PinnedScorerVersion ??
+        (options.LegacyScorerVersion === '1.3.0' ? '1.3.0' : '1.4.0');
     const effectiveScorerVersion =
-        normalizationVersion === '1.3.0' ? '1.3.0' : GOLD_SET_SCORER_VERSION;
+        options.PinnedScorerVersion ??
+        (normalizationVersion === '1.3.0' ? '1.3.0' : GOLD_SET_SCORER_VERSION);
     const candidateByDocID = new Map<string, CandidateDocumentExtraction>();
     for (const docExtraction of candidate.Documents) {
         candidateByDocID.set(docExtraction.DocumentID, docExtraction);
@@ -419,9 +421,13 @@ function scoreDocumentConcepts(
     for (const gold of goldDoc.Concepts) {
         const resolved = goldIndex.Resolve(gold.CanonicalName);
         const key = buildConceptKey(resolved.CanonicalKey, gold.ConceptType, options.MatchTypeOnConcepts);
-        if (!goldConceptMap.has(key)) {
-            goldConceptMap.set(key, gold);
+        const existingGold = goldConceptMap.get(key);
+        if (existingGold) {
+            throw new Error(
+                `Gold concept collision in document '${goldDoc.DocumentID}': '${gold.CanonicalName}' (${gold.ConceptType}) collides with '${existingGold.CanonicalName}' (${existingGold.ConceptType}) under normalized key '${key}' (Finding 208).`,
+            );
         }
+        goldConceptMap.set(key, gold);
         let typeSet = goldTypesByCanonicalKey.get(resolved.CanonicalKey);
         if (!typeSet) {
             typeSet = new Set<string>();

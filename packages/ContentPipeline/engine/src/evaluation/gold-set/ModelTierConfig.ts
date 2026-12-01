@@ -209,6 +209,12 @@ export const JUDGED_PRECISION_SCHEMA_VERSION = '2.0.0' as const;
 /** How {@link JudgedItemVerdict.SourcePassage} was matched against the source document (Finding 173). */
 export type SourcePassageMatchMethod = 'exact' | 'entity-name' | 'synonym' | 'extracted-section' | 'not-found';
 
+/** Structured match provenance for one endpoint of an edge verdict (Finding 196). */
+export interface SourcePassageEndpointMatch {
+    readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>;
+    readonly MatchedTerm: string;
+}
+
 /** Single item verdict emitted by the D49 cross-vendor judge. */
 export interface JudgedItemVerdict {
     readonly DocumentID: string;
@@ -234,6 +240,10 @@ export interface JudgedItemVerdict {
     readonly SourcePassageMatchMethod?: SourcePassageMatchMethod;
     /** Exact concept name, unprefixed/CamelCase entity token, synonym, or extracted heading/section ID that matched. */
     readonly SourcePassageMatchedTerm?: string;
+    /** Structured match provenance for an edge's source endpoint (Finding 196; avoids string parsing `SourcePassageMatchedTerm`). */
+    readonly SourceEndpointMatch?: SourcePassageEndpointMatch;
+    /** Structured match provenance for an edge's target endpoint (Finding 196; avoids string parsing `SourcePassageMatchedTerm`). */
+    readonly TargetEndpointMatch?: SourcePassageEndpointMatch;
     /** Required concept name or edge endpoint(s) missing from the source document when `SourcePassageFound === false`. */
     readonly SourcePassageMissingParts?: readonly string[];
     readonly DetailsSummary: string;
@@ -601,8 +611,8 @@ export function VerifyModelTierBaselineSnapshot(
         Documents: baseline.PredictedDocuments,
     };
     const replayOptions: GoldSetScorerOptions =
-        baseline.ScorerVersion === '1.3.0'
-            ? { ...baseline.ScorerOptions, LegacyScorerVersion: '1.3.0' }
+        baseline.ScorerVersion === '1.3.0' || baseline.ScorerVersion === '1.4.0'
+            ? { ...baseline.ScorerOptions, PinnedScorerVersion: baseline.ScorerVersion }
             : baseline.ScorerOptions;
     const rescored = ScoreGoldSetExtraction(corpus, candidate, replayOptions);
 

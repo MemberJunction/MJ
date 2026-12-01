@@ -473,6 +473,26 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
             expect(NormalizeConceptSurfaceLabel('Permission Matrices')).toBe(NormalizeConceptSurfaceLabel('Permission Matrix'));
             expect(NormalizeConceptSurfaceLabel('Metadata Caches')).toBe(NormalizeConceptSurfaceLabel('Metadata Cache'));
 
+            // Finding 206: vowel-stem plurals, -ie plurals, -che plurals, -s-stem plurals, and singular -s words left intact
+            expect(NormalizeConceptSurfaceLabel('APIs')).toBe(NormalizeConceptSurfaceLabel('API'));
+            expect(NormalizeConceptSurfaceLabel('KPIs')).toBe(NormalizeConceptSurfaceLabel('KPI'));
+            expect(NormalizeConceptSurfaceLabel('Schemas')).toBe(NormalizeConceptSurfaceLabel('Schema'));
+            expect(NormalizeConceptSurfaceLabel('Personas')).toBe(NormalizeConceptSurfaceLabel('Persona'));
+            expect(NormalizeConceptSurfaceLabel('Areas')).toBe(NormalizeConceptSurfaceLabel('Area'));
+            expect(NormalizeConceptSurfaceLabel('Scenarios')).toBe(NormalizeConceptSurfaceLabel('Scenario'));
+            expect(NormalizeConceptSurfaceLabel('Movies')).toBe(NormalizeConceptSurfaceLabel('Movie'));
+            expect(NormalizeConceptSurfaceLabel('Headaches')).toBe(NormalizeConceptSurfaceLabel('Headache'));
+            expect(NormalizeConceptSurfaceLabel('Gases')).toBe(NormalizeConceptSurfaceLabel('Gas'));
+            expect(NormalizeConceptSurfaceLabel('Atlases')).toBe(NormalizeConceptSurfaceLabel('Atlas'));
+            expect(NormalizeConceptSurfaceLabel('Lenses')).toBe(NormalizeConceptSurfaceLabel('Lens'));
+            expect(NormalizeConceptSurfaceLabel('Canvases')).toBe(NormalizeConceptSurfaceLabel('Canvas'));
+            expect(NormalizeConceptSurfaceLabel('Status')).toBe('status');
+            expect(NormalizeConceptSurfaceLabel('Analysis')).toBe('analysis');
+            expect(NormalizeConceptSurfaceLabel('Class')).toBe('class');
+            expect(NormalizeConceptSurfaceLabel('News')).toBe('news');
+            expect(NormalizeConceptSurfaceLabel('Lens')).toBe('lens');
+            expect(NormalizeConceptSurfaceLabel('Canvas')).toBe('canvas');
+
             // 2. Arrows (→ and ->) count as the word "to" (with or without surrounding whitespace)
             expect(NormalizeConceptSurfaceLabel('Artifact → Concept Edge Direction Contract')).toBe(
                 NormalizeConceptSurfaceLabel('Artifact to Concept Edge Direction Contract'),
@@ -554,6 +574,46 @@ describe('Gold-Set Extraction Scorer (@memberjunction/content-pipeline)', () => 
                     PredictedRawName: 'Vectorized Entity',
                 },
             ]);
+
+            // Finding 210: when the same gold key is BOTH strictly matched AND also emitted with a wrong type,
+            // it must NOT be double-counted in NameMatchedTypeDiffers.
+            const strictPlusMismatchReport = ScoreGoldSetExtraction(d73Corpus, {
+                ExtractorName: 'StrictPlusMismatchExtractor',
+                Documents: [
+                    {
+                        DocumentID: 'doc-d73',
+                        Concepts: [
+                            { Name: 'Vectorized Entities', ConceptType: 'Process' },
+                            { Name: 'Vectorized Entity', ConceptType: 'Term' },
+                        ],
+                        Edges: [],
+                    },
+                ],
+            });
+            expect(strictPlusMismatchReport.MicroConceptMetrics.TruePositives).toBe(1);
+            expect(strictPlusMismatchReport.NameMatchedTypeDiffers.Count).toBe(0);
+            expect(strictPlusMismatchReport.NameMatchedTypeDiffers.Items).toEqual([]);
+
+            // Finding 208: two gold concepts differing only in singular/plural collide loudly instead of silently dropping one.
+            const collidingGoldCorpus = buildMinimalCorpus([
+                {
+                    DocumentID: 'doc-gold-collision',
+                    Title: 'Colliding Gold Doc',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-col',
+                    ContentSourceName: 'Source Col',
+                    AuthorityTier: 'Bylaws',
+                    Chunks: [],
+                    Concepts: [
+                        { CanonicalName: 'Vectorized Entity', ConceptType: 'Process', Synonyms: [] },
+                        { CanonicalName: 'Vectorized Entities', ConceptType: 'Process', Synonyms: [] },
+                    ],
+                    Edges: [],
+                },
+            ]);
+            expect(() => ScoreGoldSetExtraction(collidingGoldCorpus, { ExtractorName: 'Empty', Documents: [] })).toThrow(
+                'Gold concept collision',
+            );
         });
     });
 

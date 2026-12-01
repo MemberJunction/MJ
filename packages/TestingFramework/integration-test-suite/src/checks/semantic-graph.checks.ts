@@ -737,12 +737,11 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     AssertEqual(saved.Concept.ParentConceptName, 'Membership Governance', 'ParentConceptName');
 
     const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Describes', 'Contradicts']) {
-        Assert(
-            edgeTypes.has(requiredEdge),
-            `Synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`,
-        );
+    // D72 governs rule: Policy grounds to MJ: Entities via Governs, not Describes.
+    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
+        Assert(edgeTypes.has(requiredEdge), `Synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`);
     }
+    Assert(!edgeTypes.has('Describes'), `D72: Policy must emit Governs (not Describes), got [${Array.from(edgeTypes).join(', ')}]`);
 }
 
 // ─── SG6: Executable Canon Deterministic DAG Similarity & Promotion Discovery ─

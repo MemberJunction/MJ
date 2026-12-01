@@ -487,9 +487,11 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
         expect(store.PersistedConcepts[0].Status).toBe('Proposed');
 
         const edgeTypes = new Set(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-        for (const required of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Describes', 'Contradicts']) {
+        // D72 governs rule: Dues Grace Period Policy (ConceptType=Policy) grounds to MJ: Entities via Governs, not Describes.
+        for (const required of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
             expect(edgeTypes.has(required), `SG5 replay must persist '${required}' edge`).toBe(true);
         }
+        expect(edgeTypes.has('Describes'), 'D72: Policy concept must not emit Describes to MJ: Entities').toBe(false);
     });
 
     const strongPath = resolve(GOLD_SET_DIR, 'wave1b-model-baseline-strong.json');
@@ -510,18 +512,19 @@ describe('Model Tier Extraction Replay Verification (labeled replay — D57 / D5
             VerifyDraftTierVarianceReport(varianceReport, REAL_DOCS_GOLD_CORPUS.Version);
 
             const d73Path = resolve(GOLD_SET_DIR, 'wave1b-d73-scorer-rescore.json');
-            if (existsSync(d73Path)) {
-                const d73Artifact = JSON.parse(readFileSync(d73Path, 'utf8')) as D73ScorerRescoreArtifact;
-                expect(d73Artifact.SchemaVersion).toBe('canon-wave1b-d73-scorer-rescore/v1');
-                if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
-                    VerifyD73ScorerRescoreArtifact(
-                        d73Artifact,
-                        REAL_DOCS_GOLD_CORPUS,
-                        strongBaseline,
-                        draftBaseline,
-                        varianceReport,
-                    );
-                }
+            expect(existsSync(d73Path), 'Committed D73 rescore artifact wave1b-d73-scorer-rescore.json must exist (Finding 212)').toBe(true);
+            const d73Artifact = JSON.parse(readFileSync(d73Path, 'utf8')) as D73ScorerRescoreArtifact;
+            expect(d73Artifact.SchemaVersion).toBe('canon-wave1b-d73-scorer-rescore/v1');
+            expect(d73Artifact.BaselineScorerVersion).toBe('1.3.0');
+            expect(d73Artifact.RescoredScorerVersion).toBe('1.4.0');
+            if (strongBaseline.ScorerVersion === '1.3.0' && draftBaseline.ScorerVersion === '1.3.0') {
+                VerifyD73ScorerRescoreArtifact(
+                    d73Artifact,
+                    REAL_DOCS_GOLD_CORPUS,
+                    strongBaseline,
+                    draftBaseline,
+                    varianceReport,
+                );
             }
         },
     );

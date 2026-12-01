@@ -574,9 +574,11 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
     AssertEqual(summary!.PersistedConceptCount, 1, 'SG5 replay PersistedConceptCount');
 
     const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Describes', 'Contradicts']) {
+    // D72 governs rule: Dues Grace Period Policy (ConceptType=Policy) grounds to MJ: Entities via Governs, not Describes.
+    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Governs', 'Contradicts']) {
         Assert(edgeTypes.has(requiredEdge), `SG5 replay edges must include '${requiredEdge}'`);
     }
+    Assert(!edgeTypes.has('Describes'), 'D72: Policy concept must emit Governs (not Describes) to MJ: Entities');
 }
 
 async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Promise<void> {

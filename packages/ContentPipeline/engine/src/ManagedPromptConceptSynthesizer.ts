@@ -82,7 +82,7 @@ export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
     { EdgeTypeName: 'Defines', IsDirected: true, AllowedSources: ['MJ: Entity Alternate Base Views'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Measures', IsDirected: true, AllowedSources: ['MJ: Queries'], AllowedTargets: ['MJ: Graph Concepts'] },
     { EdgeTypeName: 'Implements', IsDirected: true, AllowedSources: ['MJ: Actions', 'MJ: AI Skills', 'MJ: AI Agents'], AllowedTargets: ['MJ: Graph Concepts'] },
-    { EdgeTypeName: 'Governs', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
+    { EdgeTypeName: 'Governs', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts', 'MJ: Entities'] },
     { EdgeTypeName: 'Contradicts', IsDirected: true, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Content Item Chunks', 'MJ: Graph Concepts'] },
     { EdgeTypeName: 'RelatedTo', IsDirected: false, AllowedSources: ['MJ: Graph Concepts'], AllowedTargets: ['MJ: Graph Concepts'] },
 ];

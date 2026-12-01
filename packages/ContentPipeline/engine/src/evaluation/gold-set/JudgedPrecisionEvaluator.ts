@@ -150,12 +150,14 @@ export interface ExtractedSectionLookup {
     readonly EdgesByDoc: ReadonlyMap<string, ReadonlyMap<string, readonly ExtractedSectionHint[]>>;
 }
 
-/** Result of locating a bounded, verified source passage for D69 blind human spot-audit (Findings 173 & 177). */
+/** Result of locating a bounded, verified source passage for D69 blind human spot-audit (Findings 173, 177, 196). */
 export interface VerifiedSourcePassageResult {
     readonly Found: boolean;
     readonly Passage: string;
     readonly MatchMethod: SourcePassageMatchMethod;
     readonly MatchedTerm?: string;
+    readonly SourceEndpointMatch?: { readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>; readonly MatchedTerm: string };
+    readonly TargetEndpointMatch?: { readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>; readonly MatchedTerm: string };
     readonly MissingParts: readonly string[];
 }
 
@@ -449,21 +451,17 @@ function findSectionByExtractedHints(
     return null;
 }
 
-function combineEdgeMatchMetadata(
-    sourceHit: PartSectionHit,
-    targetHit: PartSectionHit,
-): { readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>; readonly MatchedTerm: string } {
-    const sRank = MATCH_METHOD_RANK[sourceHit.MatchMethod];
-    const tRank = MATCH_METHOD_RANK[targetHit.MatchMethod];
-    const weakerMethod = sRank >= tRank ? sourceHit.MatchMethod : targetHit.MatchMethod;
-    if (sourceHit.MatchMethod !== targetHit.MatchMethod) {
-        return {
-            MatchMethod: weakerMethod,
-            MatchedTerm: `source (${sourceHit.MatchMethod}: "${sourceHit.MatchedTerm}") + target (${targetHit.MatchMethod}: "${targetHit.MatchedTerm}")`,
-        };
-    }
-    const sameTerm = sourceHit.MatchedTerm.toLowerCase() === targetHit.MatchedTerm.toLowerCase();
-    return { MatchMethod: weakerMethod, MatchedTerm: sameTerm ? sourceHit.MatchedTerm : `${sourceHit.MatchedTerm} | ${targetHit.MatchedTerm}` };
+function combineEdgeMatchMetadata(sourceHit: PartSectionHit, targetHit: PartSectionHit) {
+    const weakerMethod = MATCH_METHOD_RANK[sourceHit.MatchMethod] >= MATCH_METHOD_RANK[targetHit.MatchMethod] ? sourceHit.MatchMethod : targetHit.MatchMethod;
+    const SourceEndpointMatch = { MatchMethod: sourceHit.MatchMethod, MatchedTerm: sourceHit.MatchedTerm } as const;
+    const TargetEndpointMatch = { MatchMethod: targetHit.MatchMethod, MatchedTerm: targetHit.MatchedTerm } as const;
+    const MatchedTerm =
+        sourceHit.MatchMethod !== targetHit.MatchMethod
+            ? `source (${sourceHit.MatchMethod}: "${sourceHit.MatchedTerm}") + target (${targetHit.MatchMethod}: "${targetHit.MatchedTerm}")`
+            : sourceHit.MatchedTerm.toLowerCase() === targetHit.MatchedTerm.toLowerCase()
+              ? sourceHit.MatchedTerm
+              : `${sourceHit.MatchedTerm} | ${targetHit.MatchedTerm}`;
+    return { MatchMethod: weakerMethod, MatchedTerm, SourceEndpointMatch, TargetEndpointMatch };
 }
 
 /**
@@ -529,7 +527,8 @@ export function ExtractVerifiedSourcePassage(
         );
         return {
             Found: true, Passage: clampSingleSectionForTwoNeedles(sections[bestSharedIdx], bestSharedSource.Lower, bestSharedTarget.Lower, maxSectionChars),
-            MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm, MissingParts: [],
+            MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm,
+            SourceEndpointMatch: meta.SourceEndpointMatch, TargetEndpointMatch: meta.TargetEndpointMatch, MissingParts: [],
         };
     }
 
@@ -562,26 +561,23 @@ export function ExtractVerifiedSourcePassage(
     if (sourceHit!.SectionIndex === targetHit!.SectionIndex) {
         return {
             Found: true, Passage: clampSingleSectionForTwoNeedles(sections[sourceHit!.SectionIndex], sourceHit!.LowerNeedle, targetHit!.LowerNeedle, maxSectionChars),
-            MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm, MissingParts: [],
+            MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm,
+            SourceEndpointMatch: meta.SourceEndpointMatch, TargetEndpointMatch: meta.TargetEndpointMatch, MissingParts: [],
         };
     }
-
     const perSectionMax = Math.max(1, Math.floor((maxSectionChars - MULTI_SECTION_PASSAGE_SEPARATOR.length) / 2));
     const [firstHit, secondHit] = sourceHit!.SectionIndex <= targetHit!.SectionIndex ? [sourceHit!, targetHit!] : [targetHit!, sourceHit!];
     const firstPassage = clampSectionAroundNeedle(sections[firstHit.SectionIndex], firstHit.LowerNeedle, perSectionMax);
     const secondPassage = clampSectionAroundNeedle(sections[secondHit.SectionIndex], secondHit.LowerNeedle, perSectionMax);
     return {
         Found: true, Passage: `${firstPassage}${MULTI_SECTION_PASSAGE_SEPARATOR}${secondPassage}`,
-        MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm, MissingParts: [],
+        MatchMethod: meta.MatchMethod, MatchedTerm: meta.MatchedTerm,
+        SourceEndpointMatch: meta.SourceEndpointMatch, TargetEndpointMatch: meta.TargetEndpointMatch, MissingParts: [],
     };
 }
 
 /** Alias for {@link ExtractVerifiedSourcePassage} (Findings 173 & 177). */
-export function SelectSectionForJudgedItem(
-    documentText: string,
-    query: VerifiedSourcePassageQuery,
-    maxSectionChars: number = MAX_JUDGE_SECTION_CHARS,
-): VerifiedSourcePassageResult {
+export function SelectSectionForJudgedItem(documentText: string, query: VerifiedSourcePassageQuery, maxSectionChars: number = MAX_JUDGE_SECTION_CHARS): VerifiedSourcePassageResult {
     return ExtractVerifiedSourcePassage(documentText, query, maxSectionChars);
 }
 
@@ -814,6 +810,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
             DocumentID: doc.DocumentID, ItemKind: itemKind, ...meta,
             SourcePassage: passageResult.Passage, SourcePassageFound: passageResult.Found, SourcePassageMatchMethod: passageResult.MatchMethod,
             ...(passageResult.MatchedTerm ? { SourcePassageMatchedTerm: passageResult.MatchedTerm } : {}),
+            ...(passageResult.SourceEndpointMatch ? { SourceEndpointMatch: passageResult.SourceEndpointMatch } : {}),
+            ...(passageResult.TargetEndpointMatch ? { TargetEndpointMatch: passageResult.TargetEndpointMatch } : {}),
             ...(passageResult.MissingParts.length > 0 ? { SourcePassageMissingParts: passageResult.MissingParts } : {}),
             Supported: result.Verdict.Supported, Confidence: result.Verdict.Confidence, Rationale: result.Verdict.Rationale,
             EvidenceQuote: result.Verdict.EvidenceQuote, PromptRunID: result.PromptRunID, CostUSD: result.CostUSD,

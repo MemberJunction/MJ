@@ -123,8 +123,8 @@ function scoreUnchangedBaseline(
         RequireExactEdgeDirection: baseline.ScorerOptions.RequireExactEdgeDirection,
         ExcludeSameAsFromScoredEdges: baseline.ScorerOptions.ExcludeSameAsFromScoredEdges,
     };
-    const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, LegacyScorerVersion: '1.3.0' });
-    const r14 = ScoreGoldSetExtraction(corpus, candidate, baseOptions);
+    const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.3.0' });
+    const r14 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.4.0' });
     return {
         Tier: baseline.Tier,
         SourceArtifact: sourceArtifact,
@@ -158,8 +158,8 @@ export function BuildD73ScorerRescoreArtifact(
             ExtractorName: `${draftBaseline.ExtractorName}#run-${run.RunIndex}`,
             Documents: run.PredictedDocuments,
         };
-        const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, LegacyScorerVersion: '1.3.0' });
-        const r14 = ScoreGoldSetExtraction(corpus, candidate, baseOptions);
+        const r13 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.3.0' });
+        const r14 = ScoreGoldSetExtraction(corpus, candidate, { ...baseOptions, PinnedScorerVersion: '1.4.0' });
         return {
             RunIndex: run.RunIndex,
             RecordedAtIso: run.RecordedAtIso,

@@ -21,6 +21,7 @@ import {
     JUDGED_PRECISION_SCHEMA_VERSION,
     type JudgedItemVerdict,
     type JudgedPrecisionSnapshot,
+    type SourcePassageEndpointMatch,
     type SourcePassageMatchMethod,
     RoundEvaluationMetric,
 } from './ModelTierConfig.js';
@@ -105,6 +106,10 @@ export interface BlindAuditSampleItem {
     readonly SourcePassageMatchMethod?: SourcePassageMatchMethod;
     /** Exact term, synonym, entity variant, or heading/section ID that matched (Finding 173). */
     readonly SourcePassageMatchedTerm?: string;
+    /** Structured source-endpoint match provenance for edge items (Finding 196). */
+    readonly SourceEndpointMatch?: SourcePassageEndpointMatch;
+    /** Structured target-endpoint match provenance for edge items (Finding 196). */
+    readonly TargetEndpointMatch?: SourcePassageEndpointMatch;
     readonly DocumentPassage: string;
 }
 
@@ -312,8 +317,6 @@ function formatHelpTextPassageExcerpt(
     return `${trimmed.slice(0, maxChars)}… (see full judge section in request body)`;
 }
 
-const DUAL_MATCH_METHODS: ReadonlySet<string> = new Set<SourcePassageMatchMethod>(['exact', 'entity-name', 'extracted-section', 'synonym']);
-
 function formatSingleSourcePassageMatchNote(method?: SourcePassageMatchMethod, matchedTerm?: string): string | null {
     const term = matchedTerm?.trim();
     switch (method) {
@@ -325,31 +328,21 @@ function formatSingleSourcePassageMatchNote(method?: SourcePassageMatchMethod, m
     }
 }
 
-function parseDualEndpointSegment(segment: string, prefix: string): { Method: SourcePassageMatchMethod; Term: string } | null {
-    if (!segment.startsWith(prefix) || !segment.endsWith('")')) return null;
-    const inner = segment.slice(prefix.length, -2);
-    const sep = inner.indexOf(': "');
-    if (sep < 0) return null;
-    const method = inner.slice(0, sep).trim();
-    return DUAL_MATCH_METHODS.has(method) ? { Method: method as SourcePassageMatchMethod, Term: inner.slice(sep + 3) } : null;
-}
-
-/** Formats a clear match-provenance line so human auditors always know why the shown passage was selected (Findings 173 & 189). */
-export function FormatSourcePassageMatchNote(method?: SourcePassageMatchMethod, matchedTerm?: string): string | null {
-    const term = matchedTerm?.trim();
-    if (term && term.startsWith('source (')) {
-        const splitIdx = term.indexOf('") + target (');
-        if (splitIdx > 0) {
-            const src = parseDualEndpointSegment(term.slice(0, splitIdx + 2), 'source (');
-            const tgt = parseDualEndpointSegment(term.slice(splitIdx + 5), 'target (');
-            if (src && tgt) {
-                const srcNote = formatSingleSourcePassageMatchNote(src.Method, src.Term);
-                const tgtNote = formatSingleSourcePassageMatchNote(tgt.Method, tgt.Term);
-                if (srcNote && tgtNote) return `Source: ${srcNote}; Target: ${tgtNote}`;
-            }
+/** Formats a clear match-provenance line using structured endpoint fields when present (Findings 173, 189, 196). */
+export function FormatSourcePassageMatchNote(
+    method?: SourcePassageMatchMethod,
+    matchedTerm?: string,
+    sourceEndpointMatch?: SourcePassageEndpointMatch,
+    targetEndpointMatch?: SourcePassageEndpointMatch,
+): string | null {
+    if (sourceEndpointMatch && targetEndpointMatch) {
+        const srcNote = formatSingleSourcePassageMatchNote(sourceEndpointMatch.MatchMethod, sourceEndpointMatch.MatchedTerm);
+        const tgtNote = formatSingleSourcePassageMatchNote(targetEndpointMatch.MatchMethod, targetEndpointMatch.MatchedTerm);
+        if (srcNote && tgtNote) {
+            return `Source: ${srcNote}; Target: ${tgtNote}`;
         }
     }
-    return formatSingleSourcePassageMatchNote(method, term);
+    return formatSingleSourcePassageMatchNote(method, matchedTerm);
 }
 
 /**
@@ -401,6 +394,8 @@ export function BuildBlindAuditSampleItems(
             SourcePassageFound: true,
             ...(verdict.SourcePassageMatchMethod ? { SourcePassageMatchMethod: verdict.SourcePassageMatchMethod } : {}),
             ...(verdict.SourcePassageMatchedTerm ? { SourcePassageMatchedTerm: verdict.SourcePassageMatchedTerm } : {}),
+            ...(verdict.SourceEndpointMatch ? { SourceEndpointMatch: verdict.SourceEndpointMatch } : {}),
+            ...(verdict.TargetEndpointMatch ? { TargetEndpointMatch: verdict.TargetEndpointMatch } : {}),
             DocumentPassage: trimmedPassage,
         });
     }
@@ -423,7 +418,12 @@ export function BuildJudgedPrecisionAuditFormAndRequest(
     const sampleIdentity = BuildAuditSampleIdentity(snapshot);
     const questions: FormQuestion[] = items.map((item, position) => {
         const excerpt = formatHelpTextPassageExcerpt(item.DocumentPassage, item.SearchTerms, MAX_PASSAGE_EXCERPT_CHARS);
-        const matchNote = FormatSourcePassageMatchNote(item.SourcePassageMatchMethod, item.SourcePassageMatchedTerm);
+        const matchNote = FormatSourcePassageMatchNote(
+            item.SourcePassageMatchMethod,
+            item.SourcePassageMatchedTerm,
+            item.SourceEndpointMatch,
+            item.TargetEndpointMatch,
+        );
         const matchLine = matchNote ? `\nPassage match: ${matchNote}` : '';
         return {
             id: item.QuestionID,
@@ -467,7 +467,12 @@ export function BuildJudgedPrecisionAuditFormAndRequest(
 
     for (let i = 0; i < items.length; i++) {
         const item = items[i];
-        const matchNote = FormatSourcePassageMatchNote(item.SourcePassageMatchMethod, item.SourcePassageMatchedTerm);
+        const matchNote = FormatSourcePassageMatchNote(
+            item.SourcePassageMatchMethod,
+            item.SourcePassageMatchedTerm,
+            item.SourceEndpointMatch,
+            item.TargetEndpointMatch,
+        );
         lines.push(`## Item ${i + 1}: [${item.ItemKind}] ${item.Label}`);
         lines.push(`- **Document:** ${item.DocumentTitle} (\`${item.DocumentID}\`)`);
         lines.push(`- **Question ID:** \`${item.QuestionID}\``);
