@@ -199,7 +199,7 @@ function makeRefEdge(opts: {
     id: string;
     fromId: string;
     toId: string;
-    forwardPath: EntityReferenceAccessPath;
+    forwardPath?: EntityReferenceAccessPath;
     reversePath?: EntityReferenceAccessPath;
     targetRows?: number;
     sourceRows?: number;
@@ -210,7 +210,8 @@ function makeRefEdge(opts: {
     graphName?: string;
     origin?: GraphEdgeView['Origin'];
 }): GraphEdgeView {
-    const revPath = opts.reversePath ?? opts.forwardPath;
+    const forwardPath: EntityReferenceAccessPath = opts.forwardPath ?? 'IndexSeek';
+    const revPath: EntityReferenceAccessPath = opts.reversePath ?? forwardPath;
     return {
         ID: opts.id,
         GraphName: opts.graphName ?? 'MJ Schema',
@@ -231,12 +232,12 @@ function makeRefEdge(opts: {
             TargetStatus: 'Active',
             EstimatedCardinality: 'ManyToOne',
             ForwardAccess: {
-                AccessPath: opts.forwardPath,
+                AccessPath: forwardPath,
                 IndexName: opts.indexName ?? null,
-                IndexType: opts.forwardPath === 'TableScan' || opts.forwardPath === 'Unknown' ? null : 'BTree',
-                IsUnique: opts.forwardPath === 'PrimaryKey' || opts.forwardPath === 'UniqueIndex',
-                HasFilter: opts.forwardPath === 'FilteredIndex',
-                FilterDefinition: opts.filterDefinition ?? (opts.forwardPath === 'FilteredIndex' ? "([TenantSecret] = 'SENSITIVE-42')" : null),
+                IndexType: forwardPath === 'TableScan' || forwardPath === 'Unknown' ? null : 'BTree',
+                IsUnique: forwardPath === 'PrimaryKey' || forwardPath === 'UniqueIndex',
+                HasFilter: forwardPath === 'FilteredIndex',
+                FilterDefinition: opts.filterDefinition ?? (forwardPath === 'FilteredIndex' ? "([TenantSecret] = 'SENSITIVE-42')" : null),
                 IncludeColumns: [],
             },
             ReverseAccess: {
