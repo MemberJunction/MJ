@@ -2091,6 +2091,21 @@ describe('ConversationEngine', () => {
                 .toEqual(['a2']);
         });
 
+        it('preserves a leading system message on a capped window', () => {
+            const rows = [
+                row(1, 'User', 'u1'),
+                row(2, 'System', 'sys'),
+                row(3, 'User', 'u2'),
+                row(4, 'AI', 'a2'),
+            ];
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => ({ role: m.role, content: m.content }))).toEqual([
+                { role: 'system', content: 'sys' },
+                { role: 'user', content: 'u2' },
+                { role: 'assistant', content: 'a2' },
+            ]);
+        });
+
         it('folds at the highest-sequence summary and includes the boundary row raw', () => {
             const rows = [1, 2, 3, 4].map(n => row(n, 'User', `m${n}`, n === 2 || n === 3 ? `SUMMARY@${n}` : undefined));
             const window = ConversationEngine.AssembleContextWindow(rows);

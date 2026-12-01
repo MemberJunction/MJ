@@ -679,11 +679,14 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             agentType,
             params.contextUser
         );
-        const effectivePayload = AgentNativeToolsAndPrefixCacheHelper.ResolveCurrentPayloadFromTemplateData(data, payload);
+        // Callers (FinalizePromptParams, RefreshRelocatedSpecialization) resolve _CURRENT_PAYLOAD
+        // before invoking BuildVolatileStateMessage, so this method honors its explicit `payload`
+        // parameter directly — preserving subclasses that override buildVolatileStateMessage and
+        // pass a transformed payload to super.buildVolatileStateMessage.
         const fragment = ctx.ContextAssembler.BuildRuntimeStateFragment({
             DateTime: includeDateTime ? await ctx.Hooks.ResolveFragmentDateTime(promptParams) : null,
             Scratchpad: includeScratchpad ? ctx.Hooks.ReadScratchpadFromTemplateData(data) : null,
-            Payload: effectivePayload || {},
+            Payload: payload || {},
             IncludePayload: includePayload,
             Specialization: specialization,
         });

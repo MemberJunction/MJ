@@ -1112,5 +1112,38 @@ describe('finalizePromptParams — a relocated specialization follows the native
         expect(lastContent(finalized)).toContain('UpdatedFlag');
         expect(lastContent(finalized)).not.toContain('LEAKED_CONVERSATION_HISTORY');
     });
+
+    it('lets a subclass buildVolatileStateMessage override pass a further-transformed payload to super without being reverted by _CURRENT_PAYLOAD', async () => {
+        templates.byId.set('tmpl-sage', '# Sage\n\n## Role\n- static');
+        class VolatilePayloadTransformingAgent extends BaseAgent {
+            protected override async buildVolatileStateMessage<P>(
+                params: ExecuteAgentParams,
+                promptParams: AIPromptParams,
+                payload: P,
+                childPrompt: MJAIPromptEntityExtended | undefined,
+                agentType: MJAIAgentTypeEntity,
+                systemPrompt?: MJAIPromptEntityExtended
+            ): Promise<VolatileMessage | null> {
+                const raw = payload as Record<string, unknown>;
+                const narrowed = { OnlyVolatileField: raw.OnlyVolatileField } as P;
+                return super.buildVolatileStateMessage(params, promptParams, narrowed, childPrompt, agentType, systemPrompt);
+            }
+        }
+
+        const agent = new VolatilePayloadTransformingAgent();
+        const internals = agent as unknown as Internals;
+        internals.logStatus = vi.fn();
+        internals.logError = vi.fn();
+        const { params, promptParams } = makeInputs(TRAILING);
+        promptParams.data = {
+            ...promptParams.data,
+            [CURRENT_PAYLOAD_PLACEHOLDER]: { OnlyVolatileField: 'keep-me', SecretTemplateOnly: 'drop-from-volatile' },
+        };
+
+        const finalized = await internals.finalizePromptParams(promptParams, { childPrompt: CHILD, agentType: AGENT_TYPE }, {}, params);
+
+        expect(lastContent(finalized)).toContain('keep-me');
+        expect(lastContent(finalized)).not.toContain('drop-from-volatile');
+    });
 });
 
