@@ -105,7 +105,31 @@ export function StackSection(stack) {
     ]);
 }
 
-export function BuildIssue({ test, version, runs, firstError, browserErrors, bundle, stack, files }) {
+const MISSING_DRIVER = /Unable to find resource registration for driver class: ([\w$]+)/;
+
+/** The driver classes that the browser could not find a registration for, in the order of the messages. */
+export function MissingDriverClasses(browserErrors) {
+    const names = browserErrors.flatMap((e) => e.messages).map((m) => m.match(MISSING_DRIVER)?.[1]).filter(Boolean);
+    return [...new Set(names)];
+}
+
+/**
+ * Lines for the check of the built Explorer files, one for each missing driver class.
+ * A class that is in the build shows in two files or more: the lazy load map and the chunk of the class.
+ */
+export function ExplorerBundleSection(checks) {
+    return (checks ?? []).map((check) => {
+        if (check.Error) return `- \`${check.DriverClass}\`: not checked (${check.Error})`;
+        const files = check.Files.map((f) => `\`${f}\``).join(', ');
+        const count = `in ${check.Files.length} file${check.Files.length === 1 ? '' : 's'}${files ? ` (${files})` : ''}`;
+        const removed = check.Files.length < 2
+            ? '. The class is not in the built Explorer: only the lazy load map names it, so the production build removed the class or did not bundle its package.'
+            : '';
+        return `- \`${check.DriverClass}\`: ${count}${removed}`;
+    });
+}
+
+export function BuildIssue({ test, version, runs, firstError, browserErrors, bundle, stack, explorerBundle, files }) {
     const errorLines = firstError
         ? [`Source: ${firstError.source}`, '', '```', firstError.text, '```']
         : ['No error was found in the browser messages, the server log or the bundle.'];
@@ -148,6 +172,7 @@ export function BuildIssue({ test, version, runs, firstError, browserErrors, bun
         '',
         ...StackSection(stack),
         '',
+        ...(explorerBundle?.length ? ['## Driver classes in the built Explorer', '', 'The built Explorer files that hold the name of each class the browser could not find:', '', ...ExplorerBundleSection(explorerBundle), ''] : []),
         '## Steps to reproduce',
         '',
         `Log in as the test user, open the start path and follow \`steps.md\`.`,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { TestSummary, BrowserErrors, ScreenshotFolder, StepsMarkdown, HealthWindow, FirstError, BuildIssue , StackSection } from '../package.mjs';
+import { TestSummary, BrowserErrors, ScreenshotFolder, StepsMarkdown, HealthWindow, FirstError, BuildIssue, StackSection, MissingDriverClasses, ExplorerBundleSection } from '../package.mjs';
 
 const TEST_FILE = {
     fields: {
@@ -186,5 +186,42 @@ describe('StackSection', () => {
 
     it('says so when there are no stack facts', () => {
         expect(StackSection(undefined)).toEqual(['No stack facts were collected.']);
+    });
+});
+
+describe('MissingDriverClasses', () => {
+    it('gives each driver class that the browser could not find, one time', () => {
+        const errors = [
+            { step: 1, messages: ['console.error: Unable to find resource registration for driver class: HomeDashboard', '…'] },
+            { step: 3, messages: ['console.error: Unable to find resource registration for driver class: DataExplorerResource'] },
+            { step: 4, messages: ['console.error: Unable to find resource registration for driver class: HomeDashboard', 'console.error: other'] },
+        ];
+        expect(MissingDriverClasses(errors)).toEqual(['HomeDashboard', 'DataExplorerResource']);
+    });
+
+    it('gives nothing when no class is missing', () => {
+        expect(MissingDriverClasses([{ step: 1, messages: ['console.error: other'] }])).toEqual([]);
+    });
+});
+
+describe('ExplorerBundleSection', () => {
+    it('says that the build removed a class that only the lazy map names', () => {
+        const text = ExplorerBundleSection([{ DriverClass: 'DataExplorerResource', Files: ['chunk-A.js'] }]).join('\n');
+        expect(text).toContain('`DataExplorerResource`: in 1 file (`chunk-A.js`)');
+        expect(text).toContain('not in the built Explorer');
+    });
+
+    it('lists the files of a class that is in the bundle', () => {
+        const text = ExplorerBundleSection([{ DriverClass: 'HomeDashboard', Files: ['chunk-A.js', 'chunk-B.js'] }]).join('\n');
+        expect(text).toContain('`HomeDashboard`: in 2 files (`chunk-A.js`, `chunk-B.js`)');
+    });
+
+    it('gives the reason when the bundle could not be read', () => {
+        expect(ExplorerBundleSection([{ DriverClass: 'X', Error: 'no container' }]).join('\n')).toContain('`X`: not checked (no container)');
+    });
+
+    it('gives no lines when no class was checked', () => {
+        expect(ExplorerBundleSection([])).toEqual([]);
+        expect(ExplorerBundleSection(undefined)).toEqual([]);
     });
 });

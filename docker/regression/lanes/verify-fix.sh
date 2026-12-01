@@ -42,10 +42,10 @@ WORKTREE="$MAIN_CHECKOUT/.claude/worktrees/$BRANCH"
 STACK="$WORKTREE/docker/regression"
 [ -f "$STACK/docker-compose.test.yml" ] || { echo "ERROR: no fix worktree at $WORKTREE" >&2; exit 2; }
 
-# The settings file and the generated forms are not in git: the fix worktree takes them from this checkout.
+# The settings file and the generated files are not in git: the fix worktree takes them from this checkout.
 cp "$REPO/docker/regression/.env.test" "$STACK/.env.test" || exit 2
-if [ ! -d "$STACK/.docker-generated/MJExplorer-forms" ]; then
-    mkdir -p "$STACK/.docker-generated" && cp -R "$REPO/docker/regression/.docker-generated/MJExplorer-forms" "$STACK/.docker-generated/" || exit 2
+if [ ! -d "$STACK/.docker-generated/GeneratedEntities" ]; then
+    rm -rf "$STACK/.docker-generated" && cp -R "$REPO/docker/regression/.docker-generated" "$STACK/.docker-generated" || exit 2
 fi
 node "$LANES/verify-fix.mjs" overlay --sql "${VERIFY_SQL_PORT:-21533}" --api "${VERIFY_API_PORT:-34100}" \
     --explorer "${VERIFY_EXPLORER_PORT:-24300}" > "$FIX/verify.override.yml" || exit 2

@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { BrowserErrors, BuildIssue, FirstError, HealthWindow, ScreenshotFolder, StepsMarkdown, TestSummary } from './lib/package.mjs';
+import { BrowserErrors, BuildIssue, FirstError, HealthWindow, MissingDriverClasses, ScreenshotFolder, StepsMarkdown, TestSummary } from './lib/package.mjs';
 import { ReadResults } from './lib/results.mjs';
 import { LaneDir, ReadJsonIfExists, ReadTests, ReadText, WriteJson, WriteText } from './lib/files.mjs';
 
@@ -72,6 +72,19 @@ function serverLog(from, to) {
     }
 }
 
+/** The built Explorer files of the stack that hold the name of a driver class. */
+function explorerBundleCheck(driverClass) {
+    const project = process.env.COMPOSE_PROJECT_NAME || 'mj-regression';
+    try {
+        const id = execFileSync('docker', ['ps', '-q', '--filter', `label=com.docker.compose.project=${project}`, '--filter', 'label=com.docker.compose.service=mjexplorer'], { encoding: 'utf8' }).trim();
+        if (!id) return { DriverClass: driverClass, Error: `no MJ Explorer container found for the stack ${project}` };
+        const found = execFileSync('docker', ['exec', id, 'sh', '-c', `cd /usr/share/nginx/html && grep -l -F -- "${driverClass}" *.js || true`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+        return { DriverClass: driverClass, Files: found.split('\n').filter(Boolean) };
+    } catch (error) {
+        return { DriverClass: driverClass, Error: error.message.split('\n')[0] };
+    }
+}
+
 function bundleFacts() {
     const session = ReadJsonIfExists(join(laneDir, 'sessions.json'))?.sessions?.find((s) => s.name === test.name);
     if (!existsSync(join(packageDir, 'bundle.mjdiag'))) {
@@ -108,6 +121,8 @@ WriteJson(join(packageDir, 'health.json'), HealthWindow(ReadJsonIfExists(join(la
 const bundle = bundleFacts();
 const stack = ReadJsonIfExists(join(laneDir, 'stack.json'));
 if (stack) WriteJson(join(packageDir, 'stack.json'), stack);
+const explorerBundle = MissingDriverClasses(browserErrors).map(explorerBundleCheck);
+if (explorerBundle.length > 0) WriteJson(join(packageDir, 'explorer-bundle.json'), explorerBundle);
 WriteText(join(packageDir, 'issue.md'), '');
 WriteText(join(packageDir, 'issue.md'), BuildIssue({
     test,
@@ -117,6 +132,7 @@ WriteText(join(packageDir, 'issue.md'), BuildIssue({
     browserErrors,
     bundle,
     stack,
+    explorerBundle,
     files: filesOf(packageDir),
 }));
 console.log(`Failure package: ${packageDir}`);
