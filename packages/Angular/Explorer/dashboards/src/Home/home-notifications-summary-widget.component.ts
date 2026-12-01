@@ -187,6 +187,11 @@ export class HomeNotificationsSummaryWidgetComponent extends BaseDashboardPart {
     public get EffectiveUnreadOnly(): boolean {
         const setting = this.WidgetHostProps?.userSettings?.['unreadOnly'];
         if (typeof setting === 'boolean') return setting;
+        const raw = this.Panel?.config?.['props'];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const propVal = (raw as Record<string, JsonObject | string | number | boolean | null>)['unreadOnly'];
+            if (typeof propVal === 'boolean') return propVal;
+        }
         return this.UnreadOnly;
     }
 

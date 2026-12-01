@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { CompositeKey, EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { DashboardEngine, MJDashboardEntity } from '@memberjunction/core-entities';
+import { DashboardEngine, MJDashboardEntity, type MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import type { ComponentSpec, JsonObject } from '@memberjunction/interactive-component-types';
 import type { ReactComponentEvent } from '@memberjunction/ng-react';
 import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
@@ -18,7 +18,8 @@ import { BaseDashboardPart } from '../parts/base-dashboard-part';
 import { ComponentPartComponent } from '../parts/component-part.component';
 import { ComponentSpecCacheStore } from '../services/component-spec-cache.service';
 import { BuildWidgetPlacementStorageKey, WidgetUserSettingsStore } from '../models/widget-discovery';
-import type { DashboardConfig } from '../models/dashboard-types';
+import type { DashboardConfig, PanelInteractionEvent } from '../models/dashboard-types';
+import type { PartInputResolution } from '../models/dashboard-properties';
 
 @Component({ standalone: true, selector: 'mj-react-component', template: '<div class="react-stub">{{ Component?.name }}</div>' })
 class ReactHostStub {
@@ -1356,5 +1357,158 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
         }]);
         const persisted = JSON.parse(userStore.GetSetting('Dashboard_CardGrid_Overrides/dash-rebalance')!);
         expect(persisted.placements['turnout'].colSpan).toBe(4);
+    });
+
+    it('mounts all 5 part types (View, Query, Artifact, WebURL, Component) via PartType.DriverClass, exposes Configure + Properties buttons, and updates live bindings on Card Grid', async () => {
+        const appliedInputsLog: Array<{ partKey: string; values: Record<string, unknown> }> = [];
+
+        @Component({ standalone: true, selector: 'mj-stub-view-part', template: '<div class="stub-part" data-part-driver="View">View: {{ Panel?.config?.["entityName"] }}</div>' })
+        class StubViewPart extends BaseDashboardPart {
+            constructor(cdr: ChangeDetectorRef) { super(cdr); }
+            public async loadContent(): Promise<void> {
+                this.UpdateInputs([{ Name: 'Region', Type: 'string', IsRequired: false, HasOwnDefault: false, ServerSet: false }]);
+            }
+            public override ApplyInputs(resolution: PartInputResolution | null): void {
+                appliedInputsLog.push({ partKey: 'View', values: { ...(resolution?.Values ?? {}) } });
+            }
+        }
+        @Component({ standalone: true, selector: 'mj-stub-query-part', template: '<div class="stub-part" data-part-driver="Query">Query: {{ Panel?.config?.["queryId"] }}</div>' })
+        class StubQueryPart extends BaseDashboardPart {
+            constructor(cdr: ChangeDetectorRef) { super(cdr); }
+            public async loadContent(): Promise<void> {
+                this.UpdateInputs([{ Name: 'Region', Type: 'string', IsRequired: false, HasOwnDefault: false, ServerSet: false }]);
+            }
+            public override ApplyInputs(resolution: PartInputResolution | null): void {
+                appliedInputsLog.push({ partKey: 'Query', values: { ...(resolution?.Values ?? {}) } });
+            }
+        }
+        @Component({ standalone: true, selector: 'mj-stub-artifact-part', template: '<div class="stub-part" data-part-driver="Artifact">Artifact: {{ Panel?.config?.["artifactId"] }}</div>' })
+        class StubArtifactPart extends BaseDashboardPart {
+            constructor(cdr: ChangeDetectorRef) { super(cdr); }
+            public async loadContent(): Promise<void> { /* test */ }
+        }
+        @Component({ standalone: true, selector: 'mj-stub-weburl-part', template: '<div class="stub-part" data-part-driver="WebURL">URL: {{ Panel?.config?.["url"] }}</div>' })
+        class StubWebURLPart extends BaseDashboardPart {
+            constructor(cdr: ChangeDetectorRef) { super(cdr); }
+            public async loadContent(): Promise<void> { /* test */ }
+        }
+
+        const partTypes: MJDashboardPartTypeEntity[] = [
+            { ID: 'pt-view', Name: 'View', DriverClass: 'TestViewDriver', Icon: 'fa-solid fa-table', SortOrder: 1 } as unknown as MJDashboardPartTypeEntity,
+            { ID: 'pt-query', Name: 'Query', DriverClass: 'TestQueryDriver', Icon: 'fa-solid fa-database', SortOrder: 2 } as unknown as MJDashboardPartTypeEntity,
+            { ID: 'pt-artifact', Name: 'Artifact', DriverClass: 'TestArtifactDriver', Icon: 'fa-solid fa-wand-magic-sparkles', SortOrder: 3 } as unknown as MJDashboardPartTypeEntity,
+            { ID: 'pt-weburl', Name: 'WebURL', DriverClass: 'TestWebURLDriver', Icon: 'fa-solid fa-globe', SortOrder: 4 } as unknown as MJDashboardPartTypeEntity,
+            { ID: 'pt-comp', Name: 'Component', DriverClass: 'ComponentPanelRenderer', Icon: 'fa-solid fa-cube', SortOrder: 5 } as unknown as MJDashboardPartTypeEntity,
+        ];
+
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue(partTypes);
+
+        const { MJGlobal } = await import('@memberjunction/global');
+        const factory = MJGlobal.Instance.ClassFactory;
+        const origGetReg = factory.GetRegistration.bind(factory);
+        const stubMap: Record<string, unknown> = {
+            TestViewDriver: { SubClass: StubViewPart },
+            TestQueryDriver: { SubClass: StubQueryPart },
+            TestArtifactDriver: { SubClass: StubArtifactPart },
+            TestWebURLDriver: { SubClass: StubWebURLPart },
+            ComponentPanelRenderer: { SubClass: ComponentPartComponent },
+        };
+        const getRegSpy = vi.spyOn(factory, 'GetRegistration').mockImplementation((baseClass, key) => {
+            if (baseClass === BaseDashboardPart && key && key in stubMap) {
+                return stubMap[key] as ReturnType<typeof factory.GetRegistration>;
+            }
+            return origGetReg(baseClass, key);
+        });
+
+        try {
+            const dashboard = createDashboardEntity(
+                'dash-unified-5-parts',
+                'Unified 5-Part Card Grid',
+                JSON.stringify({
+                    layout: null,
+                    layoutMode: 'card-grid',
+                    Properties: [{ Name: 'Region', Type: 'string', Default: { Value: 'EMEA' } }],
+                    Wires: [],
+                    settings: {
+                        theme: 'light',
+                        showHeaders: true,
+                        enablePopout: false,
+                        enableMaximize: false,
+                        enableDragDrop: true,
+                        enableResize: true,
+                    },
+                    cardGrid: {
+                        columns: 12,
+                        gapPx: 16,
+                        globalLayout: {
+                            placements: [
+                                { placementId: 'p-view', title: 'Accounts', widgetRef: { partTypeName: 'View' }, colSpan: 6, rowSpan: 1, order: 1, config: { type: 'View', entityName: 'Accounts', inputMappings: [{ Input: 'Region', Property: 'Region' }] } },
+                                { placementId: 'p-query', title: 'Pipeline', widgetRef: { partTypeName: 'Query' }, colSpan: 6, rowSpan: 1, order: 2, config: { type: 'Query', queryId: 'q-42', inputMappings: [{ Input: 'Region', Property: 'Region' }] } },
+                                { placementId: 'p-artifact', title: 'Brief', widgetRef: { partTypeName: 'Artifact' }, colSpan: 4, rowSpan: 1, order: 3, config: { type: 'Artifact', artifactId: 'a-7' } },
+                                { placementId: 'p-weburl', title: 'Docs', widgetRef: { partTypeName: 'WebURL' }, colSpan: 4, rowSpan: 1, order: 4, config: { type: 'WebURL', url: 'https://example.com' } },
+                                { placementId: 'p-comp', title: 'Compiled KPI', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 5, locked: true },
+                            ],
+                        },
+                    },
+                }),
+            );
+
+            const fixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget, StubViewPart, StubQueryPart, StubArtifactPart, StubWebURLPart],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    ShowCardGridFloatingBar: true,
+                    ShowCardGridPropertiesButton: true,
+                    Dashboard: dashboard,
+                },
+            });
+
+            await settle();
+            fixture.detectChanges();
+
+            const viewer = fixture.componentInstance;
+
+            // 1. All 5 part types mounted inside their Card Grid slots
+            expect(fixture.nativeElement.querySelector('[data-part-driver="View"]')?.textContent).toContain('View: Accounts');
+            expect(fixture.nativeElement.querySelector('[data-part-driver="Query"]')?.textContent).toContain('Query: q-42');
+            expect(fixture.nativeElement.querySelector('[data-part-driver="Artifact"]')?.textContent).toContain('Artifact: a-7');
+            expect(fixture.nativeElement.querySelector('[data-part-driver="WebURL"]')?.textContent).toContain('URL: https://example.com');
+            expect(fixture.nativeElement.querySelector('.compiled-card-stub')?.textContent).toContain('Compiled Card');
+
+            // 2. GetAllPanels() and GetPanel() work across all 5 Card Grid placements
+            const allPanels = viewer.GetAllPanels();
+            expect(allPanels.map(p => p.id)).toEqual(['p-view', 'p-query', 'p-artifact', 'p-weburl', 'p-comp']);
+            expect(viewer.GetPanel('p-query')?.config['queryId']).toBe('q-42');
+
+            // 3. Configure (fa-sliders) button appears on unlocked placements (hidden on locked in user scope) and emits configure-part-requested
+            const interactions: PanelInteractionEvent[] = [];
+            viewer.PanelInteraction.subscribe(e => interactions.push(e));
+            const viewConfigBtn = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-view"] .card-grid-configure-pill[data-configure-part="true"]') as HTMLButtonElement | null;
+            expect(viewConfigBtn).not.toBeNull();
+            expect(fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-comp"] .card-grid-configure-pill')).toBeNull();
+            viewConfigBtn?.click();
+            expect(interactions).toEqual([{ panelId: 'p-view', interactionType: 'custom', payload: { action: 'configure-part-requested' } }]);
+
+            // 4. Floating bar Properties button emits CardGridPropertiesRequested
+            let propertiesRequested = 0;
+            viewer.CardGridPropertiesRequested.subscribe(() => { propertiesRequested++; });
+            const floatingPropsBtn = fixture.nativeElement.querySelector('[data-floating-properties="true"]') as HTMLButtonElement | null;
+            expect(floatingPropsBtn).not.toBeNull();
+            floatingPropsBtn?.click();
+            expect(propertiesRequested).toBe(1);
+
+            // 5. SetPropertiesAndWires updates live Card Grid property bindings without reload
+            appliedInputsLog.length = 0;
+            await viewer.SetPropertiesAndWires([{ Name: 'Region', Type: 'string', Default: { Value: 'APAC' } }], []);
+            expect(viewer.GetDashboardProperties()).toEqual([{ Name: 'Region', Type: 'string', Default: { Value: 'APAC' } }]);
+            expect(appliedInputsLog).toContainEqual({ partKey: 'View', values: { Region: 'APAC' } });
+            expect(appliedInputsLog).toContainEqual({ partKey: 'Query', values: { Region: 'APAC' } });
+        } finally {
+            getRegSpy.mockRestore();
+        }
     });
 });

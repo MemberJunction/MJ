@@ -39,10 +39,27 @@ export const DEFAULT_CARD_GRID_GAP_PX = 16; // Standard 16px gutter matching --m
 export const DEFAULT_CARD_GRID_ROW_SPAN = 1; // Single grid row height default
 /** Default column span for placements without an explicit colSpan. */
 export const DEFAULT_CARD_GRID_COL_SPAN = 4; // One-third width in a 12-column grid
+/** Default column span for built-in Data & Views parts (View, Query, Artifact, WebURL) added to Card Grid. */
+export const DEFAULT_DATA_VIEW_COL_SPAN = 6; // Half-width card gives tables, queries, artifacts, and web pages readable room
+/** Default explicit height (px) for built-in Data & Views parts added to Card Grid (snapped to 48px micro-rows). */
+export const DEFAULT_DATA_VIEW_HEIGHT_PX = 384; // 8 × 48px micro-rows provides comfortable height for grids and embeds
+
+/** Built-in non-Component dashboard part types supported natively on Card Grid via `PartType.DriverClass`. */
+const BUILT_IN_DATA_VIEW_PART_TYPES = new Set<string>(['view', 'query', 'artifact', 'weburl']);
 
 /**
- * Reference to either a runtime TSX/JSX `MJ: Components` widget or a compiled
- * Angular widget class registered with `MJGlobal.Instance.ClassFactory` (P13).
+ * Returns true when `partTypeName` names one of the built-in Data & Views part types
+ * (`View`, `Query`, `Artifact`, `WebURL`) that mount via their `MJ: Dashboard Part Types` `DriverClass`.
+ */
+export function IsBuiltInDataViewPartType(partTypeName: string | null | undefined): boolean {
+    const clean = partTypeName?.trim().toLowerCase();
+    return Boolean(clean && BUILT_IN_DATA_VIEW_PART_TYPES.has(clean));
+}
+
+/**
+ * Reference to either a runtime TSX/JSX `MJ: Components` widget, a compiled
+ * Angular widget class registered with `MJGlobal.Instance.ClassFactory` (P13),
+ * or a built-in Data & Views part (`View`, `Query`, `Artifact`, `WebURL`).
  */
 export interface CardGridWidgetRef {
     /** Registered `MJ: Components` name for runtime TSX/JSX widgets. */
@@ -53,6 +70,8 @@ export interface CardGridWidgetRef {
     componentVersion?: string;
     /** Registered `BaseDashboardPart` ClassFactory key for compiled Angular widgets (P13). */
     compiledWidgetClassName?: string;
+    /** Optional built-in `MJ: Dashboard Part Types` name (`'View' | 'Query' | 'Artifact' | 'WebURL'`) for non-Component parts. */
+    partTypeName?: string;
 }
 
 /**
@@ -133,6 +152,8 @@ export interface CardGridRoleLayout extends CardGridBaseLayout {
  */
 export interface CardGridUserPlacementOverride {
     placementId: string;
+    title?: string;
+    icon?: string;
     colSpan?: number;
     rowSpan?: number;
     /** Explicit height in pixels snapped to 48px increments, or `null` to reset a base explicit height back to Auto. */
@@ -187,6 +208,50 @@ export interface AddCardGridUserWidgetResult {
     Placement: CardGridPlacement | null;
     Applied: boolean;
     Reason?: string;
+}
+
+/**
+ * Options passed to {@link AddCardGridUserPart} when adding any configured dashboard part
+ * (`View`, `Query`, `Artifact`, `WebURL`, or `Component`) onto a user's Card Grid personal layer.
+ */
+export interface AddCardGridUserPartOptions {
+    /** Canonical `MJ: Dashboard Part Types.Name` (e.g. `'View'`, `'Query'`, `'Artifact'`, `'WebURL'`, `'Component'`). */
+    PartTypeName: string;
+    /** Display title for the card header and customize bar. */
+    Title: string;
+    /** Optional Font Awesome Solid icon class. */
+    Icon?: string;
+    /** Complete part configuration payload (e.g. `viewId`, `queryId`, `artifactId`, `url`, `inputMappings`, `props`). */
+    Config: CardGridPlacementConfig;
+    /** Optional explicit placement identifier; generated deterministically when omitted. */
+    PlacementId?: string;
+    /** Optional column span (clamped to `[1..columns]`). */
+    ColSpan?: number;
+    /** Optional row span (`>= 1`). */
+    RowSpan?: number;
+    /** Optional explicit height in pixels snapped to 48px micro-row tracks; defaults to 384px for Data & Views parts. */
+    HeightPx?: number;
+    /** Optional explicit display order (defaults to appending after existing placements). */
+    Order?: number;
+    /** Optional target surface (defaults to `config?.surface ?? 'dashboard'`). */
+    Surface?: WidgetSurface;
+    /** Optional user role IDs used to resolve the winning base layer for grid bounds and ID checks. */
+    UserRoleIds?: readonly string[];
+}
+
+/**
+ * Update payload passed to {@link UpdateCardGridUserPlacementConfig} when configuring an existing
+ * unlocked Card Grid placement (either base or user-added) on the personal layer.
+ */
+export interface UpdateCardGridUserPlacementConfigInput {
+    /** Updated part configuration payload. */
+    Config: CardGridPlacementConfig;
+    /** Optional updated display title. */
+    Title?: string;
+    /** Optional updated Font Awesome Solid icon class. */
+    Icon?: string;
+    /** Optional updated widget reference when a Component part's source changed. */
+    WidgetRef?: CardGridWidgetRef;
 }
 
 /**
@@ -519,6 +584,178 @@ export function AddCardGridUserWidget(
 }
 
 /**
+ * Pure, immutable helper that appends ANY configured dashboard part (`View`, `Query`, `Artifact`,
+ * `WebURL`, or `Component`) onto `CardGridUserOverrides.addedPlacements` as an unlocked placement.
+ */
+export function AddCardGridUserPart(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    options: AddCardGridUserPartOptions,
+): AddCardGridUserWidgetResult {
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    const partTypeName = options.PartTypeName?.trim() || (typeof options.Config?.type === 'string' ? options.Config.type.trim() : '');
+    if (!partTypeName) {
+        return {
+            Overrides: clonedCurrent,
+            Placement: null,
+            Applied: false,
+            Reason: 'PartTypeName is required to add a Card Grid part.',
+        };
+    }
+
+    const widgetRef = buildWidgetRefFromPartConfig(partTypeName, options.Config);
+    const defaultColumns = normalizePositiveInt(config?.columns, DEFAULT_CARD_GRID_COLUMNS);
+    const defaultSurface: WidgetSurface = options.Surface ?? config?.surface ?? 'dashboard';
+    const winningRole = selectWinningRoleLayout(config?.roleLayouts, options.UserRoleIds);
+    const winningBase: CardGridBaseLayout = winningRole ?? config?.globalLayout ?? { placements: config?.placements ?? [] };
+    const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
+
+    const existingIds = new Set<string>();
+    let maxOrder = 0;
+    for (const p of winningBase.placements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+    for (const p of clonedCurrent.addedPlacements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+
+    let placementId: string;
+    if (options.PlacementId !== undefined) {
+        const trimmed = options.PlacementId.trim();
+        if (!trimmed || existingIds.has(trimmed)) {
+            return {
+                Overrides: clonedCurrent,
+                Placement: null,
+                Applied: false,
+                Reason: !trimmed
+                    ? 'PlacementId must be a non-empty string.'
+                    : `Placement "${trimmed}" already exists in the layout.`,
+            };
+        }
+        placementId = trimmed;
+    } else {
+        const slug = slugifyWidgetKey(`${partTypeName}-${options.Title || partTypeName}`);
+        const baseId = `user-part-${slug}`;
+        placementId = baseId;
+        let suffix = 2;
+        while (existingIds.has(placementId)) {
+            placementId = `${baseId}-${suffix}`;
+            suffix++;
+        }
+    }
+
+    const isDataView = IsBuiltInDataViewPartType(partTypeName);
+    const defaultColSpan = isDataView ? DEFAULT_DATA_VIEW_COL_SPAN : DEFAULT_CARD_GRID_COL_SPAN;
+    const rawHeightPx = options.HeightPx !== undefined
+        ? options.HeightPx
+        : (isDataView ? DEFAULT_DATA_VIEW_HEIGHT_PX : undefined);
+    const normalizedHeightPx = NormalizeCardGridHeightPx(rawHeightPx);
+    const normalizedConfig: CardGridPlacementConfig = {
+        ...clonePlacementConfig(options.Config),
+        type: partTypeName,
+    };
+
+    const newPlacement: CardGridPlacement = {
+        placementId,
+        widgetRef,
+        title: options.Title?.trim() || partTypeName,
+        ...(options.Icon?.trim() ? { icon: options.Icon.trim() } : {}),
+        colSpan: clampSpan(options.ColSpan, columns, defaultColSpan),
+        rowSpan: Math.max(1, Math.floor(options.RowSpan ?? DEFAULT_CARD_GRID_ROW_SPAN)),
+        ...(normalizedHeightPx !== null ? { heightPx: normalizedHeightPx } : {}),
+        order: options.Order !== undefined && Number.isFinite(options.Order) ? options.Order : maxOrder + 1,
+        locked: false,
+        surface: options.Surface ?? defaultSurface,
+        config: normalizedConfig,
+    };
+
+    const nextAdded = [...(clonedCurrent.addedPlacements ?? []), newPlacement];
+    return {
+        Overrides: {
+            placements: clonedCurrent.placements,
+            addedPlacements: nextAdded,
+        },
+        Placement: clonePlacement(newPlacement),
+        Applied: true,
+    };
+}
+
+/**
+ * Pure, immutable helper that updates an unlocked placement's configuration (and optional title/icon)
+ * on the user's personal layer — updating `addedPlacements` directly for user-added placements or
+ * writing a flat per-placement override in `placements[placementId]` for unlocked base placements.
+ */
+export function UpdateCardGridUserPlacementConfig(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    placementId: string,
+    update: UpdateCardGridUserPlacementConfigInput,
+    userRoleIds?: readonly string[],
+): { Overrides: CardGridUserOverrides; Applied: boolean; Reason?: string } {
+    const cleanId = placementId.trim();
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    if (!cleanId) {
+        return { Overrides: clonedCurrent, Applied: false, Reason: 'PlacementId is required.' };
+    }
+
+    const addedIdx = (clonedCurrent.addedPlacements ?? []).findIndex(p => p.placementId === cleanId);
+    if (addedIdx >= 0 && clonedCurrent.addedPlacements) {
+        const existing = clonedCurrent.addedPlacements[addedIdx];
+        const nextType = typeof update.Config.type === 'string' && update.Config.type.trim()
+            ? update.Config.type.trim()
+            : (existing.config?.type ?? 'Component');
+        const nextWidgetRef = update.WidgetRef
+            ? { ...update.WidgetRef }
+            : buildWidgetRefFromPartConfig(nextType, update.Config, existing.widgetRef);
+        const updatedPlacement: CardGridPlacement = {
+            ...existing,
+            widgetRef: nextWidgetRef,
+            ...(update.Title?.trim() ? { title: update.Title.trim() } : {}),
+            ...(update.Icon?.trim() ? { icon: update.Icon.trim() } : {}),
+            config: clonePlacementConfig(update.Config),
+        };
+        const nextAdded = clonedCurrent.addedPlacements.map((p, i) => (i === addedIdx ? updatedPlacement : p));
+        const nextPlacements = { ...clonedCurrent.placements };
+        if (nextPlacements[cleanId]) {
+            const { config: _droppedConfig, title: _droppedTitle, icon: _droppedIcon, ...restOverride } = nextPlacements[cleanId];
+            nextPlacements[cleanId] = restOverride;
+        }
+        return {
+            Overrides: {
+                placements: nextPlacements,
+                addedPlacements: nextAdded,
+            },
+            Applied: true,
+        };
+    }
+
+    const nextConfig = clonePlacementConfig(update.Config);
+    if (nextConfig && nextConfig.inputMappings === undefined) {
+        const basePlacement = ResolveLayeredCardGridLayout(config, { userRoleIds }).Placements.find(p => p.placementId === cleanId);
+        if (basePlacement?.config?.inputMappings && basePlacement.config.inputMappings.length > 0) {
+            nextConfig.inputMappings = [];
+        }
+    }
+    const patch: CardGridUserPlacementOverride = {
+        placementId: cleanId,
+        config: nextConfig,
+        ...(update.Title?.trim() ? { title: update.Title.trim() } : {}),
+        ...(update.Icon?.trim() ? { icon: update.Icon.trim() } : {}),
+    };
+    return ApplyCardGridPlacementOverride(config, clonedCurrent, patch, userRoleIds);
+}
+
+/**
  * Pure, immutable helper that removes a user-added placement by `placementId` from
  * `CardGridUserOverrides.addedPlacements` along with any per-placement override entry for it.
  */
@@ -743,7 +980,9 @@ function applyUnlockedOverride(
         || override.heightPx !== undefined
         || override.order !== undefined
         || override.startNewRow !== undefined
-        || override.config !== undefined;
+        || override.config !== undefined
+        || override.title !== undefined
+        || override.icon !== undefined;
 
     // A frameless base card that the user resized below full width or gave an explicit height adopts card chrome
     const baseFrameless = base.frameless ?? defaultFrameless;
@@ -757,8 +996,8 @@ function applyUnlockedOverride(
     return {
         placementId: base.placementId,
         widgetRef: { ...base.widgetRef },
-        title: base.title,
-        icon: base.icon,
+        title: override.title?.trim() || base.title,
+        icon: override.icon?.trim() || base.icon,
         colSpan,
         rowSpan,
         heightPx,
@@ -781,11 +1020,19 @@ function mergePlacementConfig(
     const mergedProps = base?.props || override.props
         ? { ...(base?.props ?? {}), ...(override.props ?? {}) }
         : undefined;
-    return {
+    const merged: CardGridPlacementConfig = {
         ...(base ?? {}),
         ...override,
         ...(mergedProps ? { props: mergedProps } : {}),
     };
+    if (override.inputMappings !== undefined) {
+        if (override.inputMappings.length > 0) {
+            merged.inputMappings = override.inputMappings.map(m => ({ ...m }));
+        } else {
+            delete merged.inputMappings;
+        }
+    }
+    return merged;
 }
 
 function cloneUserOverrides(overrides: CardGridUserOverrides | null | undefined): CardGridUserOverrides {
@@ -824,6 +1071,41 @@ function clonePlacementConfig(config: CardGridPlacementConfig): CardGridPlacemen
         ...(config.props ? { props: { ...config.props } } : {}),
         ...(config.inputMappings ? { inputMappings: config.inputMappings.map(m => ({ ...m })) } : {}),
     };
+}
+
+function buildWidgetRefFromPartConfig(
+    partTypeName: string,
+    config: CardGridPlacementConfig,
+    fallbackRef?: CardGridWidgetRef,
+): CardGridWidgetRef {
+    if (IsBuiltInDataViewPartType(partTypeName)) {
+        return { partTypeName };
+    }
+    const compiledClass = typeof config['compiledWidgetClassName'] === 'string' && config['compiledWidgetClassName'].trim()
+        ? config['compiledWidgetClassName'].trim()
+        : (typeof config['driverClass'] === 'string' && config['driverClass'].trim()
+            ? config['driverClass'].trim()
+            : fallbackRef?.compiledWidgetClassName?.trim());
+    if (compiledClass) {
+        return { compiledWidgetClassName: compiledClass };
+    }
+    const componentName = typeof config['componentName'] === 'string' && config['componentName'].trim()
+        ? config['componentName'].trim()
+        : fallbackRef?.componentName?.trim();
+    if (componentName) {
+        const componentNamespace = typeof config['componentNamespace'] === 'string' && config['componentNamespace'].trim()
+            ? config['componentNamespace'].trim()
+            : fallbackRef?.componentNamespace?.trim();
+        const componentVersion = typeof config['componentVersion'] === 'string' && config['componentVersion'].trim()
+            ? config['componentVersion'].trim()
+            : fallbackRef?.componentVersion?.trim();
+        return {
+            componentName,
+            ...(componentNamespace ? { componentNamespace } : {}),
+            ...(componentVersion ? { componentVersion } : {}),
+        };
+    }
+    return fallbackRef ? { ...fallbackRef } : { partTypeName };
 }
 
 function buildWidgetRefFromMetadata(widgetMetadata: WidgetDiscoveryMetadata): CardGridWidgetRef | null {
@@ -1102,6 +1384,13 @@ function validatePlacement(
         });
     }
 
+    const partTypeName = typeof placement.config?.type === 'string' && placement.config.type.trim()
+        ? placement.config.type.trim()
+        : (placement.widgetRef?.partTypeName?.trim() || null);
+    if (IsBuiltInDataViewPartType(partTypeName)) {
+        return;
+    }
+
     const hasComponentName = Boolean(placement.widgetRef?.componentName?.trim());
     const hasCompiledClass = Boolean(placement.widgetRef?.compiledWidgetClassName?.trim());
     if (!hasComponentName && !hasCompiledClass) {
@@ -1267,23 +1556,28 @@ function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardG
         const placementId = typeof entry['placementId'] === 'string' ? entry['placementId'].trim() : '';
         if (!placementId || seen.has(placementId)) continue;
         const rawRef = entry['widgetRef'];
-        if (!IsJsonObject(rawRef)) continue;
+        const refObj = IsJsonObject(rawRef) ? rawRef : null;
+        const rawConfig = IsJsonObject(entry['config']) ? entry['config'] : null;
+        const configType = rawConfig && typeof rawConfig['type'] === 'string' ? rawConfig['type'].trim() : '';
+        const partTypeName = (refObj && typeof refObj['partTypeName'] === 'string' ? refObj['partTypeName'].trim() : '')
+            || (IsBuiltInDataViewPartType(configType) ? configType : '');
 
-        const componentName = typeof rawRef['componentName'] === 'string' ? rawRef['componentName'].trim() : '';
-        const compiledWidgetClassName = typeof rawRef['compiledWidgetClassName'] === 'string'
-            ? rawRef['compiledWidgetClassName'].trim()
+        const componentName = refObj && typeof refObj['componentName'] === 'string' ? refObj['componentName'].trim() : '';
+        const compiledWidgetClassName = refObj && typeof refObj['compiledWidgetClassName'] === 'string'
+            ? refObj['compiledWidgetClassName'].trim()
             : '';
-        if (!componentName && !compiledWidgetClassName) continue;
+        if (!componentName && !compiledWidgetClassName && !IsBuiltInDataViewPartType(partTypeName)) continue;
 
         const widgetRef: CardGridWidgetRef = {
             ...(componentName ? { componentName } : {}),
-            ...(typeof rawRef['componentNamespace'] === 'string' && rawRef['componentNamespace'].trim()
-                ? { componentNamespace: rawRef['componentNamespace'].trim() }
+            ...(refObj && typeof refObj['componentNamespace'] === 'string' && refObj['componentNamespace'].trim()
+                ? { componentNamespace: refObj['componentNamespace'].trim() }
                 : {}),
-            ...(typeof rawRef['componentVersion'] === 'string' && rawRef['componentVersion'].trim()
-                ? { componentVersion: rawRef['componentVersion'].trim() }
+            ...(refObj && typeof refObj['componentVersion'] === 'string' && refObj['componentVersion'].trim()
+                ? { componentVersion: refObj['componentVersion'].trim() }
                 : {}),
             ...(compiledWidgetClassName ? { compiledWidgetClassName } : {}),
+            ...(partTypeName ? { partTypeName } : {}),
         };
 
         const rawSurface = entry['surface'];
@@ -1329,6 +1623,8 @@ function extractValidatedOverrides(rawPlacements: JsonObject): CardGridUserOverr
             ? entry['placementId']
             : id;
         const item: CardGridUserPlacementOverride = { placementId };
+        if (typeof entry['title'] === 'string' && entry['title'].trim()) item.title = entry['title'].trim();
+        if (typeof entry['icon'] === 'string' && entry['icon'].trim()) item.icon = entry['icon'].trim();
         if (typeof entry['colSpan'] === 'number') item.colSpan = entry['colSpan'];
         if (typeof entry['rowSpan'] === 'number') item.rowSpan = entry['rowSpan'];
         if (entry['heightPx'] === null) {

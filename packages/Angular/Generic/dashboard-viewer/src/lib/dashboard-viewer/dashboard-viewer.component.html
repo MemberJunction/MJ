@@ -164,7 +164,7 @@
                   <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
                 }
                 <span class="card-grid-customize-title">
-                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
+                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.config?.type || placement.placementId }}
                 </span>
                 @if (!IsMobileCardGrid) {
                   <span class="card-grid-width-badge">
@@ -220,6 +220,15 @@
                 @if (CanMutateCardGridPlacement(placement)) {
                   <button
                     type="button"
+                    class="card-grid-configure-pill"
+                    data-configure-part="true"
+                    [attr.aria-label]="'Configure ' + (placement.title || placement.placementId)"
+                    title="Configure part"
+                    (click)="OnConfigureCardGridPlacement(placement.placementId); $event.stopPropagation()">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
                     class="card-grid-remove-pill"
                     [attr.aria-label]="'Remove ' + (placement.title || placement.placementId)"
                     title="Hide or remove card"
@@ -235,7 +244,7 @@
                 @if (placement.icon) {
                   <i [class]="placement.icon" aria-hidden="true"></i>
                 }
-                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}</span>
+                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.config?.type || placement.placementId }}</span>
               </div>
               <div class="card-grid-item__meta">
                 @if (placement.locked) {
@@ -382,6 +391,18 @@
           <i [class]="CardGridCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
           <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Part' }}</span>
         </button>
+        @if (ShowCardGridPropertiesButton || CardGridPropertiesRequested.observers.length > 0) {
+          <span class="floating-bar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="floating-bar-btn floating-bar-btn--ghost"
+            data-floating-properties="true"
+            title="Configure dashboard properties and event wires"
+            (click)="OnFloatingPropertiesClick()">
+            <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+            <span>Properties</span>
+          </button>
+        }
         @if (EffectiveHasCardGridOverrides || CardGridHiddenCount > 0) {
           <span class="floating-bar-divider" aria-hidden="true"></span>
           <button

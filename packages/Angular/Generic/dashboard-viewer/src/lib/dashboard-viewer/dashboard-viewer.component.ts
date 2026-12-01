@@ -416,6 +416,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** When true (admin editing Org/Role layer), renders a clickable Lock/Unlock toggle on each card's customize bar. */
     @Input() CanToggleLock = false;
 
+    /** When true, shows a Properties & Wires trigger in the floating Card Grid customization bar. */
+    @Input() ShowCardGridPropertiesButton = false;
+
     /**
      * Values for the dashboard's properties, keyed by property name, set once by the host (for
      * example a chapter space's chapter). Each part takes them through its own input mappings. A host
@@ -592,6 +595,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     /** Emitted when the user clicks "Done" in the floating glass customization bar. */
     @Output() CardGridDoneCustomizing = new EventEmitter<void>();
 
+    /** Emitted when the user clicks "Properties" in the floating Card Grid customization bar. */
+    @Output() CardGridPropertiesRequested = new EventEmitter<void>();
+
     /** Emitted when the user drops a widget from the Widget Gallery directly onto the Card Grid canvas. */
     @Output() CardGridWidgetDropped = new EventEmitter<{
         widgetId: string;
@@ -690,7 +696,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private readonly _destroy$ = new Subject<void>();
     private readonly _panelComponents = new Map<string, { wrapper: HTMLElement; componentRef?: ComponentRef<BaseDashboardPart> }>();
-    private readonly _cardGridComponents = new Map<string, ComponentRef<ComponentPartComponent>>();
+    private readonly _cardGridComponents = new Map<string, ComponentRef<BaseDashboardPart>>();
+    private _cardGridMountGeneration = 0;
     private activeCardGridOverrides: CardGridUserOverrides = { placements: {} };
     private _glService: GoldenLayoutWrapperService | null = null;
 
@@ -1012,7 +1019,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         setOrRemoveList(this.config, 'Wires', wires);
         this.propertyResolver = this.createPropertyResolver();
         try {
-            if (this._glService) await this.initializeLayout();
+            if (this.IsCardGridMode) {
+                this.syncCardGridPropertyBindings();
+            } else if (this._glService) {
+                await this.initializeLayout();
+            }
         } finally {
             this.markDirty();
         }
@@ -1020,10 +1031,21 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
+     * Returns every panel currently shown by this viewer, regardless of canvas mode
+     * (Golden Layout panels OR Card Grid placements projected as {@link DashboardPanel}s).
+     */
+    public GetAllPanels(): DashboardPanel[] {
+        if (this.IsCardGridMode) {
+            return (this.ResolvedCardGrid?.Placements ?? []).map(p => this.buildPanelForCardGridPlacement(p));
+        }
+        return ExtractPanelsFromLayout(this.config?.layout ?? null);
+    }
+
+    /**
      * Loads what each part with mappings or wires declares, for the designer and the save check.
      * A part whose interface can't load maps to null.
      */
-    public async LoadPartInterfaces(panels: DashboardPanel[] = ExtractPanelsFromLayout(this.config?.layout ?? null)): Promise<Map<string, DashboardPartInterface | null>> {
+    public async LoadPartInterfaces(panels: DashboardPanel[] = this.GetAllPanels()): Promise<Map<string, DashboardPartInterface | null>> {
         const interfaces = new Map<string, DashboardPartInterface | null>();
         await Promise.all(panels.map(async panel => {
             try {
@@ -1048,10 +1070,13 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
-     * Get a panel by ID.
-     * Extracts panel from the layout's componentState (single source of truth).
+     * Get a panel by ID (supports both Golden Layout panels and Card Grid placements).
      */
     public GetPanel(panelId: string): DashboardPanel | null {
+        if (this.IsCardGridMode) {
+            const placement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === panelId);
+            return placement ? this.buildPanelForCardGridPlacement(placement) : null;
+        }
         return FindPanelInLayout(this.config?.layout ?? null, panelId);
     }
 
@@ -1061,12 +1086,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     }
 
     /**
-     * Get the part type for a panel
+     * Get the part type for a panel (by `partTypeId`, falling back to `config.type` name).
      */
     public GetPartTypeForPanel(panelId: string): MJDashboardPartTypeEntity | null {
         const panel = this.GetPanel(panelId);
         if (!panel) return null;
-        return this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId)) ?? null;
+        if (panel.partTypeId) {
+            const byId = this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId));
+            if (byId) return byId;
+        }
+        const configType = typeof panel.config?.type === 'string' ? panel.config.type.trim().toLowerCase() : '';
+        return configType
+            ? (this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === configType) ?? null)
+            : null;
     }
 
     /** @deprecated Use {@link GetPartTypeForPanel}. */
@@ -2728,6 +2760,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
+    public OnFloatingPropertiesClick(): void {
+        this.CardGridPropertiesRequested.emit();
+    }
+
     public OnFloatingResetClick(): void {
         if (this.CardGridResetRequested.observers.length > 0) {
             this.CardGridResetRequested.emit();
@@ -2815,8 +2851,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             interactionType: 'custom',
             payload: {
                 action: 'remove-part-requested',
-                panelTitle: placement?.title || placement?.widgetRef.componentName || placementId,
-                partTypeName: 'Component',
+                panelTitle: placement?.title || placement?.widgetRef.componentName || placement?.widgetRef.compiledWidgetClassName || placementId,
+                partTypeName: placement?.config?.type ?? placement?.widgetRef.partTypeName ?? 'Component',
             },
         });
     }
@@ -2855,49 +2891,129 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     private mountCardGridSlots(): void {
         this.destroyCardGridComponents();
+        const mountGeneration = ++this._cardGridMountGeneration;
         const placements = this.ResolvedCardGrid?.Placements ?? [];
         const slots = this.CardGridSlots?.toArray() ?? [];
         const totalColumns = this.ResolvedCardGrid?.Columns ?? 12;
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, 'ComponentPanelRenderer');
-        const rendererClass = reg?.SubClass as Type<ComponentPartComponent> | undefined;
-        if (!rendererClass) return;
 
         placements.forEach((placement, index) => {
             const slot = slots[index];
             if (!slot) return;
-            const ref = slot.createComponent(rendererClass, {
-                environmentInjector: this.environmentInjector,
-                injector: this.injector,
-            });
-            const instance = ref.instance;
             const panel = this.buildPanelForCardGridPlacement(placement);
+            const partType = this.findPartTypeForCardGridPlacement(panel);
+            const driverClass = this.resolveCardGridDriverClass(panel.config?.type, partType);
+            if (!driverClass) return;
+
+            const syncReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, driverClass);
+            const syncClass = syncReg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (syncClass) {
+                this.instantiateCardGridPart(slot, syncClass, placement, panel, partType, totalColumns);
+                return;
+            }
+            void this.mountCardGridSlotAsync(slot, driverClass, placement, panel, partType, totalColumns, mountGeneration);
+        });
+    }
+
+    private async mountCardGridSlotAsync(
+        slot: ViewContainerRef,
+        driverClass: string,
+        placement: ResolvedCardGridPlacement,
+        panel: DashboardPanel,
+        partType: MJDashboardPartTypeEntity | null,
+        totalColumns: number,
+        mountGeneration: number,
+    ): Promise<void> {
+        try {
+            const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseDashboardPart, driverClass);
+            if (mountGeneration !== this._cardGridMountGeneration) return;
+            const rendererClass = reg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (!rendererClass) return;
+            this.instantiateCardGridPart(slot, rendererClass, placement, panel, partType, totalColumns);
+        } catch (err) {
+            console.error(`[DashboardViewer] Failed to load Card Grid part driver "${driverClass}":`, err);
+        }
+    }
+
+    private instantiateCardGridPart(
+        slot: ViewContainerRef,
+        rendererClass: Type<BaseDashboardPart>,
+        placement: ResolvedCardGridPlacement,
+        panel: DashboardPanel,
+        partType: MJDashboardPartTypeEntity | null,
+        totalColumns: number,
+    ): void {
+        const ref = slot.createComponent(rendererClass, {
+            environmentInjector: this.environmentInjector,
+            injector: this.injector,
+        });
+        const instance = ref.instance;
+        instance.PartType = partType;
+        if (this.Provider) {
+            instance.Provider = this.Provider;
+        }
+        if (isComponentPartInstance(instance)) {
             instance.PlacementId = placement.placementId;
             instance.DashboardId = this._dashboard?.ID ?? null;
             instance.Surface = placement.surface;
             instance.SizeClass = ResolvePlacementSizeClass(placement, totalColumns);
             instance.AllowAuthorPreview = this.AllowAuthorPreview;
             instance.UserSettingsStore = this.UserSettingsStore;
-            if (this.Provider) {
-                instance.Provider = this.Provider;
-            }
-            instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
-            this.bindPartToProperties(instance, panel);
-            instance.Panel = panel;
+        }
+        instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
+        this.bindPartToProperties(instance, panel);
+        instance.Panel = panel;
 
-            instance.ConfigureRequested.subscribe(() => this.onConfigurePart(placement.placementId));
-            instance.RemoveRequested.subscribe(() => this.OnRemoveCardGridPlacement(placement.placementId));
-            instance.NavigationRequested.subscribe((evt: DashboardNavRequestEvent) => this.NavigationRequested.emit(evt));
-            instance.PartEvent.subscribe((evt: DashboardPartEventArgs) => this.onPartEvent(placement.placementId, evt));
+        instance.ConfigureRequested.subscribe(() => this.onConfigurePart(placement.placementId));
+        instance.RemoveRequested.subscribe(() => this.OnRemoveCardGridPlacement(placement.placementId));
+        instance.NavigationRequested.subscribe((evt: DashboardNavRequestEvent) => this.NavigationRequested.emit(evt));
+        instance.PartEvent.subscribe((evt: DashboardPartEventArgs) => this.onPartEvent(placement.placementId, evt));
 
-            ref.changeDetectorRef.detectChanges();
-            this._cardGridComponents.set(placement.placementId, ref);
-        });
+        ref.changeDetectorRef.detectChanges();
+        this._cardGridComponents.set(placement.placementId, ref);
+    }
+
+    private findPartTypeForCardGridPlacement(panel: DashboardPanel): MJDashboardPartTypeEntity | null {
+        if (panel.partTypeId) {
+            const byId = this.PartTypes.find(pt => UUIDsEqual(pt.ID, panel.partTypeId));
+            if (byId) return byId;
+        }
+        const configType = typeof panel.config?.type === 'string' ? panel.config.type.trim().toLowerCase() : '';
+        return configType
+            ? (this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === configType) ?? null)
+            : null;
+    }
+
+    private resolveCardGridDriverClass(
+        configType: string | undefined,
+        partType: MJDashboardPartTypeEntity | null,
+    ): string | null {
+        if (partType?.DriverClass?.trim()) {
+            return partType.DriverClass.trim();
+        }
+        switch ((configType ?? 'Component').trim().toLowerCase()) {
+            case 'view':
+                return 'ViewPanelRenderer';
+            case 'query':
+                return 'QueryPanelRenderer';
+            case 'artifact':
+                return 'ArtifactPanelRenderer';
+            case 'weburl':
+                return 'WebURLPanelRenderer';
+            case 'component':
+                return 'ComponentPanelRenderer';
+            default:
+                return 'ComponentPanelRenderer';
+        }
     }
 
     private buildPanelForCardGridPlacement(placement: ResolvedCardGridPlacement): DashboardPanel {
+        const panelType = placement.config?.type?.trim()
+            || placement.widgetRef.partTypeName?.trim()
+            || 'Component';
+        const partType = this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === panelType.toLowerCase());
         const panelConfig: PanelConfig = {
             ...(placement.config ?? {}),
-            type: placement.config?.type ?? 'Component',
+            type: panelType,
             ...(placement.widgetRef.componentName ? { componentName: placement.widgetRef.componentName } : {}),
             ...(placement.widgetRef.componentNamespace ? { componentNamespace: placement.widgetRef.componentNamespace } : {}),
             ...(placement.widgetRef.componentVersion ? { componentVersion: placement.widgetRef.componentVersion } : {}),
@@ -2905,14 +3021,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         };
         return {
             id: placement.placementId,
-            title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
-            icon: placement.icon,
-            partTypeId: '',
+            title: placement.title
+                || placement.widgetRef.componentName
+                || placement.widgetRef.compiledWidgetClassName
+                || panelType
+                || placement.placementId,
+            icon: placement.icon || partType?.Icon || undefined,
+            partTypeId: partType?.ID ?? '',
             config: panelConfig,
         };
     }
 
     private destroyCardGridComponents(): void {
+        this._cardGridMountGeneration++;
         this._cardGridComponents.forEach(ref => ref.destroy());
         this._cardGridComponents.clear();
     }
@@ -3383,9 +3504,22 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.pushPropertyContexts();
     }
 
+    /** Refreshes `WiredEvents` and `PropertyContext` live on every mounted Card Grid part after Properties/Wires change. */
+    private syncCardGridPropertyBindings(): void {
+        this._cardGridComponents.forEach((ref, placementId) => {
+            const instance = ref.instance;
+            const wired = [...new Set(this.GetWires().filter(w => w.Panel === placementId).map(w => w.Event))];
+            instance.WiredEvents = wired.length > 0 ? wired : null;
+            instance.PropertyContext = this.takesPropertyContext(instance.Panel)
+                ? this.contextFor(placementId)
+                : null;
+            ref.changeDetectorRef.detectChanges();
+        });
+    }
+
     /** True when the dashboard has properties, wires or any part mapping: only then does a save check them. */
     private hasBindings(): boolean {
-        const panels = ExtractPanelsFromLayout(this.config?.layout ?? null);
+        const panels = this.GetAllPanels();
         return this.GetDashboardProperties().length > 0 || this.GetWires().length > 0
             || panels.some(p => GetInputMappings(p.config).length > 0);
     }
@@ -3417,7 +3551,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             }
         }
         if (this.hasBindings()) {
-            const panels = ExtractPanelsFromLayout(this.config.layout);
+            const panels = this.GetAllPanels();
             const wiredPanels = new Set(this.GetWires().map(w => w.Panel));
             const toLoad = panels.filter(p => GetInputMappings(p.config).length > 0 || wiredPanels.has(p.id));
             const interfaces = await this.LoadPartInterfaces(toLoad);
@@ -3527,6 +3661,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.save();
         }
     }
+}
+
+/** Type guard identifying `ComponentPartComponent` instances so Card Grid only sets widget-specific inputs on Component renderers. */
+function isComponentPartInstance(instance: BaseDashboardPart): instance is ComponentPartComponent {
+    return 'PlacementId' in instance && 'Surface' in instance && 'SizeClass' in instance;
 }
 
 /** Sets a list on the config, or removes its key when the list is empty, so an unused feature leaves no trace. */

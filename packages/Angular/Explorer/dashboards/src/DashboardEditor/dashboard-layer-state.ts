@@ -5,6 +5,9 @@ import {
     DEFAULT_CARD_GRID_COLUMNS,
     DEFAULT_CARD_GRID_GAP_PX,
     DEFAULT_CARD_GRID_ROW_SPAN,
+    DEFAULT_DATA_VIEW_COL_SPAN,
+    DEFAULT_DATA_VIEW_HEIGHT_PX,
+    IsBuiltInDataViewPartType,
     NormalizeCardGridHeightPx,
     ResolveLayeredCardGridLayout,
 } from '@memberjunction/ng-dashboard-viewer';
@@ -12,6 +15,7 @@ import type {
     CardGridBaseLayout,
     CardGridLayoutConfig,
     CardGridPlacement,
+    CardGridPlacementConfig,
     CardGridRoleLayout,
     CardGridUserOverrides,
     CardGridWidgetRef,
@@ -131,7 +135,7 @@ export function ComputeOverrideBreakdown(
         if (ov.order !== undefined && Number.isFinite(ov.order) && ov.order !== basePlacement.order) {
             reorderedIds.add(basePlacement.placementId);
         }
-        if (ov.config !== undefined) {
+        if (ov.config !== undefined || ov.title !== undefined || ov.icon !== undefined) {
             configuredIds.add(basePlacement.placementId);
         }
     }
@@ -535,6 +539,116 @@ export function AddWidgetToBaseLayout(
     return { CardGrid: updated, Placement: createdPlacement };
 }
 
+/** Input for adding any configured part (`View`, `Query`, `Artifact`, `WebURL`, or `Component`) to an Org/Role base layout. */
+export interface AddBasePartInput {
+    PartTypeName: string;
+    Title: string;
+    Icon?: string;
+    Config: CardGridPlacementConfig;
+    ColSpan?: number;
+    RowSpan?: number;
+    HeightPx?: number;
+}
+
+/** Input for updating an existing placement's configuration on an Org/Role base layout. */
+export interface UpdateBasePlacementConfigInput {
+    Config: CardGridPlacementConfig;
+    Title?: string;
+    Icon?: string;
+}
+
+/**
+ * Adds any configured dashboard part (`View`, `Query`, `Artifact`, `WebURL`, or `Component`)
+ * to Org Default (`globalLayout`) or a specific Role Layout immutably.
+ */
+export function AddPartToBaseLayout(
+    cardGrid: CardGridLayoutConfig | null | undefined,
+    target: 'global' | 'role',
+    roleId: string | null,
+    part: AddBasePartInput,
+): { CardGrid: CardGridLayoutConfig; Placement: CardGridPlacement | null } {
+    const ensured = EnsureCardGridGlobalLayout(cardGrid);
+    const partTypeName = part.PartTypeName?.trim() || (typeof part.Config?.type === 'string' ? part.Config.type.trim() : '');
+    if (!partTypeName) {
+        return { CardGrid: ensured, Placement: null };
+    }
+    if (target === 'role') {
+        const cleanRoleId = roleId?.trim();
+        const hasRole = Boolean(cleanRoleId && (ensured.roleLayouts ?? []).some(rl => UUIDsEqual(rl.roleId, cleanRoleId)));
+        if (!hasRole) {
+            return { CardGrid: ensured, Placement: null };
+        }
+    }
+
+    const maxCols = resolveLayerColumns(ensured, target, roleId);
+    const surface: WidgetSurface = ensured.surface ?? 'dashboard';
+    const isDataView = IsBuiltInDataViewPartType(partTypeName);
+    const widgetRef = buildBasePartWidgetRef(partTypeName, part.Config);
+    let createdPlacement: CardGridPlacement | null = null;
+
+    const updated = mutateBaseLayerPlacements(ensured, target, roleId, placements => {
+        const existingIds = new Set(placements.map(p => p.placementId));
+        const maxOrder = placements.reduce((max, p) => (Number.isFinite(p.order) && p.order > max ? p.order : max), 0);
+        const placementId = generateUniqueBasePartId(partTypeName, part.Title, existingIds);
+        const defaultColSpan = isDataView ? DEFAULT_DATA_VIEW_COL_SPAN : DEFAULT_CARD_GRID_COL_SPAN;
+        const colSpan = Math.min(Math.max(1, Math.floor(part.ColSpan ?? defaultColSpan)), maxCols);
+        const rowSpan = Math.max(1, Math.floor(part.RowSpan ?? DEFAULT_CARD_GRID_ROW_SPAN));
+        const rawHeightPx = part.HeightPx !== undefined ? part.HeightPx : (isDataView ? DEFAULT_DATA_VIEW_HEIGHT_PX : undefined);
+        const normalizedHeightPx = NormalizeCardGridHeightPx(rawHeightPx);
+
+        createdPlacement = {
+            placementId,
+            widgetRef,
+            title: part.Title?.trim() || partTypeName,
+            ...(part.Icon?.trim() ? { icon: part.Icon.trim() } : {}),
+            colSpan,
+            rowSpan,
+            ...(normalizedHeightPx !== null ? { heightPx: normalizedHeightPx } : {}),
+            order: maxOrder + 1,
+            locked: false,
+            surface,
+            config: {
+                ...part.Config,
+                type: partTypeName,
+            },
+        };
+        return [...placements, createdPlacement];
+    });
+
+    return { CardGrid: updated, Placement: createdPlacement };
+}
+
+/**
+ * Updates an existing placement's `config`, optional `title`, optional `icon`, and `widgetRef`
+ * inside Org Default (`globalLayout`) or a specific Role Layout immutably.
+ */
+export function UpdateBasePlacementConfig(
+    cardGrid: CardGridLayoutConfig | null | undefined,
+    target: 'global' | 'role',
+    roleId: string | null,
+    placementId: string,
+    update: UpdateBasePlacementConfigInput,
+): CardGridLayoutConfig {
+    return mutateBaseLayerPlacements(cardGrid, target, roleId, placements =>
+        placements.map(p => {
+            if (p.placementId !== placementId) return p;
+            const nextType = typeof update.Config.type === 'string' && update.Config.type.trim()
+                ? update.Config.type.trim()
+                : (p.config?.type ?? p.widgetRef.partTypeName ?? 'Component');
+            return {
+                ...p,
+                widgetRef: buildBasePartWidgetRef(nextType, update.Config, p.widgetRef),
+                ...(update.Title?.trim() ? { title: update.Title.trim() } : {}),
+                ...(update.Icon?.trim() ? { icon: update.Icon.trim() } : {}),
+                config: {
+                    ...update.Config,
+                    type: nextType,
+                },
+            };
+        }),
+    );
+}
+
 /**
  * Lists placements for the active editing layer so the Layer Bar can display admin Lock/Unlock
  * controls (in `'global'` / `'role'` mode) or hidden-placement restore chips (in `'personal'` mode).
@@ -748,6 +862,69 @@ function generateUniqueBasePlacementId(
         }
     }
     const baseId = `widget-${slug || 'card'}`;
+    if (!existingIds.has(baseId)) return baseId;
+    let suffix = 2;
+    while (existingIds.has(`${baseId}-${suffix}`)) {
+        suffix++;
+    }
+    return `${baseId}-${suffix}`;
+}
+
+function buildBasePartWidgetRef(
+    partTypeName: string,
+    config: CardGridPlacementConfig,
+    fallback?: CardGridWidgetRef,
+): CardGridWidgetRef {
+    if (IsBuiltInDataViewPartType(partTypeName)) {
+        return { partTypeName };
+    }
+    const compiledClass = typeof config['compiledWidgetClassName'] === 'string' && config['compiledWidgetClassName'].trim()
+        ? config['compiledWidgetClassName'].trim()
+        : (typeof config['driverClass'] === 'string' && config['driverClass'].trim()
+            ? config['driverClass'].trim()
+            : fallback?.compiledWidgetClassName?.trim());
+    if (compiledClass) {
+        return { compiledWidgetClassName: compiledClass };
+    }
+    const componentName = typeof config['componentName'] === 'string' && config['componentName'].trim()
+        ? config['componentName'].trim()
+        : fallback?.componentName?.trim();
+    if (componentName) {
+        const componentNamespace = typeof config['componentNamespace'] === 'string' && config['componentNamespace'].trim()
+            ? config['componentNamespace'].trim()
+            : fallback?.componentNamespace?.trim();
+        const componentVersion = typeof config['componentVersion'] === 'string' && config['componentVersion'].trim()
+            ? config['componentVersion'].trim()
+            : fallback?.componentVersion?.trim();
+        return {
+            componentName,
+            ...(componentNamespace ? { componentNamespace } : {}),
+            ...(componentVersion ? { componentVersion } : {}),
+        };
+    }
+    return fallback ? { ...fallback } : { partTypeName };
+}
+
+function generateUniqueBasePartId(
+    partTypeName: string,
+    title: string,
+    existingIds: ReadonlySet<string>,
+): string {
+    const raw = `${partTypeName}-${title || partTypeName}`.trim().toLowerCase();
+    let slug = '';
+    let pendingDash = false;
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        const isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (isAlphaNum) {
+            if (pendingDash && slug.length > 0) slug += '-';
+            pendingDash = false;
+            slug += ch;
+        } else if (slug.length > 0) {
+            pendingDash = true;
+        }
+    }
+    const baseId = `part-${slug || 'card'}`;
     if (!existingIds.has(baseId)) return baseId;
     let suffix = 2;
     while (existingIds.has(`${baseId}-${suffix}`)) {

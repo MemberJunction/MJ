@@ -258,6 +258,17 @@
                 }
                 {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Part' }}
               </button>
+              <button
+                type="button"
+                mjButton
+                Variant="secondary"
+                Size="sm"
+                class="customize-properties-btn"
+                title="Configure dashboard properties and event wires"
+                (click)="OpenHomePropertiesDialog()">
+                <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                Properties
+              </button>
             }
             <button
               type="button"
@@ -334,7 +345,7 @@
                       Part Gallery
                     </h3>
                     <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
-                      {{ FilteredWidgetCatalogItems.length }} available
+                      {{ TotalFilteredHomeGalleryCount }} available
                     </mj-badge>
                   </div>
                   <button
@@ -444,11 +455,11 @@
 
               <!-- Scrollable Part Grid Body -->
               <div class="widget-catalog-body">
-                @if (WidgetCatalogLoading) {
+                @if (WidgetCatalogLoading && TotalFilteredHomeGalleryCount === 0) {
                   <div class="widget-catalog-loading">
                     <mj-loading text="Loading parts..." size="small"></mj-loading>
                   </div>
-                } @else if (FilteredWidgetCatalogItems.length === 0) {
+                } @else if (TotalFilteredHomeGalleryCount === 0) {
                   <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
                     <mj-row Density="sm">
                       <div mjRowLeading class="widget-catalog-card-icon">
@@ -462,6 +473,54 @@
                   </mj-card>
                 } @else {
                   <div class="widget-catalog-grid">
+                    @for (item of FilteredHomeDataViewItems; track item.Key) {
+                      <mj-card
+                        class="widget-catalog-card widget-catalog-card--data-view"
+                        Level="base"
+                        Elevation="none"
+                        Padding="sm"
+                        Gap="sm"
+                        data-part-kind="data-view"
+                        [attr.data-part-type]="item.PartTypeName"
+                        [attr.data-app-key]="item.AppKey">
+                        <mj-row Density="md" VisualRole="row">
+                          <div mjRowLeading class="widget-catalog-card-icon">
+                            <i [class]="item.Icon" aria-hidden="true"></i>
+                          </div>
+                          <div mjRowContent class="widget-catalog-card-body">
+                            <div class="widget-catalog-card-top">
+                              <span class="widget-catalog-card-title">{{ item.Title }}</span>
+                            </div>
+                            <div class="widget-catalog-card-meta">
+                              <mj-badge
+                                class="widget-catalog-app-badge"
+                                Tone="info"
+                                Variant="subtle"
+                                Size="xs"
+                                Pill>
+                                <i [class]="item.AppIcon" aria-hidden="true"></i>
+                                <span>{{ item.AppLabel }}</span>
+                              </mj-badge>
+                              <span class="widget-catalog-category-chip">{{ item.Category }}</span>
+                            </div>
+                            <p class="widget-catalog-card-desc">{{ item.Description }}</p>
+                          </div>
+                          <div mjRowTrailing class="widget-catalog-card-actions">
+                            <button
+                              type="button"
+                              mjButton
+                              Variant="primary"
+                              Size="sm"
+                              class="widget-catalog-add-btn"
+                              [attr.aria-label]="'Add ' + item.Title"
+                              (click)="AddDataViewPartFromCatalog(item)">
+                              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                              Add
+                            </button>
+                          </div>
+                        </mj-row>
+                      </mj-card>
+                    }
                     @for (entry of FilteredWidgetCatalogItems; track entry.Metadata.WidgetId) {
                       <mj-card
                         class="widget-catalog-card"
@@ -547,17 +606,47 @@
             [ShowToolbar]="false"
             [ShowBreadcrumb]="false"
             [ShowEditButton]="false"
+            [ShowCardGridPropertiesButton]="true"
             [HideFloatingBarOnMobile]="true"
             (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
             (PanelInteraction)="OnHomeCardGridPanelInteraction($event)"
             (CardGridPlacementReordered)="OnCardGridPlacementReordered($event)"
             (CardGridPlacementResized)="OnCardGridPlacementResized($event)"
             (CardGridAddWidgetRequested)="ToggleWidgetCatalog()"
+            (CardGridPropertiesRequested)="OpenHomePropertiesDialog()"
             (CardGridResetRequested)="OnHomeCardGridResetRequested()"
             (CardGridDoneCustomizing)="ToggleCardGridCustomize()"
             (CardGridWidgetDropped)="OnCardGridWidgetDropped($event)">
           </mj-dashboard-viewer>
         </div>
+
+        <!-- Unified Part Configuration Dialog for Core Home Card Grid -->
+        @if (HomePartDialogMode) {
+          <mj-dashboard-part-dialog
+            [Visible]="true"
+            [Mode]="HomePartDialogMode"
+            [PartTypes]="HomePartTypes"
+            [Panel]="HomeEditPartPanel"
+            [InitialPartTypeName]="HomeInitialPartTypeName"
+            [Provider]="Provider"
+            [DashboardProperties]="HomeCardGridProperties"
+            (Saved)="OnHomePartDialogSaved($event)"
+            (Cancelled)="CloseHomePartDialogs()">
+          </mj-dashboard-part-dialog>
+        }
+
+        <!-- Unified Properties & Event Wires Dialog for Core Home Card Grid -->
+        @if (HomePropertiesDialogOpen) {
+          <mj-dashboard-properties-dialog
+            [Visible]="true"
+            [Properties]="HomeCardGridProperties"
+            [Wires]="HomeCardGridWires"
+            [Panels]="HomePropertiesDialogPanels"
+            [Provider]="Provider"
+            (Saved)="OnHomePropertiesDialogSaved($event)"
+            (Cancelled)="CloseHomePartDialogs()">
+          </mj-dashboard-properties-dialog>
+        }
       </div>
     }
 
