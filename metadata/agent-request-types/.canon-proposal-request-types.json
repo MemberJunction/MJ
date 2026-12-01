@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "Name": "Learning Cycle Proposal Approval",
+      "Description": "Canon or learning-cycle proposal awaiting human approval or rejection. Settled synchronously by the proposal materializer without waking or re-running an agent.",
+      "Icon": "fa-solid fa-gavel"
+    },
+    "primaryKey": {
+      "ID": "D0DBD465-620A-445B-AB3C-EC93C3CA244D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Source Retraction Review",
+      "Description": "D43 review request raised when an Approved concept in a Canon graph loses its last source document. A person may attach a replacement source or deprecate the concept; settling never wakes or re-runs an agent.",
+      "Icon": "fa-solid fa-file-circle-exclamation"
+    },
+    "primaryKey": {
+      "ID": "2ECB140B-1350-4F25-9E16-FA58F65AB7F9"
+    }
+  }
+]

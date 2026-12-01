@@ -136,6 +136,18 @@ export const GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION = 'ContentPipeline.GraphStag
  */
 export const GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION = 'ContentPipeline.Delete.RetractInferredEdges';
 /**
+ * Server operation key under which the Content Pipeline attaches the very first `SourcedFrom`
+ * provenance edge to a brand-new `Inferred` `Proposed` concept created in the same run.
+ *
+ * A brand-new `Inferred` concept has zero `SourcedFrom` edges before its initial edge is saved, so
+ * `InferredConceptProvenancePolicy` hides it from non-Owner callers until that edge lands.
+ * `MJGraphEdgeEntityServer` honours this scope ONLY for a newly created `Inferred` + `Proposed`
+ * `SourcedFrom` edge whose source concept is `Inferred` + `Proposed` in the same graph AND has
+ * zero existing `SourcedFrom` edges (so an existing hidden concept sourced from private documents
+ * can never be bound or revealed), while still checking the target chunk/item strictly as the caller.
+ */
+export const GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION = 'ContentPipeline.GraphStage.AttachInitialSourcedFrom';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */

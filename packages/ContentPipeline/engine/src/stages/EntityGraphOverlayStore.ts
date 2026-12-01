@@ -8,9 +8,8 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
 import {
-    GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GraphEdgeEndpointAllows,
     type GraphEdgeEndpointRule,
     NormalizeGraphEdgeTypeName,
@@ -53,6 +52,12 @@ import {
     FilterGroundingTargetsReadableByEveryContentReader,
     type GroundingCandidateRef,
 } from './EntityGroundingTargetReader.js';
+import {
+    AssertPipelineProposerStatus,
+    RecordPipelineConceptProposal,
+    RecordPipelineEdgeProposal,
+    SaveProposedPipelineEdge,
+} from './EntityGraphProposalBridge.js';
 import type { GraphStageUpsertStatus, IGraphOverlayStore } from './GraphStage.js';
 import {
     type GraphItemState,
@@ -97,6 +102,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
     private edgeTypesLoaded = false;
     private conceptIDByNameCache = new Map<string, string>();
+    private readonly newlyCreatedConceptIDs = new UUIDSet();
     private rejectedEdgeCount = 0;
 
     /**
@@ -469,9 +475,11 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             return entity.ID;
         }
 
+        AssertPipelineProposerStatus(status, 'EntityGraphOverlayStore.UpsertConcept');
+
         entity.NewRecord();
         entity.GraphID = graphID;
-        entity.Status = status;
+        entity.Status = 'Proposed';
         // Synthesized from document chunks: the provenance access policy keeps it behind its
         // sources even after they are retracted (an authored concept stays 'Declared').
         entity.Origin = 'Inferred';
@@ -496,15 +504,19 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         // Finding 142: suppress MJGraphConceptEntityServer's post-save vector sync hook during
         // pipeline persistence so ONLY GraphStageSectionPersister syncs the concept once (reusing
         // its precomputed candidate vector without double-embedding).
-        const saved = await RunWithSuppressedConceptVectorSync(() =>
-            this.saveEntityUnderPipelinePolicy(entity, 'MJ: Graph Concepts', contextUser),
-        );
-        if (!saved) {
-            throw new Error(
-                `Failed to save MJ: Graph Concepts '${concept.Name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
-        }
+        // Slice 4.2 / Frozen Test #8: write the Proposed concept and its linked proposal ledger row
+        // atomically without entering any approval elevation scope.
+        await RunInEntityTransaction(toTransactableProvider(provider), async () => {
+            const saved = await RunWithSuppressedConceptVectorSync(() => entity.Save());
+            if (!saved) {
+                throw new Error(
+                    `Failed to save MJ: Graph Concepts '${concept.Name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            await RecordPipelineConceptProposal(graphID, concept, entity, contextUser, provider);
+        });
 
+        this.newlyCreatedConceptIDs.Add(entity.ID);
         this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
         return entity.ID;
     }
@@ -517,6 +529,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<number> {
+        AssertPipelineProposerStatus(status, 'EntityGraphOverlayStore.UpsertEdges');
         await this.ensureEdgeTypesLoaded(graphID, contextUser, provider);
         const candidates: Array<{ Edge: SynthesizedGraphEdge; Key: GraphEdgeKey }> = [];
         for (const edge of edges) {
@@ -557,17 +570,23 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             edgeEntity.Weight = edge.Weight;
             edgeEntity.Confidence = edge.Confidence;
             edgeEntity.Origin = edge.Origin ?? 'Inferred';
-            edgeEntity.Status = edge.EdgeTypeName === 'Contradicts' ? 'Proposed' : status;
+            edgeEntity.Status = 'Proposed';
             edgeEntity.Description = edge.Description;
             edgeEntity.Attributes = edge.Attributes ? JSON.stringify(edge.Attributes) : null;
 
-            if (await this.saveEntityUnderPipelinePolicy(edgeEntity, 'MJ: Graph Edges', contextUser)) {
-                savedCount++;
-            } else {
-                const message = `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-                LogError(message);
-                throw new Error(message);
-            }
+            await RunInEntityTransaction(toTransactableProvider(provider), async () => {
+                const isInitialSourcedFrom = edge.EdgeTypeName.trim().toLowerCase() === 'sourcedfrom' && this.newlyCreatedConceptIDs.Has(edgeKey.SourceRecordID);
+                if (!(await SaveProposedPipelineEdge(edgeEntity, isInitialSourcedFrom, contextUser))) {
+                    const message = `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+                    LogError(message);
+                    throw new Error(message);
+                }
+                if (isInitialSourcedFrom) {
+                    this.newlyCreatedConceptIDs.Delete(edgeKey.SourceRecordID);
+                }
+                await RecordPipelineEdgeProposal(graphID, conceptID, edge, edgeEntity, contextUser, provider);
+            });
+            savedCount++;
         }
 
         return savedCount;
@@ -647,29 +666,6 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         LogStatus(
             `EntityGraphOverlayStore: not writing '${edge.EdgeTypeName}' edge ` +
                 `${edge.SourceEntityName} '${edge.SourceRecordID}' -> ${edge.TargetEntityName} '${edge.TargetRecordID}': ${reason}.`,
-        );
-    }
-
-    /**
-     * Saves a newly synthesized graph concept or edge inside {@link GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION},
-     * bound to the run's user and the single target entity (`'MJ: Graph Concepts'` or `'MJ: Graph Edges'`).
-     * The row's `Approved` status comes from the content source's `GraphOverlay` policy rather than the
-     * triggering user's own `Graph: Approve Edges` grant. Client CRUD boundaries mask this scope, and
-     * entity-server validation rejects anything except newly created policy-approved rows.
-     */
-    private saveEntityUnderPipelinePolicy(
-        entity: MJGraphConceptEntity | MJGraphEdgeEntity,
-        entityName: 'MJ: Graph Concepts' | 'MJ: Graph Edges',
-        contextUser: UserInfo,
-    ): Promise<boolean> {
-        return ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: [entityName],
-                userId: contextUser.ID,
-            },
-            () => entity.Save(),
         );
     }
 
@@ -976,6 +972,14 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const conceptName = rawID.slice('concept:'.length).trim().toLowerCase();
         return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? null;
     }
+}
+
+type EntityTransactionProvider = NonNullable<Parameters<typeof RunInEntityTransaction>[0]>;
+
+function toTransactableProvider(provider: IMetadataProvider): EntityTransactionProvider | undefined {
+    return 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+        ? (provider as IMetadataProvider & EntityTransactionProvider)
+        : undefined;
 }
 
 function buildGraphHashAttributeName(graphID: string): string {

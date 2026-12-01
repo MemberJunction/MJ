@@ -10,6 +10,8 @@ export * from './CanonSemanticSearch';
 export * from './ConceptAuthorityResolver';
 export * from './DomainClustering';
 export * from './DomainProposalWriter';
+export * from './CanonProposalLedger';
+export * from './LearningCycleProposalMaterializer';
 export * from './GraphAccessPolicy';
 export * from './RecordRelations';
 export * from './policies/AIAccessHelpers';

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT213 - Canon Wave 4: Proposal Ledger, Materializer, D43 Retraction and Frozen Test #8 (Slice 4.2)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 4 Slice 4.2, D43, D68, and Frozen Test #8: every proposer writes Proposed rows through MJ: AI Agent Learning Cycle Proposals linked back from graph rows, refuses Approved writes, writes nothing on dry run, settling a request rejects/approves the linked concept without waking or re-running any agent, and D43 source retraction keeps an Approved Canon concept and raises a non-waking review request in the same transaction.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W4L1, W4L2, and W4L3 pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave4-proposal-ledger"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "6E8C2F50-58C1-4690-84DA-88341D32587F"
+  }
+}

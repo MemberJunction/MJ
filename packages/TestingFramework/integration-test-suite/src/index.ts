@@ -322,5 +322,6 @@ export * from './checks/canon-wave2-path-ranking.checks';
 export * from './checks/canon-wave2-graph-links.checks';
 export * from './checks/canon-wave3-access-control.checks';
 export * from './checks/canon-wave4-scope-graphs.checks';
+export * from './checks/canon-wave4-proposal-ledger.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

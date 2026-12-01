@@ -91,12 +91,19 @@ describe('ProposeCanonDomainsAction', () => {
         expect(proposeSpy.mock.calls[0][2]).toEqual({ SchemaNames: ['sales', 'support'], MinClusterSize: 4 });
     });
 
-    it('writes a Proposed Domain concept and an Inferred, Proposed Describes edge per member when DryRun is false', async () => {
+    it('writes a Proposed Domain concept, Inferred Proposed Describes edges, and linked ledger proposals when DryRun is false', async () => {
         const saved: Array<Record<string, unknown>> = [];
         const result = await run([{ Name: 'DryRun', Value: false }], fakeProvider(saved));
         expect(result.ConceptsCreated).toBe(1);
         expect(result.EdgesCreated).toBe(3);
-        const [conceptRow, ...edges] = saved;
+        expect(result.ConceptProposalIDs).toHaveLength(1);
+        expect(result.EdgeProposalIDs).toHaveLength(3);
+        const concepts = saved.filter((r) => r['entityName'] === 'MJ: Graph Concepts');
+        const edges = saved.filter((r) => r['entityName'] === 'MJ: Graph Edges');
+        const ledgerProposals = saved.filter((r) => r['entityName'] === 'MJ: AI Agent Learning Cycle Proposals');
+        const ledgerSources = saved.filter((r) => r['entityName'] === 'MJ: AI Agent Learning Cycle Proposal Sources');
+        expect(concepts).toHaveLength(1);
+        const conceptRow = concepts[0];
         expect(conceptRow).toMatchObject({
             entityName: 'MJ: Graph Concepts',
             Name: 'Deals domain',
@@ -118,6 +125,17 @@ describe('ProposeCanonDomainsAction', () => {
             Confidence: 0.9,
             Weight: 0.7,
         });
+        // 1 concept proposal + 3 edge proposals, each linked via AppliedGraphConceptID / AppliedGraphEdgeID
+        expect(ledgerProposals).toHaveLength(4);
+        expect(ledgerProposals[0]).toMatchObject({
+            ProposalType: 'Create Canon Concept',
+            SamplerStrategy: 'DBAutoDoc',
+            Status: 'Awaiting Approval',
+            AppliedGraphConceptID: conceptRow['ID'],
+        });
+        expect(ledgerProposals.slice(1).map((p) => p['AppliedGraphEdgeID'])).toEqual(edges.map((e) => e['ID']));
+        // 3 entity sources on the concept proposal + 2 sources per edge proposal (entity + concept) = 9
+        expect(ledgerSources).toHaveLength(9);
     });
 
     it('surfaces a failed save with its message instead of reporting success', async () => {

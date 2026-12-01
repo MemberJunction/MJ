@@ -199,7 +199,7 @@ describe('GraphEvidenceRetractor', () => {
         // Their remaining inferred edges go with them.
         expect(w.deletedEdges.map((d) => d.ID)).toEqual(expect.arrayContaining(['e-k1-k3', 'e-i1-k8']));
         expect(w.edges.map((e) => e.ID)).toEqual(expect.arrayContaining(['e-k5-x', 'e-i1-k2']));
-        expect(result).toEqual({ EdgesRemoved: 9, ConceptsRemoved: 2 });
+        expect(result).toEqual({ EdgesRemoved: 9, ConceptsRemoved: 2, ReviewRequestsRaised: 0 });
     });
 
     it("retracts a content item's Mentions edges, keeping a concept that is still sourced", async () => {
@@ -207,7 +207,7 @@ describe('GraphEvidenceRetractor', () => {
         const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractContentItems(['i1']);
         expect(w.deletedEdges.map((d) => d.ID).sort()).toEqual(['e-i1-k2', 'e-i1-k8']);
         expect(w.deletedConcepts).toEqual([]);
-        expect(result).toEqual({ EdgesRemoved: 2, ConceptsRemoved: 0 });
+        expect(result).toEqual({ EdgesRemoved: 2, ConceptsRemoved: 0, ReviewRequestsRaised: 0 });
     });
 
     it('does not query graph types with an empty list when the concepts\' graphs are gone', async () => {
@@ -231,7 +231,7 @@ describe('GraphEvidenceRetractor', () => {
         const w = world();
         const retractor = new GraphEvidenceRetractor(makeProvider(w), user);
         await retractor.RetractChunks(['c1']);
-        expect(await retractor.RetractChunks(['c1'])).toEqual({ EdgesRemoved: 0, ConceptsRemoved: 0 });
+        expect(await retractor.RetractChunks(['c1'])).toEqual({ EdgesRemoved: 0, ConceptsRemoved: 0, ReviewRequestsRaised: 0 });
     });
 
     it('throws when an edge cannot be deleted, so the chunk stays pending', async () => {
@@ -260,7 +260,7 @@ describe('GraphEvidenceRetractor', () => {
         const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
         expect(w.deletedConcepts.sort()).toEqual(['k1', 'k8', 'k9']);
         expect(w.deletedConceptRecords.every((r) => r.InConceptScope)).toBe(true);
-        expect(result).toEqual({ EdgesRemoved: 11, ConceptsRemoved: 3 });
+        expect(result).toEqual({ EdgesRemoved: 11, ConceptsRemoved: 3, ReviewRequestsRaised: 0 });
 
         // Batch verification: only one non-SourcedFrom concept edge query for all orphans together
         const orphanEdgeQueries = w.edgeQueries.filter((f) => f.includes(`[SourceEntityID] = '${CONCEPTS}'`) && !f.includes("[EdgeType] = 'SourcedFrom'"));
@@ -369,5 +369,94 @@ describe('GraphEvidenceRetractor', () => {
         await expect(new GraphEvidenceRetractor(transactionalProvider, user).RetractChunks(['c1'])).rejects.toThrow(/could not delete orphaned concept/);
         expect(committed).toBe(0);
         expect(rolledBack).toBe(1);
+    });
+
+    it('D43: raises a Source Retraction proposal and non-waking review request in the same transaction when an Approved Canon concept loses its last SourcedFrom source', async () => {
+        const w = world();
+        const savedProposals: Array<Record<string, string | number | boolean | null>> = [];
+        const savedSources: Array<Record<string, string | number | boolean | null>> = [];
+        const savedRequests: Array<Record<string, string | number | boolean | null>> = [];
+        let committed = 0;
+        let rolledBack = 0;
+        let inTransaction = false;
+
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        const d43Provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                inTransaction = true;
+                return {
+                    IsNested: false,
+                    Commit: async () => {
+                        inTransaction = false;
+                        committed++;
+                    },
+                    Rollback: async () => {
+                        inTransaction = false;
+                        rolledBack++;
+                    },
+                };
+            },
+            EntityByName: (name: string) =>
+                name === 'MJ: AI Agent Learning Cycle Proposals'
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return { Success: true, Results: [{ ID: '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411', Name: 'Canon Reviewer' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: AI Agent Request Types') {
+                    return { Success: true, Results: [{ ID: '2ECB140B-1350-4F25-9E16-FA58F65AB7F9', Name: 'Canon Source Retraction Review' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            GetEntityObject: async (entityName: string) => {
+                const rec: Record<string, string | number | boolean | null | (() => void) | (() => Promise<boolean>)> = {
+                    ID: '',
+                    NewRecord: () => undefined,
+                    LatestResult: null,
+                    Save: async () => {
+                        expect(inTransaction).toBe(true);
+                        if (entityName === 'MJ: AI Agent Learning Cycle Proposals') {
+                            if (!rec.ID) {
+                                rec.ID = `p-${savedProposals.length + 1}`;
+                                savedProposals.push(rec as Record<string, string | number | boolean | null>);
+                            }
+                        } else if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                            rec.ID = `ps-${savedSources.length + 1}`;
+                            savedSources.push(rec as Record<string, string | number | boolean | null>);
+                        } else if (entityName === 'MJ: AI Agent Requests') {
+                            rec.ID = `req-${savedRequests.length + 1}`;
+                            savedRequests.push(rec as Record<string, string | number | boolean | null>);
+                        }
+                        return true;
+                    },
+                };
+                return rec;
+            },
+        });
+
+        const result = await new GraphEvidenceRetractor(d43Provider, user).RetractChunks(['c1']);
+        expect(committed).toBe(1);
+        expect(rolledBack).toBe(0);
+        expect(result.ReviewRequestsRaised).toBe(1);
+        // k4 (Approved in Canon) is kept, never deleted or deprecated
+        expect(w.concepts.find((c) => c.ID === 'k4')?.Status).toBe('Approved');
+        expect(savedProposals).toHaveLength(1);
+        expect(savedProposals[0].SamplerStrategy).toBe('Source Retraction');
+        expect(savedProposals[0].ProposalType).toBe('Deprecate Concept');
+        expect(savedProposals[0].AppliedGraphConceptID).toBe('k4');
+        expect(savedProposals[0].ApprovalRequestID).toBe('req-1');
+        expect(savedSources).toHaveLength(1);
+        expect(savedSources[0].SourceGraphConceptID).toBe('k4');
+        expect(savedRequests).toHaveLength(1);
+        expect(savedRequests[0].OriginatingAgentRunID).toBeNull();
+        expect(savedRequests[0].OriginatingTaskID).toBeNull();
+        expect(savedRequests[0].AgentID).toBe('8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411');
     });
 });

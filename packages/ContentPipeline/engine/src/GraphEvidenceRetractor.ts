@@ -39,8 +39,10 @@ import {
 } from '@memberjunction/core';
 import {
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    HasProposalLedgerEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    RaiseCanonSourceRetractionReview,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
@@ -50,12 +52,14 @@ const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
 const SOURCED_FROM = 'SourcedFrom';
 
-/** What one retraction removed. */
+/** What one retraction removed and which D43 Canon source-retraction review requests were raised. */
 export interface GraphEvidenceRetractionResult {
     /** `Inferred` edges deleted: the retracted records' edges and the edges of removed concepts together. */
     EdgesRemoved: number;
     /** Synthesized concepts deleted because no source was left. */
     ConceptsRemoved: number;
+    /** D43 review requests raised in the same transaction for `Approved` Canon concepts that lost their last source. */
+    ReviewRequestsRaised: number;
 }
 
 /** Retracts graph evidence derived from content items and chunks. Holds no state between calls. */
@@ -84,7 +88,7 @@ export class GraphEvidenceRetractor {
         const conceptEntityID = this.provider.EntityByName(CONCEPTS_ENTITY)?.ID;
         if (recordIDs.length === 0 || !entityID || !conceptEntityID) {
             // A provider without the graph entities holds no graph evidence to retract.
-            return { EdgesRemoved: 0, ConceptsRemoved: 0 };
+            return { EdgesRemoved: 0, ConceptsRemoved: 0, ReviewRequestsRaised: 0 };
         }
         const txProvider = isTransactionCapableProvider(this.provider) ? this.provider : undefined;
         if (!txProvider) {
@@ -93,11 +97,43 @@ export class GraphEvidenceRetractor {
         return RunInEntityTransaction(txProvider, async () => {
             const edges = await this.loadEdgesTouching(entityID, recordIDs, true);
             const affectedConcepts = this.conceptEndpoints(edges, conceptEntityID);
+            const conceptsLosingSource = this.conceptEndpoints(
+                edges.filter((e) => e.EdgeType === SOURCED_FROM),
+                conceptEntityID,
+            );
             let edgesRemoved = await this.deleteEdges(edges);
 
-            const orphans = await this.findOrphanedConcepts(affectedConcepts, conceptEntityID);
+            const { Orphans: orphans, SourcelessApprovedCanon: sourcelessApprovedCanon } = await this.classifyOrphanedConcepts(
+                affectedConcepts,
+                conceptsLosingSource,
+                conceptEntityID,
+            );
+
+            // D43: In the same transaction, keep every Approved concept in a Canon graph that lost
+            // its last SourcedFrom edge and raise a human review request to give it a new source or
+            // deprecate it. Never remove or deprecate it automatically.
+            let reviewRequestsRaised = 0;
+            if (sourcelessApprovedCanon.length > 0 && HasProposalLedgerEntity(this.provider)) {
+                for (const concept of sourcelessApprovedCanon) {
+                    const raised = await RaiseCanonSourceRetractionReview(
+                        {
+                            GraphID: concept.GraphID,
+                            ConceptID: concept.ID,
+                            ConceptName: concept.Name,
+                            RetractedEntityName: entityName,
+                            RetractedRecordIDs: recordIDs,
+                        },
+                        this.contextUser,
+                        this.provider,
+                    );
+                    if (!raised.AlreadyExisted) {
+                        reviewRequestsRaised++;
+                    }
+                }
+            }
+
             if (orphans.length === 0) {
-                return { EdgesRemoved: edgesRemoved, ConceptsRemoved: 0 };
+                return { EdgesRemoved: edgesRemoved, ConceptsRemoved: 0, ReviewRequestsRaised: reviewRequestsRaised };
             }
 
             const orphanIDs = orphans.map((c) => c.ID);
@@ -117,7 +153,11 @@ export class GraphEvidenceRetractor {
                     conceptsRemoved++;
                 }
             }
-            return { EdgesRemoved: edgesRemoved, ConceptsRemoved: conceptsRemoved };
+            return {
+                EdgesRemoved: edgesRemoved,
+                ConceptsRemoved: conceptsRemoved,
+                ReviewRequestsRaised: reviewRequestsRaised,
+            };
         });
     }
 
@@ -186,13 +226,20 @@ export class GraphEvidenceRetractor {
     }
 
     /**
-     * Of `conceptIDs`, the `Inferred` concepts with no `SourcedFrom` edge left and no child concept,
-     * except one `Approved` in a Canon graph.
+     * Classifies `conceptIDs` into:
+     * - `Orphans`: `Inferred` concepts with no `SourcedFrom` edge left and no child concept,
+     *   except ones `Approved` in a Canon graph.
+     * - `SourcelessApprovedCanon`: `Approved` concepts in a Canon graph that lost a `SourcedFrom`
+     *   edge in this retraction and now have zero `SourcedFrom` edges left (D43).
      */
-    private async findOrphanedConcepts(conceptIDs: UUIDSet, conceptEntityID: string): Promise<MJGraphConceptEntity[]> {
+    private async classifyOrphanedConcepts(
+        conceptIDs: UUIDSet,
+        conceptsLosingSource: UUIDSet,
+        conceptEntityID: string,
+    ): Promise<{ Orphans: MJGraphConceptEntity[]; SourcelessApprovedCanon: MJGraphConceptEntity[] }> {
         const ids = Array.from(conceptIDs);
         if (ids.length === 0) {
-            return [];
+            return { Orphans: [], SourcelessApprovedCanon: [] };
         }
         const list = inList(ids);
         const rv = RunView.FromMetadataProvider(this.provider);
@@ -209,7 +256,7 @@ export class GraphEvidenceRetractor {
                 { EntityName: CONCEPTS_ENTITY, Fields: ['ID', 'ParentID'], ExtraFilter: `[ParentID] IN (${list})`, ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
                 {
                     EntityName: CONCEPTS_ENTITY,
-                    ExtraFilter: `[ID] IN (${list}) AND [Origin] = 'Inferred'`,
+                    ExtraFilter: `[ID] IN (${list}) AND ([Origin] = 'Inferred' OR [Status] = 'Approved')`,
                     ResultType: 'entity_object',
                     IgnoreMaxRows: true,
                     BypassCache: true,
@@ -224,9 +271,17 @@ export class GraphEvidenceRetractor {
         }
         const stillSourced = new UUIDSet((sources.Results as Array<{ SourceRecordID: string }>).map((r) => r.SourceRecordID));
         const parents = new UUIDSet((children.Results as Array<{ ParentID: string }>).map((r) => r.ParentID));
-        const orphans = (candidates.Results as MJGraphConceptEntity[]).filter((c) => !stillSourced.Has(c.ID) && !parents.Has(c.ID));
-        const canonGraphs = await this.canonGraphIDs(orphans.filter((c) => c.Status === 'Approved').map((c) => c.GraphID));
-        return orphans.filter((c) => !(c.Status === 'Approved' && canonGraphs.Has(c.GraphID)));
+        const allCandidates = candidates.Results as MJGraphConceptEntity[];
+        const sourceless = allCandidates.filter((c) => !stillSourced.Has(c.ID));
+        const canonGraphs = await this.canonGraphIDs(sourceless.filter((c) => c.Status === 'Approved').map((c) => c.GraphID));
+
+        const sourcelessApprovedCanon = sourceless.filter(
+            (c) => c.Status === 'Approved' && canonGraphs.Has(c.GraphID) && conceptsLosingSource.Has(c.ID),
+        );
+        const orphans = sourceless.filter(
+            (c) => c.Origin === 'Inferred' && !parents.Has(c.ID) && !(c.Status === 'Approved' && canonGraphs.Has(c.GraphID)),
+        );
+        return { Orphans: orphans, SourcelessApprovedCanon: sourcelessApprovedCanon };
     }
 
     /** Of `graphIDs`, the graphs whose type is a Canon type. */

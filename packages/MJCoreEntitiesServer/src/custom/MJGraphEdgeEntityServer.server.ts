@@ -26,6 +26,7 @@ import {
     type GraphDataProvider,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { CheckInitialPipelineProvenanceSource, IsInitialPipelineProvenanceEdge } from './graphInitialProvenanceCheck';
 import {
     CheckGraphApproveAuthorization,
     CheckGraphUseAuthorization,
@@ -663,18 +664,10 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         }
 
         if (errors.length === 0 && this.endpointsDirty()) {
-            errors.push(
-                ...(await CheckGraphEdgeEndpointsExist(
-                    {
-                        SourceEntityID: this.SourceEntityID,
-                        SourceRecordID: this.SourceRecordID,
-                        TargetEntityID: this.TargetEntityID,
-                        TargetRecordID: this.TargetRecordID,
-                    },
-                    provider,
-                    this.ContextCurrentUser,
-                )),
-            );
+            const initialProv = { IsSaved: this.IsSaved, GraphID: this.GraphID, EdgeTypeName: edgeType?.Name, Origin: this.Origin, Status: this.Status, SourceEntityID: this.SourceEntityID, SourceRecordID: this.SourceRecordID };
+            const useInitialProv = IsInitialPipelineProvenanceEdge(initialProv, provider, this.ContextCurrentUser);
+            if (useInitialProv) { errors.push(...(await CheckInitialPipelineProvenanceSource(initialProv, provider))); }
+            errors.push(...(await CheckGraphEdgeEndpointsExist({ SourceEntityID: useInitialProv ? null : this.SourceEntityID, SourceRecordID: useInitialProv ? null : this.SourceRecordID, TargetEntityID: this.TargetEntityID, TargetRecordID: this.TargetRecordID }, provider, this.ContextCurrentUser)));
         }
 
         if (errors.length > 0) {

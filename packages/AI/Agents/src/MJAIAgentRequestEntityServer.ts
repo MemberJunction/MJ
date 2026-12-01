@@ -42,9 +42,22 @@
  * ask that has already been answered.
  */
 
-import { BaseEntity, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, ServerOperationScopeManager, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MJAIAgentRequestEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import {
+    CANON_AUDIT_REQUEST_TYPE_ID,
+    CANON_AUDIT_REQUEST_TYPE_NAME,
+    IsCanonProposalSettlementRequestType,
+    IsCanonReviewerAgent,
+    IsNonWakingCanonRequestTypeID,
+    IsNonWakingCanonRequestTypeName,
+    MJAIAgentRequestEntity,
+    MJAIAgentRunEntity,
+    MJAIAgentRunStepEntity,
+    MJConversationDetailEntity,
+    ParseProposalSettlementMetadata,
+    SettleProposalFromAgentRequest,
+} from '@memberjunction/core-entities';
 import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { AgentRunner } from './AgentRunner';
@@ -154,6 +167,31 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
     }
 
+    /** True when this request belongs to a non-waking Canon governance workflow (Slice 4.2, §5.3). */
+    private isNonWakingCanonGovernanceRequest(): boolean {
+        return (
+            IsNonWakingCanonRequestTypeName(this.RequestType) ||
+            IsNonWakingCanonRequestTypeID(this.RequestTypeID) ||
+            IsCanonReviewerAgent(this.AgentID, this.Agent) ||
+            ParseProposalSettlementMetadata(this.ResponseSchema) != null
+        );
+    }
+
+    /** True when answering this request should synchronously settle a linked ledger proposal. */
+    private isCanonProposalSettlementRequest(): boolean {
+        const isD69Audit =
+            (typeof this.RequestType === 'string' && this.RequestType.trim().toLowerCase() === CANON_AUDIT_REQUEST_TYPE_NAME.toLowerCase()) ||
+            (this.RequestTypeID != null && UUIDsEqual(this.RequestTypeID, CANON_AUDIT_REQUEST_TYPE_ID));
+        if (isD69Audit) {
+            return false;
+        }
+        return (
+            IsCanonProposalSettlementRequestType(this.RequestType, this.RequestTypeID) ||
+            ParseProposalSettlementMetadata(this.ResponseSchema) != null ||
+            IsCanonReviewerAgent(this.AgentID, this.Agent)
+        );
+    }
+
     /** Whether this save runs inside the task-graph dispatcher's runtime-security scope, bound to its user. */
     private inDispatcherScope(): boolean {
         // No user, no scope: without one, IsOperationActive would match a frame bound to anybody.
@@ -206,11 +244,47 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         const answeredByProvider = this.providerAnswer != null && SameHumanTaskProvider(this.providerAnswer.ProviderKey, this.HumanTaskProvider);
         this.providerAnswer = null;
 
+        const isNonWakingCanon = this.isNonWakingCanonGovernanceRequest();
+        const isProposalSettlement = isNonWakingCanon && this.isCanonProposalSettlementRequest();
+        const md = this.ProviderToUse as unknown as IMetadataProvider;
+
+        // Slice 4.2 / §5.3 Auto-Resume Trap guard:
+        // Canon governance requests (Learning Cycle Proposal Approval, Canon Source Retraction Review,
+        // Canon Judged Precision Audit, or any request owned by Canon Reviewer / carrying
+        // canonProposalSettlement metadata) NEVER resume or wake an agent. When a proposal review
+        // request transitions from 'Requested' to a responded status, settle the linked proposal
+        // synchronously in the same transaction so target-record permission failures roll back cleanly.
+        if (isProposalSettlement && wasRequested && isNowResponded && this.ContextCurrentUser) {
+            const txProvider =
+                md && 'SupportsEntityTransactions' in md && 'BeginEntityTransaction' in md
+                    ? (md as Parameters<typeof RunInEntityTransaction>[0])
+                    : undefined;
+            const settledOk = await RunInEntityTransaction(txProvider, async () => {
+                const innerSaved = await super.Save(options);
+                if (!innerSaved) {
+                    return false;
+                }
+                await SettleProposalFromAgentRequest(this, this.ContextCurrentUser!, md);
+                return true;
+            });
+            if (!settledOk) {
+                return false;
+            }
+            if (this.HumanTaskProvider && !answeredByProvider) {
+                this.withdrawProviderTask();
+            }
+            return true;
+        }
+
         const saved = await super.Save(options);
         if (!saved) return false;
 
         if (wasRequested && isNowResponded && this.HumanTaskProvider && !answeredByProvider) {
             this.withdrawProviderTask();
+        }
+
+        if (isNonWakingCanon) {
+            return true;
         }
 
         // Only trigger resumption when:
@@ -243,7 +317,6 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             this.OriginatingTaskID == null &&
             this.AgentID != null
         ) {
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
             if (wasRequested && isNowResponded) {
                 // Action-created approval or inter-agent request was resolved — schedule immediate AgentWake
                 AgentWakeTriggerService.Instance.TriggerWakeOnAgentRequestResolution(

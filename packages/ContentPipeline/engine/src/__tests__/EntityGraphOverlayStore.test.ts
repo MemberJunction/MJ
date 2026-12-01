@@ -147,16 +147,23 @@ function sourcedFrom(): SynthesizedGraphEdge {
 }
 
 describe('EntityGraphOverlayStore.UpsertEdges', () => {
-    it('saves each synthesized edge inside the pipeline approval scope, bound to the run user', async () => {
+    it('writes Proposed edges without entering the pipeline approval scope (Frozen Test #8)', async () => {
         const saves: SaveRecord[] = [];
-        const saved = await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Approved', runUser, makeProvider(saves));
+        const saved = await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, makeProvider(saves));
         expect(saved).toBe(1);
-        expect(saves).toEqual([{ Origin: 'Inferred', Status: 'Approved', InScope: true }]);
+        expect(saves).toEqual([{ Origin: 'Inferred', Status: 'Proposed', InScope: false }]);
+        expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Edges', runUser)).toBe(false);
     });
 
-    it('leaves no scope behind once the save is done', async () => {
-        await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Approved', runUser, makeProvider([]));
-        expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Edges', runUser)).toBe(false);
+    it('refuses Approved or Provisional status on proposer writes (Frozen Test #8)', async () => {
+        const saves: SaveRecord[] = [];
+        await expect(
+            new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Approved', runUser, makeProvider(saves)),
+        ).rejects.toThrow(/Frozen Test #8/);
+        await expect(
+            new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Provisional', runUser, makeProvider(saves)),
+        ).rejects.toThrow(/Frozen Test #8/);
+        expect(saves).toEqual([]);
     });
 });
 
@@ -343,14 +350,25 @@ function synthesizedConcept(existingId?: string): SynthesizedGraphConcept {
 }
 
 describe('EntityGraphOverlayStore.UpsertConcept', () => {
-    it('saves a newly created Approved concept inside the pipeline approval scope AND suppresses post-save vector sync to prevent double-embedding (finding 142)', async () => {
+    it('saves a newly created Proposed concept without entering the pipeline approval scope AND suppresses post-save vector sync to prevent double-embedding (finding 142, Frozen Test #8)', async () => {
         const saves: ConceptSaveRecord[] = [];
         expect(IsConceptVectorSyncSuppressed()).toBe(false);
-        const id = await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Approved', runUser, makeConceptProvider(saves));
+        const id = await new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Proposed', runUser, makeConceptProvider(saves));
         expect(id).toBe(CONCEPT_ID);
-        expect(saves).toEqual([{ Name: 'Grace Period', Status: 'Approved', InScope: true, VectorSyncSuppressed: true }]);
+        expect(saves).toEqual([{ Name: 'Grace Period', Status: 'Proposed', InScope: false, VectorSyncSuppressed: true }]);
         expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Concepts', runUser)).toBe(false);
         expect(IsConceptVectorSyncSuppressed()).toBe(false);
+    });
+
+    it('refuses Approved or Provisional status when creating a concept (Frozen Test #8)', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        await expect(
+            new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Approved', runUser, makeConceptProvider(saves)),
+        ).rejects.toThrow(/Frozen Test #8/);
+        await expect(
+            new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Provisional', runUser, makeConceptProvider(saves)),
+        ).rejects.toThrow(/Frozen Test #8/);
+        expect(saves).toEqual([]);
     });
 
     it('never changes an existing concept, whatever its status: no Save() for Draft, Proposed, Provisional, Approved or Deprecated (finding 84)', async () => {
