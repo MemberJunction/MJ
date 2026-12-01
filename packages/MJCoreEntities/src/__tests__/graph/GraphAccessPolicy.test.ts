@@ -1081,5 +1081,48 @@ describe('Graph access policies', () => {
                 sysSpy.mockRestore();
             }
         });
+
+        it('Finding 392: text-matching FindConcepts, ExplainConcept(byName), and SemanticGraph ResolveSeeds drop Redacted concepts while ID lookup & traversal still allow them', async () => {
+            const { engine, provider } = await engineWith(provenanceRows());
+            // P.ConceptMixed ('Shared Pricing') is Redacted for analyst and Allowed for executive
+            const execFind = await CanonGraphEngine.Instance.FindConcepts('Shared Pricing', executive, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(execFind.some((n) => n.RecordID === P.ConceptMixed)).toBe(true);
+
+            // Searching by hidden real name as analyst MUST return 0 matches across FindConcepts, ExplainConcept, and ResolveSeeds
+            const analystFind = await CanonGraphEngine.Instance.FindConcepts('Shared Pricing', analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystFind.some((n) => n.RecordID === P.ConceptMixed)).toBe(false);
+
+            const analystExplainByName = await CanonGraphEngine.Instance.ExplainConcept('Shared Pricing', analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystExplainByName.Status).toBe('NoMatch');
+
+            const analystSeeds = await CanonGraphEngine.Instance.AsExpansionService().ResolveSeeds(
+                'Shared Pricing',
+                ['Library Knowledge'],
+                analyst,
+                provider,
+            );
+            expect(analystSeeds.some((s) => s.RecordID === P.ConceptMixed)).toBe(false);
+
+            // Reached by ID or traversal still surfaces the Redacted node with neutral label
+            const analystExplainById = await CanonGraphEngine.Instance.ExplainConcept(P.ConceptMixed, analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystExplainById.Status).toBe('Matched');
+            expect(analystExplainById.Explanation?.Concept.Label).not.toBe('Shared Pricing');
+
+            const traversed = await engine.FilterNodesForUser([conceptRef(P.ConceptMixed)], analyst, undefined, { Provider: provider });
+            expect(traversed.size).toBe(1);
+            expect(Array.from(traversed.values())[0].IsRedacted).toBe(true);
+        });
     });
 });

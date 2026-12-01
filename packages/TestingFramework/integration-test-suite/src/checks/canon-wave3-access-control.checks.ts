@@ -293,7 +293,34 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 const actionJson = JSON.stringify({ OutputParams: outputParams, Message: actionRes.Message ?? '' });
                 Assert(!actionJson.includes(secretToken) && !actionJson.includes(secretSpec), 'Get Graph Context must never leak hidden concept text');
 
-                // 6. Finding 375: MJ: Record Changes enforces per-concept visibility (Hidden dropped, Redacted JSON stripped)
+                // 6. Findings 375 & 394: MJ: Record Changes enforces per-concept visibility (non-vacuous: Owner sees >=1 row first!)
+                const ownerHiddenRc = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: `EntityID = '${EscapeSQLString(conceptEntity.ID)}' AND RecordID LIKE '%${EscapeSQLString(cHidden.ID)}%'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(
+                    ownerHiddenRc.Success && ownerHiddenRc.Results.length >= 1,
+                    'Finding 394 non-vacuity: Owner must see at least 1 Record Change row for cHidden',
+                );
+                const ownerPartialRc = await rv.RunView<{ ID: string }>(
+                    {
+                        EntityName: 'MJ: Record Changes',
+                        ExtraFilter: `EntityID = '${EscapeSQLString(conceptEntity.ID)}' AND RecordID LIKE '%${EscapeSQLString(cPartial.ID)}%'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(
+                    ownerPartialRc.Success && ownerPartialRc.Results.length >= 1,
+                    'Finding 394 non-vacuity: Owner must see at least 1 Record Change row for cPartial',
+                );
+
                 const hiddenRc = await rv.RunView<{ ID: string; FullRecordJSON: string | null; ChangesJSON: string | null }>(
                     {
                         EntityName: 'MJ: Record Changes',
@@ -309,28 +336,51 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     FullRecordJSON: string | null;
                     ChangesJSON: string | null;
                     ChangesDescription: string | null;
+                    Comments: string | null;
+                    ErrorLog: string | null;
                 }>(
                     {
                         EntityName: 'MJ: Record Changes',
                         ExtraFilter: `EntityID = '${EscapeSQLString(conceptEntity.ID)}' AND RecordID LIKE '%${EscapeSQLString(cPartial.ID)}%'`,
-                        Fields: ['ID', 'FullRecordJSON', 'ChangesJSON', 'ChangesDescription'],
+                        Fields: ['ID', 'FullRecordJSON', 'ChangesJSON', 'ChangesDescription', 'Comments', 'ErrorLog'],
                         ResultType: 'simple',
                     },
                     alice.User,
                 );
-                Assert(partialRc.Success, `Record Changes lookup for partial concept failed: ${partialRc.ErrorMessage}`);
+                Assert(partialRc.Success && partialRc.Results.length >= 1, `Record Changes lookup for partial concept failed or returned 0 rows: ${partialRc.ErrorMessage}`);
                 const partialRcJson = JSON.stringify(partialRc.Results);
                 Assert(
                     !partialRcJson.includes(partialToken) && !partialRcJson.includes(partialSpec),
-                    'Finding 375: Record Changes must never leak redacted concept text',
+                    'Finding 375/394: Record Changes must never leak redacted concept text',
                 );
                 for (const row of partialRc.Results) {
-                    AssertEqual(row.FullRecordJSON, null, 'Finding 375: Redacted concept Record Change must null FullRecordJSON');
-                    AssertEqual(row.ChangesJSON, null, 'Finding 375: Redacted concept Record Change must null ChangesJSON');
-                    AssertEqual(row.ChangesDescription, null, 'Finding 375: Redacted concept Record Change must null ChangesDescription');
+                    AssertEqual(row.FullRecordJSON, null, 'Finding 394: Redacted concept Record Change must null FullRecordJSON');
+                    AssertEqual(row.ChangesJSON, null, 'Finding 394: Redacted concept Record Change must null ChangesJSON');
+                    AssertEqual(row.ChangesDescription, null, 'Finding 394: Redacted concept Record Change must null ChangesDescription');
+                    AssertEqual(row.Comments, null, 'Finding 394: Redacted concept Record Change must null Comments');
+                    AssertEqual(row.ErrorLog, null, 'Finding 394: Redacted concept Record Change must null ErrorLog');
                 }
 
-                // 7. Finding 381: Real SearchEngine.Search(...) over live DB + GraphSearchProvider + EntitySearchProvider
+                // 7. Finding 392: Searching redacted concept's real name confirms nothing in FindConcepts, ExplainConcept, or SearchEngine
+                const findPartialByName = await CanonGraphEngine.Instance.FindConcepts(partialToken, alice.User, {
+                    GraphNames: [graph.Name],
+                    Provider: ctx.Provider,
+                });
+                Assert(
+                    !findPartialByName.some((n) => UUIDsEqual(n.RecordID, cPartial.ID)),
+                    'Finding 392: FindConcepts searching redacted concept real name must return no result for it',
+                );
+                const explainPartialByName = await CanonGraphEngine.Instance.ExplainConcept(partialToken, alice.User, {
+                    GraphNames: [graph.Name],
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(
+                    explainPartialByName.Status,
+                    'NoMatch',
+                    'Finding 392: ExplainConcept searching redacted concept real name must return NoMatch',
+                );
+
+                // 8. Finding 381: Real SearchEngine.Search(...) over live DB + GraphSearchProvider + EntitySearchProvider
                 const priorExpansionSvc = GetRegisteredGraphExpansionService();
                 RegisterGraphExpansionService(CanonGraphEngine.Instance.AsExpansionService());
                 cleanups.push(async () => {
@@ -369,7 +419,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     'Finding 381: real SearchEngine.Search must not leak hidden concept text',
                 );
 
-                // Alice real SearchEngine.Search on partial/redacted concept -> 0 leaked text
+                // Alice real SearchEngine.Search on partial/redacted concept -> 0 results for cPartial AND 0 leaked text (Finding 392)
                 const alicePartialSearch = await SearchEngine.Instance.Search(
                     { Query: partialToken, Filters: searchFilters, MaxResults: 10 },
                     alice.User,
@@ -377,8 +427,12 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 Assert(alicePartialSearch.Success, `Alice partial SearchEngine.Search failed: ${alicePartialSearch.ErrorMessage}`);
                 const alicePartialSearchJson = JSON.stringify(alicePartialSearch.Results);
                 Assert(
+                    !alicePartialSearch.Results.some((r) => UUIDsEqual(r.RecordID, cPartial.ID)),
+                    'Finding 392: real SearchEngine.Search for redacted concept real name must return no result for it',
+                );
+                Assert(
                     !alicePartialSearchJson.includes(partialToken) && !alicePartialSearchJson.includes(partialSpec),
-                    'Finding 381: real SearchEngine.Search must not leak redacted concept text',
+                    'Finding 381/392: real SearchEngine.Search must not leak redacted concept text',
                 );
 
                 // Alice real SearchEngine.Search on visible delegated concept -> succeeds and returns cDelegVisible

@@ -2584,6 +2584,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                         Label: NeutralGraphNodeLabel(currentView.EntityName, currentView.RecordID),
                         Description: null,
                         ApprovedSnapshot: undefined,
+                        IsRedacted: true,
                     };
                     delete redacted.EffectiveFrom;
                     delete redacted.EffectiveTo;
@@ -2828,6 +2829,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 Label: NeutralGraphNodeLabel(view.EntityName, view.RecordID),
                 Description: null,
                 ApprovedSnapshot: undefined,
+                IsRedacted: true,
             };
             delete redacted.EffectiveFrom;
             delete redacted.EffectiveTo;

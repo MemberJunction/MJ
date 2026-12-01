@@ -39,7 +39,11 @@ import {
     GraphRecordChangesPostRunViewHook,
     GraphRecordChangesPreRunViewHook,
 } from '../custom/GraphRecordChangesReadSecurityHook';
-import { MJGraphEntityServer, PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE } from '../custom/MJGraphEntityServer.server';
+import {
+    GRAPH_WRITE_DENIED_MESSAGE,
+    MJGraphEntityServer,
+    PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE,
+} from '../custom/MJGraphEntityServer.server';
 import { MJGraphPermissionEntityServer } from '../custom/MJGraphPermissionEntityServer.server';
 import { EvaluateGraphLinkWriteAccess, MJGraphLinkEntityServer } from '../custom/MJGraphLinkEntityServer.server';
 import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
@@ -684,14 +688,14 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             expect(await gA.Delete()).toBe(true);
             expect(events).toEqual(['begin', 'del-perm-self', 'del-perm-other', 'del-graph', 'commit']);
 
-            // 2. Caller with only Use on GRAPH_B is refused BEFORE deleting any child permissions
+            // 2. Caller with only Use on GRAPH_B is refused BEFORE opening a transaction or deleting child permissions (Finding 393)
             events.length = 0;
             const gB = new MJGraphEntityServer(graphEntityInfo);
             gB.ContextCurrentUser = devUser;
             Object.defineProperty(gB, 'ProviderToUse', { get: () => txProvider, configurable: true });
             await gB.LoadFromData({ ID: GRAPH_B, Name: 'Graph B' });
             expect(await gB.Delete()).toBe(false);
-            expect(events).toEqual(['begin', 'rollback']);
+            expect(events).toEqual([]);
 
             // 3. When super.Delete fails, transaction rolls back
             events.length = 0;
@@ -824,42 +828,103 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 ID: 'rc-hidden',
                 EntityID: ENT_CONCEPTS,
                 RecordID: `ID|${C_HIDDEN}`,
+                UserID: devUser.ID,
+                Type: 'Update',
+                Source: 'Internal',
+                ChangedAt: '2026-01-01T00:00:00Z',
+                Status: 'Complete',
+                __mj_CreatedAt: '2026-01-01T00:00:00Z',
+                __mj_UpdatedAt: '2026-01-01T00:00:00Z',
                 FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'SECRET_HIDDEN_NAME' }),
                 ChangesJSON: JSON.stringify({ Name: { OldValue: 'a', NewValue: 'SECRET_HIDDEN_NAME' } }),
                 ChangesDescription: 'Updated SECRET_HIDDEN_NAME',
+                ErrorLog: 'err SECRET_HIDDEN_NAME',
+                Comments: 'comment SECRET_HIDDEN_NAME',
+                RestoreReason: 'restore SECRET_HIDDEN_NAME',
+                ChangeContext: 'ctx SECRET_HIDDEN_NAME',
             }),
             Object.freeze({
                 ID: 'rc-redacted',
                 EntityID: ENT_CONCEPTS,
                 RecordID: `ID|${C_REDACTED}`,
+                UserID: devUser.ID,
+                Type: 'Update',
+                Source: 'Internal',
+                ChangedAt: '2026-01-01T00:00:00Z',
+                Status: 'Complete',
+                __mj_CreatedAt: '2026-01-01T00:00:00Z',
+                __mj_UpdatedAt: '2026-01-01T00:00:00Z',
                 FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'SECRET_REDACTED_NAME' }),
                 ChangesJSON: JSON.stringify({ Name: { OldValue: 'x', NewValue: 'SECRET_REDACTED_NAME' } }),
                 ChangesDescription: 'Updated SECRET_REDACTED_NAME',
+                ErrorLog: 'err SECRET_REDACTED_NAME',
+                Comments: 'comment SECRET_REDACTED_NAME',
+                RestoreReason: 'restore SECRET_REDACTED_NAME',
+                ChangeContext: 'ctx SECRET_REDACTED_NAME',
             }),
             Object.freeze({
-                ID: 'rc-allowed',
+                ID: 'rc-allowed-hidden-parent',
                 EntityID: ENT_CONCEPTS,
                 RecordID: `ID|${C_ALLOWED}`,
-                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_ALLOWED_NAME' }),
-                ChangesJSON: JSON.stringify({ Name: { OldValue: 'p', NewValue: 'PUBLIC_ALLOWED_NAME' } }),
+                UserID: devUser.ID,
+                Type: 'Update',
+                Source: 'Internal',
+                ChangedAt: '2026-01-01T00:00:00Z',
+                Status: 'Complete',
+                __mj_CreatedAt: '2026-01-01T00:00:00Z',
+                __mj_UpdatedAt: '2026-01-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_ALLOWED_NAME', ParentID: C_HIDDEN, Parent: 'SECRET_PARENT_NAME' }),
+                ChangesJSON: JSON.stringify({ Parent: { OldValue: null, NewValue: 'SECRET_PARENT_NAME' }, ParentID: { OldValue: null, NewValue: C_HIDDEN } }),
+                ChangesDescription: 'Set Parent to SECRET_PARENT_NAME',
+            }),
+            Object.freeze({
+                ID: 'rc-allowed-ok-parent',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_ALLOWED}`,
+                UserID: devUser.ID,
+                Type: 'Update',
+                Source: 'Internal',
+                ChangedAt: '2026-01-01T00:00:00Z',
+                Status: 'Complete',
+                __mj_CreatedAt: '2026-01-01T00:00:00Z',
+                __mj_UpdatedAt: '2026-01-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_ALLOWED_NAME', ParentID: C_ALLOWED, Parent: 'PUBLIC_PARENT_NAME' }),
+                ChangesJSON: JSON.stringify({ Parent: { OldValue: null, NewValue: 'PUBLIC_PARENT_NAME' } }),
                 ChangesDescription: 'Updated PUBLIC_ALLOWED_NAME',
             }),
         ]);
         const out = await GraphRecordChangesPostRunViewHook(
             { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
-            { Success: true, Results: frozenRows as unknown[], RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            { Success: true, Results: frozenRows as unknown[], RowCount: 4, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             devUser,
             conceptProv,
         );
         const rows = out.Results as Array<Record<string, unknown>>;
-        expect(rows.map((r) => r['ID'])).toEqual(['rc-redacted', 'rc-allowed']);
+        expect(rows.map((r) => r['ID'])).toEqual(['rc-redacted', 'rc-allowed-hidden-parent', 'rc-allowed-ok-parent']);
+        // Finding 394: Redacted row keeps ONLY allow-listed structural columns; nulls payloads AND ErrorLog/Comments/RestoreReason/ChangeContext
+        expect(rows[0]['UserID']).toBe(devUser.ID);
+        expect(rows[0]['Type']).toBe('Update');
+        expect(rows[0]['Source']).toBe('Internal');
+        expect(rows[0]['Status']).toBe('Complete');
+        expect(rows[0]['__mj_CreatedAt']).toBe('2026-01-01T00:00:00Z');
         expect(rows[0]['FullRecordJSON']).toBeNull();
         expect(rows[0]['ChangesJSON']).toBeNull();
         expect(rows[0]['ChangesDescription']).toBeNull();
+        expect(rows[0]['ErrorLog']).toBeNull();
+        expect(rows[0]['Comments']).toBeNull();
+        expect(rows[0]['RestoreReason']).toBeNull();
+        expect(rows[0]['ChangeContext']).toBeNull();
+        // Finding 394: Allowed concept with Hidden parent strips `Parent` from FullRecordJSON & ChangesJSON
         expect(rows[1]['FullRecordJSON']).toContain('PUBLIC_ALLOWED_NAME');
+        expect(rows[1]['FullRecordJSON']).not.toContain('SECRET_PARENT_NAME');
+        expect(rows[1]['ChangesJSON']).not.toContain('SECRET_PARENT_NAME');
+        expect(rows[1]['ChangesDescription']).toBeNull();
+        // Allowed concept with Allowed parent keeps Parent intact
+        expect(rows[2]['FullRecordJSON']).toContain('PUBLIC_PARENT_NAME');
         const serialized = JSON.stringify(rows);
         expect(serialized).not.toContain('SECRET_HIDDEN_NAME');
         expect(serialized).not.toContain('SECRET_REDACTED_NAME');
+        expect(serialized).not.toContain('SECRET_PARENT_NAME');
     });
 
     it('Finding 380 (D31): MJGraphEntityServer enforces PublishNonHumanApprovals guard (refuses agent runs, non-approvers, direct None, tx vars; allows direct Owner & per-graph Approve)', async () => {
@@ -1004,5 +1069,82 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         const changes = await fakeDb.GetRecordChanges('MJ: Graph Links', CompositeKey.FromID('l-1'), devUser);
         expect(changes).toEqual([]);
         logErrSpy.mockRestore();
+    });
+
+    it('Finding 393: MJGraphEntityServer requires Approve (or Owner) for ANY update and EVERY delete path, and refuses tx-variable bindings', async () => {
+        const graphEntityInfo = new EntityInfo({
+            ID: ENT_GRAPHS,
+            Name: 'MJ: Graphs',
+            Fields: [
+                new EntityFieldInfo({ ID: 'fg-1', EntityID: ENT_GRAPHS, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: true, Sequence: 1 }),
+                new EntityFieldInfo({ ID: 'fg-2', EntityID: ENT_GRAPHS, Name: 'Name', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 2 }),
+                new EntityFieldInfo({ ID: 'fg-3', EntityID: ENT_GRAPHS, Name: 'GraphTypeID', Type: 'uniqueidentifier', AllowUpdateAPI: true, Sequence: 3 }),
+                new EntityFieldInfo({ ID: 'fg-4', EntityID: ENT_GRAPHS, Name: 'Status', Type: 'nvarchar', AllowUpdateAPI: true, Sequence: 4 }),
+                new EntityFieldInfo({ ID: 'fg-5', EntityID: ENT_GRAPHS, Name: 'PublishNonHumanApprovals', Type: 'bit', AllowUpdateAPI: true, Sequence: 5 }),
+            ],
+        });
+        const readOnlyUser = makeUser('88888888-8888-4000-8000-000000000099', [{ id: ROLE_UI, name: 'UI' }]);
+        const graphProvider = makeProvider([
+            { ID: 'gp-ro', GraphID: GRAPH_B, UserID: readOnlyUser.ID, RoleID: null, PermissionLevel: 'Read' },
+            { ID: 'gp-app', GraphID: GRAPH_A, UserID: devUser.ID, RoleID: null, PermissionLevel: 'Approve' },
+        ]);
+
+        const loadGraph = async (graphId: string, user: UserInfo, prov: IMetadataProvider = graphProvider) => {
+            const g = new MJGraphEntityServer(graphEntityInfo);
+            g.ContextCurrentUser = user;
+            Object.defineProperty(g, 'ProviderToUse', { get: () => prov, configurable: true });
+            await g.LoadFromData({ ID: graphId, Name: 'MJ Canon', GraphTypeID: '11111111-1111-4000-8000-0000000000aa', Status: 'Active', PublishNonHumanApprovals: false });
+            return g;
+        };
+
+        // 1. Read-only actor refused on EVERY field (Name, GraphTypeID, Status, PublishNonHumanApprovals)
+        for (const mutate of [
+            (g: MJGraphEntityServer) => { g.Name = 'Renamed Away'; },
+            (g: MJGraphEntityServer) => { g.GraphTypeID = '11111111-1111-4000-8000-0000000000bb'; },
+            (g: MJGraphEntityServer) => { g.Status = 'Archived'; },
+            (g: MJGraphEntityServer) => { g.PublishNonHumanApprovals = true; },
+        ]) {
+            const g = await loadGraph(GRAPH_B, readOnlyUser);
+            mutate(g);
+            const val = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => g.ValidateAsync());
+            expect(val.Success).toBe(false);
+            expect(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => g.Save({ SkipAsyncValidation: true }))).toBe(false);
+        }
+
+        // 2. Read-only actor refused on Delete across ALL paths (non-transactional, TransactionGroup, ReplayOnly)
+        const superDeleteSpy = vi.spyOn(Object.getPrototypeOf(MJGraphEntityServer.prototype), 'Delete').mockResolvedValue(true);
+        try {
+            const gNonTx = await loadGraph(GRAPH_B, readOnlyUser);
+            expect(await gNonTx.Delete()).toBe(false);
+            expect(gNonTx.LatestResult?.Message).toBe(GRAPH_WRITE_DENIED_MESSAGE);
+
+            const gTxGroup = await loadGraph(GRAPH_B, readOnlyUser);
+            gTxGroup.TransactionGroup = { Variables: [], PendingTransactions: [] } as never;
+            expect(await gTxGroup.Delete()).toBe(false);
+
+            const gReplay = await loadGraph(GRAPH_B, readOnlyUser);
+            expect(await gReplay.Delete({ ReplayOnly: true })).toBe(false);
+
+            // 3. Transaction-variable bindings on Name, GraphTypeID, Status, PublishNonHumanApprovals all refused (even for Owner)
+            for (const fieldName of ['Name', 'GraphTypeID', 'Status', 'PublishNonHumanApprovals'] as const) {
+                const gTx = await loadGraph(GRAPH_A, ownerUser);
+                const txVar = new TransactionVariable(`v_${fieldName}`, gTx as never, fieldName, 'Use', fieldName);
+                gTx.TransactionGroup = { Variables: [txVar], PendingTransactions: [{ BaseEntity: gTx }] } as never;
+                const val = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => gTx.ValidateAsync());
+                expect(val.Success).toBe(false);
+                expect(val.Errors[0]?.Source).toBe(fieldName);
+            }
+
+            // 4. Non-Owner holding per-graph Approve on GRAPH_A succeeds on update (Name/GraphTypeID/Status) and delete
+            const gApprove = await loadGraph(GRAPH_A, devUser);
+            gApprove.Name = 'Legitimate Rename';
+            gApprove.Status = 'Archived';
+            const approveVal = await gApprove.ValidateAsync();
+            expect(approveVal.Success).toBe(true);
+            expect(await gApprove.Delete()).toBe(true);
+            expect(superDeleteSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            superDeleteSpy.mockRestore();
+        }
     });
 });

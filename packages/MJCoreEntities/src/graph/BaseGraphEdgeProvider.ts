@@ -79,6 +79,8 @@ export interface GraphNodeView {
     EffectiveFrom?: Date | null;
     /** Inclusive effective end timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
     EffectiveTo?: Date | null;
+    /** True when unified visibility or a node policy redacted this node's text fields (Finding 392). */
+    IsRedacted?: boolean;
 }
 
 /**

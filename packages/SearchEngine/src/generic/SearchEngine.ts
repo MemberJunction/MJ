@@ -21,7 +21,7 @@
  */
 
 import {
-    CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, RunView, RunViewParams,
+    CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, ResolveVisibilityRuleForEntity, RunView, RunViewParams,
     RunViewResult, UserInfo, type VisibilityDecision, type VisibilityNodeRef
 } from '@memberjunction/core';
 import {
@@ -3340,18 +3340,20 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (!this.requiresUnifiedVisibilityGate(entity)) return results;
         LoadCoreVisibilityRules();
         // Derived content (`MJ: Content Items`, `MJ: Content Item Chunks` and subtypes) ALWAYS requires
-        // origin-record visibility verification even on self-evident RunView hits, because RunView on
-        // the content table does not check the origin record's permissions. For non-content entities,
-        // hits from a trusted RunView provider (`isSelfEvidentRow`) already executed RunView as
-        // `contextUser` (applying RLS and server RunView hooks) and preserve provider-trust behavior
-        // (`SPT1` / Finding 389); external-index, vector, SemanticGraph, promoted, and unattributed hits
-        // ALWAYS run through ResolveVisibility here (and FilterForAudience runs ResolveVisibility across
-        // all hits when multiple audience readers are present).
+        // origin-record visibility verification even on self-evident RunView hits. For non-content
+        // entities (Finding 390), skip the gate on a self-evident RunView hit ONLY when the entity has
+        // no registered visibility rule OR its rule declares `EnforcedByRunView === true` (concepts and
+        // artifacts, which enforce visibility inside RunView hooks). Entities whose rule is NOT enforced
+        // by RunView (`MJ: AI Agents`, `MJ: AI Skills`, `MJ: Queries`) are ALWAYS verified even on
+        // entity/fulltext hits; external-index, vector, SemanticGraph, promoted, and unattributed hits
+        // are ALWAYS verified; and FilterForAudience always verifies all hits across multiple readers.
         const isContentFamily = this.contentFamilyLevel(entity) !== null;
+        const rule = ResolveVisibilityRuleForEntity(entity, this.ProviderToUse);
+        const canSkipSelfEvident = !isContentFamily && (rule === null || rule.EnforcedByRunView === true);
         const verifyIndices: number[] = [];
         const toVerify: SearchResultItem[] = [];
         for (let i = 0; i < results.length; i++) {
-            if (isContentFamily || !this.isSelfEvidentRow(results[i])) {
+            if (!canSkipSelfEvident || !this.isSelfEvidentRow(results[i])) {
                 verifyIndices.push(i);
                 toVerify.push(results[i]);
             }

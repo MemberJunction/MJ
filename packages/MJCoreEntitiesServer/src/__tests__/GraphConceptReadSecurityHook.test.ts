@@ -350,40 +350,59 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
         expect(allowed.fields.get('Name')!.Value).toBe('initial-Name');
     });
 
-    it('Finding 376a: drops Redacted rows from results and TotalRowCount when ExtraFilter, UserSearchString, or OrderBy probes redacted columns', async () => {
+    it('Finding 391 (376a): default-refuses Redacted rows on any non-allow-listed ExtraFilter, OrderBy, UserSearchString, ViewID, or ViewName', async () => {
         const provider = makeFixtureProvider(false);
 
-        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${GRAPH_KNOWLEDGE_ID}' AND Status = 'Proposed'`, OrderBy: 'Confidence DESC' })).toBe(false);
+        // Allowed forms ONLY: empty, anchored UUID-only ID/GraphID = or IN (...), and single allow-listed OrderBy column
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts' })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `ID = '${CONCEPT_REDACTED_ID}'` })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `[ID] = '${CONCEPT_REDACTED_ID}'` })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${GRAPH_KNOWLEDGE_ID}'` })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `[GraphID] = '${GRAPH_KNOWLEDGE_ID}'`, OrderBy: 'Confidence DESC' })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `[ID] IN ('${CONCEPT_REDACTED_ID}', '${CONCEPT_ALLOWED_ID}')`, OrderBy: '[Status] ASC' })).toBe(false);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID IN ('${GRAPH_KNOWLEDGE_ID}')` })).toBe(false);
+
+        // Default-refuse cases (Finding 391): attack string, ViewID, ViewName, LEN(Description), ORDER BY Description, compound filters
+        const attackFilter = `EXISTS (SELECT 1 AS [ID']) AND ASCII(SUBSTRING(Description,1,1))=83 AND EXISTS (SELECT 1 AS ['])`;
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: attackFilter })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ViewID: '11111111-1111-4000-8000-000000000099' })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ViewName: 'All Concepts' })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: 'LEN(Description) > 5' })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', OrderBy: 'Description' })).toBe(true);
         expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', UserSearchString: 'Mixed' })).toBe(true);
-        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `Description LIKE '%secret%'` })).toBe(true);
-        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', OrderBy: 'Name ASC' })).toBe(true);
+        expect(DoesConceptQueryProbeRedactedColumns({ EntityName: 'MJ: Graph Concepts', ExtraFilter: `GraphID = '${GRAPH_KNOWLEDGE_ID}' AND Status = 'Proposed'` })).toBe(true);
 
         const rawRows = [
             { ID: CONCEPT_REDACTED_ID, Name: 'Mixed Source Concept', Description: 'Derived from secret + public' },
             { ID: CONCEPT_ALLOWED_ID, Name: 'Public Billing Term', Description: 'Public doc concept' },
         ];
-        const probingParams: RunViewParams = {
-            EntityName: 'MJ: Graph Concepts',
-            ExtraFilter: `Description LIKE '%Derived%'`,
-            ResultType: 'simple',
-        };
-        const out = await GraphConceptPostRunViewHook(
-            probingParams,
+        // Attack string MUST drop Redacted rows from both results AND count
+        const attackOut = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', ExtraFilter: attackFilter, ResultType: 'simple' },
             { Success: true, Results: rawRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             reader,
             provider,
         );
-        expect((out.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([CONCEPT_ALLOWED_ID]);
-        expect(out.RowCount).toBe(1);
-        expect(out.TotalRowCount).toBe(1);
+        expect((attackOut.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([CONCEPT_ALLOWED_ID]);
+        expect(attackOut.RowCount).toBe(1);
+        expect(attackOut.TotalRowCount).toBe(1);
+
+        // ViewID MUST drop Redacted rows from results and count_only
+        const viewIdOut = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', ViewID: '11111111-1111-4000-8000-000000000099', ResultType: 'simple' },
+            { Success: true, Results: rawRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect((viewIdOut.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([CONCEPT_ALLOWED_ID]);
 
         const countOut = await GraphConceptPostRunViewHook(
-            { EntityName: 'MJ: Graph Concepts', UserSearchString: 'Mixed', ResultType: 'count_only' },
+            { EntityName: 'MJ: Graph Concepts', ExtraFilter: attackFilter, ResultType: 'count_only' },
             { Success: true, Results: [], RowCount: 0, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             reader,
             provider,
         );
-        expect(countOut.TotalRowCount).toBe(1); // Only CONCEPT_ALLOWED_ID survives when probing redacted columns
+        expect(countOut.TotalRowCount).toBe(1); // Only CONCEPT_ALLOWED_ID survives
     });
 
     it('Finding 376b: computes exact visible TotalRowCount for paged queries and empty pages past StartRow', async () => {

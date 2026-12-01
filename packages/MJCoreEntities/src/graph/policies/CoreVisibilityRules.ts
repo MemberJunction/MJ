@@ -73,6 +73,10 @@ export class ArtifactVisibilityRule extends BaseVisibilityRule {
         return true;
     }
 
+    public override get EnforcedByRunView(): boolean {
+        return true;
+    }
+
     public async Evaluate(
         nodes: readonly VisibilityRuleInput[],
         ctx: VisibilityRuleContext,
@@ -138,6 +142,10 @@ export class ArtifactVisibilityRule extends BaseVisibilityRule {
 export class GraphConceptVisibilityRule extends BaseVisibilityRule {
     public override get DecidingStep() {
         return 'DerivedContent' as const;
+    }
+
+    public override get EnforcedByRunView(): boolean {
+        return true;
     }
 
     public async Evaluate(

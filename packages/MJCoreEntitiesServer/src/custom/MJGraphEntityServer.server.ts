@@ -18,20 +18,23 @@ import {
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { MJGraphEntity, MJGraphPermissionEntity } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
-import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 import {
     CheckGraphApproveAuthorization,
-    GRAPH_PERMISSION_WRITE_DENIED_MESSAGE,
     IsGraphOwnerUser,
     RunInGraphCreatorBootstrapScope,
 } from './graphPermissionGuard';
 import { IsGraphLinkMetadataProvider } from './graphRlsCacheInvalidation';
 
 const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
+const GRAPH_TX_VAR_GUARDED_FIELDS = ['Name', 'GraphTypeID', 'Status', 'PublishNonHumanApprovals'] as const;
 
 /** Refusal returned when a caller without per-graph Approve (or an agent run) attempts to change `PublishNonHumanApprovals` (D31 / Finding 380). */
 export const PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE =
     'Changing PublishNonHumanApprovals requires a direct person request from an Owner or a user holding Approve permission on this graph; agent runs and non-approvers are refused.';
+
+/** Refusal returned when a caller without Owner or per-graph Approve attempts to update or delete a graph (Finding 393). */
+export const GRAPH_WRITE_DENIED_MESSAGE =
+    'Updating or deleting a graph requires Owner or Approve permission on this graph.';
 
 interface TransactionalGraphProvider extends IMetadataProvider {
     BeginTransaction(): Promise<void>;
@@ -126,9 +129,9 @@ export class MJGraphEntityServer extends MJGraphEntity {
         if (!result.Success) {
             return result;
         }
-        const d31Err = await this.evaluatePublishNonHumanApprovalsGuardAsync();
-        if (d31Err) {
-            result.Errors.push(d31Err);
+        const guardErr = await this.evaluateGraphWriteGuardAsync();
+        if (guardErr) {
+            result.Errors.push(guardErr);
             result.Success = false;
         }
         return result;
@@ -140,9 +143,9 @@ export class MJGraphEntityServer extends MJGraphEntity {
         const provider = this.ProviderToUse;
 
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
-            const d31Err = await this.evaluatePublishNonHumanApprovalsGuardAsync();
-            if (d31Err) {
-                return this.refuseOperation(isCreate ? 'create' : 'update', d31Err.Message);
+            const guardErr = await this.evaluateGraphWriteGuardAsync();
+            if (guardErr) {
+                return this.refuseOperation(isCreate ? 'create' : 'update', guardErr.Message);
             }
         }
 
@@ -197,20 +200,78 @@ export class MJGraphEntityServer extends MJGraphEntity {
     }
 
     /**
+     * Guards graph updates and D31 `PublishNonHumanApprovals` (Findings 380 & 393):
+     * 1. Refuses transaction-variable bindings on `Name`, `GraphTypeID`, `Status`, `PublishNonHumanApprovals`.
+     * 2. Enforces D31 direct-client-CRUD + Owner/per-graph-Approve on `PublishNonHumanApprovals`.
+     * 3. For ANY update of an existing graph (`this.IsSaved`), requires `Owner` OR explicit per-graph
+     *    `Approve` on THIS graph (failing closed on missing user, missing metadata, or read errors).
+     */
+    private async evaluateGraphWriteGuardAsync(): Promise<ValidationErrorInfo | null> {
+        for (const fieldName of GRAPH_TX_VAR_GUARDED_FIELDS) {
+            if (IsSetByTransactionVariable(this, [fieldName])) {
+                return new ValidationErrorInfo(
+                    fieldName,
+                    `${fieldName} on MJ: Graphs cannot be bound via transaction variables.`,
+                    this.GetFieldByName(fieldName)?.Value ?? null,
+                    ValidationErrorType.Failure,
+                );
+            }
+        }
+        const d31Err = await this.evaluatePublishNonHumanApprovalsGuardAsync();
+        if (d31Err) {
+            return d31Err;
+        }
+        if (this.IsSaved) {
+            const updateDenial = await this.checkPerGraphApproveForWriteAsync();
+            if (updateDenial) {
+                return new ValidationErrorInfo(
+                    'ID',
+                    updateDenial,
+                    this.ID,
+                    ValidationErrorType.Failure,
+                );
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Fails closed unless `ContextCurrentUser` is `Owner` or holds explicit per-graph `Approve` on
+     * THIS graph (`this.ID`) (Finding 393).
+     */
+    private async checkPerGraphApproveForWriteAsync(): Promise<string | null> {
+        const user = this.ContextCurrentUser;
+        if (!user || !user.ID || user.IsActive === false) {
+            return GRAPH_WRITE_DENIED_MESSAGE;
+        }
+        if (IsGraphOwnerUser(user)) {
+            return null;
+        }
+        const provider = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY) || !this.ID) {
+            return GRAPH_WRITE_DENIED_MESSAGE;
+        }
+        try {
+            const denial = await CheckGraphApproveAuthorization(
+                user,
+                [this.ID],
+                provider,
+                'requires per-graph Approve permission on this graph',
+            );
+            return denial ? GRAPH_WRITE_DENIED_MESSAGE : null;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`MJGraphEntityServer: per-graph Approve check failed closed for graph '${this.ID}': ${msg}`);
+            return GRAPH_WRITE_DENIED_MESSAGE;
+        }
+    }
+
+    /**
      * Guards enabling or modifying `PublishNonHumanApprovals` (D31 / Finding 380):
-     * - Refuses transaction-variable bindings on `PublishNonHumanApprovals`.
      * - Refuses saves outside a direct human client CRUD boundary (blocks AI agent runs and server actions).
      * - Requires `Owner` OR explicit per-graph `Approve` on THIS graph (refuses direct `'None'` and read errors).
      */
     private async evaluatePublishNonHumanApprovalsGuardAsync(): Promise<ValidationErrorInfo | null> {
-        if (IsSetByTransactionVariable(this, ['PublishNonHumanApprovals'])) {
-            return new ValidationErrorInfo(
-                'PublishNonHumanApprovals',
-                'PublishNonHumanApprovals on MJ: Graphs cannot be bound via transaction variables.',
-                this.PublishNonHumanApprovals,
-                ValidationErrorType.Failure,
-            );
-        }
         const field = this.GetFieldByName('PublishNonHumanApprovals');
         const isCreateTurningOn = !this.IsSaved && Boolean(this.PublishNonHumanApprovals);
         const isUpdateChanging = this.IsSaved && Boolean(field?.Dirty);
@@ -250,22 +311,7 @@ export class MJGraphEntityServer extends MJGraphEntity {
                 ValidationErrorType.Failure,
             );
         }
-        const provider = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        if (!provider || !provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
-            return new ValidationErrorInfo(
-                'PublishNonHumanApprovals',
-                PUBLISH_NON_HUMAN_APPROVALS_DENIED_MESSAGE,
-                this.PublishNonHumanApprovals,
-                ValidationErrorType.Failure,
-            );
-        }
-        // Require explicit per-graph Approve on THIS graph (non-null globalDenialReason prevents global-only bypass).
-        const denial = await CheckGraphApproveAuthorization(
-            user,
-            [this.ID],
-            provider,
-            'requires per-graph Approve permission on this graph',
-        );
+        const denial = await this.checkPerGraphApproveForWriteAsync();
         if (denial) {
             return new ValidationErrorInfo(
                 'PublishNonHumanApprovals',
@@ -314,15 +360,26 @@ export class MJGraphEntityServer extends MJGraphEntity {
     }
 
     /**
-     * Removes child `MJ: Graph Permissions` rows (including the auto-created creator `Approve` row)
-     * in the same database transaction before deleting the graph so `FK_GraphPermission_Graph`
-     * never orphans or blocks legitimate graph deletion (and rolls back cleanly if graph delete fails).
+     * Enforces per-graph `Approve` (or `Owner`) on EVERY delete path (Finding 393 — including
+     * `TransactionGroup`, non-transactional providers, `ReplayOnly`, and graphs with zero visible
+     * permission rows), then removes child `MJ: Graph Permissions` rows in the same DB transaction
+     * before deleting the graph so `FK_GraphPermission_Graph` never orphans or blocks legitimate
+     * graph deletion.
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         const actor = this.ContextCurrentUser;
         const provider = this.ProviderToUse;
+        if (!this.IsSaved) {
+            return super.Delete(options);
+        }
+
+        // Finding 393: enforce per-graph Approve (or Owner) on EVERY delete path BEFORE any bypass!
+        const deleteDenial = await this.checkPerGraphApproveForWriteAsync();
+        if (deleteDenial) {
+            return this.refuseOperation('delete', deleteDenial);
+        }
+
         if (
-            !this.IsSaved ||
             options?.ReplayOnly ||
             !actor?.ID ||
             this.TransactionGroup != null ||
@@ -352,17 +409,6 @@ export class MJGraphEntityServer extends MJGraphEntity {
                     );
                 }
                 const permRows = permRes.Results ?? [];
-                if (permRows.length > 0 && !IsGraphOwnerUser(actor)) {
-                    const globalDenial = ApproveEdgesDenialReason(actor, provider.Authorizations);
-                    const denial = await CheckGraphApproveAuthorization(actor, [this.ID], provider, globalDenial);
-                    if (denial) {
-                        await tx.Rollback();
-                        return this.refuseOperation(
-                            'delete',
-                            `${GRAPH_PERMISSION_WRITE_DENIED_MESSAGE} Deleting graph permissions ${denial}.`,
-                        );
-                    }
-                }
 
                 // Delete child permissions inside the scoped transaction so deleting the actor's own
                 // Approve row first cannot lock out deleting sibling permission rows on the same graph.

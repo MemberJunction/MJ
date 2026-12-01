@@ -434,7 +434,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const result: ConceptMatch[] = [];
         for (const s of scored) {
             const view = visible.get(FormatGraphNodeKey(conceptEntity.ID, s.Concept.ID));
-            if (view) {
+            // Finding 392: drop Redacted concepts matched via text fields (name/synonyms) so querying a hidden
+            // name never confirms it by returning a neutralized hit; ID lookup and traversal still keep it.
+            if (view && !view.IsRedacted) {
                 const owningGraph = activeGraphsById.Get(s.Concept.GraphID);
                 result.push({
                     Node: view,
@@ -1202,7 +1204,9 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 : GraphEngine.Instance.GetNodeKey({ EntityName: CONCEPT_ENTITY, RecordID: candidate.ID });
             const view = visible.get(nodeKey);
             const owningGraph = activeGraphsById.Get(candidate.GraphID);
-            if (!view || !owningGraph) {
+            const matchedById = UUIDsEqual(candidate.ID, trimmed);
+            // Finding 392: drop Redacted concepts matched via text name (keep when reached by ID).
+            if (!view || !owningGraph || (!matchedById && view.IsRedacted)) {
                 continue;
             }
             const detail = await this.readConceptAsUser(candidate.ID, user, parsed.Provider);

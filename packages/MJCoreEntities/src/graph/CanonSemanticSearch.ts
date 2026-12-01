@@ -290,7 +290,8 @@ export async function ExecuteSemanticConceptResolution(
         for (const hit of dedupedHits) {
             const nodeKey = FormatGraphNodeKey(conceptEntity.ID, hit.ConceptID);
             const view = visible.get(nodeKey);
-            if (!view) {
+            // Finding 392: drop Redacted concepts matched by semantic meaning so searching hidden text cannot confirm them.
+            if (!view || view.IsRedacted) {
                 continue;
             }
             const owningGraph = activeGraphsById.Get(hit.GraphID);

@@ -182,6 +182,17 @@ export abstract class BaseVisibilityRule {
     }
 
     /**
+     * When `true`, server `RunView` hooks already enforce this rule for the calling user (e.g.
+     * `GraphConceptReadSecurityHook` on `MJ: Graph Concepts` and `ArtifactReadSecurityHook` on
+     * `MJ: Artifacts`), so `SearchEngine` may skip re-running this rule on self-evident `RunView`
+     * hits for the same user (Finding 390). Defaults to `false` so entities without a `RunView`
+     * read hook (`MJ: AI Agents`, `MJ: AI Skills`, `MJ: Queries`) are always verified.
+     */
+    public get EnforcedByRunView(): boolean {
+        return false;
+    }
+
+    /**
      * Evaluate visibility for `nodes` across `ctx.Principals`. Any node omitted from the returned
      * map fails closed as `'Hidden'`.
      */

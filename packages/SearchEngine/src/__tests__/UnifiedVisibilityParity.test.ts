@@ -33,6 +33,7 @@ import {
 } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { SearchEngine } from '../generic/SearchEngine';
+import { EntitySearchProvider } from '../generic/EntitySearchProvider';
 import { FullTextSearchProvider } from '../generic/FullTextSearchProvider';
 import { AzureAISearchProvider } from '../providers/AzureAISearchProvider';
 import type { BaseSearchProvider } from '../generic/ISearchProvider';
@@ -598,14 +599,16 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
         expect(searchAlice.map((r) => r.RecordID).sort()).toEqual([CHUNK_PUBLIC, CHUNK_ALICE].sort());
     });
 
-    it('Finding 389 (SPT1): preserves trusted RunView provider hits on non-content entities while still verifying external indexes and derived content', async () => {
-        const NEVER_MINTED_AGENT_ID = '00000000-0000-4000-8000-00000000a122';
+    it('Finding 390: restricted agent from entity lane is dropped (EnforcedByRunView=false); concept from full-text lane is trusted (EnforcedByRunView=true)', async () => {
+        const NEVER_MINTED_CONCEPT_ID = '00000000-0000-4000-8000-00000000c122';
+        const ENTITY_PID = 'provider-entity';
         const FULLTEXT_PID = 'provider-fulltext';
         const AZURE_PID = 'provider-azure';
 
         class ProviderAwareSearchEngine extends SearchEngine {
             private readonly _customProvider: IMetadataProvider;
             private readonly _map = new Map<string, BaseSearchProvider>([
+                [ENTITY_PID, new EntitySearchProvider()],
                 [FULLTEXT_PID, new FullTextSearchProvider()],
                 [AZURE_PID, new AzureAISearchProvider()],
             ]);
@@ -626,21 +629,35 @@ describe('U3 Unified Visibility Parity: SearchEngine === GraphEngine === Resolve
 
         const engine = new ProviderAwareSearchEngine(provider);
 
-        // 1. FullTextSearchProvider hit on MJ: AI Agents skips verification (SPT1 control)
-        const trustedAgentHit = makeSearchItem('MJ: AI Agents', NEVER_MINTED_AGENT_ID, 'Trusted FullText Agent', 'agent snippet', {
+        // 1. Restricted agent from entity lane MUST be dropped (AIAgentVisibilityRule.EnforcedByRunView === false)
+        const restrictedAgentEntityHit = makeSearchItem('MJ: AI Agents', AGENT_RESTRICTED, 'Restricted Internal Agent', 'agent snippet', {
+            SourceType: 'entity',
+            ProviderId: ENTITY_PID,
+        });
+        expect(await engine.Filter([restrictedAgentEntityHit], USER_BOB)).toEqual([]);
+
+        // 2. Public agent from entity lane survives
+        const publicAgentEntityHit = makeSearchItem('MJ: AI Agents', AGENT_PUBLIC, 'Public Agent', 'agent snippet', {
+            SourceType: 'entity',
+            ProviderId: ENTITY_PID,
+        });
+        expect((await engine.Filter([publicAgentEntityHit], USER_BOB)).map((r) => r.RecordID)).toEqual([AGENT_PUBLIC]);
+
+        // 3. Concept from full-text lane is trusted (GraphConceptVisibilityRule.EnforcedByRunView === true)
+        const trustedConceptHit = makeSearchItem('MJ: Graph Concepts', NEVER_MINTED_CONCEPT_ID, 'Trusted Concept', 'concept snippet', {
             SourceType: 'fulltext',
             ProviderId: FULLTEXT_PID,
         });
-        expect((await engine.Filter([trustedAgentHit], USER_EXEC)).map((r) => r.RecordID)).toEqual([NEVER_MINTED_AGENT_ID]);
+        expect((await engine.Filter([trustedConceptHit], USER_BOB)).map((r) => r.RecordID)).toEqual([NEVER_MINTED_CONCEPT_ID]);
 
-        // 2. AzureAISearchProvider hit on MJ: AI Agents is verified and forged ID is dropped
-        const forgedAzureHit = makeSearchItem('MJ: AI Agents', NEVER_MINTED_AGENT_ID, 'Forged Azure Agent', 'agent snippet', {
+        // 4. External-index (Azure AI Search) forged concept hit is STILL verified and dropped
+        const forgedAzureConceptHit = makeSearchItem('MJ: Graph Concepts', NEVER_MINTED_CONCEPT_ID, 'Forged Concept', 'concept snippet', {
             SourceType: 'fulltext',
             ProviderId: AZURE_PID,
         });
-        expect(await engine.Filter([forgedAzureHit], USER_EXEC)).toEqual([]);
+        expect(await engine.Filter([forgedAzureConceptHit], USER_BOB)).toEqual([]);
 
-        // 3. Derived content (MJ: Content Item Chunks) ALWAYS runs origin verification even from FullTextSearchProvider
+        // 5. Derived content (MJ: Content Item Chunks) ALWAYS runs origin verification even from FullTextSearchProvider
         const trustedHiddenChunkHit = makeSearchItem('MJ: Content Item Chunks', CHUNK_ALICE, 'Alice Private Chunk', 'chunk snippet', {
             SourceType: 'fulltext',
             ProviderId: FULLTEXT_PID,

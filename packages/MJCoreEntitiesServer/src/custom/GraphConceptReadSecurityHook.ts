@@ -69,15 +69,21 @@ const REDACTED_CONCEPT_ENTITY_SYMBOL = Symbol.for('__MJ_REDACTED_GRAPH_CONCEPT_E
 const GLOBAL_KEY_CONCEPT_EVAL_ALS = '__MJ_GRAPH_CONCEPT_VISIBILITY_EVAL_ALS__';
 const GLOBAL_KEY_ORIGINAL_CONCEPT_FIELDS = '__MJ_ORIGINAL_GRAPH_CONCEPT_FIELDS_BY_PARAMS__';
 
-const SQL_CLAUSE_KEYWORDS = new Set<string>([
-    'and', 'or', 'not', 'in', 'is', 'null', 'like', 'ilike', 'asc', 'desc', 'between',
-    'case', 'when', 'then', 'else', 'end', 'cast', 'as', 'lower', 'upper', 'trim',
-    'ltrim', 'rtrim', 'btrim', 'coalesce', 'nullif', 'true', 'false', 'select', 'from',
-    'where', 'exists', 'distinct', 'top', 'limit', 'offset', 'order', 'by', 'group',
-    'having', 'union', 'all', 'join', 'inner', 'left', 'right', 'outer', 'on',
-    'nvarchar', 'varchar', 'text', 'int', 'bigint', 'bit', 'uuid', 'uniqueidentifier',
-    'datetime', 'datetimeoffset', 'date', 'n', 'escape', 'collate', 'nulls', 'first', 'last',
-]);
+const UUID_LITERAL_PATTERN = "'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'";
+
+/**
+ * Anchored allow-list for `ExtraFilter` on `MJ: Graph Concepts` when non-exempt readers may keep
+ * `'Redacted'` rows (Finding 391): strictly `[ID] = '<uuid>'`, `ID = '<uuid>'`, `[GraphID] = '<uuid>'`,
+ * `GraphID = '<uuid>'`, or the corresponding `IN ('<uuid>', ...)` forms. Everything else defaults to
+ * refusing (dropping Redacted rows from both results and counts).
+ */
+const SAFE_CONCEPT_FILTER_RE = new RegExp(
+    `^(?:\\[?(?:ID|GraphID)\\]?\\s*=\\s*${UUID_LITERAL_PATTERN}|\\[?(?:ID|GraphID)\\]?\\s+IN\\s*\\(\\s*${UUID_LITERAL_PATTERN}(?:\\s*,\\s*${UUID_LITERAL_PATTERN})*\\s*\\))$`,
+    'i',
+);
+
+/** Anchored allow-list for `OrderBy`: strictly one allow-listed column with optional `ASC`/`DESC`. */
+const SAFE_CONCEPT_ORDER_BY_RE = /^\[?([A-Za-z_][A-Za-z0-9_]*)\]?(?:\s+(?:ASC|DESC))?$/i;
 
 function getConceptEvalALS(): AsyncLocalStorage<boolean> {
     const store = GetGlobalObjectStore();
@@ -165,37 +171,40 @@ function readRowStringField(row: unknown, fieldName: string): string | null {
 }
 
 /**
- * Returns `true` when `params` filters, searches, or orders on any column that redaction blanks
- * (Finding 376a), so redacted rows must be dropped from both results and counts rather than
- * acting as a filter/sort oracle on hidden text.
+ * Default-refuse probe detector for `MJ: Graph Concepts` (Finding 391): returns `true` (so
+ * `'Redacted'` rows are dropped from BOTH results and counts) whenever `UserSearchString`,
+ * `ViewID`, `ViewName`, `ViewEntity`, `ExtraFilter`, or `OrderBy` is set — with the sole
+ * allow-listed exception of an anchored UUID-only `ID`/`GraphID` `=`/`IN` filter AND/OR a single
+ * allow-listed `OrderBy` column (`CONCEPT_REDACTED_ALLOWED_FIELDS` + optional `ASC`/`DESC`).
  */
 export function DoesConceptQueryProbeRedactedColumns(params: RunViewParams): boolean {
     if (typeof params.UserSearchString === 'string' && params.UserSearchString.trim().length > 0) {
         return true;
     }
-    const clauses: string[] = [];
-    if (typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
-        clauses.push(params.ExtraFilter);
+    if (
+        (typeof params.ViewID === 'string' && params.ViewID.trim().length > 0) ||
+        (typeof params.ViewName === 'string' && params.ViewName.trim().length > 0) ||
+        params.ViewEntity != null
+    ) {
+        return true;
     }
-    if (typeof params.OrderBy === 'string' && params.OrderBy.trim().length > 0) {
-        clauses.push(params.OrderBy);
+    if (params.ExtraFilter != null) {
+        if (typeof params.ExtraFilter !== 'string') {
+            return true;
+        }
+        const trimmedFilter = params.ExtraFilter.trim();
+        if (trimmedFilter.length > 0 && !SAFE_CONCEPT_FILTER_RE.test(trimmedFilter)) {
+            return true;
+        }
     }
-    for (const rawClause of clauses) {
-        // Strip single-quoted SQL string literals (including escaped '') so literal values do not trigger.
-        const withoutLiterals = rawClause.replace(/'(?:''|[^'])*'/g, ' ');
-        // Extract bracketed [Col], double-quoted "Col", or bare identifier tokens.
-        const tokenRe = /\[([^\]]+)\]|"([^"]+)"|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
-        let match: RegExpExecArray | null;
-        while ((match = tokenRe.exec(withoutLiterals)) !== null) {
-            const rawIdent = (match[1] ?? match[2] ?? match[3] ?? '').trim();
-            if (!rawIdent) {
-                continue;
-            }
-            const lower = rawIdent.toLowerCase();
-            if (SQL_CLAUSE_KEYWORDS.has(lower)) {
-                continue;
-            }
-            if (!CONCEPT_REDACTED_ALLOWED_LOWER.has(lower)) {
+    if (params.OrderBy != null) {
+        if (typeof params.OrderBy !== 'string') {
+            return true;
+        }
+        const trimmedOrder = params.OrderBy.trim();
+        if (trimmedOrder.length > 0) {
+            const match = SAFE_CONCEPT_ORDER_BY_RE.exec(trimmedOrder);
+            if (!match || !CONCEPT_REDACTED_ALLOWED_LOWER.has(match[1].toLowerCase())) {
                 return true;
             }
         }
