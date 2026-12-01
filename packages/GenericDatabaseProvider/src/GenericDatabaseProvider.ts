@@ -4949,14 +4949,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // forbidden keyword yet still rewrites the predicate structure around `{0}`. When a
             // format splices the term outside a string literal, refuse the characters that give
             // SQL its STRUCTURE — parens, quotes, comparison operators, brackets, semicolons.
-            // Ordinary search text (words, numbers, emails, hyphens) is unaffected. A format that
+            // Whitespace is refused too, so an unquoted term stays a single token.
+            // Ordinary single-token search text (words, numbers, emails, hyphens) is unaffected. A format that
             // quotes its slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so
             // those characters are data there and stay allowed.
-            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && /[()=<>;'"[\]`]/.test(safeUserSearchString)) {
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && /[\s()=<>;'"[\]`]/.test(safeUserSearchString)) {
                 throw new Error(
                     `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
                     `which splices the term directly into SQL unquoted, so structural SQL characters ` +
-                    `(parentheses, quotes, comparison operators, brackets, semicolons) are not allowed in the term.`,
+                    `(whitespace, parentheses, quotes, comparison operators, brackets, semicolons) are not allowed in the term.`,
                 );
             }
             // The built-in predicates have no phrase syntax, so they search a quoted phrase without its
