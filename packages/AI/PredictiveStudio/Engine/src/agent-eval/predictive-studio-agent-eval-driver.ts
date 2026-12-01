@@ -1,4 +1,5 @@
-import { RunView, type EntityInfo, type UserInfo } from '@memberjunction/core';
+import { RunView, WellKnownUserSource, type EntityInfo, type UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import type { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -16,6 +17,7 @@ import {
   type SuiteFixtureContext,
 } from '@memberjunction/testing-engine';
 import { EvalApprovingPerson, type EvalApprovalOutcome } from './eval-approving-person';
+import { EvalSessionPerson, type EvalSessionPersonRefusal } from './eval-session-person';
 import { PS_RUBRIC_ORACLE_TYPE } from './scenario-manifest';
 import type { AgentEvalWorldId } from './types';
 
@@ -761,12 +763,17 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
       };
     }
 
+    // D5-64: the session and the approval belong to the D5-46 person, never the CLI's system user.
+    const person = EvalSessionPerson.Resolve({ ByEmail: (email) => this.LookupUserByEmail(email), IsSystemUser: (user) => this.IsSystemUser(user) });
+    if (person.kind !== 'person') return PredictiveStudioAgentEvalDriver.personRefused(person);
+
     // Archive any stray notes left by earlier repeats of this test in the same suite run BEFORE running this repeat.
     await this.archivePriorRepeatsNotes(context);
 
     const repeat = new RepeatApproval();
     const enrichedContext: DriverExecutionContext = {
       ...context,
+      contextUser: person.user,
       oracleRegistry: this.buildEnrichedOracleRegistry(context.oracleRegistry, repeat),
     };
 
@@ -784,6 +791,34 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
       ];
       await this.archiveRunTreeNotes(context, seedIds);
     }
+  }
+
+  /** The user with `email`, from the process's user cache (D5-64; a test harness supplies its own). */
+  protected LookupUserByEmail(email: string): UserInfo | undefined {
+    return UserCache.Instance.UserByEmail(email);
+  }
+
+  /** Whether `user` is the MJ system user (D5-64; a test harness supplies its own). */
+  protected IsSystemUser(user: UserInfo): boolean {
+    return WellKnownUserSource.Instance.IsSystemUser(user);
+  }
+
+  /** The failed result of a repeat refused before any agent run because its person could not be used (D5-64). */
+  private static personRefused(refusal: EvalSessionPersonRefusal): DriverExecutionResult {
+    const message = EvalSessionPerson.Describe(refusal);
+    return {
+      targetType: 'AI Agent',
+      targetLogId: '',
+      status: 'Failed',
+      score: 0,
+      oracleResults: [{ oracleType: 'eval-person', passed: false, score: 0, message, details: { ...refusal } }],
+      passedChecks: 0,
+      failedChecks: 1,
+      totalChecks: 1,
+      errorMessage: message,
+      failureClass: 'eval-person-refused',
+      failureMemo: 'The eval session person is missing or is the system user (D5-64).',
+    };
   }
 
   /** How often the approving person looks for the resumed run (a test harness shortens it). */

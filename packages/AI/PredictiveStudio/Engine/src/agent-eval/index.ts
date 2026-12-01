@@ -4,6 +4,7 @@ export { AgentEvalSummary } from './agent-eval-summary';
 export { RubricCalibration } from './rubric-calibration';
 export { AgentEvalScenarioManifest, PS_RUBRIC_ORACLE_TYPE, type GeneratedMetadataPayload, type SerializedMetadataFiles } from './scenario-manifest';
 export { EvalApprovingPerson, type EvalApprovalOutcome, type EvalApprovalTiming } from './eval-approving-person';
+export { EvalSessionPerson, EVAL_SESSION_PERSON_EMAIL, type EvalSessionPersonRefusal, type EvalSessionPersonResult, type EvalSessionPersonLookup } from './eval-session-person';
 export {
   PredictiveStudioAgentEvalDriver,
   RepeatApproval,

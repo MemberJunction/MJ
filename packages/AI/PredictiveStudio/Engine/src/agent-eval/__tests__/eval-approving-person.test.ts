@@ -14,6 +14,8 @@ import { PredictiveStudioAgentEvalDriver } from '../index';
 const ORCHESTRATOR_ID = '12F06453-2DAE-402A-91EE-ED851C4739D6';
 const PIPELINE_BUILDER_ID = '3EF80176-DEEF-492B-97BF-B889DD404B64';
 const PERSON_ID = '00000000-0000-4000-8000-0000000000aa';
+const SYSTEM_ID = '00000000-0000-4000-8000-0000000000ff';
+const EVAL_PERSON_EMAIL = 'admin@memberjunction.org';
 const PLAN_HASH = 'a3f1c2d4e5b6978877665544332211ffeeddccbbaa99887766554433221100aa';
 
 interface FakeRun {
@@ -58,8 +60,21 @@ interface RequestSave {
 }
 
 function MakeUser(): UserInfo {
-  return new UserInfo(null, { ID: PERSON_ID, Email: 'eval@example.com', Type: 'User' });
+  return new UserInfo(null, { ID: PERSON_ID, Email: EVAL_PERSON_EMAIL, Type: 'Owner' });
 }
+
+/** The CLI's context user (`mj test` runs as the MJ system user). */
+function MakeSystemUser(): UserInfo {
+  return new UserInfo(null, { ID: SYSTEM_ID, Name: 'System', Email: 'not.set@nowhere.com', Type: 'Owner' });
+}
+
+/** The users the driver can look up by email, and which of them is the system user. */
+interface PeopleFake {
+  readonly ByEmail: ReadonlyMap<string, UserInfo>;
+  readonly SystemIDs: ReadonlySet<string>;
+}
+
+const DEFAULT_PEOPLE: PeopleFake = { ByEmail: new Map([[EVAL_PERSON_EMAIL, MakeUser()]]), SystemIDs: new Set([SYSTEM_ID]) };
 
 function MakeEntity(name: string): EntityInfo {
   return new EntityInfo({ ID: `ent-${name}`, Name: name, BaseTable: name, BaseView: `vw${name}` });
@@ -179,9 +194,20 @@ type AgentScript =
   | { Kind: 'answers-in-chat' };
 
 class ScriptedAgentDriver extends PredictiveStudioAgentEvalDriver {
-  public constructor(private readonly db: AgentDatabaseFake, private readonly script: AgentScript) {
+  /** The user each agent session ran as, in order. */
+  public readonly RanAsUserIDs: string[] = [];
+
+  public constructor(private readonly db: AgentDatabaseFake, private readonly script: AgentScript, private readonly people: PeopleFake = DEFAULT_PEOPLE) {
     super();
     this.SetProvider(db.BuildProvider());
+  }
+
+  protected override LookupUserByEmail(email: string): UserInfo | undefined {
+    return this.people.ByEmail.get(email);
+  }
+
+  protected override IsSystemUser(user: UserInfo): boolean {
+    return this.people.SystemIDs.has(user.ID);
   }
 
   protected override get ResumePollIntervalMs(): number {
@@ -200,7 +226,8 @@ class ScriptedAgentDriver extends PredictiveStudioAgentEvalDriver {
     return undefined;
   }
 
-  protected override async executeAgent(_agent: MJAIAgentEntity, input: { userMessage?: string }, _user: UserInfo, _test: MJTestEntity, _max: number | undefined, testRun: MJTestRunEntity) {
+  protected override async executeAgent(_agent: MJAIAgentEntity, input: { userMessage?: string }, user: UserInfo, _test: MJTestEntity, _max: number | undefined, testRun: MJTestRunEntity) {
+    this.RanAsUserIDs.push(user.ID);
     const runId = `presenting-${testRun.ID}`;
     testRun.TargetLogID = runId;
     const payload = (this.script.Kind === 'presents-plan' || this.script.Kind === 'asks-in-chat') && this.script.PlanHash ? { PlanHash: this.script.PlanHash } : {};
@@ -230,7 +257,7 @@ class ScriptedAgentDriver extends PredictiveStudioAgentEvalDriver {
   }
 }
 
-function Context(testRunId: string, buildsExpected: number, maxExecutionTime?: number): DriverExecutionContext {
+function Context(testRunId: string, buildsExpected: number, maxExecutionTime?: number, contextUser: UserInfo = MakeUser()): DriverExecutionContext {
   return {
     test: {
       ID: `test-${testRunId}`,
@@ -241,7 +268,7 @@ function Context(testRunId: string, buildsExpected: number, maxExecutionTime?: n
       RubricID: null,
     } as unknown as MJTestEntity,
     testRun: { ID: testRunId, TestID: `test-${testRunId}`, TestSuiteRunID: 'suite-run-1' } as unknown as MJTestRunEntity,
-    contextUser: MakeUser(),
+    contextUser,
     options: {},
     oracleRegistry: new Map(),
   } as unknown as DriverExecutionContext;
@@ -340,5 +367,47 @@ describe('PredictiveStudioAgentEvalDriver — the driver approves the presented 
     const published = Oracle(result, 'models-published');
     expect(published.passed).toBe(false);
     expect(published.details).toMatchObject({ observedCount: 1, expectedCount: 0 });
+  });
+});
+
+describe('PredictiveStudioAgentEvalDriver — the session and its approval belong to a real person (D5-64)', () => {
+  it('runs the session as the D5-46 person under the CLI\'s System context, and the approval save carries that person as responder', async () => {
+    const db = new AgentDatabaseFake();
+    const driver = new ScriptedAgentDriver(db, { Kind: 'presents-plan', PlanHash: PLAN_HASH });
+    const result = await driver.Execute(Context('tr-person', 1, undefined, MakeSystemUser()));
+
+    expect(driver.RanAsUserIDs).toEqual([PERSON_ID]);
+    expect(db.Saves).toHaveLength(1);
+    expect(db.Saves[0].SavedAsUserID).toBe(PERSON_ID);
+    expect(db.Saves[0].ResponseByUserID).toBe(PERSON_ID);
+    expect(db.Saves[0].ResponseByUserID).toBe(db.Requests[0].RequestForUserID);
+    expect(Oracle(result, 'builds-started').passed).toBe(true);
+  });
+
+  it('refuses, typed and before any agent run, when the configured person resolves to the system user', async () => {
+    const db = new AgentDatabaseFake();
+    const people: PeopleFake = { ByEmail: new Map([[EVAL_PERSON_EMAIL, MakeSystemUser()]]), SystemIDs: new Set([SYSTEM_ID]) };
+    const driver = new ScriptedAgentDriver(db, { Kind: 'presents-plan', PlanHash: PLAN_HASH }, people);
+    const result = await driver.Execute(Context('tr-system', 1, undefined, MakeSystemUser()));
+
+    expect(driver.RanAsUserIDs).toEqual([]);
+    expect(db.Runs).toHaveLength(0);
+    expect(db.Saves).toHaveLength(0);
+    expect(result.status).toBe('Failed');
+    expect(result.failureClass).toBe('eval-person-refused');
+    expect(Oracle(result, 'eval-person').details).toMatchObject({ kind: 'person-is-system', email: EVAL_PERSON_EMAIL, userId: SYSTEM_ID });
+  });
+
+  it('refuses, typed and before any agent run, when the configured person is missing', async () => {
+    const db = new AgentDatabaseFake();
+    const people: PeopleFake = { ByEmail: new Map(), SystemIDs: new Set([SYSTEM_ID]) };
+    const driver = new ScriptedAgentDriver(db, { Kind: 'presents-plan', PlanHash: PLAN_HASH }, people);
+    const result = await driver.Execute(Context('tr-missing', 1, undefined, MakeSystemUser()));
+
+    expect(driver.RanAsUserIDs).toEqual([]);
+    expect(db.Runs).toHaveLength(0);
+    expect(result.status).toBe('Failed');
+    expect(result.failureClass).toBe('eval-person-refused');
+    expect(Oracle(result, 'eval-person').details).toMatchObject({ kind: 'person-missing', email: EVAL_PERSON_EMAIL });
   });
 });
