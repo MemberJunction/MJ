@@ -14,8 +14,9 @@ import {
     GraphEngine,
     IsFieldReadableByAll,
     IsGraphConceptStatusVisible,
-    NeutralGraphNodeLabel,
 } from './GraphEngine';
+import { NeutralGraphNodeLabel, SanitizeEdgeForVisibleNodes } from './GraphEdgeSanitizer';
+import { FormatEffectiveWindow, ResolveEffectiveAsOfDate } from './EffectiveDateFilter';
 import {
     FormatStaleMemberWarning,
     IsCanonStateAdmitted,
@@ -95,6 +96,8 @@ export interface CanonDocumentOptions {
     AudienceReaders?: readonly UserInfo[];
     /** Optional maximum character length of the returned document. */
     MaxChars?: number;
+    /** Point-in-time date for filtering concepts by `[EffectiveFrom, EffectiveTo]` (D16; default today). */
+    AsOfDate?: Date | string;
     /** Optional metadata provider override (defaults to `GraphEngine.Instance.ProviderToUse`). */
     Provider?: IMetadataProvider;
 }
@@ -108,6 +111,8 @@ interface ConceptRow {
     Synonyms: string | null;
     AuthorityTier: string | null;
     Status: string;
+    EffectiveFrom?: Date | string | null;
+    EffectiveTo?: Date | string | null;
 }
 
 interface StoredEdgeRow {
@@ -173,6 +178,7 @@ export async function RenderCanonDocumentMarkdown(
     const includeProposed = options.IncludeProposed === true;
     const includeSpecs = options.IncludeSpecifications !== false;
     const effectiveStalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
+    const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
     const entityFilterSet = options.EntityNames?.length
         ? new Set(options.EntityNames.map((n) => n.trim().toLowerCase()).filter(Boolean))
         : null;
@@ -203,6 +209,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
+            effectiveAsOf,
         );
     } else {
         const storedRows = await readGraphStoredEdgesAsPrincipals(
@@ -220,6 +227,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
+            effectiveAsOf,
         );
         visibleConcepts = await readVisibleConcepts(
             graph,
@@ -230,6 +238,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
+            effectiveAsOf,
         );
     }
 
@@ -348,6 +357,7 @@ async function resolveStoredEdgesForPrincipals(
     principals: readonly UserInfo[],
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
+    asOfDate?: Date | string,
 ): Promise<ResolvedEdge[]> {
     const graphName = graph.Name;
     if (rows.length === 0) {
@@ -403,20 +413,21 @@ async function resolveStoredEdgesForPrincipals(
         });
     }
 
-    const [visibleNodes, policyAllowedEdges] = await Promise.all([
-        engine.FilterNodesForUser(refs, user, audienceReaders, {
-            Graph: graph,
-            IncludeProposed: includeProposed,
-            StaleMemberPolicy: stalePolicy,
-            Provider: provider,
-        }),
-        engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
-            Graph: graph,
-            IncludeProposed: includeProposed,
-            StaleMemberPolicy: stalePolicy,
-            Provider: provider,
-        }),
-    ]);
+    const visibleNodes = await engine.FilterNodesForUser(refs, user, audienceReaders, {
+        Graph: graph,
+        IncludeProposed: includeProposed,
+        StaleMemberPolicy: stalePolicy,
+        Provider: provider,
+        ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
+    });
+    const policyAllowedEdges = await engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
+        Graph: graph,
+        IncludeProposed: includeProposed,
+        StaleMemberPolicy: stalePolicy,
+        Provider: provider,
+        VisibleNodes: visibleNodes,
+        ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
+    });
 
     const resolved: ResolvedEdge[] = [];
     for (const edge of policyAllowedEdges) {
@@ -439,12 +450,13 @@ function resolveEdgesFromSubgraph(subgraph: GraphSubgraph): ResolvedEdge[] {
     const engine = GraphEngine.Instance;
     const nodeByKey = new Map<string, GraphNodeView>(subgraph.Nodes.map((n) => [n.Key, n]));
     const resolved: ResolvedEdge[] = [];
-    for (const edge of subgraph.Edges) {
-        const src = nodeByKey.get(engine.GetNodeKey(edge.Source));
-        const tgt = nodeByKey.get(engine.GetNodeKey(edge.Target));
+    for (const rawEdge of subgraph.Edges) {
+        const src = nodeByKey.get(engine.GetNodeKey(rawEdge.Source));
+        const tgt = nodeByKey.get(engine.GetNodeKey(rawEdge.Target));
         if (!src || !tgt) {
             continue;
         }
+        const edge = SanitizeEdgeForVisibleNodes(rawEdge, nodeByKey, (ref) => engine.GetNodeKey(ref));
         resolved.push({
             TypeName: edge.TypeName,
             Source: src,
@@ -464,6 +476,7 @@ async function readVisibleConcepts(
     principals: readonly UserInfo[],
     audienceReaders: readonly UserInfo[] | undefined,
     provider: GraphDataProvider,
+    asOfDate?: Date | string,
 ): Promise<ConceptRow[]> {
     const graphID = graph.ID;
     if (conceptIDs !== null && conceptIDs.length === 0) {
@@ -482,7 +495,7 @@ async function readVisibleConcepts(
     const params = {
         EntityName: ENTITY_GRAPH_CONCEPTS,
         ExtraFilter: `[GraphID] = '${EscapeSQLString(graphID)}' AND [Status] IN (${statuses})${idClause}`,
-        Fields: ['ID', 'Name', 'ConceptType', 'Description', 'Specification', 'Synonyms', 'AuthorityTier', 'Status'],
+        Fields: ['ID', 'Name', 'ConceptType', 'Description', 'Specification', 'Synonyms', 'AuthorityTier', 'Status', 'EffectiveFrom', 'EffectiveTo'],
         ResultType: 'simple' as const,
     };
 
@@ -512,6 +525,7 @@ async function readVisibleConcepts(
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,
         Provider: provider,
+        ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
 
     const sanitized: ConceptRow[] = [];
@@ -531,6 +545,8 @@ async function readVisibleConcepts(
                 Specification: null,
                 Synonyms: null,
                 AuthorityTier: null,
+                EffectiveFrom: null,
+                EffectiveTo: null,
             });
         } else {
             sanitized.push(c);
@@ -739,6 +755,8 @@ function renderConceptsSection(
     const canReadSpec = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'Specification', principals);
     const canReadSynonyms = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'Synonyms', principals);
     const canReadAuthority = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'AuthorityTier', principals);
+    const canReadEffectiveFrom = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'EffectiveFrom', principals);
+    const canReadEffectiveTo = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'EffectiveTo', principals);
     const edgeIndex = indexConceptEdges(edges);
 
     const blocks: string[] = [];
@@ -768,6 +786,14 @@ function renderConceptsSection(
         const authorityLabel = canReadAuthority && concept.AuthorityTier ? ` — Authority: ${concept.AuthorityTier}` : '';
         const statusBadge = concept.Status === 'Proposed' ? ' [Proposed]' : '';
         const entry: string[] = [`### ${concept.Name} (${concept.ConceptType || 'Term'})${authorityLabel}${statusBadge}`];
+
+        const effectiveWindow = FormatEffectiveWindow(
+            canReadEffectiveFrom ? concept.EffectiveFrom : null,
+            canReadEffectiveTo ? concept.EffectiveTo : null,
+        );
+        if (effectiveWindow) {
+            entry.push(`- **Effective:** ${effectiveWindow}`);
+        }
 
         if (canReadSynonyms) {
             const synonyms = parseSynonyms(concept.Synonyms);

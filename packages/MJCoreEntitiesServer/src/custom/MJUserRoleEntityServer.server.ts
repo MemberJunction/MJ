@@ -15,6 +15,7 @@ import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJUserRoleEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { IsRestrictingFieldRuleAnyCase } from './fieldPermissionAccess';
+import { InvalidateDependentGraphCaches } from './graphRlsCacheInvalidation';
 import {
     GuardedTransactionGroupRefusal,
     IsSystemUserID,
@@ -224,6 +225,9 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 return this.refuse(this.IsSaved ? 'update' : 'create', rejection);
             }
             saved = await super.Save(options);
+            if (saved) {
+                await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJUserRoleEntityServer');
+            }
             return saved;
         } finally {
             this.settleGroupWrite(saved);
@@ -389,6 +393,9 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 return this.refuse('delete', rejection);
             }
             deleted = await super.Delete(options);
+            if (deleted) {
+                await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJUserRoleEntityServer');
+            }
             return deleted;
         } finally {
             this.settleGroupWrite(deleted);

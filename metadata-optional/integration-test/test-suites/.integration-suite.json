@@ -273,6 +273,61 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT206 - Canon Wave 2 Slice 2.1: U2 Derived Edge Providers and D22 Tags",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2100006-0000-4000-B000-000000000207"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT207 - Canon Wave 2 Slice 2.2: Per-Concept Authority Overrides (AuthoritativeFor and AuthorityTierID)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1700007-0000-4000-B000-000000000208"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT208 - Canon Wave 2 Slice 2.3: Concept Effective Dates (EffectiveFrom and EffectiveTo)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D1600008-0000-4000-B000-000000000209"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT209 - Canon Wave 2 Slice 2.4: Entity Indexes, Weighted Path Ranking and D45 Active-Only Guard",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D2400009-0000-4000-B000-000000000210"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT210 - Canon Wave 2 Slice 2.5: Graph Links (D70 Polymorphic Metadata, Permissions and Parity)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D7000010-0000-4000-B000-000000000211"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
