@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t029-view-record-tags.json"
     },
     "Status": "Active",
-    "Tags": "P3,regression,tags",
+    "Tags": "P3,regression,tags,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

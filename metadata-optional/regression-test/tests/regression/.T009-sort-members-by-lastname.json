@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t009-data-explorer-sort-members.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,sort",
+    "Tags": "P2,regression,sort,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

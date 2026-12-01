@@ -26,6 +26,7 @@ export function BuildGeneratePrompt({ base, maxTests, reportPath }) {
         '- Do not run `git commit` or `git push`.',
         '- Do not run `mj sync push` or `mj test run`, and do not start Docker containers.',
         '- Make each new test file with `pnpm mj test regression new`; never copy a test file by hand.',
+        '- For a change in a core screen, write a test that uses records of MJ core entities and needs no Open App. For a change in an Open App screen, pass `--apps <app name>` (names: metadata-optional/regression-test/open-apps.json).',
         '- Change only files under `metadata-optional/regression-test/`.',
         '- Run `node .github/scripts/check-regression-suite.mjs` at the end. It must pass.',
         '',

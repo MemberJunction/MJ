@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t030-add-record-to-list.json"
     },
     "Status": "Active",
-    "Tags": "P3,regression,lists",
+    "Tags": "P3,regression,lists,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

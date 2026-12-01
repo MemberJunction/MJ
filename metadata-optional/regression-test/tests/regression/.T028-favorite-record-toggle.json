@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t028-favorite-a-record.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,favorite",
+    "Tags": "P2,regression,favorite,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

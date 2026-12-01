@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t024-toggle-event-boolean-and-save.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,edit",
+    "Tags": "P2,regression,edit,app:more-cheese-demo,app:mj-bizapps-orders",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

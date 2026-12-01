@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t010-data-explorer-paginate-members.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,data-explorer",
+    "Tags": "P2,regression,data-explorer,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

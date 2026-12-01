@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P1,regression,crud,forms",
+    "Tags": "P1,regression,crud,forms,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

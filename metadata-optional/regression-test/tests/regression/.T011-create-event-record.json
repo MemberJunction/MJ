@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t011-entity-form-create-event.json"
     },
     "Status": "Active",
-    "Tags": "P1,regression,crud",
+    "Tags": "P1,regression,crud,app:more-cheese-demo,app:mj-committees",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

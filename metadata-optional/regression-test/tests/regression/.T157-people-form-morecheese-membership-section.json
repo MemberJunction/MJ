@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t157-people-form-morecheese-membership-section.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,open-apps,related",
+    "Tags": "P2,regression,open-apps,related,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

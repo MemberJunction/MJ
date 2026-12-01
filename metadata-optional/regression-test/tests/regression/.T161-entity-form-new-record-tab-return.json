@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P1,regression,crud",
+    "Tags": "P1,regression,crud,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

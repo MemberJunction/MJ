@@ -46,7 +46,7 @@
       "ReplayScript": "@file:regression/scripts/t002-data-explorer-open-entity-record.json"
     },
     "Status": "Active",
-    "Tags": "P0,regression",
+    "Tags": "P0,regression,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

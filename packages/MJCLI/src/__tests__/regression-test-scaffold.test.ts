@@ -212,4 +212,9 @@ describe('WriteScaffold', () => {
     WriteScaffold(root, result);
     expect(() => WriteScaffold(root, result)).toThrow('already exists');
   });
+
+  it('adds an app tag for each Open App the test needs', () => {
+    const result = BuildScaffold(makeRepo(), { ...OPTIONS, Apps: ['mj-committees', ' More-Cheese-Demo ', ''] });
+    expect(JSON.parse(result.TestFileContent).fields.Tags).toBe('P1,regression,form-builder,app:mj-committees,app:more-cheese-demo');
+  });
 });

@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t003-navigation-and-tab-management.json"
     },
     "Status": "Active",
-    "Tags": "P0,regression",
+    "Tags": "P0,regression,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

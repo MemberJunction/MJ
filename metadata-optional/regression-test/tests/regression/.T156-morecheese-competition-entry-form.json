@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t156-morecheese-competition-entry-form.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,open-apps",
+    "Tags": "P2,regression,open-apps,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

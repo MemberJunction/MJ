@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t007-data-explorer-search-members.json"
     },
     "Status": "Active",
-    "Tags": "P1,regression,search",
+    "Tags": "P1,regression,search,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

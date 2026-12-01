@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P2,regression,lists",
+    "Tags": "P2,regression,lists,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t023-search-no-results-handling.json"
     },
     "Status": "Active",
-    "Tags": "P3,regression,search",
+    "Tags": "P3,regression,search,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

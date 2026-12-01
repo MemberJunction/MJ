@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t008-data-explorer-filter-memberships-by-status.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,filter",
+    "Tags": "P2,regression,filter,app:more-cheese-demo,app:mj-committees",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

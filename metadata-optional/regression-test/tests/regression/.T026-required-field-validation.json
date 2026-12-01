@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t026-required-field-validation-error.json"
     },
     "Status": "Active",
-    "Tags": "P1,regression,validation",
+    "Tags": "P1,regression,validation,app:more-cheese-demo,app:mj-bizapps-common",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

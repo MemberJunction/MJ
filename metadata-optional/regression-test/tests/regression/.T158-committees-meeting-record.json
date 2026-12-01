@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P2,regression,open-apps",
+    "Tags": "P2,regression,open-apps,app:mj-committees,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

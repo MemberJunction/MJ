@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t159-issues-app-open-issue.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,open-apps",
+    "Tags": "P2,regression,open-apps,app:mj-bizapps-issues,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

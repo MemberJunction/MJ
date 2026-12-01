@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t035-products-configure-view-panel.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,data-explorer",
+    "Tags": "P2,regression,data-explorer,app:more-cheese-demo,app:mj-bizapps-orders",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

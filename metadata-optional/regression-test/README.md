@@ -177,6 +177,7 @@ new test's script.
      --criteria "First visible proof" --criteria "Second visible proof"
    ```
    Add `--from T041` to copy the `Configuration` of a similar test (its replay scripts are not copied), and `--dry-run` to preview.
+   A test of a core screen uses records of MJ core entities and needs no app, so it runs on every stack. A test that needs an Open App names it with `--apps mj-committees` (one `app:<name>` tag for each app in `Tags`; the names are in `open-apps.json` of this folder). A stack runs such a test only when that app is installed.
 2. **Read the new file** and sharpen `goal`, `judgeValidationCriteria`, `finalUrlPattern`, and `maxSteps` (5 for a simple click, 15+ for multi-step workflows). Keep the generated `primaryKey`: every record needs one.
 3. **Check the suite**: `pnpm run check:regression-suite`. CI runs the same check on every PR.
 4. **If another PR takes the same number first**, the parity check fails after you rebase. Renumber the file, its `Name`, and its suite member.

@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t006-session-persistence-reload-page.json"
     },
     "Status": "Active",
-    "Tags": "P3,regression",
+    "Tags": "P3,regression,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

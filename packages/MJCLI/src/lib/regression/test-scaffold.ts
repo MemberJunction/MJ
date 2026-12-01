@@ -88,6 +88,8 @@ export interface ScaffoldOptions {
   Description?: string;
   /** Copy `Configuration` from this existing test number. */
   FromNumber?: number;
+  /** Names of the Open Apps the test needs. Each one becomes an `app:<name>` tag. A core test has none. */
+  Apps?: string[];
 }
 
 export interface ScaffoldResult {
@@ -154,11 +156,12 @@ function normalizeStartPath(startPath: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
-function buildTags(priority: RegressionPriority, tags: string[]): string {
+function buildTags(priority: RegressionPriority, tags: string[], apps: string[] = []): string {
   const extra = tags
     .map((t) => t.trim().toLowerCase())
     .filter((t) => t !== '' && t !== 'regression' && !/^p[0-3]$/.test(t));
-  return [priority, 'regression', ...new Set(extra)].join(',');
+  const appTags = apps.map((a) => a.trim().toLowerCase()).filter((a) => a !== '').map((a) => `app:${a}`);
+  return [priority, 'regression', ...new Set([...extra, ...appTags])].join(',');
 }
 
 /** Validates the options and returns the trimmed, non-empty criteria. */
@@ -284,7 +287,7 @@ export function BuildScaffold(repoRoot: string, options: ScaffoldOptions): Scaff
       ExpectedOutcomes: buildExpectedOutcomes(finalUrlPattern, options.MaxSteps, criteria),
       Configuration: buildConfiguration(options.MaxSteps, finalUrlPattern, source),
       Status: 'Active',
-      Tags: buildTags(options.Priority, options.Tags),
+      Tags: buildTags(options.Priority, options.Tags, options.Apps),
       ...PULLED_FIELD_DEFAULTS,
     },
     primaryKey: { ID: newRecordId() },

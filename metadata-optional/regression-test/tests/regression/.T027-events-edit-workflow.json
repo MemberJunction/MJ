@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P1,regression,data-explorer",
+    "Tags": "P1,regression,data-explorer,app:more-cheese-demo,app:mj-committees",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

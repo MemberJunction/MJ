@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t039-event-registrations-fk-field-search.json"
     },
     "Status": "Active",
-    "Tags": "P1,regression,form",
+    "Tags": "P1,regression,form,app:more-cheese-demo",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,
