@@ -95,7 +95,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 **Migration folder**: the `migrations/v*/` folder must match **the major version in the migration's own filename** — `V…__v6.1.x__Name.sql` belongs in `migrations/v6/`, a `v5.x` file in `migrations/v5/`. Read the folder off the name you chose, never off a number written here. A misfiled migration still runs but strands its PostgreSQL counterpart (paired per folder: `migrations/vN` ↔ `migrations-pg/vN`).
 
-**PostgreSQL: a feature PR ships the T-SQL migration only.** Never hand-write a `migrations-pg/**` file, and never build a script that checks, generates, or gates PG parity — the build engineer transpiles at release time (`mj migrate convert`, `/pg-migrate-v2`). If conversion looks wrong, fix the converter. Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
+**PostgreSQL: a pull request that adds a migration MUST ship its PostgreSQL migration (`migrations-pg/vN/*.pg.sql`), produced and proven by the `pg-migrate-v2` skill** (deterministic `mj migrate convert --split --bake-codegen` conversion + fresh PostgreSQL apply & parity verification — never freehand translation or legacy `mj sql-convert`). Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
 
 **MJAPI routes go through `ApiRoute()`** from `@memberjunction/server` — never `app.use('/x')` or a hand-built `${publicUrl}/x`. The API isn't always at `/`: `MJAPI_BASE_PATH`, `GRAPHQL_ROOT_PATH` and `MJAPI_PUBLIC_URL` are independent, so never derive one from another. CI-gated. Rules: [`packages/MJAPI/CLAUDE.md`](packages/MJAPI/CLAUDE.md).
 

@@ -7,6 +7,7 @@ import {
     HostListener,
     Input,
     Output,
+    ViewChild,
     inject,
 } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
@@ -28,14 +29,23 @@ import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-
 /** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
 const DEFAULT_MAX_SHORTCUTS = 24; // Shows full classic Quiet Home pin grid without artificial truncation
 
-/** Vertical gap in pixels between the gear trigger button and its floating dropdown menu. */
-const GEAR_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below gear trigger button
+/** Vertical gap in pixels between the Pinned title trigger button and its floating dropdown menu. */
+const TITLE_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below Pinned title dropdown trigger
 
-/** Approximate height of the gear dropdown menu used to flip above when near viewport bottom. */
-const GEAR_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+/** Approximate width of the Pinned title dropdown menu used to clamp left offset inside the viewport. */
+const TITLE_MENU_ESTIMATED_WIDTH_PX = 232; // Matches min-width: 224px plus 8px safety buffer for narrow sidebars
 
-/** Minimum edge margin in pixels keeping the floating gear menu inside the viewport. */
-const GEAR_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
+/** Approximate height of the Pinned title dropdown menu used to flip above when near viewport bottom. */
+const TITLE_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+
+/** Minimum edge margin in pixels keeping the floating Pinned dropdown menu inside the viewport. */
+const TITLE_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
+
+/** Fallback viewport width in pixels when `window.innerWidth` is unavailable in stripped test environments. */
+const FALLBACK_VIEWPORT_WIDTH_PX = 1280; // Standard desktop viewport width fallback for menu clamping
+
+/** Fallback viewport height in pixels when `window.innerHeight` is unavailable in stripped test environments. */
+const FALLBACK_VIEWPORT_HEIGHT_PX = 800; // Standard desktop viewport height fallback for menu vertical flip
 
 /** User setting key shared with classic Home for collapsing/expanding the Pinned section. */
 const PINNED_COLLAPSED_SETTING = 'HomeApp.PinnedCollapsed';
@@ -62,17 +72,17 @@ export interface HomePinnedShortcutSummary {
     Pin: HomeAppPinnedItem;
 }
 
-/** Fixed-position coordinates anchoring the gear dropdown menu outside card overflow bounds. */
-export interface GearMenuPositionStyle {
+/** Fixed-position coordinates anchoring the Pinned title dropdown menu outside card overflow bounds. */
+export interface PinnedMenuPositionStyle {
     Top: string;
-    Right: string;
+    Left: string;
 }
 
 /**
  * Compiled Angular default widget for Core Home rendering the adaptive Pinned shortcuts surface.
  * Uses CSS `@container` queries (`pinned-widget`) to flow seamlessly from wide 16:9 thumbnail cards
  * to medium 2-column compact cards to a dense horizontal row list in narrow sidebars, paired with a
- * single clean gear menu and opt-in collapse toggle (off by default).
+ * clean clickable `Pinned` title dropdown trigger and opt-in collapse toggle (off by default).
  */
 @RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
 @Component({
@@ -135,13 +145,15 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     @Input() MaxItems: number = DEFAULT_MAX_SHORTCUTS;
     @Output() UserSettingsChanged = new EventEmitter<JsonObject>();
 
+    @ViewChild('menuAnchor') private menuAnchorRef?: ElementRef<HTMLElement>;
+
     public Shortcuts: HomePinnedShortcutSummary[] = [];
     public TotalPinCount = 0;
     public DashboardPinCount = 0;
     public GroupCount = 0;
     public PinnedExpanded = true;
-    public GearMenuOpen = false;
-    public GearMenuFixedStyle: GearMenuPositionStyle | null = null;
+    public TitleMenuOpen = false;
+    public TitleMenuFixedStyle: PinnedMenuPositionStyle | null = null;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
@@ -188,25 +200,26 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
 
     @HostListener('document:keydown.escape')
     public OnEscapeKey(): void {
-        if (this.GearMenuOpen) {
-            this.CloseGearMenu();
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
         }
     }
 
     @HostListener('document:click', ['$event'])
     public OnDocumentClick(event: MouseEvent): void {
-        if (!this.GearMenuOpen) return;
+        if (!this.TitleMenuOpen) return;
         const target = event.target as Node | null;
-        if (target && this.elementRef.nativeElement.contains(target)) {
+        const anchorEl = this.menuAnchorRef?.nativeElement ?? this.elementRef.nativeElement;
+        if (target && anchorEl.contains(target)) {
             return;
         }
-        this.CloseGearMenu();
+        this.CloseTitleMenu();
     }
 
     @HostListener('window:resize')
     public OnWindowResize(): void {
-        if (this.GearMenuOpen) {
-            this.CloseGearMenu();
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
         }
     }
 
@@ -257,31 +270,38 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.rebuildShortcuts();
     }
 
-    public ToggleGearMenu(event: MouseEvent): void {
+    public ToggleTitleMenu(event: Event): void {
         event.stopPropagation();
-        if (this.GearMenuOpen) {
-            this.CloseGearMenu();
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
             return;
         }
-        this.GearMenuOpen = true;
-        this.GearMenuFixedStyle = this.computeGearMenuFixedStyle(event.currentTarget as HTMLElement | null);
+        this.TitleMenuOpen = true;
+        this.TitleMenuFixedStyle = this.computeTitleMenuFixedStyle(event.currentTarget as HTMLElement | null);
         this.cdr.markForCheck();
     }
 
-    public CloseGearMenu(): void {
-        if (!this.GearMenuOpen) return;
-        this.GearMenuOpen = false;
-        this.GearMenuFixedStyle = null;
+    public OnTitleTriggerKeydown(event: KeyboardEvent): void {
+        if (event.key === 'ArrowDown' && !this.TitleMenuOpen) {
+            event.preventDefault();
+            this.ToggleTitleMenu(event);
+        }
+    }
+
+    public CloseTitleMenu(): void {
+        if (!this.TitleMenuOpen) return;
+        this.TitleMenuOpen = false;
+        this.TitleMenuFixedStyle = null;
         this.cdr.markForCheck();
     }
 
     public OnMenuAddPin(): void {
-        this.CloseGearMenu();
+        this.CloseTitleMenu();
         this.RequestAddPin();
     }
 
     public OnMenuOpenDashboards(): void {
-        this.CloseGearMenu();
+        this.CloseTitleMenu();
         this.RequestOpenDashboards();
     }
 
@@ -308,7 +328,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         } catch {
             // Non-fatal when settings store is unavailable in unit tests
         }
-        this.CloseGearMenu();
+        this.CloseTitleMenu();
         this.cdr.markForCheck();
     }
 
@@ -447,22 +467,23 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.WidgetHostProps?.onSaveUserSettings(nextSettings);
     }
 
-    private computeGearMenuFixedStyle(triggerEl: HTMLElement | null): GearMenuPositionStyle | null {
+    private computeTitleMenuFixedStyle(triggerEl: HTMLElement | null): PinnedMenuPositionStyle | null {
         if (!triggerEl || typeof window === 'undefined') return null;
         const rect = triggerEl.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return null;
 
-        const viewportW = window.innerWidth || 1280;
-        const viewportH = window.innerHeight || 800;
-        const spaceBelow = viewportH - rect.bottom - GEAR_MENU_VERTICAL_GAP_PX;
-        const rawTop = spaceBelow >= GEAR_MENU_ESTIMATED_HEIGHT_PX
-            ? rect.bottom + GEAR_MENU_VERTICAL_GAP_PX
-            : Math.max(GEAR_MENU_VIEWPORT_MARGIN_PX, rect.top - GEAR_MENU_ESTIMATED_HEIGHT_PX - GEAR_MENU_VERTICAL_GAP_PX);
-        const rightInset = Math.max(GEAR_MENU_VIEWPORT_MARGIN_PX, viewportW - rect.right);
+        const viewportW = window.innerWidth || FALLBACK_VIEWPORT_WIDTH_PX;
+        const viewportH = window.innerHeight || FALLBACK_VIEWPORT_HEIGHT_PX;
+        const spaceBelow = viewportH - rect.bottom - TITLE_MENU_VERTICAL_GAP_PX;
+        const rawTop = spaceBelow >= TITLE_MENU_ESTIMATED_HEIGHT_PX
+            ? rect.bottom + TITLE_MENU_VERTICAL_GAP_PX
+            : Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, rect.top - TITLE_MENU_ESTIMATED_HEIGHT_PX - TITLE_MENU_VERTICAL_GAP_PX);
+        const maxLeft = Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, viewportW - TITLE_MENU_ESTIMATED_WIDTH_PX - TITLE_MENU_VIEWPORT_MARGIN_PX);
+        const clampedLeft = Math.min(Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, rect.left), maxLeft);
 
         return {
             Top: `${Math.round(rawTop)}px`,
-            Right: `${Math.round(rightInset)}px`,
+            Left: `${Math.round(clampedLeft)}px`,
         };
     }
 

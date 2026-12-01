@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Judged Precision Audit",
+      "Description": "D69 blind human spot-audit request for a seeded 20% sample of Canon cross-vendor judged precision items. Presents each extracted concept or edge alongside its source passage without revealing the AI judge verdict.",
+      "Icon": "fa-solid fa-clipboard-check"
+    },
+    "primaryKey": {
+      "ID": "0F490110-3A9D-4073-8093-97B077F40A15"
+    }
+  }
+]

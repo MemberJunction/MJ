@@ -16,6 +16,7 @@ import {
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
+import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 
@@ -55,6 +56,9 @@ export class AgentRunFinalizationHelper {
                     ? `${errorMessage}\n${failures} step record save(s) failed during this run; see logs for details.`
                     : errorMessage;
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
             const ok = await ctx.Hooks.TrackScopeFinalSave(scope, () =>
@@ -111,6 +115,9 @@ export class AgentRunFinalizationHelper {
                 }
             }
 
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
 
@@ -212,6 +219,9 @@ export class AgentRunFinalizationHelper {
 
             ctx.AgentRun.FinalPayloadObject = resolvedPayload;
             ctx.AgentRun.FinalPayload = finalPayloadJson;
+            if (ctx.TaintedSources.length > 0) {
+                ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
 
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);

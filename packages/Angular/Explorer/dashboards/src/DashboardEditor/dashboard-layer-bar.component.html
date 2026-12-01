@@ -163,6 +163,40 @@
       </div>
 
       <div class="layer-bar-controls">
+        @if (ShowLayoutWidthToggle) {
+          <div class="layer-width-switcher" role="radiogroup" aria-label="Dashboard width">
+            <span class="layer-width-label">Width:</span>
+            <div class="layer-width-segments">
+              <button
+                type="button"
+                role="radio"
+                class="layer-width-btn"
+                data-layout-width="standard"
+                [class.is-active]="LayoutWidth === 'standard'"
+                [attr.aria-checked]="LayoutWidth === 'standard'"
+                [disabled]="IsSaving || LayoutWidthDisabled"
+                title="Balanced centered width"
+                (click)="SelectLayoutWidth('standard')">
+                <i class="fa-solid fa-compress" aria-hidden="true"></i>
+                <span>Standard</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                class="layer-width-btn"
+                data-layout-width="full"
+                [class.is-active]="LayoutWidth === 'full'"
+                [attr.aria-checked]="LayoutWidth === 'full'"
+                [disabled]="IsSaving || LayoutWidthDisabled"
+                title="Full edge-to-edge width"
+                (click)="SelectLayoutWidth('full')">
+                <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                <span>Full Width</span>
+              </button>
+            </div>
+          </div>
+        }
+
         @if (EditTarget === 'personal' && OverrideBreakdown.HasCustomizations) {
           <button
             type="button"

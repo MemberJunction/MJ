@@ -350,6 +350,39 @@ describe('DashboardLayerBarComponent (DOM)', () => {
         expect(onRestore).toHaveBeenCalledWith('p-kpi');
     });
 
+    it('renders Standard | Full Width segmented toggle in edit mode, emits LayoutWidthChange, and respects disabled state', () => {
+        const onWidthChange = vi.fn();
+        const fixture = RenderComponentFixture(DashboardLayerBarComponent, {
+            inputs: {
+                Mode: 'edit',
+                LayoutWidth: 'standard',
+            },
+            setup: instance => {
+                instance.LayoutWidthChange.subscribe(onWidthChange);
+            },
+        });
+
+        const standardBtn = Query(fixture, '.layer-width-btn[data-layout-width="standard"]') as HTMLButtonElement;
+        const fullBtn = Query(fixture, '.layer-width-btn[data-layout-width="full"]') as HTMLButtonElement;
+        expect(standardBtn.classList.contains('is-active')).toBe(true);
+        expect(standardBtn.getAttribute('aria-checked')).toBe('true');
+        expect(fullBtn.getAttribute('aria-checked')).toBe('false');
+
+        // Clicking already-active Standard is a no-op; clicking Full Width emits 'full'
+        Click(fixture, '.layer-width-btn[data-layout-width="standard"]');
+        expect(onWidthChange).not.toHaveBeenCalled();
+
+        Click(fixture, '.layer-width-btn[data-layout-width="full"]');
+        expect(onWidthChange).toHaveBeenCalledWith('full');
+
+        // Disabled state prevents emissions
+        fixture.componentRef.setInput('LayoutWidth', 'full');
+        fixture.componentRef.setInput('LayoutWidthDisabled', true);
+        fixture.detectChanges();
+        expect(standardBtn.disabled).toBe(true);
+        expect(fullBtn.disabled).toBe(true);
+    });
+
     it('uses semantic --mj-* CSS tokens exclusively (zero raw hex/rgb/hsl colors)', () => {
         const css = readFileSync(join(__dirname, 'dashboard-layer-bar.component.css'), 'utf8');
         expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);

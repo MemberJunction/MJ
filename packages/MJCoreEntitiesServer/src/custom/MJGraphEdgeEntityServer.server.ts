@@ -3,6 +3,7 @@ import {
     BaseEntity,
     BaseEntityResult,
     EntityDeleteOptions,
+    EntitySaveOptions,
     IMetadataProvider,
     RunView,
     RunViewParams,
@@ -24,6 +25,7 @@ import {
     MJGraphEdgeTypeEntity,
     type GraphDataProvider,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 
 /** Maximum character length permitted for `SourceRecordID` and `TargetRecordID`. */
 export const MAX_GRAPH_EDGE_RECORD_ID_LENGTH = 400;
@@ -32,6 +34,34 @@ export const MAX_GRAPH_EDGE_RECORD_ID_LENGTH = 400;
 export const GRAPH_APPROVE_EDGES_AUTHORIZATION = 'Graph: Approve Edges';
 
 const GRAPH_EDGES_ENTITY_NAME = 'MJ: Graph Edges';
+
+/**
+ * Server-owned D42 approval stamp columns on `MJ: Graph Edges`.
+ * Maintained exclusively by the server; any client-supplied value or modification is refused.
+ */
+export const EDGE_APPROVAL_STAMP_FIELDS = ['ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const;
+export type EdgeApprovalStampField = (typeof EDGE_APPROVAL_STAMP_FIELDS)[number];
+
+interface EdgeApprovalStampSnapshot {
+    readonly ApprovalMode: MJGraphEdgeEntity['ApprovalMode'];
+    readonly ApprovedByUserID: string | null;
+    readonly ApprovedAtMs: number | null;
+}
+
+function isApprovedOrProvisionalEdgeStatus(status: MJGraphEdgeEntity['Status'] | null | undefined): boolean {
+    return status === 'Approved' || status === 'Provisional';
+}
+
+function edgeDateToMillis(value: unknown): number | null {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? null : value.getTime();
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+        const parsed = Date.parse(value);
+        return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+}
 
 /**
  * Input snapshot of a `MJ: Graph Edges` row evaluated by {@link ValidateGraphEdgeInvariants}.
@@ -264,20 +294,21 @@ export interface GraphEdgeApprovalVerdict {
 /**
  * True when saving these values is an approval decision that `Graph: Approve Edges` must authorize:
  * - creating an edge that does not start out `Proposed` or `Rejected`, whatever its `Origin`. A null `Status` counts:
- *   `spCreateGraphEdge` stores the column default, `Approved`;
- * - changing `Status` to `Approved` or `Rejected`, or away from `Approved` or `Rejected` (a review decision, or undoing one);
- * - changing what an `Approved` edge connects (`IdentityChanged`) or says (`ContentChanged`).
+ *   `spCreateGraphEdge` stores the column default, `Approved` (and `Provisional` is also governed);
+ * - changing `Status` to `Approved`, `Provisional`, or `Rejected`, or away from `Approved`, `Provisional`, or `Rejected` (a review decision, or undoing one);
+ * - changing what an `Approved` or `Provisional` edge connects (`IdentityChanged`) or says (`ContentChanged`).
  */
 export function GraphEdgeSaveNeedsApproval(input: GraphEdgeApprovalInput): boolean {
     if (!input.IsSaved) {
         return input.NextStatus !== 'Proposed' && input.NextStatus !== 'Rejected';
     }
     const statusChanged = input.PreviousStatus !== input.NextStatus;
-    const reviewed = input.PreviousStatus === 'Approved' || input.PreviousStatus === 'Rejected';
-    if (statusChanged && (input.NextStatus === 'Approved' || input.NextStatus === 'Rejected' || reviewed)) {
+    const isGovernedStatus = (status: MJGraphEdgeEntity['Status'] | null | undefined): boolean =>
+        status === 'Approved' || status === 'Provisional' || status === 'Rejected';
+    if (statusChanged && (isGovernedStatus(input.NextStatus) || isGovernedStatus(input.PreviousStatus))) {
         return true;
     }
-    return input.NextStatus === 'Approved' && (input.IdentityChanged || input.ContentChanged);
+    return (input.NextStatus === 'Approved' || input.NextStatus === 'Provisional') && (input.IdentityChanged || input.ContentChanged);
 }
 
 /**
@@ -352,14 +383,15 @@ export function GraphEdgeDeleteRefusal(
     authorizations: AuthorizationInfo[] | undefined,
     pipelineRetraction?: { InScope: boolean; Origin: MJGraphEdgeEntity['Origin'] | null | undefined },
 ): string | null {
-    if (storedStatus !== 'Approved') {
+    if (storedStatus !== 'Approved' && storedStatus !== 'Provisional') {
         return null;
     }
     if (pipelineRetraction?.InScope && pipelineRetraction.Origin === 'Inferred') {
         return null;
     }
     const denial = ApproveEdgesDenialReason(user, authorizations);
-    return denial ? `Deleting an approved graph edge is a review decision and ${denial}.` : null;
+    const label = storedStatus === 'Provisional' ? 'provisional' : 'approved';
+    return denial ? `Deleting a${storedStatus === 'Provisional' ? '' : 'n'} ${label} graph edge is a review decision and ${denial}.` : null;
 }
 
 /** `Attributes` keys the server writes when an edge is approved or rejected; a caller never sets them. */
@@ -523,10 +555,10 @@ function endpointError(field: string, message: string, value: unknown): Validati
 const IDENTITY_FIELDS = ['GraphID', 'EdgeTypeID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'] as const;
 
 /** Columns whose change on an `Approved` edge re-approves different content. */
-const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confidence'] as const;
+const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confidence', 'AuthorityTierID', 'ApprovalMode', 'ApprovedByUserID', 'ApprovedAt'] as const;
 
 /**
- * Server-side `MJ: Graph Edges` entity enforcing Phase G1.3 write-time invariants:
+ * Server-side `MJ: Graph Edges` entity enforcing Phase G1.3 write-time invariants and D42 approval stamps:
  * - No self-loops
  * - Record ID length <= 400 chars
  * - Refuses an `EdgeTypeID` that is unknown, provider-only (`AllowStored = false`) or scoped to another graph
@@ -534,15 +566,19 @@ const CONTENT_FIELDS = ['Description', 'Weight', 'Origin', 'Attributes', 'Confid
  * - Canonicalizes undirected (`IsDirected = false`) edge endpoint orientation (lower `<entityID>|<recordID>` key first)
  * - Requires `Graph: Approve Edges` for every approval decision, whatever the `Origin`, including creating
  *   an edge that starts `Approved` and editing or deleting an `Approved` edge ({@link EvaluateGraphEdgeApproval},
- *   {@link GraphEdgeDeleteRefusal}), and stamps `ReviewedByUserID` / `ReviewedAt` into `Attributes`; the
- *   Content Pipeline's policy-approved `Inferred` edges are the one exception ({@link IsPipelinePolicyApprovedCreate})
- * - Refuses any other save that sets, changes or removes that review stamp ({@link FindReviewStampChange})
+ *   {@link GraphEdgeDeleteRefusal}), stamps `ReviewedByUserID` / `ReviewedAt` into `Attributes`, and maintains
+ *   the server-owned D42 columns `ApprovalMode`, `ApprovedByUserID`, and `ApprovedAt`; the Content Pipeline's
+ *   policy-approved `Inferred` edges are the one exception ({@link IsPipelinePolicyApprovedCreate})
+ * - Refuses any save where a client sets, modifies, or binds `ApprovalMode`, `ApprovedByUserID`, or `ApprovedAt`,
+ *   or alters `ReviewedByUserID`/`ReviewedAt` in `Attributes` ({@link FindReviewStampChange})
  * - Verifies `Source` and `Target` endpoint records exist, as the caller, via batched `RunViews` (`count_only`)
  *
  * Every check fails closed: graph metadata that cannot be loaded is a validation error, not a pass.
  */
 @RegisterClass(BaseEntity, 'MJ: Graph Edges')
 export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
+    private _serverStampedApproval: EdgeApprovalStampSnapshot | null = null;
+
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
     }
@@ -580,7 +616,12 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             errors.push(new ValidationErrorInfo('EdgeTypeID', `Edge type "${this.EdgeTypeID}" is not a known graph edge type.`, this.EdgeTypeID, ValidationErrorType.Failure));
         }
 
-        const approval = EvaluateGraphEdgeApproval({
+        const clientStampError = this.evaluateClientApprovalStampError();
+        if (clientStampError) {
+            errors.push(clientStampError);
+        }
+
+        const approvalInput: GraphEdgeApprovalInput = {
             IsSaved: this.IsSaved,
             Origin: this.Origin,
             PreviousStatus: this.previousStatus(),
@@ -590,22 +631,25 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             User: this.ContextCurrentUser,
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
-        });
+        };
+        const approval = EvaluateGraphEdgeApproval(approvalInput);
         if (approval.Error) {
             errors.push(approval.Error);
-        } else if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
-            this.stampReview(this.ContextCurrentUser.ID);
-        } else {
-            const forgedKey = FindReviewStampChange(this.storedAttributes(), this.Attributes);
-            if (forgedKey) {
-                errors.push(
-                    new ValidationErrorInfo(
-                        'Attributes',
-                        `"${forgedKey}" in Attributes is recorded by the server when an edge is reviewed; it cannot be set, changed or removed.`,
-                        this.Attributes,
-                        ValidationErrorType.Failure,
-                    ),
-                );
+        } else if (!clientStampError) {
+            if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
+                this.stampReview(this.ContextCurrentUser.ID);
+            } else {
+                const forgedKey = FindReviewStampChange(this.storedAttributes(), this.Attributes);
+                if (forgedKey) {
+                    errors.push(
+                        new ValidationErrorInfo(
+                            'Attributes',
+                            `"${forgedKey}" in Attributes is recorded by the server when an edge is reviewed; it cannot be set, changed or removed.`,
+                            this.Attributes,
+                            ValidationErrorType.Failure,
+                        ),
+                    );
+                }
             }
         }
 
@@ -627,8 +671,49 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (errors.length > 0) {
             result.Errors.push(...errors);
             result.Success = false;
+            return result;
         }
+
+        this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
         return result;
+    }
+
+    /** Enforces client approval-stamp refusal and applies D42 server stamps even when `ReplayOnly` or `SkipAsyncValidation` is used. */
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+            const stampError = this.evaluateClientApprovalStampError();
+            if (stampError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', stampError.Message);
+            }
+            const provider = this.ProviderToUse;
+            if (!IsGraphDataProvider(provider)) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', 'Graph edges can only be validated against a metadata provider.');
+            }
+            const approvalInput: GraphEdgeApprovalInput = {
+                IsSaved: this.IsSaved,
+                Origin: this.Origin,
+                PreviousStatus: this.previousStatus(),
+                NextStatus: this.Status,
+                IdentityChanged: this.IsSaved && IDENTITY_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true),
+                ContentChanged: this.IsSaved && CONTENT_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true),
+                User: this.ContextCurrentUser,
+                Authorizations: provider.Authorizations,
+                InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
+            };
+            const approval = EvaluateGraphEdgeApproval(approvalInput);
+            if (approval.Error) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', approval.Error.Message);
+            }
+            if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
+                this.stampReview(this.ContextCurrentUser.ID);
+            }
+            this.applyServerApprovalStamp(approvalInput, approval.ShouldStampReview);
+        }
+        const saved = await super.Save(options);
+        if (saved) {
+            this._serverStampedApproval = null;
+        }
+        return saved;
     }
 
     /**
@@ -698,7 +783,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
 
     private previousStatus(): MJGraphEdgeEntity['Status'] | null {
         const oldValue: unknown = this.GetFieldByName('Status')?.OldValue;
-        return oldValue === 'Approved' || oldValue === 'Proposed' || oldValue === 'Rejected' ? oldValue : null;
+        return oldValue === 'Approved' || oldValue === 'Provisional' || oldValue === 'Proposed' || oldValue === 'Rejected' ? oldValue : null;
     }
 
     private stampReview(userId: string): void {
@@ -719,6 +804,128 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         result.Errors.push(error);
         result.Success = false;
         return result;
+    }
+
+    private evaluateClientApprovalStampError(): ValidationErrorInfo | null {
+        if (IsSetByTransactionVariable(this, [...EDGE_APPROVAL_STAMP_FIELDS])) {
+            return new ValidationErrorInfo(
+                'ApprovalMode',
+                'ApprovalMode, ApprovedByUserID, and ApprovedAt are maintained by the server and cannot be bound via transaction variables.',
+                this.ApprovalMode,
+                ValidationErrorType.Failure,
+            );
+        }
+
+        if (this.matchesLastServerStamp()) {
+            return null;
+        }
+
+        if (!this.IsSaved) {
+            if (this.ApprovalMode != null || this.GetFieldByName('ApprovalMode')?.Dirty) {
+                return this.clientStampError('ApprovalMode', this.ApprovalMode);
+            }
+            if (this.ApprovedByUserID != null || this.GetFieldByName('ApprovedByUserID')?.Dirty) {
+                return this.clientStampError('ApprovedByUserID', this.ApprovedByUserID);
+            }
+            if (this.ApprovedAt != null || this.GetFieldByName('ApprovedAt')?.Dirty) {
+                return this.clientStampError('ApprovedAt', this.ApprovedAt);
+            }
+            return null;
+        }
+
+        for (const fieldName of EDGE_APPROVAL_STAMP_FIELDS) {
+            const field = this.GetFieldByName(fieldName);
+            if (field?.Dirty) {
+                const value = fieldName === 'ApprovalMode'
+                    ? this.ApprovalMode
+                    : fieldName === 'ApprovedByUserID'
+                        ? this.ApprovedByUserID
+                        : this.ApprovedAt;
+                return this.clientStampError(fieldName, value);
+            }
+        }
+        return null;
+    }
+
+    private matchesLastServerStamp(): boolean {
+        if (!this._serverStampedApproval) {
+            return false;
+        }
+        return (
+            (this.ApprovalMode ?? null) === (this._serverStampedApproval.ApprovalMode ?? null) &&
+            (this.ApprovedByUserID ?? null) === (this._serverStampedApproval.ApprovedByUserID ?? null) &&
+            edgeDateToMillis(this.ApprovedAt) === this._serverStampedApproval.ApprovedAtMs
+        );
+    }
+
+    private clientStampError(field: EdgeApprovalStampField, value: unknown): ValidationErrorInfo {
+        return new ValidationErrorInfo(
+            field,
+            `"${field}" is a server-maintained approval stamp (D42) and cannot be set or modified by a client.`,
+            value,
+            ValidationErrorType.Failure,
+        );
+    }
+
+    /**
+     * Applies D42 approval stamp lifecycle rules after validation passes:
+     * - Entering `Approved` or `Provisional` (or editing governed fields on one as a person):
+     *   stamps `ApprovalMode = 'Policy'` (pipeline policy create) or `'Person'` (authorized human)
+     *   with `ApprovedByUserID` (null for Policy) and `ApprovedAt`.
+     * - Leaving `Approved` or `Provisional` (e.g. `Proposed`, `Rejected`):
+     *   clears all three columns to `null`.
+     */
+    private applyServerApprovalStamp(input: GraphEdgeApprovalInput, shouldStampPerson: boolean): void {
+        const effectiveNextStatus = !this.IsSaved && this.Status == null ? 'Approved' : this.Status;
+        const enteringOrStayingApproved = isApprovedOrProvisionalEdgeStatus(effectiveNextStatus);
+        const leavingApproved = this.IsSaved && isApprovedOrProvisionalEdgeStatus(input.PreviousStatus) && !enteringOrStayingApproved;
+
+        if (enteringOrStayingApproved) {
+            if (IsPipelinePolicyApprovedCreate(input)) {
+                const now = new Date();
+                this.ApprovalMode = 'Policy';
+                this.ApprovedByUserID = null;
+                this.ApprovedAt = now;
+                this._serverStampedApproval = {
+                    ApprovalMode: 'Policy',
+                    ApprovedByUserID: null,
+                    ApprovedAtMs: now.getTime(),
+                };
+            } else if (shouldStampPerson && this.ContextCurrentUser?.ID) {
+                const now = new Date();
+                this.ApprovalMode = 'Person';
+                this.ApprovedByUserID = this.ContextCurrentUser.ID;
+                this.ApprovedAt = now;
+                this._serverStampedApproval = {
+                    ApprovalMode: 'Person',
+                    ApprovedByUserID: this.ContextCurrentUser.ID,
+                    ApprovedAtMs: now.getTime(),
+                };
+            }
+            return;
+        }
+
+        if (leavingApproved) {
+            this.ApprovalMode = null;
+            this.ApprovedByUserID = null;
+            this.ApprovedAt = null;
+            this._serverStampedApproval = {
+                ApprovalMode: null,
+                ApprovedByUserID: null,
+                ApprovedAtMs: null,
+            };
+        }
+    }
+
+    private refuseOperation(type: BaseEntityResult['Type'], message: string): false {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
     }
 
     private resolveEdgeType(edgeTypeId: string | null | undefined): MJGraphEdgeTypeEntity | undefined {

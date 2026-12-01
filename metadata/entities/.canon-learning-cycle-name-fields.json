@@ -1,0 +1,63 @@
+[
+  {
+    "_comments": [
+      "Pin CycleType as the deterministic name field for MJ: AI Agent Learning Cycles",
+      "so CodeGen produces the same related-entity name column type (nvarchar(30)) on every database.",
+      "AutoUpdateIsNameField is false so a later smart-field pass does not clear it.",
+      "Metadata is the source. Do not copy these values into a migration."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycles"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycles&Name=CycleType"
+          }
+        },
+        {
+          "fields": {
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycles&Name=Agent"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycles"
+    }
+  },
+  {
+    "_comments": [
+      "Pin Title as the deterministic name field for MJ: AI Agent Learning Cycle Proposals",
+      "so Proposal, SupersedesProposal, and OriginProposal virtual FK columns are deterministic on every database."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposals"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IsNameField": true,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals&Name=Title"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
+    }
+  }
+]

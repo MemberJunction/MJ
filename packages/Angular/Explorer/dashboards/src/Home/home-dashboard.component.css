@@ -1144,6 +1144,15 @@
    CORE HOME LAYERED CARD GRID MODE (CLASSIC QUIET HOME + VISUAL CANVAS)
    ======================================== */
 
+.home-overview--card-grid {
+  max-width: 1280px;
+  transition: max-width var(--mj-transition-fast);
+}
+
+.home-overview--card-grid.home-overview--full-width {
+  max-width: none;
+}
+
 .home-header--card-grid {
   justify-content: space-between;
   align-items: flex-end;
@@ -1159,6 +1168,18 @@
 
 .home-card-grid-customize-btn:not(.home-card-grid-customize-btn--active) {
   color: var(--mj-text-muted);
+}
+
+.home-card-grid-customize-btn--icon-only {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 var(--mj-space-2);
+  gap: var(--mj-space-1);
+  border-radius: var(--mj-radius-md);
+}
+
+.home-card-grid-customize-btn--icon-only .customize-icon-wrap > i {
+  font-size: 15px;
 }
 
 .home-card-grid-customize-btn:not(.home-card-grid-customize-btn--active):hover {
@@ -1656,6 +1677,7 @@
   min-height: 240px;
   --dashboard-bg: transparent;
   --mj-card-grid-padding: 0;
+  --mj-card-grid-standard-max-width: none;
 }
 
 @media (max-width: 768px) {

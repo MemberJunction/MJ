@@ -97,6 +97,9 @@ jobs:
             package.json
             pnpm-lock.yaml
             packages/**
+            # Guide-only changes (e.g. guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) must run unit tests
+            # such as canon-guide-symbols.test.ts that verify guide-referenced symbols and metadata exist.
+            guides/**
             # The citizen-builder template sits outside packages/** but @memberjunction/cli bundles a
             # copy of it, and the guard that keeps that copy in step runs in the guards job. A PR editing
             # only citizen-builder/ is exactly the one that can leave the copy behind, so it must trigger.
