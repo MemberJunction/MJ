@@ -20,18 +20,22 @@ import {
     BaseDashboardPart,
     CleanupPlacementsUserState,
     CleanupPlacementUserState,
+    DEFAULT_CARD_GRID_LAYOUT_WIDTH,
     DiscoverCompiledWidgets,
     DiscoverPluggableWidgets,
     ExtractPanelsFromLayout,
+    IsCardGridLayoutWidth,
     RemoveCardGridUserWidget,
     RemovePartConfirmOptions,
     ResetCardGridToDefault,
     ResolveDashboardLayoutMode,
     ResolveLayeredCardGridLayout,
+    SetCardGridUserLayoutWidth,
     UpdateCardGridUserPlacementConfig,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridLayoutConfig,
+    CardGridLayoutWidth,
     CardGridPlacementConfig,
     CardGridUserOverrides,
     DashboardConfig,
@@ -68,7 +72,9 @@ import {
     RemoveBasePlacement,
     ReorderBasePlacements,
     ResizeBasePlacement,
+    ResolveTargetLayerLayoutWidth,
     ResolveWinningRoleName,
+    SetBaseLayerLayoutWidth,
     ToggleBasePlacementLock,
     UpdateBasePlacementConfig,
     UpdateRoleLayoutPriority,
@@ -290,6 +296,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public SavedVersions: DashboardLayoutVersion[] = [];
     /** ID of the currently restored/saved personal layout snapshot, if any. */
     public ActiveVersionId: string | null = null;
+    /** Effective horizontal container width (`'standard' | 'full'`) for the active Card Grid editing target. */
+    public ActiveLayoutWidth: CardGridLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
 
     // ── Inline Card Grid Part Gallery State ──────────────────
     /** True while the Card Grid Part Gallery modal is open. */
@@ -873,6 +881,33 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         if (!this.IsCardGridMode || !this.CanEdit || !this.IsEditing || this.IsSaving) return;
         const nextCardGrid = UpdateRoleLayoutPriority(this.activeCardGridConfig(), event.RoleId, event.Priority);
         this.commitBaseCardGridDraft(nextCardGrid);
+    }
+
+    /** True when the Card Grid layout width toggle should be disabled (role selected without a custom layout yet). */
+    public get IsLayoutWidthDisabled(): boolean {
+        return this.IsEditing && this.CanEdit && this.EditTarget === 'role' && !this.SelectedRoleHasLayout;
+    }
+
+    /** Updates the Card Grid horizontal container width (`'standard' | 'full'`) on the active editing layer. */
+    public async OnLayoutWidthChange(layoutWidth: CardGridLayoutWidth): Promise<void> {
+        if (!this.IsCardGridMode || this.IsSaving) return;
+        const cardGrid = this.activeCardGridConfig();
+        if (!cardGrid) return;
+
+        if (this.isEditingAdminBaseLayer()) {
+            const target = this.EditTarget === 'role' ? 'role' : 'global';
+            const nextCardGrid = SetBaseLayerLayoutWidth(cardGrid, target, this.SelectedRoleId, layoutWidth);
+            this.commitBaseCardGridDraft(nextCardGrid);
+            return;
+        }
+
+        const nextOverrides = SetCardGridUserLayoutWidth(
+            cardGrid,
+            this.personalOverrides,
+            layoutWidth,
+            this.currentUserRoleIds(),
+        );
+        await this.persistPersonalOverrides(nextOverrides);
     }
 
     /** Toggles `locked` on a base placement inside Org Default or the selected Role Layout. */
@@ -2190,6 +2225,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                     ...(this.personalOverrides.addedPlacements
                         ? { addedPlacements: [...this.personalOverrides.addedPlacements] }
                         : {}),
+                    ...(IsCardGridLayoutWidth(this.personalOverrides.layoutWidth)
+                        ? { layoutWidth: this.personalOverrides.layoutWidth }
+                        : {}),
                 };
             }
         }
@@ -2219,6 +2257,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.SelectedRoleHasLayout = false;
             this.SelectedRolePriority = DEFAULT_ROLE_LAYOUT_PRIORITY;
             this.LayerPlacements = [];
+            this.ActiveLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
             return;
         }
 
@@ -2241,13 +2280,21 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.SelectedRoleHasLayout = selectedOption?.HasCustomLayout ?? false;
         this.SelectedRolePriority = selectedOption?.Priority ?? DEFAULT_ROLE_LAYOUT_PRIORITY;
 
+        const activeTarget = this.IsEditing && this.CanEdit ? this.EditTarget : 'personal';
         this.LayerPlacements = ListLayerPlacements(
             cardGrid,
-            this.IsEditing && this.CanEdit ? this.EditTarget : 'personal',
+            activeTarget,
             this.SelectedRoleId,
             this.personalOverrides,
             userRoles,
             cardGrid.surface ?? 'dashboard',
+        );
+        this.ActiveLayoutWidth = ResolveTargetLayerLayoutWidth(
+            cardGrid,
+            activeTarget,
+            this.SelectedRoleId,
+            this.personalOverrides,
+            userRoles,
         );
     }
 

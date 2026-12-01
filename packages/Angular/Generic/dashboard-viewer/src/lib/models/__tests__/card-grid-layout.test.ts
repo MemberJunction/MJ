@@ -37,6 +37,7 @@ import {
     ResolveLayeredCardGridLayout,
     ResolvePlacementSizeClass,
     SaveCardGridUserOverrides,
+    SetCardGridUserLayoutWidth,
     SnapColSpanFromRatio,
     SnapColSpanFromWidth,
     SnapHeightPx,
@@ -1248,5 +1249,50 @@ describe('Unified Data & Views and Part Configuration helpers on Card Grid', () 
         const addedResolved = resolved.Placements.find(p => p.placementId === addedPlacementId);
         expect(addedResolved?.title).toBe('API Reference');
         expect(addedResolved?.config?.['url']).toBe('https://docs.memberjunction.org');
+    });
+
+    it('resolves, overrides, preserves, and resets Card Grid LayoutWidth across Global, Role, and Personal layers', () => {
+        const config: CardGridLayoutConfig = {
+            columns: 12,
+            globalLayout: {
+                layoutWidth: 'standard',
+                placements: [
+                    { placementId: 'p-1', widgetRef: { componentName: 'A' }, colSpan: 12, rowSpan: 1, order: 1 },
+                ],
+            },
+            roleLayouts: [
+                {
+                    roleId: 'role-exec',
+                    roleName: 'Executives',
+                    priority: 100,
+                    layoutWidth: 'full',
+                    placements: [
+                        { placementId: 'p-1', widgetRef: { componentName: 'A' }, colSpan: 12, rowSpan: 1, order: 1 },
+                    ],
+                },
+            ],
+        };
+
+        // Defaults to standard on global, full on winning role
+        expect(ResolveLayeredCardGridLayout(config).LayoutWidth).toBe('standard');
+        expect(ResolveLayeredCardGridLayout(config, { userRoleIds: ['role-exec'] }).LayoutWidth).toBe('full');
+
+        // Personal width override wins over global base, and clears when matching base again
+        const fullOverrides = SetCardGridUserLayoutWidth(config, { placements: {} }, 'full');
+        expect(fullOverrides.layoutWidth).toBe('full');
+        expect(ResolveLayeredCardGridLayout(config, { userOverrides: fullOverrides }).LayoutWidth).toBe('full');
+
+        // Subsequent placement override preserves layoutWidth
+        const afterResize = ApplyCardGridPlacementOverride(config, fullOverrides, { placementId: 'p-1', colSpan: 6 });
+        expect(afterResize.Overrides.layoutWidth).toBe('full');
+
+        // Setting back to 'standard' (matching global base) removes the redundant layoutWidth override
+        const backToStandard = SetCardGridUserLayoutWidth(config, afterResize.Overrides, 'standard');
+        expect(backToStandard.layoutWidth).toBeUndefined();
+
+        // Reset restores winning base layer width
+        const reset = ResetCardGridToDefault(config, { existingOverrides: fullOverrides });
+        expect(reset.EmptyOverrides.layoutWidth).toBeUndefined();
+        expect(reset.Layout.LayoutWidth).toBe('standard');
     });
 });

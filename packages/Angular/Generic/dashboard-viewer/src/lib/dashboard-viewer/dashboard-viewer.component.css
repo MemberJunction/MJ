@@ -168,7 +168,19 @@
     align-content: start;
     padding: var(--mj-card-grid-padding, var(--mj-space-4));
     min-height: 0;
+    box-sizing: border-box;
     transition: padding var(--mj-transition-fast);
+}
+
+.card-grid-container--standard {
+    width: 100%;
+    max-width: var(--mj-card-grid-standard-max-width, 1360px);
+    margin-inline: auto;
+}
+
+.card-grid-container--full {
+    width: 100%;
+    max-width: none;
 }
 
 .card-grid-container--customizing {

@@ -4,16 +4,19 @@ import {
     DEFAULT_CARD_GRID_COL_SPAN,
     DEFAULT_CARD_GRID_COLUMNS,
     DEFAULT_CARD_GRID_GAP_PX,
+    DEFAULT_CARD_GRID_LAYOUT_WIDTH,
     DEFAULT_CARD_GRID_ROW_SPAN,
     DEFAULT_DATA_VIEW_COL_SPAN,
     DEFAULT_DATA_VIEW_HEIGHT_PX,
     IsBuiltInDataViewPartType,
+    IsCardGridLayoutWidth,
     NormalizeCardGridHeightPx,
     ResolveLayeredCardGridLayout,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridBaseLayout,
     CardGridLayoutConfig,
+    CardGridLayoutWidth,
     CardGridPlacement,
     CardGridPlacementConfig,
     CardGridRoleLayout,
@@ -59,6 +62,7 @@ export interface DashboardOverrideBreakdown {
     ResizedCount: number;
     AddedCount: number;
     ConfiguredCount: number;
+    WidthOverridden?: boolean;
     HasCustomizations: boolean;
 }
 
@@ -150,13 +154,16 @@ export function ComputeOverrideBreakdown(
         addedCount++;
     }
 
+    const widthOverridden = IsCardGridLayoutWidth(overrides.layoutWidth)
+        && overrides.layoutWidth !== baseResolved.LayoutWidth;
+
     const modifiedBaseIds = new Set<string>([
         ...hiddenIds,
         ...resizedIds,
         ...reorderedIds,
         ...configuredIds,
     ]);
-    const totalCount = modifiedBaseIds.size + addedCount;
+    const totalCount = modifiedBaseIds.size + addedCount + (widthOverridden ? 1 : 0);
 
     return {
         TotalCount: totalCount,
@@ -165,6 +172,7 @@ export function ComputeOverrideBreakdown(
         ResizedCount: resizedIds.size,
         AddedCount: addedCount,
         ConfiguredCount: configuredIds.size,
+        ...(widthOverridden ? { WidthOverridden: true } : {}),
         HasCustomizations: totalCount > 0,
     };
 }
@@ -267,6 +275,7 @@ export function EnsureCardGridGlobalLayout(
     const globalLayout: CardGridBaseLayout = {
         columns: normalizePositiveInt(rawGlobal?.columns, columns),
         gapPx: normalizeNonNegativeInt(rawGlobal?.gapPx, gapPx),
+        ...(IsCardGridLayoutWidth(rawGlobal?.layoutWidth) ? { layoutWidth: rawGlobal.layoutWidth } : {}),
         placements: basePlacements.map(clonePlacement),
     };
 
@@ -276,12 +285,14 @@ export function EnsureCardGridGlobalLayout(
         priority: Number.isFinite(rl.priority) ? rl.priority : DEFAULT_ROLE_LAYOUT_PRIORITY,
         columns: normalizePositiveInt(rl.columns, columns),
         gapPx: normalizeNonNegativeInt(rl.gapPx, gapPx),
+        ...(IsCardGridLayoutWidth(rl.layoutWidth) ? { layoutWidth: rl.layoutWidth } : {}),
         placements: (rl.placements ?? []).map(clonePlacement),
     }));
 
     return {
         columns,
         gapPx,
+        ...(IsCardGridLayoutWidth(cardGrid?.layoutWidth) ? { layoutWidth: cardGrid.layoutWidth } : {}),
         surface,
         ...(cardGrid?.frameless !== undefined ? { frameless: cardGrid.frameless } : {}),
         globalLayout,
@@ -334,6 +345,7 @@ export function CreateRoleLayoutFromGlobal(
         priority: nextPriority,
         columns: normalizePositiveInt(source.columns, ensured.columns ?? DEFAULT_CARD_GRID_COLUMNS),
         gapPx: normalizeNonNegativeInt(source.gapPx, ensured.gapPx ?? DEFAULT_CARD_GRID_GAP_PX),
+        ...(IsCardGridLayoutWidth(source.layoutWidth) ? { layoutWidth: source.layoutWidth } : {}),
         placements: source.placements.map(clonePlacement),
     };
 
@@ -376,6 +388,78 @@ export function UpdateRoleLayoutPriority(
         ...ensured,
         ...(updatedRoles.length > 0 ? { roleLayouts: updatedRoles } : {}),
     };
+}
+
+/** Updates the horizontal container width (`'standard' | 'full'`) on Org Default or a specific Role Layout immutably. */
+export function SetBaseLayerLayoutWidth(
+    cardGrid: CardGridLayoutConfig | null | undefined,
+    target: 'global' | 'role',
+    roleId: string | null,
+    layoutWidth: CardGridLayoutWidth,
+): CardGridLayoutConfig {
+    const ensured = EnsureCardGridGlobalLayout(cardGrid);
+    if (target === 'global') {
+        const base = ensured.globalLayout ?? {
+            columns: ensured.columns ?? DEFAULT_CARD_GRID_COLUMNS,
+            gapPx: ensured.gapPx ?? DEFAULT_CARD_GRID_GAP_PX,
+            placements: [],
+        };
+        return {
+            ...ensured,
+            layoutWidth,
+            globalLayout: {
+                ...base,
+                layoutWidth,
+            },
+        };
+    }
+
+    const cleanRoleId = roleId?.trim();
+    if (!cleanRoleId) return ensured;
+    const roleLayouts = (ensured.roleLayouts ?? []).map(rl =>
+        UUIDsEqual(rl.roleId, cleanRoleId) ? { ...rl, layoutWidth } : rl,
+    );
+    return {
+        ...ensured,
+        ...(roleLayouts.length > 0 ? { roleLayouts } : {}),
+    };
+}
+
+/** Resolves the effective horizontal container width (`'standard' | 'full'`) for the active editing target layer. */
+export function ResolveTargetLayerLayoutWidth(
+    cardGrid: CardGridLayoutConfig | null | undefined,
+    target: DashboardLayerEditTarget,
+    selectedRoleId: string | null,
+    overrides?: CardGridUserOverrides | null,
+    userRoleIds?: readonly string[],
+): CardGridLayoutWidth {
+    const rootWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(cardGrid?.layoutWidth)
+        ? cardGrid.layoutWidth
+        : DEFAULT_CARD_GRID_LAYOUT_WIDTH;
+
+    if (target === 'global') {
+        return IsCardGridLayoutWidth(cardGrid?.globalLayout?.layoutWidth)
+            ? cardGrid.globalLayout.layoutWidth
+            : rootWidth;
+    }
+
+    if (target === 'role') {
+        const cleanRoleId = selectedRoleId?.trim();
+        const roleLayout = cleanRoleId
+            ? cardGrid?.roleLayouts?.find(rl => UUIDsEqual(rl.roleId, cleanRoleId))
+            : undefined;
+        if (roleLayout && IsCardGridLayoutWidth(roleLayout.layoutWidth)) {
+            return roleLayout.layoutWidth;
+        }
+        return IsCardGridLayoutWidth(cardGrid?.globalLayout?.layoutWidth)
+            ? cardGrid.globalLayout.layoutWidth
+            : rootWidth;
+    }
+
+    return ResolveLayeredCardGridLayout(cardGrid, {
+        userRoleIds,
+        userOverrides: overrides,
+    }).LayoutWidth;
 }
 
 /** Toggles `locked` (`true`/`false`) on a placement in Org Default or a specific Role Layout. */

@@ -12,6 +12,7 @@ import {
     DEFAULT_CARD_GRID_COL_SPAN,
     DEFAULT_CARD_GRID_ROW_SPAN,
     IsBuiltInDataViewPartType,
+    IsCardGridLayoutWidth,
     type CardGridPlacement,
     type CardGridPlacementConfig,
     type CardGridUserOverrides,
@@ -110,9 +111,12 @@ export function CloneCardGridOverrides(
         }
     }
     const addedPlacements = overrides?.addedPlacements?.map(clonePlacement);
-    return addedPlacements && addedPlacements.length > 0
-        ? { placements, addedPlacements }
-        : { placements };
+    const layoutWidth = IsCardGridLayoutWidth(overrides?.layoutWidth) ? overrides.layoutWidth : undefined;
+    return {
+        placements,
+        ...(addedPlacements && addedPlacements.length > 0 ? { addedPlacements } : {}),
+        ...(layoutWidth ? { layoutWidth } : {}),
+    };
 }
 
 /**
@@ -232,6 +236,9 @@ function serializeOverridesToJson(overrides: CardGridUserOverrides): JsonObject 
     const result: JsonObject = { placements: placementsObj };
     if (overrides.addedPlacements && overrides.addedPlacements.length > 0) {
         result['addedPlacements'] = overrides.addedPlacements.map(serializePlacementToJson);
+    }
+    if (IsCardGridLayoutWidth(overrides.layoutWidth)) {
+        result['layoutWidth'] = overrides.layoutWidth;
     }
     return result;
 }
@@ -369,6 +376,7 @@ export function FormatVersionChangeSummary(breakdown: DashboardOverrideBreakdown
     if (breakdown.ResizedCount > 0) parts.push(`${breakdown.ResizedCount} resized`);
     if (breakdown.ReorderedCount > 0) parts.push(`${breakdown.ReorderedCount} reordered`);
     if (breakdown.ConfiguredCount > 0) parts.push(`${breakdown.ConfiguredCount} configured`);
+    if (breakdown.WidthOverridden) parts.push('width');
 
     const countLabel = `${breakdown.TotalCount} ${breakdown.TotalCount === 1 ? 'change' : 'changes'}`;
     return parts.length > 0 ? `${countLabel} (${parts.join(', ')})` : countLabel;
@@ -786,9 +794,12 @@ function parseOverlayObject(rawOverlay: JsonValue | undefined): CardGridUserOver
     }
 
     const addedPlacements = parseAddedPlacements(rawOverlay['addedPlacements']);
-    return addedPlacements.length > 0
-        ? { placements, addedPlacements }
-        : { placements };
+    const layoutWidth = IsCardGridLayoutWidth(rawOverlay['layoutWidth']) ? rawOverlay['layoutWidth'] : undefined;
+    return {
+        placements,
+        ...(addedPlacements.length > 0 ? { addedPlacements } : {}),
+        ...(layoutWidth ? { layoutWidth } : {}),
+    };
 }
 
 function parseAddedPlacements(rawAdded: JsonValue | undefined): CardGridPlacement[] {
