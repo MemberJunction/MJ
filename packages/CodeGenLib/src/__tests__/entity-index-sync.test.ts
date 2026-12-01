@@ -651,21 +651,372 @@ describe('entity-index-sync', () => {
          expect(host.Fields[0].ID).toBe('HOST-SEEDED-FLD-1');
       }
    });
+
+   it('creates index and fields cleanly via guarded INSERT fallback when a promotion, rename, or header change runs on a host lacking the prior row (Finding 301)', () => {
+      const desired = ResolveDesiredEntityIndexes(
+         [
+            catalogIdx({
+               IndexName: 'IX_DBA_Created_CustomerID',
+               Fields: [{ ColumnName: 'CustomerID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+            }),
+            catalogIdx({
+               IndexName: 'PK_Order',
+               IsPrimaryKey: true,
+               IsUnique: true,
+               IsClustered: true,
+               NativeType: 'CLUSTERED',
+               Fields: [{ ColumnName: 'ID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+            }),
+            catalogIdx({
+               IndexName: 'IX_Order_Status',
+               FilterDefinition: "([Status]<>'Closed')",
+               Fields: [
+                  { ColumnName: 'Status', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'DESC' },
+                  { ColumnName: 'Total', Expression: null, Sequence: 2, Role: 'Include', SortDirection: 'ASC' },
+               ],
+            }),
+            catalogIdx({
+               IndexName: 'IX_Order_Total',
+               FilterDefinition: '([Total]>0)',
+               Fields: [{ ColumnName: 'Total', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+            }),
+         ],
+         [ENTITY_ORDER],
+         FIELDS,
+      );
+
+      // Build DB had a Proposed row (promotion), a system-named PK (rename), a header+field change, and a header-only change
+      const buildStored: StoredEntityIndex[] = [
+         {
+            ID: 'b-prop', EntityID: ENTITY_ORDER.ID, Name: 'IX_Proposed_Order_CustomerID',
+            IndexType: 'BTree', NativeType: '', IsUnique: false, IsPrimaryKey: false,
+            IsClustered: false, FilterDefinition: null, HasExpressions: false,
+            Source: 'DBAutoDoc', Status: 'Proposed', Description: 'Build-only proposal',
+         },
+         {
+            ID: 'b-syspk', EntityID: ENTITY_ORDER.ID, Name: 'PK__Order__1122334455667788',
+            IndexType: 'BTree', NativeType: 'CLUSTERED', IsUnique: true, IsPrimaryKey: true,
+            IsClustered: true, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+         {
+            ID: 'b-hdr-fld', EntityID: ENTITY_ORDER.ID, Name: 'IX_Order_Status',
+            IndexType: 'BTree', NativeType: 'NONCLUSTERED', IsUnique: false, IsPrimaryKey: false,
+            IsClustered: false, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+         {
+            ID: 'b-hdr-only', EntityID: ENTITY_ORDER.ID, Name: 'IX_Order_Total',
+            IndexType: 'BTree', NativeType: 'NONCLUSTERED', IsUnique: false, IsPrimaryKey: false,
+            IsClustered: false, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+      ];
+      const buildStoredFields: StoredEntityIndexField[] = [
+         { ID: 'bf-1', EntityIndexID: 'b-prop', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { ID: 'bf-2', EntityIndexID: 'b-syspk', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { ID: 'bf-3', EntityIndexID: 'b-hdr-fld', EntityFieldID: FIELD_STATUS, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { ID: 'bf-4', EntityIndexID: 'b-hdr-only', EntityFieldID: FIELD_TOTAL, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+      ];
+
+      const changes = DiffEntityIndexes(desired, buildStored, buildStoredFields);
+      expect(changes.Inserts).toEqual([]);
+      expect(changes.Updates).toHaveLength(4);
+
+      for (const dialect of [new SQLServerDialect(), new PostgreSQLDialect()]) {
+         let seq = 0;
+         const stmts = BuildEntityIndexSyncSQL(dialect, '__mj', changes, () => `f301-${++seq}`);
+
+         // 1. Target host LACKS all four rows (e.g. build-only Proposed row / fresh host)
+         const emptyHost = new SimulatedHostIndexDB([], []);
+         emptyHost.ApplyAll(stmts);
+
+         expect(emptyHost.Indexes.map((i) => i.Name).sort()).toEqual([
+            'IX_DBA_Created_CustomerID',
+            'IX_Order_Status',
+            'IX_Order_Total',
+            'PK_Order',
+         ]);
+         for (const row of emptyHost.Indexes) {
+            expect(row.Status).toBe('Active');
+         }
+
+         const promoted = emptyHost.Indexes.find((i) => i.Name === 'IX_DBA_Created_CustomerID')!;
+         expect(promoted.Source).toBe('DBAutoDoc');
+         expect(emptyHost.Fields.filter((f) => f.EntityIndexID === promoted.ID).map((f) => f.EntityFieldID)).toEqual([FIELD_CUSTOMER]);
+
+         const pk = emptyHost.Indexes.find((i) => i.Name === 'PK_Order')!;
+         expect(emptyHost.Fields.filter((f) => f.EntityIndexID === pk.ID).map((f) => f.EntityFieldID)).toEqual([FIELD_ID]);
+
+         const statusIdx = emptyHost.Indexes.find((i) => i.Name === 'IX_Order_Status')!;
+         expect(statusIdx.FilterDefinition).toBe("([Status]<>'Closed')");
+         expect(emptyHost.Fields.filter((f) => f.EntityIndexID === statusIdx.ID).map((f) => [f.Sequence, f.EntityFieldID, f.Role, f.SortDirection])).toEqual([
+            [1, FIELD_STATUS, 'Key', 'DESC'],
+            [2, FIELD_TOTAL, 'Include', 'ASC'],
+         ]);
+
+         const totalIdx = emptyHost.Indexes.find((i) => i.Name === 'IX_Order_Total')!;
+         expect(totalIdx.FilterDefinition).toBe('([Total]>0)');
+         expect(emptyHost.Fields.filter((f) => f.EntityIndexID === totalIdx.ID).map((f) => f.EntityFieldID)).toEqual([FIELD_TOTAL]);
+
+         // Re-applying onto emptyHost is idempotent
+         const snapIdx = JSON.stringify(emptyHost.Indexes);
+         const snapFldCount = emptyHost.Fields.length;
+         emptyHost.ApplyAll(stmts);
+         expect(JSON.stringify(emptyHost.Indexes)).toBe(snapIdx);
+         expect(emptyHost.Fields).toHaveLength(snapFldCount);
+
+         // 2. Host that ALREADY has the rows under different IDs preserves its host IDs and stays idempotent
+         const existingHost = new SimulatedHostIndexDB(
+            [
+               { ...buildStored[0], ID: 'HOST-PROP-1' },
+               { ...buildStored[1], ID: 'HOST-SYSPK-1', Name: 'PK__Order__AABBCCDDEEFF0011' },
+               { ...buildStored[2], ID: 'HOST-STATUS-1' },
+               { ...buildStored[3], ID: 'HOST-TOTAL-1' },
+            ],
+            [
+               { ...buildStoredFields[0], ID: 'hf-1', EntityIndexID: 'HOST-PROP-1' },
+               { ...buildStoredFields[1], ID: 'hf-2', EntityIndexID: 'HOST-SYSPK-1' },
+               { ...buildStoredFields[2], ID: 'hf-3', EntityIndexID: 'HOST-STATUS-1' },
+               { ...buildStoredFields[3], ID: 'hf-4', EntityIndexID: 'HOST-TOTAL-1' },
+            ],
+         );
+         existingHost.ApplyAll(stmts);
+         expect(existingHost.Indexes.find((i) => i.Name === 'IX_DBA_Created_CustomerID')!.ID).toBe('HOST-PROP-1');
+         expect(existingHost.Indexes.find((i) => i.Name === 'PK_Order')!.ID).toBe('HOST-SYSPK-1');
+         expect(existingHost.Indexes.find((i) => i.Name === 'IX_Order_Status')!.ID).toBe('HOST-STATUS-1');
+         expect(existingHost.Indexes.find((i) => i.Name === 'IX_Order_Total')!.ID).toBe('HOST-TOTAL-1');
+         expect(existingHost.Fields).toHaveLength(5);
+      }
+   });
+
+   it('scopes named DELETE statements to Status = Active so host Proposed and Rejected rows survive (Finding 302)', () => {
+      const buildStored: StoredEntityIndex[] = [
+         {
+            ID: 'b-drop-1', EntityID: ENTITY_ORDER.ID, Name: 'IX_Order_SharedName',
+            IndexType: 'BTree', NativeType: 'NONCLUSTERED', IsUnique: false, IsPrimaryKey: false,
+            IsClustered: false, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+      ];
+      const changes = DiffEntityIndexes([], buildStored, []);
+      expect(changes.Deletes).toHaveLength(1);
+
+      const mssqlStmts = BuildEntityIndexSyncSQL(new SQLServerDialect(), '__mj', changes, () => 'unused');
+      expect(mssqlStmts).toHaveLength(1);
+      expect(mssqlStmts[0]).toContain("AND [Status] = 'Active'");
+
+      const pgStmts = BuildEntityIndexSyncSQL(new PostgreSQLDialect(), '__mj', changes, () => 'unused');
+      expect(pgStmts).toHaveLength(1);
+      expect(pgStmts[0]).toContain(`AND "Status" = 'Active'`);
+
+      for (const stmts of [mssqlStmts, pgStmts]) {
+         // Host with a Proposed row sharing the deleted index name -> MUST survive
+         const hostProposed = new SimulatedHostIndexDB(
+            [{ ...buildStored[0], ID: 'HOST-PROP', Status: 'Proposed', Source: 'DBAutoDoc' }],
+            [{ ID: 'hpf-1', EntityIndexID: 'HOST-PROP', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         );
+         hostProposed.ApplyAll(stmts);
+         expect(hostProposed.Indexes).toHaveLength(1);
+         expect(hostProposed.Indexes[0].Status).toBe('Proposed');
+         expect(hostProposed.Fields).toHaveLength(1);
+
+         // Host with a Rejected row sharing the deleted index name -> MUST survive
+         const hostRejected = new SimulatedHostIndexDB(
+            [{ ...buildStored[0], ID: 'HOST-REJ', Status: 'Rejected', Source: 'DBAutoDoc' }],
+            [{ ID: 'hrf-1', EntityIndexID: 'HOST-REJ', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         );
+         hostRejected.ApplyAll(stmts);
+         expect(hostRejected.Indexes).toHaveLength(1);
+         expect(hostRejected.Indexes[0].Status).toBe('Rejected');
+         expect(hostRejected.Fields).toHaveLength(1);
+
+         // Host with an Active row sharing the deleted index name -> IS deleted
+         const hostActive = new SimulatedHostIndexDB(
+            [{ ...buildStored[0], ID: 'HOST-ACT', Status: 'Active' }],
+            [{ ID: 'haf-1', EntityIndexID: 'HOST-ACT', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         );
+         hostActive.ApplyAll(stmts);
+         expect(hostActive.Indexes).toHaveLength(0);
+         expect(hostActive.Fields).toHaveLength(0);
+      }
+   });
+
+   it('updates Name from host catalog when a literal-named row matches a system-named index on both SQL Server and PostgreSQL, converging to zero diff (Finding 303)', () => {
+      const buildCatalog: CatalogIndex[] = [
+         catalogIdx({
+            IndexName: 'PK__Order__3214EC271BB186EE',
+            IsPrimaryKey: true,
+            IsUnique: true,
+            IsClustered: true,
+            NativeType: 'CLUSTERED',
+            Fields: [{ ColumnName: 'ID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         }),
+         catalogIdx({
+            IndexName: 'UQ__Order__A1B2C3D4E5F60708',
+            IsPrimaryKey: false,
+            IsUnique: true,
+            IsClustered: false,
+            NativeType: 'NONCLUSTERED',
+            Fields: [{ ColumnName: 'CustomerID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         }),
+      ];
+      const desired = ResolveDesiredEntityIndexes(buildCatalog, [ENTITY_ORDER], FIELDS);
+
+      // Build DB stored rows under literal names (one Active PK + one Proposed UQ with changed SortDirection)
+      const buildStored: StoredEntityIndex[] = [
+         {
+            ID: 'b-lit-pk', EntityID: ENTITY_ORDER.ID, Name: 'PK_Order',
+            IndexType: 'BTree', NativeType: 'CLUSTERED', IsUnique: true, IsPrimaryKey: true,
+            IsClustered: true, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+         {
+            ID: 'b-lit-uq', EntityID: ENTITY_ORDER.ID, Name: 'UQ_Order_CustomerID',
+            IndexType: 'BTree', NativeType: 'NONCLUSTERED', IsUnique: true, IsPrimaryKey: false,
+            IsClustered: false, FilterDefinition: null, HasExpressions: false,
+            Source: 'Database', Status: 'Active', Description: null,
+         },
+      ];
+      const buildStoredFields: StoredEntityIndexField[] = [
+         { ID: 'bf-pk', EntityIndexID: 'b-lit-pk', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { ID: 'bf-uq', EntityIndexID: 'b-lit-uq', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'DESC' },
+      ];
+
+      // Note: UQ_Order_CustomerID has SortDirection=DESC on stored vs ASC on catalog; test both exact match & FieldsChanged
+      const changes = DiffEntityIndexes(desired, buildStored, [
+         buildStoredFields[0],
+         { ...buildStoredFields[1], SortDirection: 'ASC' },
+      ]);
+      expect(changes.Inserts).toEqual([]);
+      expect(changes.Deletes).toEqual([]);
+      expect(changes.Updates).toHaveLength(2);
+      // Force FieldsChanged on the UQ update to verify combined 303 + FieldsChanged + 301 fallback
+      changes.Updates[1] = {
+         ...changes.Updates[1],
+         FieldsChanged: true,
+         PreviousFields: [buildStoredFields[1]],
+      };
+
+      const hostCatalog: CatalogIndex[] = [
+         catalogIdx({
+            IndexName: 'PK__Order__HOSTAA11BB22CC33',
+            IsPrimaryKey: true,
+            IsUnique: true,
+            IsClustered: true,
+            NativeType: 'CLUSTERED',
+            Fields: [{ ColumnName: 'ID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         }),
+         catalogIdx({
+            IndexName: 'UQ__Order__HOSTDD44EE55FF66',
+            IsPrimaryKey: false,
+            IsUnique: true,
+            IsClustered: false,
+            NativeType: 'NONCLUSTERED',
+            Fields: [{ ColumnName: 'CustomerID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+         }),
+      ];
+
+      for (const dialect of [new SQLServerDialect(), new PostgreSQLDialect()]) {
+         let seq = 0;
+         const stmts = BuildEntityIndexSyncSQL(dialect, '__mj', changes, () => `f303-${++seq}`);
+         const allSql = stmts.join('\n');
+
+         // NEVER leak build-machine random suffixes
+         expect(allSql).not.toContain('PK__Order__3214EC271BB186EE');
+         expect(allSql).not.toContain('UQ__Order__A1B2C3D4E5F60708');
+
+         if (dialect.PlatformKey === 'sqlserver') {
+            expect(allSql).toContain('UPDATE ei SET [Name] = cat.name,');
+            expect(allSql).toContain('INNER JOIN (SELECT TOP (1) i.name FROM sys.indexes i');
+            expect(allSql).toContain('existing.[Name] = cat.name AND existing.[ID] <> ei.[ID]');
+         } else {
+            expect(allSql).toContain('UPDATE "__mj"."EntityIndex" ei SET "Name" = cat.relname,');
+            expect(allSql).toContain('FROM (SELECT i.relname FROM pg_index ix');
+            expect(allSql).toContain('existing."Name" = cat.relname AND existing."ID" <> ei."ID"');
+         }
+
+         // 1. Host HAS the literal-named rows -> updated in place to host's own catalog names + fields updated
+         const hostWithRows = new SimulatedHostIndexDB(
+            [
+               { ...buildStored[0], ID: 'HOST-PK-1' },
+               { ...buildStored[1], ID: 'HOST-UQ-1' },
+            ],
+            [
+               { ID: 'h-f-pk', EntityIndexID: 'HOST-PK-1', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+               { ID: 'h-f-uq', EntityIndexID: 'HOST-UQ-1', EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'DESC' },
+            ],
+            hostCatalog,
+         );
+         hostWithRows.ApplyAll(stmts);
+
+         expect(hostWithRows.Indexes.map((i) => [i.ID, i.Name]).sort()).toEqual([
+            ['HOST-PK-1', 'PK__Order__HOSTAA11BB22CC33'],
+            ['HOST-UQ-1', 'UQ__Order__HOSTDD44EE55FF66'],
+         ]);
+         const uqFields = hostWithRows.Fields.filter((f) => f.EntityIndexID === 'HOST-UQ-1');
+         expect(uqFields).toHaveLength(1);
+         expect(uqFields[0].SortDirection).toBe('ASC');
+
+         // Subsequent CodeGen run on this host converges to ZERO diff (no infinite update loop!)
+         const hostDesired = ResolveDesiredEntityIndexes(hostCatalog, [ENTITY_ORDER], FIELDS);
+         const nextRunDiff = DiffEntityIndexes(hostDesired, hostWithRows.Indexes, hostWithRows.Fields);
+         expect(nextRunDiff.Inserts).toEqual([]);
+         expect(nextRunDiff.Updates).toEqual([]);
+         expect(nextRunDiff.Deletes).toEqual([]);
+
+         // Re-applying the same SQL batch is idempotent
+         const snapIndexes = JSON.stringify(hostWithRows.Indexes);
+         const snapFields = hostWithRows.Fields.length;
+         hostWithRows.ApplyAll(stmts);
+         expect(JSON.stringify(hostWithRows.Indexes)).toBe(snapIndexes);
+         expect(hostWithRows.Fields).toHaveLength(snapFields);
+
+         // 2. Host LACKS the literal-named rows -> 301 guarded catalog INSERT creates both indexes + fields cleanly
+         const emptyHost = new SimulatedHostIndexDB([], [], hostCatalog);
+         emptyHost.ApplyAll(stmts);
+         expect(emptyHost.Indexes.map((i) => i.Name).sort()).toEqual([
+            'PK__Order__HOSTAA11BB22CC33',
+            'UQ__Order__HOSTDD44EE55FF66',
+         ]);
+         expect(emptyHost.Fields).toHaveLength(2);
+
+         // 3. Host already has a row with the catalog name alongside the stale literal row -> NOT EXISTS guard prevents UQ collision
+         const collisionHost = new SimulatedHostIndexDB(
+            [
+               { ...buildStored[0], ID: 'HOST-LIT-PK' },
+               { ...buildStored[0], ID: 'HOST-CAT-PK', Name: 'PK__Order__HOSTAA11BB22CC33' },
+            ],
+            [
+               { ID: 'c-f-1', EntityIndexID: 'HOST-CAT-PK', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+            ],
+            hostCatalog,
+         );
+         expect(() => collisionHost.ApplyAll(stmts)).not.toThrow();
+         expect(collisionHost.Indexes.filter((i) => i.Name === 'PK__Order__HOSTAA11BB22CC33')).toHaveLength(1);
+      }
+   });
 });
 
 /**
- * Lightweight SQL evaluator over in-memory `EntityIndex` and `EntityIndexField` tables enforcing
- * `UQ_EntityIndex_EntityID_Name`, `UQ_EntityIndexField_EntityIndexID_Sequence`,
+ * Lightweight SQL evaluator over in-memory `EntityIndex`, `EntityIndexField`, and optional host
+ * catalog tables enforcing `UQ_EntityIndex_EntityID_Name`, `UQ_EntityIndexField_EntityIndexID_Sequence`,
  * `FK_EntityIndexField_EntityIndex`, and `ON DELETE CASCADE` so tests verify generated SQL directly
- * against a simulated host database with distinct IDs and constraint suffixes (Findings 282 & 283).
+ * against a simulated host database with distinct IDs and constraint suffixes (Findings 282, 283, 301-303).
  */
 class SimulatedHostIndexDB {
    public Indexes: StoredEntityIndex[];
    public Fields: StoredEntityIndexField[];
+   public CatalogIndexes: CatalogIndex[];
 
-   constructor(indexes: StoredEntityIndex[], fields: StoredEntityIndexField[]) {
+   constructor(
+      indexes: StoredEntityIndex[],
+      fields: StoredEntityIndexField[],
+      catalogIndexes: CatalogIndex[] = [],
+   ) {
       this.Indexes = indexes.map((i) => ({ ...i }));
       this.Fields = fields.map((f) => ({ ...f }));
+      this.CatalogIndexes = catalogIndexes.map((c) => ({ ...c, Fields: c.Fields.map((f) => ({ ...f })) }));
    }
 
    public ApplyAll(statements: readonly string[]): void {
@@ -723,6 +1074,58 @@ class SimulatedHostIndexDB {
       );
    }
 
+   private resolveCatalogName(catalogSql: string): string | null {
+      const isPg = /FROM\s+pg_index\b/i.test(catalogSql);
+      if (isPg) {
+         const st = catalogSql.match(/LOWER\(n\.nspname\)\s*=\s*LOWER\((N?'(?:''|[^'])*')\)\s+AND\s+LOWER\(t\.relname\)\s*=\s*LOWER\((N?'(?:''|[^'])*')\)/i);
+         const pk = catalogSql.match(/ix\.indisprimary\s*=\s*(true|false)/i);
+         const uq = catalogSql.match(/ix\.indisunique\s*=\s*(true|false)/i);
+         const cnt = catalogSql.match(/ix\.indnkeyatts\s*=\s*(\d+)/i);
+         if (!st || !pk || !uq || !cnt) {
+            throw new Error(`Cannot parse PG catalog subquery: ${catalogSql}`);
+         }
+         const schema = (SimulatedHostIndexDB.unquote(st[1]) ?? '').toLowerCase();
+         const table = (SimulatedHostIndexDB.unquote(st[2]) ?? '').toLowerCase();
+         const isPk = SimulatedHostIndexDB.toBool(pk[1]);
+         const isUq = SimulatedHostIndexDB.toBool(uq[1]);
+         const keyCnt = Number(cnt[1]);
+         const colChecks = [...catalogSql.matchAll(/ix\.indkey\[(\d+)\]\s+AND\s+LOWER\(a\.attname::text\)\s*=\s*LOWER\((N?'(?:''|[^'])*')\)/gi)];
+         const match = this.CatalogIndexes.find((c) => {
+            if (c.SchemaName.toLowerCase() !== schema || c.TableName.toLowerCase() !== table) return false;
+            if (c.IsPrimaryKey !== isPk || c.IsUnique !== isUq) return false;
+            const keys = c.Fields.filter((f) => f.Role === 'Key' && f.ColumnName);
+            if (keys.length !== keyCnt) return false;
+            return colChecks.every((m) => (keys[Number(m[1])]?.ColumnName ?? '').toLowerCase() === (SimulatedHostIndexDB.unquote(m[2]) ?? '').toLowerCase());
+         });
+         return match ? match.IndexName : null;
+      }
+
+      const st = catalogSql.match(/s\.name\s*=\s*(N?'(?:''|[^'])*')\s+AND\s+t\.name\s*=\s*(N?'(?:''|[^'])*')/i);
+      const pk = catalogSql.match(/i\.is_primary_key\s*=\s*(1|0)/i);
+      const uq = catalogSql.match(/i\.is_unique\s*=\s*(1|0)/i);
+      const uqc = catalogSql.match(/i\.is_unique_constraint\s*=\s*(1|0)/i);
+      const cnt = catalogSql.match(/is_included_column\s*=\s*0\)\s*=\s*(\d+)/i);
+      if (!st || !pk || !uq || !uqc || !cnt) {
+         throw new Error(`Cannot parse SQL Server catalog subquery: ${catalogSql}`);
+      }
+      const schema = (SimulatedHostIndexDB.unquote(st[1]) ?? '').toLowerCase();
+      const table = (SimulatedHostIndexDB.unquote(st[2]) ?? '').toLowerCase();
+      const isPk = SimulatedHostIndexDB.toBool(pk[1]);
+      const isUq = SimulatedHostIndexDB.toBool(uq[1]);
+      const isUqConstraint = SimulatedHostIndexDB.toBool(uqc[1]);
+      const keyCnt = Number(cnt[1]);
+      const colChecks = [...catalogSql.matchAll(/ic\.key_ordinal\s*=\s*(\d+)\s+AND\s+c\.name\s*=\s*(N?'(?:''|[^'])*')/gi)];
+      const match = this.CatalogIndexes.find((c) => {
+         if (c.SchemaName.toLowerCase() !== schema || c.TableName.toLowerCase() !== table) return false;
+         if (c.IsPrimaryKey !== isPk || c.IsUnique !== isUq) return false;
+         if ((c.IsUnique && !c.IsPrimaryKey) !== isUqConstraint) return false;
+         const keys = c.Fields.filter((f) => f.Role === 'Key' && f.ColumnName);
+         if (keys.length !== keyCnt) return false;
+         return colChecks.every((m) => (keys[Number(m[1]) - 1]?.ColumnName ?? '').toLowerCase() === (SimulatedHostIndexDB.unquote(m[2]) ?? '').toLowerCase());
+      });
+      return match ? match.IndexName : null;
+   }
+
    private findBySystemStructSubquery(subquery: string): StoredEntityIndex[] {
       const entityMatch = subquery.match(/ei\.(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'/i);
       const pkMatch = subquery.match(/ei\.(?:\[|"?)IsPrimaryKey(?:\]|"?)\s*=\s*(1|0|true|false)/i);
@@ -758,14 +1161,44 @@ class SimulatedHostIndexDB {
       });
    }
 
+   private applySetAssignments(row: StoredEntityIndex, setClause: string, resolvedCatName?: string): void {
+      const assignments = SimulatedHostIndexDB.splitSqlArgs(setClause);
+      for (const pair of assignments) {
+         const eqIdx = pair.indexOf('=');
+         const col = pair.slice(0, eqIdx).trim().replace(/^[\["]|[\]"]$/g, '');
+         const val = pair.slice(eqIdx + 1).trim();
+         switch (col) {
+            case 'Name':
+               row.Name = /^cat\.(?:name|relname)$/i.test(val)
+                  ? (resolvedCatName ?? '')
+                  : (SimulatedHostIndexDB.unquote(val) ?? '');
+               break;
+            case 'IndexType': row.IndexType = SimulatedHostIndexDB.unquote(val) ?? ''; break;
+            case 'NativeType': row.NativeType = SimulatedHostIndexDB.unquote(val) ?? ''; break;
+            case 'IsUnique': row.IsUnique = SimulatedHostIndexDB.toBool(val); break;
+            case 'IsPrimaryKey': row.IsPrimaryKey = SimulatedHostIndexDB.toBool(val); break;
+            case 'IsClustered': row.IsClustered = SimulatedHostIndexDB.toBool(val); break;
+            case 'FilterDefinition': row.FilterDefinition = SimulatedHostIndexDB.unquote(val); break;
+            case 'HasExpressions': row.HasExpressions = SimulatedHostIndexDB.toBool(val); break;
+            case 'Source': row.Source = (SimulatedHostIndexDB.unquote(val) ?? 'Database') as StoredEntityIndex['Source']; break;
+            case 'Status': row.Status = (SimulatedHostIndexDB.unquote(val) ?? 'Active') as StoredEntityIndex['Status']; break;
+         }
+      }
+   }
+
    private applyOne(sql: string): void {
       // 1. DELETE FROM EntityIndexField WHERE EntityIndexID IN (SELECT ei.ID FROM EntityIndex ei WHERE ...)
       if (/^DELETE FROM \S+EntityIndexField\b/i.test(sql)) {
          const sub = sql.match(/IN\s*\(([\s\S]+)\)$/i)?.[1] ?? '';
          const named = sub.match(/EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')/i);
+         const catNamed = sub.match(/EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*\((SELECT[\s\S]+)\)$/i);
          let targetIds: string[];
          if (named) {
             const row = this.findByEntityAndName(named[1], SimulatedHostIndexDB.unquote(named[2]) ?? '');
+            targetIds = row ? [row.ID] : [];
+         } else if (catNamed) {
+            const resolvedName = this.resolveCatalogName(catNamed[2]);
+            const row = resolvedName ? this.findByEntityAndName(catNamed[1], resolvedName) : undefined;
             targetIds = row ? [row.ID] : [];
          } else {
             targetIds = this.findBySystemStructSubquery(sub).map((r) => r.ID);
@@ -776,11 +1209,16 @@ class SimulatedHostIndexDB {
 
       // 2. DELETE FROM EntityIndex ...
       if (/^DELETE FROM \S+EntityIndex\b/i.test(sql)) {
-         const named = sql.match(/WHERE\s+(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')/i);
+         const named = sql.match(/WHERE\s+(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')(.*)$/i);
          let targetIds: string[];
          if (named) {
             const row = this.findByEntityAndName(named[1], SimulatedHostIndexDB.unquote(named[2]) ?? '');
-            targetIds = row ? [row.ID] : [];
+            const statusMatch = (named[3] ?? '').match(/AND\s+(?:\[|"?)Status(?:\]|"?)\s*=\s*'([^']+)'/i);
+            if (row && (!statusMatch || row.Status === statusMatch[1])) {
+               targetIds = [row.ID];
+            } else {
+               targetIds = [];
+            }
          } else {
             const sub = sql.match(/IN\s*\(([\s\S]+)\)$/i)?.[1] ?? '';
             targetIds = this.findBySystemStructSubquery(sub).map((r) => r.ID);
@@ -791,7 +1229,33 @@ class SimulatedHostIndexDB {
          return;
       }
 
-      // 3. UPDATE EntityIndex SET ... WHERE ...
+      // 3a. Catalog-joined UPDATE for literal -> system-named transition (Finding 303: SQL Server & PostgreSQL)
+      if (/^UPDATE\s+(?:ei|\S+EntityIndex(?:\]|")?\s+ei)\s+SET\s+/i.test(sql) && /\bFROM\b/i.test(sql)) {
+         const m = sql.match(
+            /^UPDATE\s+(?:ei|\S+\s+ei)\s+SET\s+([\s\S]+?)\s+FROM\s+(?:\S+\s+ei\s+INNER\s+JOIN\s+)?\((SELECT[\s\S]+?)\)\s+cat(?:\s+ON\s+1\s*=\s*1)?\s+WHERE\s+ei\.(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')([\s\S]*)$/i,
+         );
+         if (!m) throw new Error(`Cannot parse catalog-joined UPDATE: ${sql}`);
+         const [, setClause, catSubquery, entityID, prevNameLit, guardRest] = m;
+         const resolvedName = this.resolveCatalogName(catSubquery);
+         if (!resolvedName) {
+            return;
+         }
+         const row = this.findByEntityAndName(entityID, SimulatedHostIndexDB.unquote(prevNameLit) ?? '');
+         if (!row) {
+            return;
+         }
+         const collision = this.findByEntityAndName(entityID, resolvedName);
+         if (collision && collision.ID !== row.ID) {
+            if (/AND\s+NOT\s+EXISTS/i.test(guardRest)) {
+               return;
+            }
+            throw new Error(`UQ_EntityIndex_EntityID_Name collision updating ${row.Name} -> ${resolvedName}`);
+         }
+         this.applySetAssignments(row, setClause, resolvedName);
+         return;
+      }
+
+      // 3b. Standard UPDATE EntityIndex SET ... WHERE ...
       if (/^UPDATE \S+EntityIndex\b/i.test(sql)) {
          const setMatch = sql.match(/SET\s+([\s\S]+?)\s+WHERE\s+([\s\S]+)$/i);
          if (!setMatch) throw new Error(`Cannot parse UPDATE: ${sql}`);
@@ -823,35 +1287,28 @@ class SimulatedHostIndexDB {
             }
          }
 
-         const assignments = SimulatedHostIndexDB.splitSqlArgs(setClause);
          for (const row of targets) {
-            for (const pair of assignments) {
-               const eqIdx = pair.indexOf('=');
-               const col = pair.slice(0, eqIdx).trim().replace(/^[\["]|[\]"]$/g, '');
-               const val = pair.slice(eqIdx + 1).trim();
-               switch (col) {
-                  case 'Name': row.Name = SimulatedHostIndexDB.unquote(val) ?? ''; break;
-                  case 'IndexType': row.IndexType = SimulatedHostIndexDB.unquote(val) ?? ''; break;
-                  case 'NativeType': row.NativeType = SimulatedHostIndexDB.unquote(val) ?? ''; break;
-                  case 'IsUnique': row.IsUnique = SimulatedHostIndexDB.toBool(val); break;
-                  case 'IsPrimaryKey': row.IsPrimaryKey = SimulatedHostIndexDB.toBool(val); break;
-                  case 'IsClustered': row.IsClustered = SimulatedHostIndexDB.toBool(val); break;
-                  case 'FilterDefinition': row.FilterDefinition = SimulatedHostIndexDB.unquote(val); break;
-                  case 'HasExpressions': row.HasExpressions = SimulatedHostIndexDB.toBool(val); break;
-                  case 'Source': row.Source = (SimulatedHostIndexDB.unquote(val) ?? 'Database') as StoredEntityIndex['Source']; break;
-                  case 'Status': row.Status = (SimulatedHostIndexDB.unquote(val) ?? 'Active') as StoredEntityIndex['Status']; break;
-               }
-            }
+            this.applySetAssignments(row, setClause);
          }
          return;
       }
 
       // 4. INSERT INTO EntityIndexField (...) SELECT ... FROM EntityIndex ei WHERE ...
       if (/^INSERT INTO \S+EntityIndexField\b/i.test(sql)) {
-         const m = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+\S+\s+ei\s+WHERE\s+ei\.(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')/i);
-         if (!m) throw new Error(`Cannot parse EntityIndexField INSERT: ${sql}`);
-         const vals = SimulatedHostIndexDB.splitSqlArgs(m[1]);
-         const parent = this.findByEntityAndName(m[2], SimulatedHostIndexDB.unquote(m[3]) ?? '');
+         const namedM = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+\S+\s+ei\s+WHERE\s+ei\.(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*(N?'(?:''|[^'])*')/i);
+         const catM = sql.match(/SELECT\s+([\s\S]+?)\s+FROM\s+\S+\s+ei\s+WHERE\s+ei\.(?:\[|"?)EntityID(?:\]|"?)\s*=\s*'([^']+)'\s+AND\s+ei\.(?:\[|"?)Name(?:\]|"?)\s*=\s*\((SELECT[\s\S]+?)\)\s+AND\s+NOT\s+EXISTS/i);
+         let vals: string[];
+         let parent: StoredEntityIndex | undefined;
+         if (namedM) {
+            vals = SimulatedHostIndexDB.splitSqlArgs(namedM[1]);
+            parent = this.findByEntityAndName(namedM[2], SimulatedHostIndexDB.unquote(namedM[3]) ?? '');
+         } else if (catM) {
+            vals = SimulatedHostIndexDB.splitSqlArgs(catM[1]);
+            const resolvedName = this.resolveCatalogName(catM[3]);
+            parent = resolvedName ? this.findByEntityAndName(catM[2], resolvedName) : undefined;
+         } else {
+            throw new Error(`Cannot parse EntityIndexField INSERT: ${sql}`);
+         }
          if (!parent) {
             return; // Guarded: parent absent -> 0 rows inserted, no FK error
          }
@@ -874,7 +1331,38 @@ class SimulatedHostIndexDB {
          return;
       }
 
-      // 5. INSERT INTO EntityIndex (...) SELECT ... WHERE NOT EXISTS (...)
+      // 5a. Host-catalog system-named INSERT INTO EntityIndex (...) SELECT [TOP (1)] ... FROM sys.indexes / pg_index ...
+      if (/^INSERT INTO \S+EntityIndex\b/i.test(sql) && /\bFROM\s+(?:sys\.indexes|pg_index)\b/i.test(sql)) {
+         const m = sql.match(/SELECT\s+(?:TOP\s*\(1\)\s+)?([\s\S]+?)\s+(FROM\s+(?:sys\.indexes|pg_index)[\s\S]+?)\s+AND\s+NOT\s+EXISTS/i);
+         if (!m) throw new Error(`Cannot parse catalog EntityIndex INSERT: ${sql}`);
+         const vals = SimulatedHostIndexDB.splitSqlArgs(m[1]);
+         const resolvedName = this.resolveCatalogName(m[2]);
+         if (!resolvedName) {
+            return;
+         }
+         const entityID = SimulatedHostIndexDB.unquote(vals[1]) ?? '';
+         if (this.findByEntityAndName(entityID, resolvedName)) {
+            return; // Guarded by AND NOT EXISTS
+         }
+         this.Indexes.push({
+            ID: SimulatedHostIndexDB.unquote(vals[0]) ?? '',
+            EntityID: entityID,
+            Name: resolvedName,
+            IndexType: SimulatedHostIndexDB.unquote(vals[3]) ?? 'BTree',
+            NativeType: SimulatedHostIndexDB.unquote(vals[4]) ?? '',
+            IsUnique: SimulatedHostIndexDB.toBool(vals[5]),
+            IsPrimaryKey: SimulatedHostIndexDB.toBool(vals[6]),
+            IsClustered: SimulatedHostIndexDB.toBool(vals[7]),
+            FilterDefinition: SimulatedHostIndexDB.unquote(vals[8]),
+            HasExpressions: SimulatedHostIndexDB.toBool(vals[9]),
+            Source: (SimulatedHostIndexDB.unquote(vals[10]) ?? 'Database') as StoredEntityIndex['Source'],
+            Status: (SimulatedHostIndexDB.unquote(vals[11]) ?? 'Active') as StoredEntityIndex['Status'],
+            Description: null,
+         });
+         return;
+      }
+
+      // 5b. Named INSERT INTO EntityIndex (...) SELECT ... WHERE NOT EXISTS (...)
       if (/^INSERT INTO \S+EntityIndex\b/i.test(sql)) {
          const m = sql.match(/SELECT\s+([\s\S]+?)\s+WHERE\s+NOT\s+EXISTS/i);
          if (!m) throw new Error(`Cannot parse EntityIndex INSERT: ${sql}`);

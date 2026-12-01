@@ -5,6 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
+import { CodeGenDatabaseProvider } from '../Database/codeGenDatabaseProvider';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
 import type { BaseViewGenerationContext, MaterializedColumnSpec } from '../Database/codeGenDatabaseProvider';
@@ -220,7 +221,163 @@ describe('CodeGen DDL generators — explicit deterministic names for every inde
          });
       });
    }
+});
 
+/**
+ * Prototype methods already exercised by the full-pass DDL generator test above (Finding 290).
+ * Every index/table/constraint DDL emitter on CodeGen providers MUST appear here and be executed
+ * in the full-pass test above so unnamed constraints or indexes cannot slip in untested.
+ */
+const TESTED_DDL_EMITTER_METHODS: ReadonlySet<string> = new Set([
+   'generateBaseView',
+   'generateCRUDCreate',
+   'generateCRUDUpdate',
+   'generateCRUDDelete',
+   'generateTimestampTrigger',
+   'generateTimestampColumns',
+   'generateMaterializedTableSQL',
+   'generateMaterializedWrapperViewSQL',
+   'generateCreateOrReplaceViewSQL',
+   'GenerateForeignKeyIndexes',
+   'GenerateSoftPrimaryKeyIndex',
+   'generateFullTextSearch',
+   'generateHierarchyMetaFunction',
+   'generateDescendantsFunction',
+   'generateAncestorsFunction',
+   'generateRootIDFunction',
+   'generateViewPermissions',
+   'generateCRUDPermissions',
+]);
+
+/**
+ * Audited non-emitter or delegated methods whose source/name matches the reflection heuristic
+ * (protected helpers invoked by a tested emitter, legacy aliases, metadata catalog SELECT queries,
+ * column/DEFAULT helpers, or permission/comment helpers). Any NEW index/constraint/table DDL
+ * emitter added to a provider MUST be added to the full-pass test and `TESTED_DDL_EMITTER_METHODS`
+ * rather than placed here.
+ */
+const KNOWN_NON_EMITTER_OR_DELEGATED_METHODS: ReadonlySet<string> = new Set([
+   // Protected helpers exercised through GenerateForeignKeyIndexes / GenerateSoftPrimaryKeyIndex
+   'formatIndexStatement',
+   'formatCompositeIndexStatement',
+   'guardedCreateIndex',
+   // Legacy lowercase aliases delegating directly to GenerateForeignKeyIndexes / GenerateSoftPrimaryKeyIndex
+   'generateForeignKeyIndexes',
+   'generateSoftPrimaryKeyIndex',
+   // Metadata SELECT queries (read INFORMATION_SCHEMA / pg_constraint / sys.indexes, do not emit DDL)
+   'buildPendingFieldsTempTables',
+   'buildPendingEntityFieldsQuery',
+   'getPrimaryKeyIndexNameSQL',
+   'getCompositeUniqueConstraintCheckSQL',
+   'GetUniqueIndexMembershipSQL',
+   'getForeignKeyIndexExistsSQL',
+   'getCheckConstraintsSchemaFilter',
+   'getEntitiesWithMissingBaseTablesFilter',
+   // Column / DEFAULT constraint DDL helpers (not PK / UNIQUE / CREATE INDEX emitters)
+   'addColumnSQL',
+   'alterColumnTypeAndNullabilitySQL',
+   'addDefaultConstraintSQL',
+   'dropDefaultConstraintSQL',
+   // Non-DDL helpers, disclosures, permissions, and CRUD SQL fragment builders
+   'FullTextSearchCostDisclosure',
+   'ForeignKeyIndexSkipReason',
+   'skippedForeignKeyIndexDisclosure',
+   'isIndexableForeignKey',
+   'isUnindexedVerifiedJoinColumn',
+   'unindexableOrganicKeyDisclosure',
+   'softPrimaryKeyFields',
+   'softPrimaryKeyIndexName',
+   'softPrimaryKeyIndexPrefix',
+   'isIndexableKeyColumn',
+   'foreignKeyIndexName',
+   'tableToken',
+   'indexPrefix',
+   'baseTableSelectList',
+   'generateFullTextSearchPermissions',
+   'unresolvedCascadeKeyComment',
+   'buildPrimaryKeyComponents',
+   'buildPrimaryKeyWhereClause',
+   'buildUpdateCursorParameters',
+]);
+
+/**
+ * Reflects over all own prototype methods of a provider class and returns any method whose source
+ * body references index/PK/UNIQUE/table DDL or whose name suggests index/table/constraint DDL
+ * emission, yet is missing from both `TESTED_DDL_EMITTER_METHODS` and
+ * `KNOWN_NON_EMITTER_OR_DELEGATED_METHODS` (Finding 290).
+ */
+function findUntestedDDLEmitterMethods(proto: object): string[] {
+   const untested: string[] = [];
+   for (const name of Object.getOwnPropertyNames(proto)) {
+      if (name === 'constructor') {
+         continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(proto, name);
+      if (!desc || typeof desc.value !== 'function') {
+         continue;
+      }
+      const body = desc.value.toString();
+      const bodyEmitsIndexOrConstraint =
+         /\bCREATE\b[\s\S]*?\bINDEX\b/i.test(body) ||
+         /\bPRIMARY\s+KEY\b/i.test(body) ||
+         /\bUNIQUE\b/i.test(body) ||
+         /\bCREATE\s+TABLE\b/i.test(body);
+      const nameSuggestsDDL =
+         /^(?:generate|format|guarded|emit|create|build|add).*(?:index|constraint|table|primarykey|unique|fulltext)/i.test(name);
+
+      if ((bodyEmitsIndexOrConstraint || nameSuggestsDDL) &&
+         !TESTED_DDL_EMITTER_METHODS.has(name) &&
+         !KNOWN_NON_EMITTER_OR_DELEGATED_METHODS.has(name)) {
+         untested.push(name);
+      }
+   }
+   return untested;
+}
+
+describe('CodeGen provider DDL emitter coverage guard (Finding 290)', () => {
+   const providerClasses = [
+      { label: 'CodeGenDatabaseProvider', proto: CodeGenDatabaseProvider.prototype },
+      { label: 'SQLServerCodeGenProvider', proto: SQLServerCodeGenProvider.prototype },
+      { label: 'PostgreSQLCodeGenProvider', proto: PostgreSQLCodeGenProvider.prototype },
+   ] as const;
+
+   for (const { label, proto } of providerClasses) {
+      it(`ensures every index/table/constraint DDL-emitting method on ${label} is covered by the named-index test suite`, () => {
+         const untested = findUntestedDDLEmitterMethods(proto);
+         expect(
+            untested,
+            `${label} has new index/table/constraint DDL-emitting method(s) not covered by codegen-named-indexes.test.ts: ${untested.join(', ')}. ` +
+               'Add them to the full-pass DDL generator test and TESTED_DDL_EMITTER_METHODS.',
+         ).toEqual([]);
+      });
+   }
+
+   it('verifies every method listed in TESTED_DDL_EMITTER_METHODS exists on both SQL Server and PostgreSQL providers', () => {
+      const mssql = new SQLServerCodeGenProvider();
+      const pg = new PostgreSQLCodeGenProvider();
+      for (const methodName of TESTED_DDL_EMITTER_METHODS) {
+         expect(typeof Reflect.get(mssql, methodName), `SQLServerCodeGenProvider.${methodName}`).toBe('function');
+         expect(typeof Reflect.get(pg, methodName), `PostgreSQLCodeGenProvider.${methodName}`).toBe('function');
+      }
+   });
+
+   it('fails when a subclass introduces a new untested index or constraint DDL emitter', () => {
+      class MockExtendedProvider extends SQLServerCodeGenProvider {
+         public generateCustomAuditIndex(): string {
+            return 'CREATE UNIQUE INDEX IX_Audit ON dbo.Audit (ID);';
+         }
+         public emitStagingTable(): string {
+            return 'CREATE TABLE dbo.Staging (ID INT PRIMARY KEY);';
+         }
+      }
+      expect(findUntestedDDLEmitterMethods(MockExtendedProvider.prototype).sort()).toEqual([
+         'emitStagingTable',
+         'generateCustomAuditIndex',
+      ]);
+   });
+});
+
+describe('Violation detector sanity checks', () => {
    it('sanity-checks that the violation detector rejects unnamed indexes, primary keys, and unique constraints', () => {
       expect(findUnnamedIndexOrConstraintViolations('CREATE TABLE Foo (ID UNIQUEIDENTIFIER PRIMARY KEY);')).toHaveLength(1);
       expect(findUnnamedIndexOrConstraintViolations('CREATE TABLE Foo (ID UUID, Code TEXT, UNIQUE (Code));')).toHaveLength(1);
