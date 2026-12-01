@@ -8,7 +8,14 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
-import { WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import {
+    RegisterVisibilityAuditSink,
+    WellKnownUserSource,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type UserInfo,
+    type VisibilityAuditEvent,
+} from '@memberjunction/core';
 import { CanonGraphEngine } from '../../engines/CanonGraphEngine';
 import { GraphEngine } from '../../graph/GraphEngine';
 import {
@@ -123,9 +130,9 @@ function provenanceRows(): Record<string, FakeRow[]> {
             { ID: P.ErdPrivate, EntityID: P.Documents, RecordID: P.DocPrivate },
         ],
         'MJ: Content Items': [
-            { ID: P.ItemPublic, Name: 'Public Handbook', EntityRecordDocumentID: P.ErdPublic },
-            { ID: P.ItemPrivate, Name: 'Board Pricing Memo', EntityRecordDocumentID: P.ErdPrivate },
-            { ID: P.ItemUpload, Name: 'Uploaded PDF', EntityRecordDocumentID: null },
+            { ID: P.ItemPublic, Name: 'Public Handbook', ParentID: null, RootParentID: P.ItemPublic, EntityRecordDocumentID: P.ErdPublic },
+            { ID: P.ItemPrivate, Name: 'Board Pricing Memo', ParentID: null, RootParentID: P.ItemPrivate, EntityRecordDocumentID: P.ErdPrivate },
+            { ID: P.ItemUpload, Name: 'Uploaded PDF', ParentID: null, RootParentID: P.ItemUpload, EntityRecordDocumentID: null },
         ],
         'MJ: Content Item Chunks': [
             { ID: P.ChunkPublic, ContentItemID: P.ItemPublic },
@@ -560,6 +567,56 @@ describe('Graph access policies', () => {
             expect(Array.from(sharedAgents.values()).map((n) => n.RecordID)).toEqual([AGENT_OPEN]);
             const sharedSkills = await GraphEngine.Instance.FilterNodesForUser(skillRefs, executive, [analyst]);
             expect(Array.from(sharedSkills.values()).map((n) => n.RecordID)).toEqual([SKILL_OPEN]);
+
+            // Finding 351: a custom node policy calling ctx.ResolveVisibleKeys on a restricted AI Agent
+            // must ALSO run core ResolveVisibility rules at nested depth > 0 (not row-filter-only).
+            const HOST_ENT = 'a1000000-0000-4000-8000-000000000099';
+            const HOST_FOR_OPEN = 'h1000000-0000-4000-8000-000000000001';
+            const HOST_FOR_RESTRICTED = 'h1000000-0000-4000-8000-000000000002';
+            const nestedRows = {
+                ...rows,
+                'Acme: Agent Dashboards': [
+                    { ID: HOST_FOR_OPEN, Name: 'Open Agent Dashboard', AgentID: AGENT_OPEN },
+                    { ID: HOST_FOR_RESTRICTED, Name: 'Restricted Agent Dashboard', AgentID: AGENT_RESTRICTED },
+                ],
+            };
+            const nestedProvider = sharedProvider.Reset(nestedRows, [
+                ...aiAclSpecs(),
+                { ID: HOST_ENT, Name: 'Acme: Agent Dashboards', NameField: 'Name' },
+            ]);
+            await GraphEngine.Instance.Config(true, executive, nestedProvider as unknown as IMetadataProvider);
+
+            const agentByDashboard = new Map<string, string>([
+                [HOST_FOR_OPEN, AGENT_OPEN],
+                [HOST_FOR_RESTRICTED, AGENT_RESTRICTED],
+            ]);
+            class NestedAgentDashboardPolicy extends BaseGraphNodeAccessPolicy {
+                public async FilterNodes(
+                    nodes: readonly GraphPolicyNode[],
+                    ctx: GraphAccessPolicyContext,
+                ): Promise<Map<string, GraphNodeAccessDecision>> {
+                    const agentLookupRefs: GraphNodeRef[] = nodes
+                        .map((n) => agentByDashboard.get(n.Ref.RecordID))
+                        .filter((id): id is string => id != null)
+                        .map((id) => ({ EntityName: 'MJ: AI Agents', RecordID: id }));
+                    const visibleAgentKeys = await ctx.ResolveVisibleKeys(agentLookupRefs);
+                    const out = new Map<string, GraphNodeAccessDecision>();
+                    for (const n of nodes) {
+                        const agId = agentByDashboard.get(n.Ref.RecordID);
+                        const agKey = agId ? ctx.NodeKey({ EntityName: 'MJ: AI Agents', RecordID: agId }) : '';
+                        out.set(n.Key, visibleAgentKeys.has(agKey) ? 'Visible' : 'Hidden');
+                    }
+                    return out;
+                }
+            }
+            MJGlobal.Instance.ClassFactory.Register(BaseGraphNodeAccessPolicy, NestedAgentDashboardPolicy, 'Acme: Agent Dashboards');
+            const dashboardRefs: GraphNodeRef[] = [
+                { EntityName: 'Acme: Agent Dashboards', RecordID: HOST_FOR_OPEN },
+                { EntityName: 'Acme: Agent Dashboards', RecordID: HOST_FOR_RESTRICTED },
+            ];
+            // Restricted agent is hidden even from executive, so only HOST_FOR_OPEN survives nested ResolveVisibleKeys!
+            expect(await visibleRecordIds(GraphEngine.Instance, dashboardRefs, executive)).toEqual([HOST_FOR_OPEN]);
+            expect(await visibleRecordIds(GraphEngine.Instance, dashboardRefs, analyst)).toEqual([HOST_FOR_OPEN]);
             } finally {
                 sysSpy.mockRestore();
             }
@@ -912,6 +969,160 @@ describe('Graph access policies', () => {
             });
             expect(doc).not.toContain('Linus');
             expect(doc).not.toContain('Canon link mentioning');
+
+            // 7. Wave 2 Review 18 note #1: missing AI Agent / AI Skill entity metadata fails closed (returns empty UUIDSet)
+            const emptyMetadataProvider = {
+                EntityByName: () => undefined,
+                EntityByID: () => undefined,
+                RunView: provider.RunView.bind(provider),
+                RunViews: provider.RunViews.bind(provider),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+            const missingAgentRes = await FilterViewableAIAgentIds(
+                [{ ID: 'ag-1', OwnerUserID: analyst.ID, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                emptyMetadataProvider,
+            );
+            expect(missingAgentRes?.Size).toBe(0);
+            const missingSkillRes = await FilterViewableAISkillIds(
+                [{ ID: 'sk-1', CreatedByUserID: analyst.ID }],
+                analyst,
+                emptyMetadataProvider,
+            );
+            expect(missingSkillRes?.Size).toBe(0);
+        });
+
+        it('Finding 373: GraphEngine.CheckGraphPermission fails closed when MJ: Graph Permissions RunView fails', async () => {
+            const { engine, provider } = await engineWith(provenanceRows());
+            const graphPermEntity = { ID: 'a0000000-0000-4000-8000-000000000099', Name: 'MJ: Graph Permissions' };
+            const failingProvider: IMetadataProvider & IRunViewProvider = Object.assign(
+                Object.create(Object.getPrototypeOf(provider)),
+                provider,
+                {
+                    EntityByName: (name: string) =>
+                        name.trim().toLowerCase() === 'mj: graph permissions'
+                            ? graphPermEntity
+                            : provider.EntityByName(name),
+                    RunView: async (params: { EntityName: string }) => {
+                        if (params.EntityName === 'MJ: Graph Permissions') {
+                            return {
+                                Success: false,
+                                Results: [],
+                                RowCount: 0,
+                                TotalRowCount: 0,
+                                ExecutionTime: 0,
+                                ErrorMessage: 'simulated graph permission DB outage',
+                                UserViewRunID: '',
+                            };
+                        }
+                        return provider.RunView(params as never);
+                    },
+                },
+            );
+            expect(await engine.CanUserReadGraph(analyst, IDS.GraphCanon, failingProvider)).toBe(false);
+            expect(await engine.CanUserApproveGraph(analyst, IDS.GraphCanon, failingProvider)).toBe(false);
+        });
+
+        it('Finding 374: CanonDocumentRenderer and CanonGraphExpansionService.Expand emit ONE consolidated visibility audit event', async () => {
+            const { provider } = await engineWith(provenanceRows());
+            const events: VisibilityAuditEvent[] = [];
+            const unregister = RegisterVisibilityAuditSink((evt) => {
+                events.push(evt);
+            });
+            try {
+                // 1. CanonDocumentRenderer consolidates all internal FilterNodesForUser / FilterEdgesForUser calls into 1 event
+                events.length = 0;
+                await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
+                    GraphName: 'MJ Canon',
+                    Provider: provider,
+                });
+                expect(events.map((e) => e.Caller)).toEqual(['CanonDocumentRenderer']);
+
+                // 2. CanonGraphExpansionService.Expand consolidates multi-graph Subgraph calls into 1 event
+                events.length = 0;
+                const expansionSvc = CanonGraphEngine.Instance.AsExpansionService();
+                await expansionSvc.Expand(
+                    {
+                        Seeds: [
+                            {
+                                EntityName: 'MJ: Graph Concepts',
+                                RecordID: P.ConceptCanonPrivate,
+                                SeedScore: 1,
+                                GraphName: 'MJ Canon',
+                            },
+                        ],
+                        GraphNames: ['MJ Canon', 'Library Knowledge'],
+                        MaxDepth: 1,
+                        MaxNodes: 10,
+                    },
+                    analyst,
+                    provider,
+                );
+                expect(events.map((e) => e.Caller)).toEqual(['CanonGraphExpansionService.Expand']);
+            } finally {
+                unregister();
+            }
+        });
+
+        it('Finding 378: GraphEngine.Config loads shared _concepts cache as system user so a restricted first caller cannot poison it for Owner', async () => {
+            const rows = provenanceRows();
+            const provider = sharedProvider.Reset(rows, provenanceSpecs());
+            // Hide ConceptPrivate from analyst on MJ: Graph Concepts (simulating RLS / PostRunView hiding it from analyst)
+            provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${P.ConceptPrivate}`, `Documents|${P.DocPrivate}`];
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+            try {
+                // Restricted analyst configures GraphEngine FIRST
+                await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
+                // Shared cache must STILL contain ConceptPrivate because Config loaded as systemUser
+                expect(GraphEngine.Instance.Concepts.some((c) => c.ID === P.ConceptPrivate)).toBe(true);
+                // Owner/Executive can resolve it, while analyst STILL cannot see it
+                expect(await visibleRecordIds(GraphEngine.Instance, [conceptRef(P.ConceptPrivate)], executive)).toEqual([P.ConceptPrivate]);
+                expect(await visibleRecordIds(GraphEngine.Instance, [conceptRef(P.ConceptPrivate)], analyst)).toEqual([]);
+            } finally {
+                sysSpy.mockRestore();
+            }
+        });
+
+        it('Finding 392: text-matching FindConcepts, ExplainConcept(byName), and SemanticGraph ResolveSeeds drop Redacted concepts while ID lookup & traversal still allow them', async () => {
+            const { engine, provider } = await engineWith(provenanceRows());
+            // P.ConceptMixed ('Shared Pricing') is Redacted for analyst and Allowed for executive
+            const execFind = await CanonGraphEngine.Instance.FindConcepts('Shared Pricing', executive, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(execFind.some((n) => n.RecordID === P.ConceptMixed)).toBe(true);
+
+            // Searching by hidden real name as analyst MUST return 0 matches across FindConcepts, ExplainConcept, and ResolveSeeds
+            const analystFind = await CanonGraphEngine.Instance.FindConcepts('Shared Pricing', analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystFind.some((n) => n.RecordID === P.ConceptMixed)).toBe(false);
+
+            const analystExplainByName = await CanonGraphEngine.Instance.ExplainConcept('Shared Pricing', analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystExplainByName.Status).toBe('NoMatch');
+
+            const analystSeeds = await CanonGraphEngine.Instance.AsExpansionService().ResolveSeeds(
+                'Shared Pricing',
+                ['Library Knowledge'],
+                analyst,
+                provider,
+            );
+            expect(analystSeeds.some((s) => s.RecordID === P.ConceptMixed)).toBe(false);
+
+            // Reached by ID or traversal still surfaces the Redacted node with neutral label
+            const analystExplainById = await CanonGraphEngine.Instance.ExplainConcept(P.ConceptMixed, analyst, {
+                GraphNames: ['Library Knowledge'],
+                Provider: provider,
+            });
+            expect(analystExplainById.Status).toBe('Matched');
+            expect(analystExplainById.Explanation?.Concept.Label).not.toBe('Shared Pricing');
+
+            const traversed = await engine.FilterNodesForUser([conceptRef(P.ConceptMixed)], analyst, undefined, { Provider: provider });
+            expect(traversed.size).toBe(1);
+            expect(Array.from(traversed.values())[0].IsRedacted).toBe(true);
         });
     });
 });

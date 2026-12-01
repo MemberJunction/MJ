@@ -7,7 +7,7 @@
  *     `MJEntityEntity.EnableFieldLevelSecurity` and `MJEntityFieldPermissionEntity`, with complete
  *     teardown on both SQL Server and PostgreSQL.
  */
-import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, FlushPendingVisibilityAuditWrites, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
     MJEntityFieldPermissionEntity,
     MJEntityPermissionEntity,
@@ -191,6 +191,11 @@ export async function CreateRestrictedRoleAndUser(
     userRec.IsActive = true;
     Assert(await userRec.Save(), `Failed creating restricted user: ${userRec.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
+        await FlushPendingVisibilityAuditWrites();
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userRec.ID)}'`,
+        );
         await DeleteRecordChangesForUser(ctx, userRec.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userRec.ID);
         await deleteOrThrow(userRec, `MJ: Users '${userRec.Name}' (${userRec.ID})`);
