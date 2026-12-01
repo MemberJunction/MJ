@@ -90,6 +90,62 @@ describe('LiveKitAgentRoomCoordinator', () => {
     await expect(coordinator.StartAgentRoomSession({ AgentSessionID: 's2', RoomName: 'r2' })).rejects.toThrow(/LiveKitBridge/);
   });
 
+  it('reports a room as held while an agent starts in it and once it is seated', async () => {
+    const { ops } = makeBridgeOps(true);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    ops.StartBridgeSession.mockImplementationOnce(async () => {
+      await gate;
+      return { SessionBridgeID: 'bridge-held' } as any;
+    });
+    coordinator.SetBridgeOps(ops);
+    const room = 'Room-Held';
+    const started = coordinator.StartAgentRoomSession({ AgentSessionID: 'held-1', RoomName: room, AgentName: 'Sage' });
+    await vi.waitFor(() => expect(coordinator.GetAgentSessionIDsInRoom('room-held')).toEqual(['held-1']));
+    release();
+    await started;
+    expect(coordinator.GetAgentSessionIDsInRoom(room)).toEqual(['held-1']);
+    expect(coordinator.GetRoomForBridge('bridge-held')).toBe('Room-Held');
+    await coordinator.StopAgentRoomSession('bridge-held');
+    expect(coordinator.GetAgentSessionIDsInRoom(room)).toEqual([]);
+    expect(coordinator.GetRoomForBridge('bridge-held')).toBeUndefined();
+  });
+
+  it('keeps a room held until every concurrent start for the same session has ended', async () => {
+    const { ops } = makeBridgeOps(true);
+    let releaseFirst: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { releaseFirst = r; });
+    ops.StartBridgeSession.mockImplementationOnce(async () => {
+      await gate;
+      throw new Error('first start fails');
+    });
+    let releaseSecond: () => void = () => undefined;
+    const gate2 = new Promise<void>((r) => { releaseSecond = r; });
+    ops.StartBridgeSession.mockImplementationOnce(async () => {
+      await gate2;
+      return { SessionBridgeID: 'bridge-dup' } as any;
+    });
+    coordinator.SetBridgeOps(ops);
+    const first = coordinator.StartAgentRoomSession({ AgentSessionID: 'dup-1', RoomName: 'room-dup' });
+    const second = coordinator.StartAgentRoomSession({ AgentSessionID: 'dup-1', RoomName: 'room-dup' });
+    await vi.waitFor(() => expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual(['dup-1', 'dup-1']));
+    releaseFirst();
+    await expect(first).rejects.toThrow(/first start fails/);
+    expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual(['dup-1']);
+    releaseSecond();
+    await second;
+    await coordinator.StopAgentRoomSession('bridge-dup');
+    expect(coordinator.GetAgentSessionIDsInRoom('room-dup')).toEqual([]);
+  });
+
+  it('releases a room whose agent start fails', async () => {
+    const { ops } = makeBridgeOps(true);
+    ops.StartBridgeSession.mockRejectedValueOnce(new Error('bridge down'));
+    coordinator.SetBridgeOps(ops);
+    await expect(coordinator.StartAgentRoomSession({ AgentSessionID: 'fail-1', RoomName: 'room-fail' })).rejects.toThrow(/bridge down/);
+    expect(coordinator.GetAgentSessionIDsInRoom('room-fail')).toEqual([]);
+  });
+
   it('delegates StopAgentRoomSession to the bridge ops', async () => {
     const { ops } = makeBridgeOps(true);
     coordinator.SetBridgeOps(ops);
@@ -183,6 +239,18 @@ describe('LiveKitEgressService', () => {
     const svc = new LiveKitEgressService(CONFIG, client);
     const info = await svc.StopRecording('eg-1');
     expect(info.Status).toBe('EGRESS_COMPLETE');
+  });
+
+  it('finds the room an egress records, or null for an unknown egress', async () => {
+    const { client } = makeClient();
+    const svc = new LiveKitEgressService(CONFIG, client);
+    expect(await svc.GetRoomForEgress('eg-1')).toBe('room-1');
+    expect(client.listEgress).toHaveBeenCalledWith({ egressId: 'eg-1' });
+    client.listEgress.mockResolvedValueOnce([]);
+    expect(await svc.GetRoomForEgress('eg-x')).toBeNull();
+    client.listEgress.mockClear();
+    expect(await svc.GetRoomForEgress('  ')).toBeNull();
+    expect(client.listEgress).not.toHaveBeenCalled();
   });
 
   it('lists active recordings', async () => {
