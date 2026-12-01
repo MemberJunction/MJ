@@ -52,10 +52,17 @@ export interface QualityDialect {
   IsFutureDate(expression: string, days: number): string;
   /** The expression as text, for comparing two keys of different types. */
   AsText(expression: string): string;
-  /** The expression as a wide decimal/numeric, so `5.00` (`numeric(10,2)`) matches `5` (`int`) without overflow. */
+  /**
+   * One side of a comparison between two numeric keys of different types, so `5.00` (`numeric(10,2)`)
+   * matches `5` (`int`). Engines that compare mixed numeric types exactly leave the expression as is:
+   * a cast to a fixed `DECIMAL(38, s)` overflows (SQL Server) or clamps (MySQL) keys wider than 38 - s digits.
+   */
   AsNumeric(expression: string): string;
-  /** The expression as trimmed lower-case text, so GUIDs match regardless of upper/lower-case formatting. */
-  AsLowerTrimmedText(expression: string): string;
+  /**
+   * The expression as GUID text in one canonical spelling: trimmed, lower case and without braces, so a
+   * native GUID matches text holding the same GUID as `A0EE…`, `a0ee…` or `{a0ee…}`.
+   */
+  AsGuidText(expression: string): string;
   /** Query hint appended to every probe statement (SQL Server: one core per probe), or ''. */
   Suffix(): string;
   /** The family a column's declared type belongs to on this engine. */
@@ -154,8 +161,9 @@ export const SQL_SERVER_QUALITY_DIALECT: QualityDialect = {
   },
   IsFutureDate: (e, days) => `${e} > DATEADD(day, ${Math.floor(days)}, SYSDATETIME())`,
   AsText: (e) => `CAST(${e} AS NVARCHAR(4000))`,
-  AsNumeric: (e) => `CAST(${e} AS DECIMAL(38, 10))`,
-  AsLowerTrimmedText: (e) => `LOWER(LTRIM(RTRIM(CAST(${e} AS NVARCHAR(4000)))))`,
+  // Data type precedence converts the narrower side exactly (int vs decimal compares as decimal).
+  AsNumeric: (e) => e,
+  AsGuidText: (e) => `REPLACE(REPLACE(LOWER(LTRIM(RTRIM(CAST(${e} AS NVARCHAR(4000))))), N'{', N''), N'}', N'')`,
   Suffix: () => 'OPTION (MAXDOP 1)',
   TypeFamily: (dataType) => {
     const t = BaseTypeName(dataType);
@@ -187,7 +195,7 @@ export const POSTGRESQL_QUALITY_DIALECT: QualityDialect = {
   IsFutureDate: (e, days) => `${e} > now() + interval '${Math.floor(days)} days'`,
   AsText: (e) => `${e}::text`,
   AsNumeric: (e) => `${e}::numeric`,
-  AsLowerTrimmedText: (e) => `lower(btrim(${e}::text, ${PG_WHITESPACE}))`,
+  AsGuidText: (e) => `lower(btrim(${e}::text, ${PG_WHITESPACE} || '{}'))`,
   Suffix: () => '',
   TypeFamily: (dataType) => {
     const t = BaseTypeName(dataType);
@@ -214,8 +222,9 @@ export const MYSQL_QUALITY_DIALECT: QualityDialect = {
   IsSentinelDate: (e) => `(CAST(${e} AS CHAR) LIKE '0000-00-00%' OR DATE(${e}) IN ('1000-01-01', '1970-01-01', '9999-12-31'))`,
   IsFutureDate: (e, days) => `${e} > NOW() + INTERVAL ${Math.floor(days)} DAY`,
   AsText: (e) => `CAST(${e} AS CHAR)`,
-  AsNumeric: (e) => `CAST(${e} AS DECIMAL(38, 10))`,
-  AsLowerTrimmedText: (e) => `LOWER(TRIM(CAST(${e} AS CHAR)))`,
+  // MySQL compares integer and decimal operands as exact decimals.
+  AsNumeric: (e) => e,
+  AsGuidText: (e) => `REPLACE(REPLACE(LOWER(TRIM(CAST(${e} AS CHAR))), '{', ''), '}', '')`,
   Suffix: () => '',
   TypeFamily: (dataType) => {
     const t = BaseTypeName(dataType);
@@ -342,7 +351,7 @@ function formatComparisonSide(d: QualityDialect, expression: string, mode: Relat
     case 'numeric':
       return d.AsNumeric(expression);
     case 'caseInsensitiveText':
-      return d.AsLowerTrimmedText(expression);
+      return d.AsGuidText(expression);
     case 'text':
       return d.AsText(expression);
     case 'direct':

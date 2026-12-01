@@ -207,8 +207,21 @@ describe('relationship probe SQL', () => {
       planned.map((p) => p.Spec),
       SQL_SERVER_QUALITY_DIALECT,
     );
-    expect(Sql).toContain('CAST(p.[Id] AS DECIMAL(38, 10)) = CAST(c.[ItemRef] AS DECIMAL(38, 10))');
-    expect(Sql).toContain('LOWER(LTRIM(RTRIM(CAST(p.[Id] AS NVARCHAR(4000))))) = LOWER(LTRIM(RTRIM(CAST(c.[AccountGuidText] AS NVARCHAR(4000)))))');
+    // Numeric keys compare natively: a fixed DECIMAL(38, 10) cast overflows on keys wider than 28 digits.
+    expect(Sql).toContain('p.[Id] = c.[ItemRef]');
+    expect(Sql).not.toContain('DECIMAL(38');
+    expect(Sql).toContain(
+      "REPLACE(REPLACE(LOWER(LTRIM(RTRIM(CAST(p.[Id] AS NVARCHAR(4000))))), N'{', N''), N'}', N'') = " +
+        "REPLACE(REPLACE(LOWER(LTRIM(RTRIM(CAST(c.[AccountGuidText] AS NVARCHAR(4000))))), N'{', N''), N'}', N'')",
+    );
+  });
+
+  it('strips braces from GUID text and leaves numeric keys uncast on every engine', () => {
+    expect(POSTGRESQL_QUALITY_DIALECT.AsGuidText('x')).toBe(`lower(btrim(x::text, E' \\t\\r\\n' || '{}'))`);
+    expect(MYSQL_QUALITY_DIALECT.AsGuidText('x')).toBe(`REPLACE(REPLACE(LOWER(TRIM(CAST(x AS CHAR))), '{', ''), '}', '')`);
+    expect(SQL_SERVER_QUALITY_DIALECT.AsNumeric('x')).toBe('x');
+    expect(MYSQL_QUALITY_DIALECT.AsNumeric('x')).toBe('x');
+    expect(POSTGRESQL_QUALITY_DIALECT.AsNumeric('x')).toBe('x::numeric');
   });
 });
 
