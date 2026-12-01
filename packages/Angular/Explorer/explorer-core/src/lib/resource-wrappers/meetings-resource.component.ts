@@ -10,8 +10,8 @@ import {
 } from '@memberjunction/graphql-dataprovider';
 import type { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
 
-/** An error the meeting room reports (its `ErrorOccurred` output). */
-type LiveRoomError = Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0];
+/** An error the meeting room reports (its `ErrorOccurred` output). `emit`'s parameter is optional, so drop `undefined`. */
+type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0]>;
 
 /**
  * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
