@@ -132,10 +132,11 @@ export const INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS: readonly string[] = ['"inheri
  * SQL predicate matching conversations that inherit access from their folder. Inheritance is opt-in: turning
  * it on writes `"inheritFolderAccess":true` into `Conversation.AdditionalData`.
  *
- * `LIKE`, not `JSON_VALUE`: this filter runs on PostgreSQL too, which translates no SQL Server JSON
- * functions in a runtime filter. A `LIKE` also matches the key nested inside another object, which the parser
- * does not count; `MJConversationEntityServer` refuses to save a value the two read differently, so they agree on
- * every row the entity layer writes.
+ * `LIKE`, not `JSON_VALUE`: this predicate was written as a simple, index-free substring match across both
+ * SQL Server and PostgreSQL (avoiding per-row JSON parsing; note that `PostgreSQLDataProvider` now also
+ * translates `ISJSON` and `JSON_VALUE` in `ExtraFilter`/`OrderBy` clauses). Because `LIKE` can also match
+ * the key nested inside another object, which the JSON parser does not count, `MJConversationEntityServer`
+ * refuses to save a value the two read differently, so they agree on every row the entity layer writes.
  */
 export const INHERIT_FOLDER_ACCESS_SQL_CLAUSE =
     `(${INHERIT_FOLDER_ACCESS_TRUE_SPELLINGS.map((s) => `AdditionalData LIKE '%${s}%'`).join(' OR ')})`;

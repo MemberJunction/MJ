@@ -193,9 +193,12 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
     });
 
-    it('enables row-preserving 2D Bento geometry, pointer-safe drag ghost, mobile move pills, and uses only semantic tokens in new Card Grid rules', () => {
+    it('enables fluid 48px micro-row geometry, explicit-height scrolling body, pointer-safe drag ghost, mobile move pills, and uses only semantic tokens in Card Grid rules', () => {
         expect(declared('.card-grid-container', 'grid-auto-flow')?.Value).toBe('row');
-        expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(140px, auto)');
+        expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(48px, auto)');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'overflow-y')?.Value).toBe('auto');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'min-height')?.Value).toBe('0');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'flex')?.Value).toContain('1');
 
         expect(declared('.card-grid-drag-ghost', 'position')?.Value).toBe('fixed');
         expect(declared('.card-grid-drag-ghost', 'pointer-events')?.Value).toBe('none');

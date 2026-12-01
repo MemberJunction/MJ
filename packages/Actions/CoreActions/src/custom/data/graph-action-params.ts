@@ -21,6 +21,43 @@ export function GetGraphActionString(params: RunActionParams, name: string): str
     return text.length > 0 ? text : undefined;
 }
 
+/**
+ * The graph scope requested by the `GraphName` and/or `GraphNames` parameters (D52 / Finding 53):
+ * - `{ Explicit: false, Names: [] }` when both are absent (`null`/`undefined`): there is no default graph;
+ *   the caller searches every active Canon graph it can see, and a name found in more than one is ambiguous.
+ * - `{ Explicit: true, Names }` otherwise, deduplicated case-insensitively. An explicitly blank `GraphName`
+ *   (`""`, `"   "`) or empty `GraphNames` (`[]`, `""`) yields `Names: []` so callers fail closed instead of
+ *   silently widening the search.
+ */
+export function ResolveRequestedGraphScope(params: RunActionParams): { Explicit: boolean; Names: string[] } {
+    const rawSingle = GetGraphActionParam(params, 'GraphName');
+    const single = rawSingle != null ? String(rawSingle).trim() : undefined;
+    const rawMulti = GetGraphActionParam(params, 'GraphNames');
+    const multi = ParseGraphActionStringList(rawMulti);
+    if (single === undefined && rawMulti == null) {
+        return { Explicit: false, Names: [] };
+    }
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string): void => {
+        const trimmed = value.trim();
+        const key = trimmed.toLowerCase();
+        if (trimmed && !seen.has(key)) {
+            seen.add(key);
+            names.push(trimmed);
+        }
+    };
+    if (single) {
+        add(single);
+    }
+    if (multi) {
+        for (const entry of multi) {
+            add(entry);
+        }
+    }
+    return { Explicit: true, Names: names };
+}
+
 /** The parameter as a finite number, else `defaultValue`. */
 export function GetGraphActionNumber(params: RunActionParams, name: string, defaultValue: number): number {
     const value = GetGraphActionParam(params, name);
@@ -136,9 +173,25 @@ export function ParseGraphEndpoint(raw: unknown): GraphEndpointInput | undefined
     return undefined;
 }
 
-/** Ambiguous concept candidates as plain rows an agent can read and pick from. */
-export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): Array<{ Name: string; RecordID: string; Description: string | null; Score: number }> {
-    return candidates.map((c) => ({ Name: c.Node.Label, RecordID: c.Node.RecordID, Description: c.Node.Description, Score: c.Score }));
+/** Ambiguous concept candidates as plain rows an agent can read and pick from (includes owning graph per D52). */
+export function DescribeConceptCandidates(candidates: readonly ConceptMatch[]): Array<{
+    Name: string;
+    RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    Status?: ConceptMatch['Status'];
+    Description: string | null;
+    Score: number;
+}> {
+    return candidates.map((c) => ({
+        Name: c.Node.Label,
+        RecordID: c.Node.RecordID,
+        ...(c.GraphName ? { GraphName: c.GraphName } : {}),
+        ...(c.GraphID ? { GraphID: c.GraphID } : {}),
+        ...(c.Status ? { Status: c.Status } : {}),
+        Description: c.Node.Description,
+        Score: c.Score,
+    }));
 }
 
 /** Set (or replace) the output parameter `name`. */

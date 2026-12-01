@@ -8,6 +8,7 @@ import { AIAgentPermissionProvider } from './AIAgentPermissionProvider';
 import { AISkillPermissionProvider } from './AISkillPermissionProvider';
 import { QueryPermissionProvider } from './QueryPermissionProvider';
 import { AccessControlRuleProvider } from './AccessControlRuleProvider';
+import { GraphPermissionProvider } from './GraphPermissionProvider';
 
 export { EntityPermissionProvider } from './EntityPermissionProvider';
 export { DashboardPermissionProvider } from './DashboardPermissionProvider';
@@ -19,6 +20,7 @@ export { AIAgentPermissionProvider } from './AIAgentPermissionProvider';
 export { AISkillPermissionProvider } from './AISkillPermissionProvider';
 export { QueryPermissionProvider } from './QueryPermissionProvider';
 export { AccessControlRuleProvider } from './AccessControlRuleProvider';
+export { GraphPermissionProvider, GRAPH_PERMISSION_LEVEL_ACTIONS } from './GraphPermissionProvider';
 
 /**
  * No-op function that MJCoreEntities's public-api calls to keep modern bundlers
@@ -37,6 +39,7 @@ export function LoadPermissionProviders(): void {
         AISkillPermissionProvider,
         QueryPermissionProvider,
         AccessControlRuleProvider,
+        GraphPermissionProvider,
     ];
     if (markers.length < 0) {
         // unreachable — keeps the array reference alive

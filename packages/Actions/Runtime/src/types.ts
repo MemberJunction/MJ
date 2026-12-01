@@ -38,6 +38,22 @@ export interface RuntimeActionExecutionParams {
      * if unset.
      */
     maxBridgeCalls?: number;
+
+    /**
+     * Optional V8 isolate memory limit in MB (`limits.maxMemoryMB`, default 128).
+     */
+    maxMemoryMB?: number;
+
+    /**
+     * Optional outbound network access flag (`limits.networkAccess`, default `false`).
+     */
+    networkAccess?: boolean;
+
+    /**
+     * Optional destination host allowlist (`limits.allowedNetworkHosts`). Required to be
+     * non-empty whenever `networkAccess` is `true`.
+     */
+    allowedNetworkHosts?: string[];
 }
 
 /**

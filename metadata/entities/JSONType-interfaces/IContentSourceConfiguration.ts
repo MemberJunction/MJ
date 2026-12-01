@@ -228,36 +228,86 @@ export interface IContentSourceArtifactsConfiguration {
 }
 
 /**
+ * Per-target graph entry stored under `ContentSource.Configuration.GraphOverlay.TargetGraphs` (D60).
+ * Index 0 mirrors `ContentSource.GraphID`; extraction runs once per section and fans out per target.
+ */
+export interface IContentSourceGraphOverlayTargetConfig {
+    /** Target `MJ: Graphs` ID. */
+    GraphID: string;
+    /** Optional evidentiary authority tier name overriding the graph type's default. */
+    AuthorityTier?: string;
+    /** Optional `MJ: Graph Authority Tiers` ID overriding `AuthorityTier` and the graph type default. */
+    AuthorityTierID?: string | null;
+    /** Optional per-target concept taxonomy mode override. */
+    ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow';
+    /** Optional per-target metadata grounding depth override. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
+    /** Optional minimum similarity score (0..1) to bind extracted candidates to existing concepts. */
+    ConceptMatchThreshold?: number;
+    /** Optional maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
+}
+
+/**
  * Per-source Semantic Graph overlay configuration for the Content Pipeline `Graph` stage.
+ *
+ * Canonical persisted shape: `{ GraphOverlay: { Enabled: boolean, GraphID?: string | null, TargetGraphs?: IContentSourceGraphOverlayTargetConfig[] } }` (Finding 141).
+ * `GraphStage` extracts concepts and edges with a model, one document section at a time, through the
+ * `Graph Concept Extraction` managed prompt (D56). Everything it writes is `Status = 'Proposed'`; when no
+ * model or AI configuration resolves it skips with no writes (D58).
  */
 export interface IContentSourceGraphOverlayConfig {
-    /** Enable the Graph overlay stage after Embed for this Content Source. Default false. */
+    /** Enable the Graph overlay stage after Embed for this Content Source (strict boolean). Default false. */
     Enabled?: boolean;
+    /** Optional primary target `MJ: Graphs` ID (overridden by the first-class `ContentSource.GraphID` column when set). */
+    GraphID?: string | null;
+    /** Ordered target graphs with optional per-target overrides (`ContentSource.GraphID` always comes first, D60). */
+    TargetGraphs?: IContentSourceGraphOverlayTargetConfig[];
     /**
      * Concept taxonomy mode:
-     * - 'constrained': only link chunks to existing approved/proposed GraphConcepts in the target Graph.
-     * - 'auto-grow': link to existing GraphConcepts when matched; synthesize new proposed GraphConcepts for unmatched clusters.
-     * - 'free-flow': synthesize and merge GraphConcepts across the target Graph without subtree restrictions.
+     * - 'constrained': only link chunks to existing GraphConcepts in the target Graph; never propose new ones.
+     * - 'propose-only': link to existing GraphConcepts and propose new ones as `Proposed`.
+     * - 'auto-grow': same writes as 'propose-only' — new concepts and edges are `Proposed`, never `Approved`.
+     * - 'free-flow': not read by the pipeline (left from the removed rule-based path); the graph type's default applies.
+     * Unset: the target graph type's `DefaultConceptTaxonomyMode`.
      */
-    ConceptTaxonomyMode?: 'constrained' | 'auto-grow' | 'free-flow';
-    /** Default evidentiary authority tier name (from MJ: Graph Authority Tiers) assigned to concepts synthesized from this Content Source. */
+    ConceptTaxonomyMode?: 'constrained' | 'propose-only' | 'auto-grow' | 'free-flow';
+    /** Metadata grounding depth. Unset: the target graph type's `DefaultGroundingMode`. */
+    GroundingMode?: 'none' | 'schema-and-queries' | 'full-canon';
+    /** Default evidentiary authority tier name (from MJ: Graph Authority Tiers) assigned to concepts extracted from this Content Source. */
     DefaultAuthorityTier?: string;
-    /** Optional default GraphAuthorityTier ID assigned to concepts synthesized from this Content Source. */
+    /** Optional default GraphAuthorityTier ID assigned to concepts extracted from this Content Source. */
     DefaultAuthorityTierID?: string;
-    /** Whether to synthesize higher-level GraphConcept records from chunk clusters. Default true when Enabled. */
+    /** Minimum vector similarity score (0..1) to bind extracted concepts to existing concepts. Default 0.82. */
+    ConceptMatchThreshold?: number;
+    /** Maximum new `MJ: Graph Concepts` rows proposed per pipeline run (`null` = unlimited). */
+    MaxNewConceptsPerRun?: number | null;
+    /** Not read by the pipeline (left from the removed rule-based path). */
     SynthesizeConcepts?: boolean;
-    /** Minimum supporting chunks required to form a new concept seed cluster. Default 2. */
+    /** Not read by the pipeline (left from the removed rule-based clustering). */
     MinChunksForConceptCluster?: number;
-    /** Cosine similarity threshold (0.0-1.0) for clustering chunk vectors or matching existing concepts. Default 0.82. */
+    /** Not read by the pipeline (left from the removed rule-based clustering). */
     ConceptSimilarityThreshold?: number;
-    /**Confidence threshold (0.0-1.0) at or above which inferred edges/concepts are auto-approved; below routes to Proposed. Default 0.90. */
+    /** Not read by the pipeline. Model output is never auto-approved: every extracted concept and edge is `Proposed` (D56). */
     AutoApproveThreshold?: number;
-    /** Whether to detect and emit Contradicts edges when chunks conflict on thresholds, dates, or formulas. Default true. */
+    /** Not read by the pipeline. `Contradicts` edges are proposed by the model when a section conflicts with an existing concept. */
     DetectContradictions?: boolean;
-    /** ClassFactory key for the BaseConceptSynthesizer implementation. Default 'DeterministicConceptSynthesizer'. */
+    /** ClassFactory key of the `BaseConceptSynthesizer` model extractor. Default 'ManagedPrompt'. */
     SynthesizerKey?: string;
-    /** Maximum concept clusters synthesized by the LLM per pipeline run. NULL/unset = unlimited. */
+    /** Not read by the pipeline; use `MaxNewConceptsPerRun` to cap new concepts per run. */
     MaxConceptsPerRun?: number;
+    /**
+     * USD spend ceiling for model extraction calls in one run of this source. Default 5.0. A call whose cost is
+     * unknown is never counted as zero: the run stops after it and reports that the cap could not be enforced.
+     */
+    MaxCostPerRunUSD?: number;
+    /**
+     * `MJ: AI Configurations` ID that selects the extraction model (the model tier). Unset: the prompt's own
+     * active `MJ: AI Prompt Models` decide. No model resolved means the stage skips with no writes.
+     */
+    AIConfigurationID?: string | null;
+    /** `MJ: AI Prompts` name used for extraction. Default 'Graph Concept Extraction'. */
+    ExtractionPromptName?: string;
 }
 
 /**

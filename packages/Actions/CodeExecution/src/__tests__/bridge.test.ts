@@ -185,4 +185,26 @@ describe('CodeExecution bridge (end-to-end)', () => {
         expect(recovering.success).toBe(true);
         expect(recovering.output).toBe(43);
     }, 20000);
+
+    it('blocks cloud metadata, loopback, and internal endpoints inside real worker even when networkAccess is true', async () => {
+        const targets = [
+            'http://169.254.169.254/latest/meta-data/',
+            'http://127.0.0.1:4000/graphql',
+            'http://metadata.google.internal/computeMetadata/v1/'
+        ];
+
+        for (const target of targets) {
+            const result = await service.execute({
+                code: `
+                    await fetch(${JSON.stringify(target)});
+                    output = { bypassed: true };
+                `,
+                language: 'javascript',
+                networkAccess: true
+            });
+            expect(result.success).toBe(false);
+            expect(result.errorType).toBe('SECURITY_ERROR');
+            expect(String(result.error)).toContain('Security Error');
+        }
+    }, 20000);
 });
