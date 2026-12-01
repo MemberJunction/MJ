@@ -15,6 +15,7 @@
   "dependencies": {
     "@memberjunction/core": "6.3.0-edge.2",
     "@memberjunction/global": "6.3.0-edge.2",
+    "@memberjunction/network-utils": "6.3.0-edge.2",
     "isolated-vm": "^6.0.2",
     "lodash": "^4.17.23",
     "date-fns": "^3.0.0",

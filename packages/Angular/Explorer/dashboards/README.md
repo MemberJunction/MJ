@@ -194,7 +194,7 @@ Agent context and client tools (open page / search / refresh only — no mutatio
 - **Version History**: Labels, diffs, restore, and graph visualization
 - **Query Browser / Dashboard Browser**: Browse and manage queries and dashboards
 - **Lists**: List management with categories, operations, and Venn diagrams
-- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and layered Card Grid mode via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default widgets (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), `UserInfoEngine` user overlay persistence (`HomeApp.CardGridUserOverlay`), and Reset to default cleanup. See [`.mj/specs/one-contract-s2-home/README.md`](../../../../.mj/specs/one-contract-s2-home/README.md).
+- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and the unified **Layered Card Grid** experience via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default parts (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), the Unified Part Gallery (`All`, `Data & Views`, App pills, `Custom`), unified Part Configuration (`<mj-dashboard-part-dialog>`) & Properties/Event Wires (`<mj-dashboard-properties-dialog>`), and `MJ: Dashboard User States` persistence with named versions & auto-snapshots. See [`src/Home/README.md`](src/Home/README.md).
 
 ## Installation
 
@@ -261,16 +261,16 @@ the server actions used by the cockpit's version-rail rows.
 
 See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interactive-forms/phase-2-runtime-loop.md) for the full architecture.
 
-## Core Home Card Grid & MJ UI Primitives
+## Unified Dashboard Editor, Core Home Card Grid & Part Gallery
 
-`HomeDashboardComponent` (under `src/Home/`) composes standalone primitives directly from `@memberjunction/ui-primitives-core/angular` in Card Grid mode:
+`DashboardEditorComponent` (`src/DashboardEditor/`) and `HomeDashboardComponent` (`src/Home/`) share MemberJunction's **1-Platform / 2-Canvas** dashboard experience across both **Card Grid** (Bento/Home/executive) and **Golden Layout** (tabbed/split power-user) canvases:
 
-- **KPI Summary Strip**: `<mj-surface class="home-kpi-strip">` wraps a responsive 4-tile `<mj-stat-tile>` grid (`Pinned Shortcuts`, `Connected Apps`, `Unread Notifications`, `Active Dashboards`) above the Card Grid customize bar and `mj-dashboard-viewer`, preserving Customize/Reorder and `Reset to default` (`UserInfoEngine` persistence).
-- **Compiled Angular Default Widgets**:
-  - `HomePinnedShortcutsWidgetComponent`: renders `<mj-card [Interactive]="true">`, `<mj-badge>`, `<mj-row>` (`[mjRowLeading]`, `[mjRowContent]`, `[mjRowTrailing]`), and `<mj-icon>`.
-  - `HomeQuickAccessWidgetComponent`: renders `<mj-card [Interactive]="true">` app tiles, `<mj-badge>` counts/kinds, `<mj-row>` recent items, and `<mj-icon>`.
-  - `HomeNotificationsSummaryWidgetComponent`: renders `<mj-card>`, `<mj-badge>`, `<mj-row [Interactive]="true">` notification rows, and `<mj-icon>`.
-- **Pluggable Widget Catalog Picker & Overlay Persistence** (see [Home README](src/Home/README.md)): Customize mode exposes **`+ Add Widget`** with a `<mj-surface>` / `<mj-card>` / `<mj-row>` / `<mj-badge>` catalog powered by `DiscoverPluggableWidgets(provider, 'home')` (combining compiled `BaseDashboardPart` widgets and `Published` + `Approved` `Widget` `MJ: Components` records), filter tabs (`All`, `Compiled Widgets`, `Runtime ComponentSpec (JSX / TSX)`), live search, kind badges, `+ Add` / `Remove`, and `UserInfoEngine` (`HomeApp.CardGridUserOverlay`) persistence across reloads.
+- **One Unified Part Gallery (`src/shared/part-gallery-helpers.ts`)**: Clicking **`+ Add part`** on **either** Card Grid or Golden Layout opens the same App-categorized Part Gallery modal powered by `MJ: Components` (`DiscoverPluggableWidgets`) plus built-in Data & Views parts. Dynamic pills order cleanly as **`All` · `Data & Views` (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`) · App pills (`Home`, `Orders`, `Accounting`, ...) · `Custom`**, with the `Compiled | Runtime` type filter collapsed behind the `fa-sliders` Advanced toggle.
+  - Picking a **`Data & Views`** item smoothly routes into `<mj-dashboard-part-dialog Mode="add" [InitialPartTypeName]>` pre-selected to that part type, then adds the configured part to whichever canvas is active.
+  - Picking an **App / Custom** part adds it directly to the active canvas (automatically opening `<mj-dashboard-part-dialog>` if the part declares required properties without defaults).
+- **One Unified Part Configuration & Properties/Event Wires**: Both Card Grid (via the card customize bar's `fa-sliders` button and the Customize header/floating bar `Properties` button) and Golden Layout open the exact same `<mj-dashboard-part-dialog>` (with `PartInputsEditor`) and `<mj-dashboard-properties-dialog>`, updating live without page reload.
+- **3-Tier Layering & `MJ: Dashboard User States` Persistence (`dashboard-user-state-storage.ts`, `dashboard-layer-state.ts`)**: Card Grid dashboards resolve **Org Default → Highest-Priority Role → Personal Overlay** (`MJ: Dashboard User States`, never `localStorage`), storing per-user layout overrides, personal part config overrides, personal properties/wires, named versions, automatic pre-reset snapshots, and last-render thumbnails.
+- **Core Home Card Grid & Compiled Default Parts (`src/Home/`)**: Composes `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with `HomePinnedShortcutsWidgetComponent`, `HomeQuickAccessWidgetComponent`, and `HomeNotificationsSummaryWidgetComponent` (registered in `MJ: Components` under `metadata/applications/.home-application.json`). See [Home README](src/Home/README.md).
 
 ## Core Ops Primitives Adoption & Pluggable Widgets
 

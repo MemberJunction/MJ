@@ -226,7 +226,10 @@
 
     <!-- Core Home layered Card Grid mode: Classic Quiet Home visuals powered by pluggable direct-manipulation Card Grid -->
     @if (ShowCardGridView && HomeCardGridDashboardEntity) {
-      <div class="home-overview home-overview--card-grid" [class.home-overview--customizing]="IsCardGridCustomizing">
+      <div class="home-overview home-overview--card-grid"
+           [class.home-overview--customizing]="IsCardGridCustomizing"
+           [class.home-overview--full-width]="HomeEffectiveLayoutWidth === 'full'"
+           [attr.data-layout-width]="HomeEffectiveLayoutWidth">
         <!-- Classic Quiet Home Greeting Header with whisper-quiet Customize trigger -->
         <div class="home-header home-header--card-grid">
           <div class="greeting-section">
@@ -256,7 +259,18 @@
                 @if (WidgetCatalogOpen) {
                   <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                 }
-                {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Widget' }}
+                {{ WidgetCatalogOpen ? 'Close Gallery' : '+ Add Part' }}
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="secondary"
+                Size="sm"
+                class="customize-properties-btn"
+                title="Configure dashboard properties and event wires"
+                (click)="OpenHomePropertiesDialog()">
+                <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
+                Properties
               </button>
             }
             <button
@@ -266,6 +280,7 @@
               Size="sm"
               class="home-card-grid-customize-btn"
               [class.home-card-grid-customize-btn--active]="IsCardGridCustomizing"
+              [class.home-card-grid-customize-btn--icon-only]="!IsCardGridCustomizing"
               [class.has-overrides]="!IsCardGridCustomizing && HomeLayerOverrideBreakdown.HasCustomizations"
               [title]="HomeCustomizeButtonTooltip"
               [attr.aria-label]="HomeCustomizeButtonTooltip"
@@ -275,12 +290,11 @@
                 <span>Done</span>
               } @else {
                 <span class="customize-icon-wrap" aria-hidden="true">
-                  <i class="fa-solid fa-sliders"></i>
+                  <i class="fa-solid fa-gear"></i>
                   @if (HomeLayerOverrideBreakdown.HasCustomizations) {
                     <span class="customize-active-dot"></span>
                   }
                 </span>
-                <span>Customize</span>
                 @if (HomeLayerOverrideBreakdown.HasCustomizations) {
                   <span class="customize-count-pill">{{ HomeLayerOverrideBreakdown.TotalCount }}</span>
                 }
@@ -301,9 +315,11 @@
             [BaseRoleName]="HomeLayerBaseRoleName"
             [OverrideBreakdown]="HomeLayerOverrideBreakdown"
             [EditTarget]="'personal'"
+            [LayoutWidth]="HomeEffectiveLayoutWidth"
             [LayerPlacements]="HomeLayerPlacementItems"
             [SavedVersions]="HomeSavedVersions"
             [ActiveVersionId]="HomeActiveVersionId"
+            (LayoutWidthChange)="OnHomeLayoutWidthChange($event)"
             (ResetPersonalOverridesRequested)="ResetHomeCardGrid($event)"
             (SaveVersionRequested)="OnHomeSaveVersionRequested($event)"
             (RestoreVersionRequested)="OnHomeRestoreVersionRequested($event)"
@@ -312,7 +328,7 @@
           </mj-dashboard-layer-bar>
         }
 
-        <!-- Widget Gallery Modal Overlay (covers dashboard; Escape or backdrop click closes) -->
+        <!-- Part Gallery Modal Overlay (covers dashboard; Escape or backdrop click closes) -->
         @if (IsCardGridCustomizing && WidgetCatalogOpen) {
           <div class="widget-catalog-backdrop" (click)="ToggleWidgetCatalog(false)">
             <mj-surface
@@ -323,7 +339,7 @@
               Radius="surface"
               role="dialog"
               aria-modal="true"
-              aria-label="Widget Gallery"
+              aria-label="Part Gallery"
               (click)="$event.stopPropagation()">
               <!-- Sticky Modal Header -->
               <div class="widget-catalog-modal-top">
@@ -331,64 +347,98 @@
                   <div class="widget-catalog-title-group">
                     <h3 class="widget-catalog-title">
                       <i class="fa-solid fa-cubes" aria-hidden="true"></i>
-                      Widget Gallery
+                      Part Gallery
                     </h3>
                     <mj-badge class="widget-catalog-count-badge" Tone="info" Variant="subtle" Size="xs" Pill>
-                      {{ FilteredWidgetCatalogItems.length }} available
+                      {{ TotalFilteredHomeGalleryCount }} available
                     </mj-badge>
                   </div>
                   <button
                     type="button"
                     class="widget-catalog-close-btn"
-                    aria-label="Close Widget Gallery"
+                    aria-label="Close Part Gallery"
                     title="Close (Esc)"
                     (click)="ToggleWidgetCatalog(false)">
                     <i class="fa-solid fa-xmark" aria-hidden="true"></i>
                   </button>
                 </div>
 
-                <!-- Sticky Search + Kind Filter Pills -->
+                <!-- Sticky Search + Subtle Advanced Filters Toggle + App Filter Pills -->
                 <div class="widget-catalog-controls">
-                  <div class="widget-catalog-search">
-                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-                    <input
-                      type="search"
-                      class="widget-catalog-search-input"
-                      placeholder="Search widgets by name or description..."
-                      aria-label="Search widgets"
-                      [value]="WidgetCatalogSearchQuery"
-                      (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                  <div class="widget-catalog-search-row">
+                    <div class="widget-catalog-search">
+                      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                      <input
+                        type="search"
+                        class="widget-catalog-search-input"
+                        placeholder="Search parts by name, app, or description..."
+                        aria-label="Search parts"
+                        [value]="WidgetCatalogSearchQuery"
+                        (input)="OnWidgetCatalogSearchChange(GetInputValue($event))" />
+                    </div>
+                    <button
+                      type="button"
+                      class="widget-catalog-advanced-btn"
+                      [class.is-active]="WidgetCatalogAdvancedOpen || WidgetCatalogFilter !== 'all'"
+                      [attr.aria-expanded]="WidgetCatalogAdvancedOpen"
+                      aria-label="Advanced filters"
+                      title="Advanced filters"
+                      (click)="ToggleWidgetCatalogAdvanced()">
+                      <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    </button>
                   </div>
 
-                  <div class="widget-catalog-tabs" role="tablist" aria-label="Widget kind filter">
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'all'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'all'"
-                      (click)="SetWidgetCatalogFilter('all')">
-                      All
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'compiled-angular'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'compiled-angular'"
-                      (click)="SetWidgetCatalogFilter('compiled-angular')">
-                      Compiled Widgets
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      class="widget-catalog-tab"
-                      [class.active]="WidgetCatalogFilter === 'runtime-spec'"
-                      [attr.aria-selected]="WidgetCatalogFilter === 'runtime-spec'"
-                      (click)="SetWidgetCatalogFilter('runtime-spec')">
-                      Runtime ComponentSpec (JSX / TSX)
-                    </button>
+                  <div class="widget-catalog-tabs widget-catalog-app-pills" role="tablist" aria-label="Filter parts by application">
+                    @for (pill of WidgetCatalogAppPills; track pill.Key) {
+                      <button
+                        type="button"
+                        role="tab"
+                        class="widget-catalog-tab widget-catalog-app-pill"
+                        [class.active]="WidgetCatalogAppFilter === pill.Key"
+                        [attr.aria-selected]="WidgetCatalogAppFilter === pill.Key"
+                        [attr.data-app-key]="pill.Key"
+                        (click)="SetWidgetCatalogAppFilter(pill.Key)">
+                        <i [class]="pill.Icon" aria-hidden="true"></i>
+                        <span class="widget-catalog-pill-label">{{ pill.Label }}</span>
+                        <span class="widget-catalog-pill-count">{{ pill.Count }}</span>
+                      </button>
+                    }
                   </div>
+
+                  @if (WidgetCatalogAdvancedOpen) {
+                    <div class="widget-catalog-advanced-row" role="group" aria-label="Advanced part type filter">
+                      <span class="widget-catalog-advanced-label">Type</span>
+                      <div class="widget-catalog-advanced-pills">
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'all'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'all'"
+                          data-type-filter="all"
+                          (click)="SetWidgetCatalogFilter('all')">
+                          All Types
+                        </button>
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'compiled-angular'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'compiled-angular'"
+                          data-type-filter="compiled-angular"
+                          (click)="SetWidgetCatalogFilter('compiled-angular')">
+                          Compiled
+                        </button>
+                        <button
+                          type="button"
+                          class="widget-catalog-type-pill"
+                          [class.active]="WidgetCatalogFilter === 'runtime-spec'"
+                          [attr.aria-pressed]="WidgetCatalogFilter === 'runtime-spec'"
+                          data-type-filter="runtime-spec"
+                          (click)="SetWidgetCatalogFilter('runtime-spec')">
+                          Runtime
+                        </button>
+                      </div>
+                    </div>
+                  }
                 </div>
 
                 @if (HiddenCustomizablePlacements.length > 0) {
@@ -408,26 +458,74 @@
                 }
               </div>
 
-              <!-- Scrollable Widget Grid Body -->
+              <!-- Scrollable Part Grid Body -->
               <div class="widget-catalog-body">
-                @if (WidgetCatalogLoading) {
+                @if (WidgetCatalogLoading && TotalFilteredHomeGalleryCount === 0) {
                   <div class="widget-catalog-loading">
-                    <mj-loading text="Discovering pluggable widgets..." size="small"></mj-loading>
+                    <mj-loading text="Loading parts..." size="small"></mj-loading>
                   </div>
-                } @else if (FilteredWidgetCatalogItems.length === 0) {
+                } @else if (TotalFilteredHomeGalleryCount === 0) {
                   <mj-card class="widget-catalog-empty" Level="sunken" Padding="md" Gap="none">
                     <mj-row Density="sm">
                       <div mjRowLeading class="widget-catalog-card-icon">
                         <i class="fa-solid fa-cubes" aria-hidden="true"></i>
                       </div>
                       <div mjRowContent>
-                        <div class="widget-catalog-empty-title">No matching widgets</div>
-                        <div class="widget-catalog-empty-desc">Try switching catalog tabs or clearing your search filter.</div>
+                        <div class="widget-catalog-empty-title">No matching parts</div>
+                        <div class="widget-catalog-empty-desc">Try selecting another application or clearing your search filter.</div>
                       </div>
                     </mj-row>
                   </mj-card>
                 } @else {
                   <div class="widget-catalog-grid">
+                    @for (item of FilteredHomeDataViewItems; track item.Key) {
+                      <mj-card
+                        class="widget-catalog-card widget-catalog-card--data-view"
+                        Level="base"
+                        Elevation="none"
+                        Padding="sm"
+                        Gap="sm"
+                        data-part-kind="data-view"
+                        [attr.data-part-type]="item.PartTypeName"
+                        [attr.data-app-key]="item.AppKey">
+                        <mj-row Density="md" VisualRole="row">
+                          <div mjRowLeading class="widget-catalog-card-icon">
+                            <i [class]="item.Icon" aria-hidden="true"></i>
+                          </div>
+                          <div mjRowContent class="widget-catalog-card-body">
+                            <div class="widget-catalog-card-top">
+                              <span class="widget-catalog-card-title">{{ item.Title }}</span>
+                            </div>
+                            <div class="widget-catalog-card-meta">
+                              <mj-badge
+                                class="widget-catalog-app-badge"
+                                Tone="info"
+                                Variant="subtle"
+                                Size="xs"
+                                Pill>
+                                <i [class]="item.AppIcon" aria-hidden="true"></i>
+                                <span>{{ item.AppLabel }}</span>
+                              </mj-badge>
+                              <span class="widget-catalog-category-chip">{{ item.Category }}</span>
+                            </div>
+                            <p class="widget-catalog-card-desc">{{ item.Description }}</p>
+                          </div>
+                          <div mjRowTrailing class="widget-catalog-card-actions">
+                            <button
+                              type="button"
+                              mjButton
+                              Variant="primary"
+                              Size="sm"
+                              class="widget-catalog-add-btn"
+                              [attr.aria-label]="'Add ' + item.Title"
+                              (click)="AddDataViewPartFromCatalog(item)">
+                              <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                              Add
+                            </button>
+                          </div>
+                        </mj-row>
+                      </mj-card>
+                    }
                     @for (entry of FilteredWidgetCatalogItems; track entry.Metadata.WidgetId) {
                       <mj-card
                         class="widget-catalog-card"
@@ -436,7 +534,8 @@
                         Padding="sm"
                         Gap="sm"
                         [attr.data-widget-id]="entry.Metadata.WidgetId"
-                        [attr.data-widget-kind]="entry.Metadata.Kind">
+                        [attr.data-widget-kind]="entry.Metadata.Kind"
+                        [attr.data-app-key]="entry.AppKey">
                         <mj-row Density="md" VisualRole="row">
                           <div mjRowLeading class="widget-catalog-card-icon">
                             <i [class]="entry.Metadata.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
@@ -444,14 +543,20 @@
                           <div mjRowContent class="widget-catalog-card-body">
                             <div class="widget-catalog-card-top">
                               <span class="widget-catalog-card-title">{{ entry.Metadata.Title }}</span>
+                            </div>
+                            <div class="widget-catalog-card-meta">
                               <mj-badge
-                                class="widget-catalog-kind-badge"
-                                [Tone]="entry.Metadata.Kind === 'compiled-angular' ? 'info' : 'neutral'"
+                                class="widget-catalog-app-badge"
+                                [Tone]="entry.Metadata.ApplicationID ? 'info' : 'neutral'"
                                 Variant="subtle"
                                 Size="xs"
                                 Pill>
-                                {{ entry.KindLabel }}
+                                <i [class]="entry.AppIcon" aria-hidden="true"></i>
+                                <span>{{ entry.AppLabel }}</span>
                               </mj-badge>
+                              @if (entry.Category) {
+                                <span class="widget-catalog-category-chip">{{ entry.Category }}</span>
+                              }
                             </div>
                             @if (entry.CleanDescription) {
                               <p class="widget-catalog-card-desc">{{ entry.CleanDescription }}</p>
@@ -506,17 +611,47 @@
             [ShowToolbar]="false"
             [ShowBreadcrumb]="false"
             [ShowEditButton]="false"
+            [ShowCardGridPropertiesButton]="true"
             [HideFloatingBarOnMobile]="true"
             (NavigationRequested)="OnHomeCardGridNavigationRequested($event)"
             (PanelInteraction)="OnHomeCardGridPanelInteraction($event)"
             (CardGridPlacementReordered)="OnCardGridPlacementReordered($event)"
             (CardGridPlacementResized)="OnCardGridPlacementResized($event)"
             (CardGridAddWidgetRequested)="ToggleWidgetCatalog()"
+            (CardGridPropertiesRequested)="OpenHomePropertiesDialog()"
             (CardGridResetRequested)="OnHomeCardGridResetRequested()"
             (CardGridDoneCustomizing)="ToggleCardGridCustomize()"
             (CardGridWidgetDropped)="OnCardGridWidgetDropped($event)">
           </mj-dashboard-viewer>
         </div>
+
+        <!-- Unified Part Configuration Dialog for Core Home Card Grid -->
+        @if (HomePartDialogMode) {
+          <mj-dashboard-part-dialog
+            [Visible]="true"
+            [Mode]="HomePartDialogMode"
+            [PartTypes]="HomePartTypes"
+            [Panel]="HomeEditPartPanel"
+            [InitialPartTypeName]="HomeInitialPartTypeName"
+            [Provider]="Provider"
+            [DashboardProperties]="HomeCardGridProperties"
+            (Saved)="OnHomePartDialogSaved($event)"
+            (Cancelled)="CloseHomePartDialogs()">
+          </mj-dashboard-part-dialog>
+        }
+
+        <!-- Unified Properties & Event Wires Dialog for Core Home Card Grid -->
+        @if (HomePropertiesDialogOpen) {
+          <mj-dashboard-properties-dialog
+            [Visible]="true"
+            [Properties]="HomeCardGridProperties"
+            [Wires]="HomeCardGridWires"
+            [Panels]="HomePropertiesDialogPanels"
+            [Provider]="Provider"
+            (Saved)="OnHomePropertiesDialogSaved($event)"
+            (Cancelled)="CloseHomePartDialogs()">
+          </mj-dashboard-properties-dialog>
+        }
       </div>
     }
 

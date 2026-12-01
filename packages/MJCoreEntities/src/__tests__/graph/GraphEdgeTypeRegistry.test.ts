@@ -46,12 +46,11 @@ function tsFilesUnder(relativeDir: string): string[] {
     return out;
 }
 
-/** The emitting sources: the graph providers and engine, the synthesizer, and the grounding matcher. */
-const EMITTING_SOURCES = [
-    ...tsFilesUnder('packages/MJCoreEntities/src/graph'),
-    path.join(repoRoot, 'packages/ContentPipeline/engine/src/ManagedPromptConceptSynthesizer.ts'),
-    path.join(repoRoot, 'packages/ContentPipeline/base/src/graph/ConceptSeedClustering.ts'),
-];
+/** The model extractor, whose `KNOWN_GRAPH_EDGE_TYPES` advertises each edge type and its endpoints to the prompt. */
+const EXTRACTOR_SOURCE = path.join(repoRoot, 'packages/ContentPipeline/engine/src/ManagedPromptConceptSynthesizer.ts');
+
+/** The emitting sources: the graph providers and engine, and the model extractor. */
+const EMITTING_SOURCES = [...tsFilesUnder('packages/MJCoreEntities/src/graph'), EXTRACTOR_SOURCE];
 
 /** Every edge type name a literal in the emitting sources sets, and each literal inverse label it pairs with one. */
 function scanEmittedNames(): { Names: Set<string>; Inverses: Array<{ Name: string; Inverse: string; File: string }> } {
@@ -106,6 +105,17 @@ describe('graph edge type registry (seed metadata vs. code)', () => {
         expect(seededByName.has(NormalizeGraphEdgeTypeName('Preferred Over'))).toBe(true);
     });
 
+    it('seeds AuthoritativeFor as a directed storable global edge type (D17)', () => {
+        const authFor = seededByName.get(NormalizeGraphEdgeTypeName('AuthoritativeFor'));
+        expect(authFor).toBeDefined();
+        expect(authFor?.fields.Name).toBe('AuthoritativeFor');
+        expect(authFor?.fields.GraphID).toBeNull();
+        expect(authFor?.fields.IsDirected).toBe(true);
+        expect(authFor?.fields.AllowStored).toBe(true);
+        expect(authFor?.fields.InverseName).toBeTruthy();
+        expect(seededByName.has(NormalizeGraphEdgeTypeName(authFor?.fields.InverseName))).toBe(false);
+    });
+
     it('has one seeded row per name, whatever its spacing or case', () => {
         expect(seededByName.size).toBe(seededTypes.length);
     });
@@ -146,18 +156,60 @@ describe('graph edge type endpoint rows', () => {
         }
     });
 
-    it('allow the entity each grounding edge type is suggested for as its source', () => {
-        const clustering = readFileSync(path.join(repoRoot, 'packages/ContentPipeline/base/src/graph/ConceptSeedClustering.ts'), 'utf8');
-        const body = clustering.slice(clustering.indexOf('function edgeTypeForTargetEntity'));
-        for (const m of body.matchAll(/((?:case '[^']+':\s*)+)return '([^']+)';/g)) {
-            const typeName = m[2];
+    it('point AuthoritativeFor from Content Sources and Content Items to Graph Concepts (D17)', () => {
+        const rows = seededEndpoints.filter((ep) => typeNameById.get(ep.fields.EdgeTypeID.toUpperCase()) === 'AuthoritativeFor');
+        const sources = rows.filter((ep) => ep.fields.Side === 'Source').map((ep) => ep.fields.EntityID);
+        const targets = rows.filter((ep) => ep.fields.Side === 'Target').map((ep) => ep.fields.EntityID);
+        expect(sources).toEqual(
+            expect.arrayContaining([
+                '@lookup:MJ: Entities.Name=MJ: Content Sources',
+                '@lookup:MJ: Entities.Name=MJ: Content Items',
+            ]),
+        );
+        expect(sources).toHaveLength(2);
+        expect(targets).toEqual(['@lookup:MJ: Entities.Name=MJ: Graph Concepts']);
+
+        const authTypeId = seededByName.get(NormalizeGraphEdgeTypeName('AuthoritativeFor'))!.primaryKey.ID;
+        const resolvedRules = rows.map((ep) => ({
+            EdgeTypeID: ep.fields.EdgeTypeID,
+            Side: ep.fields.Side,
+            EntityID: ep.fields.EntityID,
+        }));
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Content Sources'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Content Items'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Target', '@lookup:MJ: Entities.Name=MJ: Graph Concepts'),
+        ).toBe(true);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Source', '@lookup:MJ: Entities.Name=MJ: Graph Concepts'),
+        ).toBe(false);
+        expect(
+            GraphEdgeEndpointAllows(resolvedRules, authTypeId, 'Target', '@lookup:MJ: Entities.Name=MJ: Content Sources'),
+        ).toBe(false);
+    });
+
+    it('allow every source entity the extractor advertises for a grounding edge type', () => {
+        const extractor = readFileSync(EXTRACTOR_SOURCE, 'utf8');
+        const grounding = new Set(['Describes', 'Defines', 'Measures', 'Implements']);
+        let checked = 0;
+        for (const m of extractor.matchAll(/EdgeTypeName:\s*'([^']+)',[^}]*?AllowedSources:\s*\[([^\]]*)\]/g)) {
+            const typeName = m[1];
+            if (!grounding.has(typeName)) {
+                continue;
+            }
             const allowed = seededEndpoints
                 .filter((ep) => typeNameById.get(ep.fields.EdgeTypeID.toUpperCase()) === typeName && ep.fields.Side === 'Source')
                 .map((ep) => ep.fields.EntityID);
-            for (const entity of m[1].matchAll(/case '([^']+)'/g)) {
+            for (const entity of m[2].matchAll(/'([^']+)'/g)) {
                 expect(allowed, `${entity[1]} must be an allowed Source for ${typeName}`).toContain(`@lookup:MJ: Entities.Name=${entity[1]}`);
+                checked++;
             }
         }
+        expect(checked, 'the scan must find the grounding edge types it checks').toBeGreaterThanOrEqual(grounding.size);
     });
 });
 

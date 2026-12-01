@@ -1,0 +1,29 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Reviewer",
+      "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
+      "Description": "Owner of Canon governance review and D69 judged-precision human spot-audit requests (MJ: AI Agent Requests). Disabled and restricted until Slice 5.2 adds AI review behaviour.",
+      "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
+      "Status": "Disabled",
+      "InvocationMode": "Sub-Agent",
+      "ExecutionOrder": 0,
+      "ArtifactCreationMode": "Never",
+      "ExposeAsAction": false,
+      "IsRestricted": true,
+      "InjectNotes": false,
+      "MaxNotesToInject": 0,
+      "NoteInjectionStrategy": "Recent",
+      "InjectExamples": false,
+      "MaxExamplesToInject": 0,
+      "ExampleInjectionStrategy": "Recent",
+      "IconClass": "fa-solid fa-scale-balanced"
+    },
+    "relatedEntities": {
+      "MJ: AI Agent Prompts": []
+    },
+    "primaryKey": {
+      "ID": "8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411"
+    }
+  }
+]

@@ -4095,6 +4095,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.2
         version: link:../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.2
+        version: link:../../NetworkUtils
       date-fns:
         specifier: ^3.0.0
         version: 3.6.0
@@ -11687,6 +11690,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.2
         version: link:../../NetworkUtils
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.2
+        version: link:../../Communication/notifications
       '@memberjunction/record-set-processor':
         specifier: 6.3.0-edge.2
         version: link:../../RecordSetProcessor/engine
@@ -11699,6 +11705,9 @@ importers:
       '@memberjunction/tag-engine':
         specifier: 6.3.0-edge.2
         version: link:../../AI/Knowledge/TagEngine
+      '@memberjunction/templates':
+        specifier: 6.3.0-edge.2
+        version: link:../../Templates/engine
       cheerio:
         specifier: ^1.2.0
         version: 1.2.0
@@ -11712,6 +11721,9 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.2
+        version: link:../../AI/Core
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -17427,6 +17439,9 @@ importers:
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.2
         version: link:../../AuthProviders
+      '@memberjunction/code-execution':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CodeExecution
       '@memberjunction/codegen-lib':
         specifier: 6.3.0-edge.2
         version: link:../../CodeGenLib
@@ -17466,6 +17481,9 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.2
         version: link:../../MJCore
+      '@memberjunction/core-actions':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CoreActions
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../../MJCoreEntities

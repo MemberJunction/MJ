@@ -45,7 +45,42 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "SystemHealthWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "System Health & Diagnostics",
+          "Description": "Live engine registry, local cache hit rate, telemetry insights, and runtime diagnostics.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "SystemHealthWidget",
+          "Icon": "fa-solid fa-heart-pulse",
+          "Category": "Diagnostics",
+          "SupportedSurfaces": "home,dashboard,tray",
+          "Specification": {
+            "name": "SystemHealthWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "System Health & Diagnostics",
+            "description": "Live engine registry, local cache hit rate, telemetry insights, and runtime diagnostics.",
+            "type": "widget",
+            "driverClass": "SystemHealthWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": ["home", "dashboard", "tray"],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "C50246D3-9026-4F57-B0FD-39F717B33C7A"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "DBCB423E-F36B-1410-8DAC-00021F8B792E"

@@ -156,8 +156,8 @@ export class GeminiLLM extends BaseLLM {
             SupportedMimeTypes: [
                 'application/pdf',
                 'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-                'audio/mp3', 'audio/wav', 'audio/ogg',
-                'video/mp4', 'video/webm',
+                'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac',
+                'video/mp4', 'video/mpeg', 'video/webm', 'video/quicktime',
                 'text/plain', 'text/csv', 'text/html',
             ],
             MaxFileSize: 20 * 1024 * 1024,

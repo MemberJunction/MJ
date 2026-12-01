@@ -1,0 +1,189 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.embedding.promptName",
+      "Value": "Canon Embedding",
+      "Comments": "D64: Names the single MJ: AI Prompts record that owns Canon's embedding model; changing models requires editing metadata only, with zero code changes."
+    },
+    "primaryKey": {
+      "ID": "A72DD224-50EB-4A34-BADA-01948B97DC88"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.embedding.vectorIndexId",
+      "Value": "",
+      "Comments": "D64/D65: GUID of the single writable MJ: Vector Indexes row hosting Canon's shared vector space (chunks, concepts, grounding targets). Empty triggers the D64 fail-closed stop."
+    },
+    "primaryKey": {
+      "ID": "2F5247CC-B9F4-4B67-B1F5-E322B98D2335"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.embedding.adminNoticeCooldownMinutes",
+      "Value": "60",
+      "Comments": "D64: Minimum minutes between repeated 'Canon Embedding Configuration Required' administrator notifications for the same configuration error and graph."
+    },
+    "primaryKey": {
+      "ID": "D7D1F628-BED3-4A93-AF09-37D139B11C5F"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptConceptTopK",
+      "Value": "15",
+      "Comments": "Finding 83: Maximum readable existing concepts offered in each extraction section prompt after vector retrieval and readability filtering."
+    },
+    "primaryKey": {
+      "ID": "A0DE40B6-5D15-4495-BF0E-57FA02DCC7A2"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptConceptOverfetchFactor",
+      "Value": "3",
+      "Comments": "W1B_6: Multiplier applied to promptConceptTopK when querying Canon's vector index so post-search readability filtering has headroom before slicing to topK."
+    },
+    "primaryKey": {
+      "ID": "BB522D37-58E8-4067-B94E-270D68F79DF2"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptConceptMinScore",
+      "Value": "0.35",
+      "Comments": "Minimum cosine similarity score for existing concepts offered as extraction prompt candidates."
+    },
+    "primaryKey": {
+      "ID": "A14DE5A2-09D1-42AD-8216-6F6DF8C754FA"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptGroundingTopK",
+      "Value": "15",
+      "Comments": "Finding 105: Maximum readable grounding targets (entities, alternate base views, queries, actions, AI skills) offered in each extraction section prompt."
+    },
+    "primaryKey": {
+      "ID": "9502DC0D-A780-48C3-9476-58416FFDC842"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptGroundingOverfetchFactor",
+      "Value": "3",
+      "Comments": "Multiplier applied to promptGroundingTopK when querying Canon's vector index so role/authorization read filters have headroom before slicing to topK."
+    },
+    "primaryKey": {
+      "ID": "647B9C29-1501-432A-971D-3C83E79313CF"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.promptGroundingMinScore",
+      "Value": "0.35",
+      "Comments": "Minimum cosine similarity score for grounding targets offered in an extraction section prompt."
+    },
+    "primaryKey": {
+      "ID": "08BAB9BC-8557-4B10-8C93-1547794E15A4"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.conceptMatchTopK",
+      "Value": "8",
+      "Comments": "D14/D37: Maximum readable nearest existing concepts passed to the Graph Concept Resolution prompt for each newly extracted candidate concept."
+    },
+    "primaryKey": {
+      "ID": "C971AEFE-0A65-4E9F-811B-43950D761701"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.vector.conceptMatchMinScore",
+      "Value": "0.50",
+      "Comments": "D63: Candidate-selection floor before invoking the Graph Concept Resolution prompt; vector similarity only narrows candidates and never decides merges or writes."
+    },
+    "primaryKey": {
+      "ID": "8D0670B5-D866-402A-A682-C93AAFE2955A"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.topK",
+      "Value": "15",
+      "Comments": "Finding 147: Dedicated question-resolution semantic concept search top-K fan-out, configured independently of extraction prompt candidate cap."
+    },
+    "primaryKey": {
+      "ID": "9207B603-F8FD-404D-89C2-C4C74BAA2197"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.minScore",
+      "Value": "0.35",
+      "Comments": "Finding 147: Dedicated cosine similarity floor for question-resolution semantic concept search, configured independently of extraction prompt thresholds."
+    },
+    "primaryKey": {
+      "ID": "6C54DD21-AB0B-4533-B240-AB6D6A8B8019"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.search.ambiguousWeight",
+      "Value": "0.5",
+      "Comments": "Finding 147: Dedicated D44 partial-credit multiplier applied when semantic concept search classifies a term match as Ambiguous."
+    },
+    "primaryKey": {
+      "ID": "E07621FA-BDAB-4C08-BB87-B0A6F509E06A"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxBytesPerBlock",
+      "Value": "20971520",
+      "Comments": "Finding 139: Default maximum inline media payload bytes per block (20 MiB) when the active LLM driver does not declare MaxFileSize."
+    },
+    "primaryKey": {
+      "ID": "8C548A44-3698-4DF1-B05E-4BB98129F02C"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxBlocksPerSection",
+      "Value": "10",
+      "Comments": "Finding 139: Default maximum media blocks per extraction section when the active LLM driver does not declare MaxFilesPerRequest."
+    },
+    "primaryKey": {
+      "ID": "5E68BB92-5471-44C7-93D2-7CF95DDF7FCA"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxTotalBytesPerCall",
+      "Value": "20971520",
+      "Comments": "Finding 139: Default maximum combined media payload bytes per extraction call (20 MiB) when driver capability metadata does not bound total call size."
+    },
+    "primaryKey": {
+      "ID": "52762057-33D9-44B6-ABCD-91D450986A72"
+    }
+  }
+]

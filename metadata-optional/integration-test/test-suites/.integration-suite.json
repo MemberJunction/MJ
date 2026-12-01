@@ -185,6 +185,94 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT196 - Canon Wave 0 Schema, Metadata, Governance, Memory, Eval, and Gap Alerts",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B196-5017E0196001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT198 - Canon Wave 1 Core Member Adapters, Fingerprinted Staleness, and D20 Stale Policy",
+            "Sequence": 47,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B198-5017E0198001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT199 - Canon Wave 1 Graph-Scoped Concept Lookups By Name",
+            "Sequence": 48,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B199-5017E0199001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT200 - Canon Wave 1 Relational Note Sources, Two-Lane Selection, and 5-Tier Precedence",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C0A10700-F012-4A9E-B200-5017E0200001"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT201 - Canon Wave 1b Model-Only Graph Extraction, Prompt-Injection Resistance, Caching, Cost Caps, and Unconfigured Skips",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "03517058-30A0-4446-B50A-C4D5E18713A7"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT203 - Canon Wave 1b Model Tier Config and Baseline Replay Parity",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4C8EBFBA-D23D-4D7F-B588-4F2A166BE81B"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT204 - Canon Wave 1b Per-Source Multi-Graph Fan-Out, Authority Tiers, and Reader Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "099C88D5-91B7-4C80-84EC-46887E152C27"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT205 - Canon Wave 1b Multimodal Extraction, Media Hashing, and Injection Defense",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "65BC5D8A-CC17-4059-959E-1E1078C50F39"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -2164,6 +2252,28 @@
           },
           "primaryKey": {
             "ID": "E5058DEF-D4C4-4C13-86C5-4364E862EDAF"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT197 - Canon Live-Model Per-Graph Answer Evaluation",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "834FB70B-FFED-4D41-A97B-982E0DD3D2A3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "F2997625-E4E9-4855-926E-7FC133240867"
           }
         }
       ]
