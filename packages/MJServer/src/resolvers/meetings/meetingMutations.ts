@@ -339,7 +339,7 @@ export async function ExecuteUpdateMeeting(
  * Starts a meeting for the `StartMeeting` mutation (`MeetingResolver`): marks it `Live`, ensures its Interaction, starts
  * each agent participant in the room under an agent session created for it, starts an automatic recording, and mints the
  * caller's client token. An agent that fails to start doesn't fail the meeting; the session created for it is closed
- * (`Error`).
+ * (`Error`). When LiveKit is not configured it fails before it writes anything.
  */
 export async function ExecuteStartMeeting(
   provider: IMetadataProvider,
@@ -363,6 +363,11 @@ export async function ExecuteStartMeeting(
     if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
       return { Success: false, ErrorMessage: `Meeting cannot be started because its status is '${meeting.Status}'.` };
     }
+
+    // Check the LiveKit config before the first write: without it the token mint at the end throws, and a start that
+    // fails there would leave the meeting 'Live', its Interaction created and its agent sessions opened and closed (#7091).
+    const tokenService = new LiveKitTokenService();
+    tokenService.AssertConfigured();
 
     const now = new Date();
     meeting.Status = 'Live';
@@ -430,7 +435,6 @@ export async function ExecuteStartMeeting(
     }
 
     // 4. Mint LiveKit client token for the caller
-    const tokenService = new LiveKitTokenService();
     const identity = LiveKitUserIdentity(user.ID);
     const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
 
