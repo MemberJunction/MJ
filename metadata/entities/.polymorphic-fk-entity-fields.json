@@ -84,6 +84,91 @@
   },
   {
     "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: AI Agent Context Items: ItemRecordID pairs with ItemEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Context Items"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "ItemRecordID",
+            "EntityIDFieldName": "ItemEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=ItemRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Context Items"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: AI Agent Learning Cycle Proposal Sources: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposal Sources"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "SourceRecordID",
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=SourceRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposal Sources"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: AI Agent Learning Cycle Proposals: PrimaryScopeRecordID and AppliedRecordID pair with their companion EntityID fields."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Learning Cycle Proposals"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "PrimaryScopeRecordID",
+            "EntityIDFieldName": "PrimaryScopeEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=PrimaryScopeRecordID"
+          }
+        },
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "AppliedRecordID",
+            "EntityIDFieldName": "AppliedEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=AppliedRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Learning Cycle Proposals"
+    }
+  },
+  {
+    "_comments": [
       "Polymorphic foreign key declaration(s) on MJ: AI Agent Notes: each payload field sets EntityIDFieldName to its companion EntityID discriminator field."
     ],
     "fields": {
@@ -1553,6 +1638,31 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Graph Links (D70, Finding 264): RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Links"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "RecordID",
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Links"
     }
   }
 ]

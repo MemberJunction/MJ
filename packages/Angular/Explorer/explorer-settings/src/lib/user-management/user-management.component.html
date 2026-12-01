@@ -446,18 +446,18 @@
         <div class="modal-body" id="bulk-role-dialog-desc">
           <p>Select a role to assign to the selected users:</p>
           <div class="form-field">
-            <label class="field-label" for="bulk-role-select">Role</label>
-            <select
-              id="bulk-role-select"
-              class="field-select"
-              [(ngModel)]="bulkRoleId"
-              aria-label="Select role to assign"
-            >
-              <option value="">Select a role...</option>
-              @for (role of roles; track role.ID) {
-                <option [value]="role.ID">{{ role.Name }}</option>
-              }
-            </select>
+            <span class="field-label" id="bulk-role-label">Role</span>
+            <mj-dropdown
+              AriaLabelledBy="bulk-role-label"
+              [Data]="Roles"
+              TextField="Name"
+              ValueField="ID"
+              [ValuePrimitive]="true"
+              Placeholder="Select a role..."
+              [ngModel]="BulkRoleId || null"
+              (ngModelChange)="BulkRoleId = $event ?? ''"
+            />
+
           </div>
         </div>
         <div class="modal-footer">

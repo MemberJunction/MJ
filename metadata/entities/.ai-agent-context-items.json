@@ -1,0 +1,15 @@
+[
+  {
+    "_comments": [
+      "MJ: AI Agent Context Items is append-only per-run retrieval/citation telemetry: no Record Change history and no entity caching."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Context Items",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Context Items"
+    }
+  }
+]

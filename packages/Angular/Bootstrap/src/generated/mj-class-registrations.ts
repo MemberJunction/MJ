@@ -37,26 +37,42 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (536 classes)
+// @memberjunction/core-entities (565 classes)
 import {
+    AIAgentAccessPolicy,
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillAccessPolicy,
+    AISkillCanonMemberAdapter,
+    AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    ActionMetadataEdgeProvider,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
+    ComponentMetadataEdgeProvider,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
+    FlowAgentEdgeProvider,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -67,15 +83,19 @@ import {
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
+    MJAIAgentContextItemEntity,
     MJAIAgentCredentialEntity,
     MJAIAgentDataSourceEntity,
     MJAIAgentEntity,
     MJAIAgentExampleEntity,
     MJAIAgentHarnessEntity,
     MJAIAgentLearningCycleEntity,
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentModalityEntity,
     MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
+    MJAIAgentNoteSourceEntity,
     MJAIAgentNoteTypeEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
@@ -319,6 +339,8 @@ import {
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -353,11 +375,14 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
+    MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -491,6 +516,7 @@ import {
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
+    MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
     MJSearchScopeProviderEntity,
     MJSearchScopeStorageAccountEntity,
@@ -568,6 +594,7 @@ import {
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -575,6 +602,8 @@ import {
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    TagEdgeProvider,
+    UserViewCanonMemberAdapter,
 } from '@memberjunction/core-entities';
 
 // @memberjunction/actions-base (2 classes)
@@ -725,7 +754,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (85 classes)
+// @memberjunction/ng-core-entity-forms (86 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -754,6 +783,7 @@ import {
     EmployeeOverviewPanel,
     FileCategoryHierarchyPanel,
     FlowAgentFormSectionComponent,
+    GraphOverlayConfigurationPanel,
     ListCategoryHierarchyPanel,
     MJAIAgentChannelFormComponentExtended,
     MJAIAgentFormComponentExtended,
@@ -999,24 +1029,40 @@ const CLASS_REGISTRATIONS_0: any[] = [
     BaseVectorAccelerator,
     SimpleVectorDatabase,
     SimpleVectorServiceProvider,
+    AIAgentAccessPolicy,
+    AIAgentExampleCanonMemberAdapter,
+    AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillAccessPolicy,
+    AISkillCanonMemberAdapter,
+    AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
     AccessControlRuleProvider,
+    ActionCanonMemberAdapter,
+    ActionMetadataEdgeProvider,
+    AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
+    ComponentCanonMemberAdapter,
+    ComponentMetadataEdgeProvider,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
+    DashboardCanonMemberAdapter,
     DashboardPartDocumentBlock,
     DashboardPermissionProvider,
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
+    FlowAgentEdgeProvider,
     ForeignKeyEdgeProvider,
+    GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphEdgeCanonMemberAdapter,
+    GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
     JoinEntityEdgeProvider,
     MJAIActionEntity,
@@ -1027,15 +1073,19 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentClientToolEntity,
     MJAIAgentCoAgentEntity,
     MJAIAgentConfigurationEntity,
+    MJAIAgentContextItemEntity,
     MJAIAgentCredentialEntity,
     MJAIAgentDataSourceEntity,
     MJAIAgentEntity,
     MJAIAgentExampleEntity,
     MJAIAgentHarnessEntity,
     MJAIAgentLearningCycleEntity,
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentModalityEntity,
     MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
+    MJAIAgentNoteSourceEntity,
     MJAIAgentNoteTypeEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentPersonaEntity,
@@ -1165,6 +1215,10 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationEndpointPrincipalEntity,
     MJCommunicationLogEntity,
     MJCommunicationPreferenceEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJCommunicationPrincipalEntity,
     MJCommunicationPrincipalPreferenceEntity,
     MJCommunicationProviderEntity,
@@ -1185,10 +1239,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCompanyIntegrationObjectEntity,
     MJCompanyIntegrationObjectFieldEntity,
     MJCompanyIntegrationRecordMapEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJCompanyIntegrationRunAPILogEntity,
     MJCompanyIntegrationRunDetailEntity,
     MJCompanyIntegrationRunEntity,
@@ -1283,6 +1333,8 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -1317,11 +1369,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
+    MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
     MJIdentityClaimTypeEntity,
@@ -1364,6 +1419,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMLMonitoringResultEntity,
     MJMLOutputBindingEntity,
     MJMLPredictionUnitEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJMLScoringRunEntity,
     MJMLTrainingPipelineEntity,
     MJMLTrainingRunEntity,
@@ -1389,10 +1448,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJPhoneNumberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
@@ -1459,6 +1514,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
+    MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
     MJSearchScopeProviderEntity,
     MJSearchScopeStorageAccountEntity,
@@ -1536,6 +1592,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     ParentArtifactPermissionDelegate,
+    QueryCanonMemberAdapter,
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
@@ -1543,6 +1600,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    TagEdgeProvider,
+    UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
     MJAIAgentEntityExtended,
@@ -1564,6 +1623,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJCommunicationProviderEntityExtended,
     MJEntityCommunicationMessageTypeEntityExtended,
     MJFeaturePipelineVersionEntityExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJRecordProcessEntityExtended,
     RecordProcessRunnerUXComponent,
     AngularGraphQLDataProvider,
@@ -1593,10 +1656,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     VideoProductionViewerComponent,
     XlsxArtifactViewerComponent,
     AgentMentionProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     ArtifactWorkspaceChannel,
     ClientContextChannel,
     IdentityVerificationChannel,
@@ -1654,6 +1713,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     EmployeeOverviewPanel,
     FileCategoryHierarchyPanel,
     FlowAgentFormSectionComponent,
+    GraphOverlayConfigurationPanel,
     ListCategoryHierarchyPanel,
     MJAIAgentChannelFormComponentExtended,
     MJAIAgentFormComponentExtended,
@@ -1767,6 +1827,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     DataExplorerResourceComponent,
     DatabaseDesignerDashboardComponent,
     DuplicateDetectionResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     EntityAdminDashboardComponent,
     EntityIntegrationComponent,
     EventMonitorComponent,
@@ -1797,10 +1861,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     OverviewComponent,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     PSPipelineBindingsPanel,
     PSPredictionsResourceComponent,
     PSProtocolVersionsPanel,
@@ -1881,7 +1941,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 865;
+export const CLASS_REGISTRATIONS_COUNT = 895;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Find Graph Path",
-      "Description": "Finds how two things are connected in a semantic graph (default \"MJ Canon\"): the fewest-hop path between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, and AMBIGUOUS_ENDPOINT with the candidate concepts when a name fits several equally well, so you can ask which one is meant.",
+      "Description": "Finds how two things are connected in active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted): the fewest-hop path (Strategy 'HopFirst', default, MaxPaths=1) or top-k ranked paths (Strategy 'Weighted', MaxPaths clamped to 1..5 and reported in MaxPathsUsed) between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, NODE_LIMIT_REACHED when the search stopped at the MaxNodes budget (returned paths may not be optimal), ENDPOINT_UNAVAILABLE when the start or end is not an active entity the caller can read, and AMBIGUOUS_ENDPOINT with the candidate concepts and their graphs when a name fits several equally well.",
       "DriverClass": "Find Graph Path",
       "Type": "Custom",
       "Status": "Active",
@@ -18,9 +18,9 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name or ID of an active graph to traverse. Default: \"MJ Canon\".",
+            "Description": "Optional name or ID of an active graph to search. When neither GraphName nor GraphNames is provided, searches all active Canon graphs the caller can see.",
             "IsRequired": false,
-            "DefaultValue": "MJ Canon"
+            "DefaultValue": null
           },
           "primaryKey": {
             "ID": "AB4AE859-6720-492B-9AEC-0615B7995544"
@@ -28,6 +28,20 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:56.768Z",
             "checksum": "967ce22938ee708a7d0f05dc0841738b5a7aa3a6950e5cefdb9aeeab42c2ccc1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active graph names or IDs to search (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2168A3E8-620B-4B00-83E5-16A6EE96DFAE"
           }
         },
         {
@@ -162,6 +176,64 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "Strategy",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Path search strategy: 'HopFirst' (default fewest-hop BFS; requires MaxPaths=1) or 'Weighted' (exact additive-cost lexicographic search where Canon meaning wins and physical index/row-count cost only breaks ties on equal meaning).",
+            "IsRequired": false,
+            "DefaultValue": "HopFirst"
+          },
+          "primaryKey": {
+            "ID": "D2400010-0000-4000-B000-000000000010"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPaths",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum alternative loopless paths to return; values outside 1..5 are clamped to 1..5 (see MaxPathsUsed output). Requires Strategy='Weighted' when greater than 1. Default: 1.",
+            "IsRequired": false,
+            "DefaultValue": "1"
+          },
+          "primaryKey": {
+            "ID": "D2400011-0000-4000-B000-000000000011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPathsUsed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Effective MaxPaths value used after clamping into 1..5.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2400014-0000-4000-B000-000000000014"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Paths",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Top-k ranked paths found (when MaxPaths > 1 or Strategy is Weighted), each with Nodes, Edges, PathWeight, SemanticTier, TotalCost, and PhysicalCost.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2400012-0000-4000-B000-000000000012"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Path",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -220,7 +292,7 @@
             "Type": "Output",
             "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "When ResultCode is AMBIGUOUS_ENDPOINT: the concepts the endpoint fits about equally well, as { Name, RecordID, Description, Score }.",
+            "Description": "When ResultCode is AMBIGUOUS_ENDPOINT: the concepts the endpoint fits about equally well, as { Name, RecordID, GraphName, GraphID, Status, Description, Score }.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -268,7 +340,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "AMBIGUOUS_ENDPOINT",
             "IsSuccess": false,
-            "Description": "From or To names several concepts about equally well; Candidates lists them. Ask which one is meant and call again."
+            "Description": "From or To names several concepts about equally well; Candidates lists them with their graphs. Ask which one is meant and call again with the chosen candidate's concept ID (RecordID) or specify GraphName."
           },
           "primaryKey": {
             "ID": "9FE19E37-70CE-4253-B0A3-2126E17B1D18"
@@ -306,6 +378,39 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:57.076Z",
             "checksum": "5135f93951979068bbb754f0d90b8948be5b8617b21b2c84aa03ea41f5abdee8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NODE_LIMIT_REACHED",
+            "IsSuccess": true,
+            "Description": "The search stopped at the MaxNodes limit; any returned path(s) may not be optimal, or a path may exist beyond the node budget."
+          },
+          "primaryKey": {
+            "ID": "D2400015-0000-4000-B000-000000000015"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENDPOINT_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "The start or end is not an active entity you can read. Worded identically for inactive entities and unreadable records so nothing leaks."
+          },
+          "primaryKey": {
+            "ID": "D2400016-0000-4000-B000-000000000016"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "An optional parameter had an invalid value or unsupported combination (such as an unrecognized Strategy, or Strategy 'HopFirst' with MaxPaths > 1)."
+          },
+          "primaryKey": {
+            "ID": "D2400013-0000-4000-B000-000000000013"
           }
         },
         {

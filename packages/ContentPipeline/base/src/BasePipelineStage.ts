@@ -66,6 +66,15 @@ export abstract class BasePipelineStage {
         return outcome;
     }
 
+    /**
+     * When `true`, this stage owns its own done, retry, and fatal state (for example in item attributes)
+     * and `PipelineProcessor` must never read, write, or clear `RetryCount` or `RetryAfter` on the
+     * entity record.
+     */
+    public get IsolatesRetryState(): boolean {
+        return false;
+    }
+
     public get Declaration(): StageDeclaration {
         return { Reads: [], Writes: [], ReadsExtensions: [], WritesExtensions: [] };
     }

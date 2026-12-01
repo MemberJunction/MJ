@@ -1,5 +1,5 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
-import { BaseEngine, BaseEnginePropertyConfig, BaseEntityEvent, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
 import { AIModelConfiguration, ApplyPlattCalibration, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
@@ -325,12 +325,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentActions: MJAIAgentActionEntity[] = [];
     private _agentPrompts: MJAIAgentPromptEntity[] = [];
     private _agentNoteTypes: MJAIAgentNoteTypeEntity[] = [];
-    private _agentNotes: MJAIAgentNoteEntity[] = [];
+    protected _agentNotes: MJAIAgentNoteEntity[] = [];
     private _scopedPromptParts: MJScopedPromptPartEntity[] = [];
     private _scopedPromptConfigs: MJScopedPromptConfigEntity[] = [];
     private _agentExamples: MJAIAgentExampleEntity[] = [];
     private _agentDataSources: MJAIAgentDataSourceEntity[] = [];
-    private _agents: MJAIAgentEntityExtended[] = [];
+    protected _agents: MJAIAgentEntityExtended[] = [];
     private _agentRelationships: MJAIAgentRelationshipEntity[] = [];
     private _agentTypes: MJAIAgentTypeEntity[] = [];
     private _agentStepTypes: MJAIAgentStepTypeEntity[] = [];
@@ -502,6 +502,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 PropertyName: '_agentNotes',
                 EntityName: 'MJ: AI Agent Notes',
                 CacheLocal: true,
+                Filter: AIEngineBase.INJECTABLE_NOTE_FILTER,
                 // Binary vector column: loaded server-side (the AIEngine reads it), skipped over the wire.
                 IncludeBinaryFields: 'DatabaseProviderOnly',
             },
@@ -772,15 +773,86 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *
      * If AdditionalLoading starts deriving anything from one of these, remove it from this set.
      */
+    private static readonly INJECTABLE_NOTE_STATUSES: ReadonlyArray<MJAIAgentNoteEntity['Status']> = [
+        'Active',
+        'Provisional',
+    ];
+
+    /**
+     * Structured status filter limiting `_agentNotes` to injectable statuses (`Active` and `Provisional`)
+     * so `BaseEngine` can both filter startup `RunView` loads and evaluate in-place immediate mutations.
+     */
+    protected static readonly INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor = {
+        logic: 'or',
+        filters: AIEngineBase.INJECTABLE_NOTE_STATUSES.map(status => ({
+            field: 'Status',
+            operator: 'eq',
+            value: status
+        }))
+    };
+
+    /**
+     * Config property names whose mutations can be applied immediately in memory without waiting for
+     * a full-table reload. `_agentNotes` is maintained alongside per-agent `agent.Notes` slices via
+     * `syncAgentNotesCollections()` inside `NotifyDataChange()`.
+     */
     private static readonly IMMEDIATE_MUTATION_PROPERTIES: ReadonlySet<string> = new Set([
         '_vectorIndexes',
         '_agentPersonas',
         '_agentPermissions',
+        '_agentNotes',
     ]);
 
     protected override canUseImmediateMutation(config: BaseEnginePropertyConfig, skipAdditionalLoadingCheck: boolean = false): boolean {
         const independent = AIEngineBase.IMMEDIATE_MUTATION_PROPERTIES.has(config.PropertyName);
         return super.canUseImmediateMutation(config, skipAdditionalLoadingCheck || independent);
+    }
+
+    protected override NotifyDataChange(
+        config: BaseEnginePropertyConfig,
+        data: Parameters<BaseEngine<AIEngineBase>['NotifyDataChange']>[1],
+        changeType: 'refresh' | 'add' | 'update' | 'delete' = 'refresh',
+        affectedEntity?: BaseEntity
+    ): void {
+        if (config.PropertyName === '_agentNotes' && changeType !== 'refresh') {
+            this.syncAgentNotesCollections();
+        }
+        super.NotifyDataChange(config, data, changeType, affectedEntity);
+    }
+
+    /**
+     * Maximum element count passed to `Array.prototype.splice(...items)` in a single spread call.
+     * V8 enforces an argument-stack cap (~65k–125k args depending on frame size); capping spread
+     * splices at 30,000 avoids `RangeError: Maximum call stack size exceeded` on large collections
+     * while keeping normal in-place swaps atomic.
+     */
+    private static readonly MAX_SPREAD_SPLICE_LENGTH = 30_000;
+
+    /**
+     * Re-synchronizes each cached agent's `.Notes` array from `this._agentNotes` in memory after an
+     * immediate or remote `_agentNotes` mutation without triggering a full-table reload.
+     */
+    private syncAgentNotesCollections(): void {
+        const notesByAgent = new Map<string, MJAIAgentNoteEntity[]>();
+        for (const note of this._agentNotes) {
+            const key = note.AgentID ? NormalizeUUID(note.AgentID) : '';
+            const bucket = notesByAgent.get(key);
+            if (bucket) {
+                bucket.push(note);
+            } else {
+                notesByAgent.set(key, [note]);
+            }
+        }
+        for (const agent of this._agents) {
+            if (!agent.Notes) continue;
+            const nextNotes = notesByAgent.get(NormalizeUUID(agent.ID)) ?? [];
+            if (nextNotes.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
+                agent.Notes.splice(0, agent.Notes.length, ...nextNotes);
+            } else {
+                agent.Notes.length = 0;
+                for (const item of nextNotes) agent.Notes.push(item);
+            }
+        }
     }
 
     /**
@@ -1046,7 +1118,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         // them atomically with respect to any reader; the fallback path is for buckets large
         // enough to exceed the argument limit on a spread call.
         const replaceContents = <TChild>(target: TChild[], next: TChild[]): void => {
-            if (next.length <= 30000) {
+            if (next.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
                 target.splice(0, target.length, ...next);
                 return;
             }

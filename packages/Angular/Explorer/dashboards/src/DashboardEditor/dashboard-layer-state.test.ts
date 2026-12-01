@@ -15,8 +15,10 @@ import {
     RemoveBasePlacement,
     ReorderBasePlacements,
     ResizeBasePlacement,
+    ResolveTargetLayerLayoutWidth,
     ResolveWinningRoleName,
     ROLE_LAYOUT_PRIORITY_STEP,
+    SetBaseLayerLayoutWidth,
     ToggleBasePlacementLock,
     UpdateRoleLayoutPriority,
 } from './dashboard-layer-state';
@@ -303,6 +305,42 @@ describe('dashboard-layer-state', () => {
             });
             expect(personalItems.find(i => i.PlacementId === 'p-activity')?.Hidden).toBe(true);
             expect(personalItems.find(i => i.PlacementId === 'p-mandatory')?.Locked).toBe(true);
+        });
+
+        it('ResizeBasePlacement persists explicit 48px heightPx and resets to Auto on null, and ComputeOverrideBreakdown tracks height overrides', () => {
+            const resized = ResizeBasePlacement(sampleCardGrid(), 'global', null, 'p-kpi', 9, 6, 480);
+            const kpi = resized.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpi?.colSpan).toBe(9);
+            expect(kpi?.heightPx).toBe(480);
+
+            const resetAuto = ResizeBasePlacement(resized, 'global', null, 'p-kpi', 9, 1, null);
+            const kpiReset = resetAuto.globalLayout?.placements.find(p => p.placementId === 'p-kpi');
+            expect(kpiReset?.heightPx).toBeUndefined();
+            expect(kpiReset?.rowSpan).toBe(1);
+
+            const breakdown = ComputeOverrideBreakdown(sampleCardGrid(), {
+                placements: {
+                    'p-kpi': { placementId: 'p-kpi', heightPx: 384 },
+                },
+            });
+            expect(breakdown.ResizedCount).toBe(1);
+            expect(breakdown.HasCustomizations).toBe(true);
+        });
+
+        it('SetBaseLayerLayoutWidth updates Org Default & Role layouts, ResolveTargetLayerLayoutWidth reads active layer, and ComputeOverrideBreakdown tracks width overrides', () => {
+            const withGlobalFull = SetBaseLayerLayoutWidth(sampleCardGrid(), 'global', null, 'full');
+            expect(withGlobalFull.layoutWidth).toBe('full');
+            expect(withGlobalFull.globalLayout?.layoutWidth).toBe('full');
+            expect(ResolveTargetLayerLayoutWidth(withGlobalFull, 'global', null)).toBe('full');
+
+            const withRoleStandard = SetBaseLayerLayoutWidth(withGlobalFull, 'role', ROLE_SALES_ID, 'standard');
+            expect(ResolveTargetLayerLayoutWidth(withRoleStandard, 'role', ROLE_SALES_ID)).toBe('standard');
+            expect(ResolveTargetLayerLayoutWidth(withRoleStandard, 'personal', null, { placements: {} }, [ROLE_SALES_ID])).toBe('standard');
+
+            const widthBreakdown = ComputeOverrideBreakdown(sampleCardGrid(), { placements: {}, layoutWidth: 'full' });
+            expect(widthBreakdown.WidthOverridden).toBe(true);
+            expect(widthBreakdown.TotalCount).toBe(1);
+            expect(widthBreakdown.HasCustomizations).toBe(true);
         });
     });
 });

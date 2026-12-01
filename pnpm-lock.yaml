@@ -1685,6 +1685,12 @@ importers:
         specifier: ^13.0.0
         version: 13.0.0
     devDependencies:
+      '@memberjunction/ai-gemini':
+        specifier: 6.3.0-edge.2
+        version: link:../Providers/Gemini
+      '@memberjunction/ai-vertex':
+        specifier: 6.3.0-edge.2
+        version: link:../Providers/Vertex
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.2
         version: link:../../UnitTesting
@@ -4095,6 +4101,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.2
         version: link:../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.2
+        version: link:../../NetworkUtils
       date-fns:
         specifier: ^3.0.0
         version: 3.6.0
@@ -11684,6 +11693,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.2
         version: link:../../NetworkUtils
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.2
+        version: link:../../Communication/notifications
       '@memberjunction/record-set-processor':
         specifier: 6.3.0-edge.2
         version: link:../../RecordSetProcessor/engine
@@ -11696,6 +11708,9 @@ importers:
       '@memberjunction/tag-engine':
         specifier: 6.3.0-edge.2
         version: link:../../AI/Knowledge/TagEngine
+      '@memberjunction/templates':
+        specifier: 6.3.0-edge.2
+        version: link:../../Templates/engine
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
@@ -11703,6 +11718,9 @@ importers:
         specifier: '>=1.48.0'
         version: 1.58.1
     devDependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.2
+        version: link:../../AI/Core
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -11801,6 +11819,9 @@ importers:
       '@memberjunction/server-bootstrap-lite':
         specifier: 6.3.0-edge.2
         version: link:../ServerBootstrapLite
+      '@memberjunction/sql-dialect':
+        specifier: 6.3.0-edge.2
+        version: link:../SQLDialect
       '@oclif/core':
         specifier: ^3.27.0
         version: 3.27.0
@@ -17415,6 +17436,9 @@ importers:
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.2
         version: link:../../AuthProviders
+      '@memberjunction/code-execution':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CodeExecution
       '@memberjunction/codegen-lib':
         specifier: 6.3.0-edge.2
         version: link:../../CodeGenLib
@@ -17454,6 +17478,9 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.2
         version: link:../../MJCore
+      '@memberjunction/core-actions':
+        specifier: 6.3.0-edge.2
+        version: link:../../Actions/CoreActions
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../../MJCoreEntities

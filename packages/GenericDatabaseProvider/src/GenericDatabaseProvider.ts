@@ -166,6 +166,7 @@ import { TransactionAffinity, type TransactionMembership } from './TransactionAf
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
 import { ClientClauseScreen, type ClientClauseScreeningProvider } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
+import { UserCache } from './UserCache.js';
 import {
     CreateSnapshots,
     FieldsLackingStoredValue,
@@ -4944,18 +4945,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
             }
             // The denylist alone cannot close the unquoted-format hole its own comment above
-            // describes: a term made of balanced parentheses and comparison operators carries no
-            // forbidden keyword yet still rewrites the predicate structure around `{0}`. When a
-            // format splices the term outside a string literal, refuse the characters that give
-            // SQL its STRUCTURE — parens, quotes, comparison operators, brackets, semicolons.
-            // Ordinary search text (words, numbers, emails, hyphens) is unaffected. A format that
-            // quotes its slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so
-            // those characters are data there and stay allowed.
-            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && /[()=<>;'"[\]`]/.test(safeUserSearchString)) {
+            // describes. Outside a string literal the only safe value is a plain number, so when a
+            // format splices the term unquoted, the term must be one. Anything else there would be
+            // read as SQL, not data (a word becomes a column reference). A format that quotes its
+            // slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
                 throw new Error(
                     `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
-                    `which splices the term directly into SQL unquoted, so structural SQL characters ` +
-                    `(parentheses, quotes, comparison operators, brackets, semicolons) are not allowed in the term.`,
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
                 );
             }
             // The built-in predicates have no phrase syntax, so they search a quoted phrase without its
@@ -6923,9 +6921,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * definition this run executes. The fingerprint is worked out here, from the same
      * `QueryEngine` metadata the run renders, never from a caller's value.
      *
+     * D55: when an Approved query has no fingerprint on record, server-side recording is invoked
+     * and awaited before comparing so unedited seeded queries execute cleanly while post-edit
+     * runs are refused.
+     *
      * @throws Error naming the first query whose approval is not current
      */
-    protected async ValidateQueryApprovalAsync(query: MJQueryEntityExtended, render: RenderResult): Promise<void> {
+    protected async ValidateQueryApprovalAsync(query: MJQueryEntityExtended, render: RenderResult, contextUser?: UserInfo): Promise<void> {
         if (RenderPipeline.HasCompositionTokens(query.GetPlatformSQL(this.PlatformKey)) && !render.HasCompositions) {
             throw new Error(`Query '${query.Name}' (ID: ${query.ID}) composes other queries, which requires a context user so every composed query's approval can be verified.`);
         }
@@ -6957,8 +6959,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             toVerify.push(found);
         }
+        const readUser = UserCache.Instance.GetSystemUser() ?? contextUser ?? this.CurrentUser;
         for (const q of toVerify) {
-            const state = await GetQueryApprovalStateAsync(q);
+            const state = await GetQueryApprovalStateAsync(q, undefined, {
+                Provider: this,
+                RecordMissingFingerprint: true,
+                ContextUser: readUser,
+            });
             if (state !== 'Current') {
                 const reason = state === 'NotApproved'
                     ? `its status is '${q.Status}'`
@@ -7761,7 +7768,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             // Opt-in: the approval must be current for the definition about to run
             if (params.RequireApproved) {
-                await this.ValidateQueryApprovalAsync(query, resolved.renderResult);
+                await this.ValidateQueryApprovalAsync(query, resolved.renderResult, contextUser);
             }
             // Authorize what will actually run, before any cache, materialized or external read.
             const authorization = this.ValidateRenderedQueryForExecution(query, finalSQL, contextUser, requestedLabel);

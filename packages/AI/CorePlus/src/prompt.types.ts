@@ -134,6 +134,19 @@ export interface ValidationAttempt {
 }
 
 /**
+ * Media attachment stripped by `AIPromptRunner` because the selected LLM driver
+ * did not declare support for its MIME type.
+ */
+export interface StrippedMediaAttachment {
+  /** Attachment file name (or `'(unnamed file)'` when unset). */
+  FileName: string;
+  /** MIME type of the stripped media block (e.g. `'image/png'`, `'video/mp4'`). */
+  MimeType: string;
+  /** Name of the active model whose driver rejected the media attachment. */
+  ModelName: string;
+}
+
+/**
  * Result of an AI prompt execution with generic type for the result
  */
 export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
@@ -233,6 +246,12 @@ export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
    * @since 3.1.0
    */
   media?: PromptRunMediaReference[];
+
+  /**
+   * Non-empty list of media attachments that `AIPromptRunner` stripped into text placeholders
+   * because the selected LLM driver did not support their MIME type (omitted when none were stripped).
+   */
+  StrippedMediaAttachments?: ReadonlyArray<StrippedMediaAttachment>;
 }
 
 /**
@@ -833,6 +852,15 @@ export class AIPromptParams extends AIModelRunParams {
    * tool-based exploration.
    */
   nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
 }
 
 /**
