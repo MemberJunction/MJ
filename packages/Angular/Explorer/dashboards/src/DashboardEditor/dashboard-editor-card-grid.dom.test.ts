@@ -35,6 +35,7 @@ import type {
     DashboardConfig,
     DashboardConfigChangedEvent,
     DashboardNavRequestEvent,
+    DashboardPanel,
     DashboardProperty,
     DashboardWire,
     PanelInteractionEvent,
@@ -255,9 +256,12 @@ function createCardGridViewerDouble() {
         get UserOverrides(): CardGridUserOverrides | null { return userOverrides; },
         set UserOverrides(value: CardGridUserOverrides | null) { userOverrides = value; },
         ShowCardGridFloatingBar: true,
+        ShowCardGridPropertiesButton: false,
         CardGridHasOverrides: null as boolean | null,
         CardGridHiddenCount: 0,
         CardGridCatalogOpen: false,
+        Properties: [] as DashboardProperty[],
+        Wires: [] as DashboardWire[],
         NavigationRequested: new EventEmitter<DashboardNavRequestEvent>(),
         DashboardSaved: new EventEmitter<MJDashboardEntity>(),
         error: new EventEmitter<{ message: string; error?: Error }>(),
@@ -273,14 +277,45 @@ function createCardGridViewerDouble() {
         CardGridAddWidgetRequested: new EventEmitter<void>(),
         CardGridResetRequested: new EventEmitter<void>(),
         CardGridDoneCustomizing: new EventEmitter<void>(),
+        CardGridPropertiesRequested: new EventEmitter<void>(),
         CardGridWidgetDropped: new EventEmitter<{ widgetId: string; targetIndex: number }>(),
         WaitForLayoutReady: async (): Promise<void> => undefined,
         HasUnsavedChanges: false,
         LastSaveError: null as string | null,
         getConfig: (): DashboardConfig | null => currentConfig,
+        GetAllPanels: (): DashboardPanel[] => {
+            const effectiveRoles = viewer.UserRoleIds.length > 0
+                ? viewer.UserRoleIds
+                : (viewer.Provider?.CurrentUser?.UserRoles?.map(r => r.RoleID) ?? []);
+            const roleLayout = currentConfig?.cardGrid?.roleLayouts?.find(rl =>
+                effectiveRoles.some(rid => rid.toLowerCase() === rl.roleId.toLowerCase()),
+            );
+            const placements = roleLayout?.placements ?? currentConfig?.cardGrid?.globalLayout?.placements ?? [];
+            const added = userOverrides?.addedPlacements ?? [];
+            return [...placements, ...added].map(p => ({
+                id: p.placementId,
+                title: p.title || p.placementId,
+                icon: p.icon,
+                partTypeId: '',
+                config: {
+                    type: p.widgetRef.partTypeName ?? 'Component',
+                    ...(p.widgetRef.compiledWidgetClassName ? { compiledWidgetClassName: p.widgetRef.compiledWidgetClassName } : {}),
+                    ...(p.widgetRef.componentName ? { componentName: p.widgetRef.componentName } : {}),
+                    ...(p.config ?? {}),
+                },
+            }));
+        },
+        GetPanel: (panelId: string): DashboardPanel | null => viewer.GetAllPanels().find(p => p.id === panelId) ?? null,
         GetPartTypes: (): MJDashboardPartTypeEntity[] => [],
-        GetDashboardProperties: (): DashboardProperty[] => [],
-        GetWires: (): DashboardWire[] => [],
+        GetDashboardProperties: (): DashboardProperty[] => viewer.Properties,
+        GetWires: (): DashboardWire[] => viewer.Wires,
+        SetPropertiesAndWires: vi.fn(async (properties: DashboardProperty[], wires: DashboardWire[]): Promise<void> => {
+            viewer.Properties = properties;
+            viewer.Wires = wires;
+            if (currentConfig) {
+                currentConfig = { ...currentConfig, Properties: properties, Wires: wires };
+            }
+        }),
         HasNewerSavedLayout: vi.fn((): boolean => false),
         UseSavedCopy: vi.fn((): boolean => false),
         ReloadFromSaved: vi.fn(async (d?: ReturnType<typeof createDashboardDouble> | null): Promise<void> => {
@@ -603,8 +638,11 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         expect(Query(fixture, '.gallery-title')?.textContent).toContain('Part Gallery');
         expect(Query(fixture, '.gallery-modal-backdrop')).not.toBeNull();
         expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
-        expect(QueryAll(fixture, '.gallery-app-pill').length).toBeGreaterThanOrEqual(1);
-        expect(QueryAll(fixture, '.gallery-card')).toHaveLength(1);
+        expect(QueryAll(fixture, '.gallery-app-pill').length).toBeGreaterThanOrEqual(2);
+        // 4 built-in Data & Views parts + 1 discovered app widget = 5 cards in the Unified Part Gallery
+        expect(QueryAll(fixture, '.gallery-card[data-part-kind="data-view"]')).toHaveLength(4);
+        expect(QueryAll(fixture, '.gallery-card[data-widget-id]')).toHaveLength(1);
+        expect(QueryAll(fixture, '.gallery-card')).toHaveLength(5);
 
         // Toggle subtle Advanced Filters button to reveal All Types | Compiled | Runtime
         Click(fixture, '.gallery-advanced-btn');
@@ -615,7 +653,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         fixture.detectChanges();
         expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
 
-        Click(fixture, '.gallery-add-btn');
+        Click(fixture, '.gallery-card[data-widget-id] .gallery-add-btn');
         await flushMicrotasks();
         fixture.detectChanges();
         expect(editor.OverrideBreakdown.AddedCount).toBe(1);
@@ -835,5 +873,71 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
 
         const savedAfterDelete = JSON.parse(dashboard.UIConfigDetails) as DashboardConfig;
         expect(savedAfterDelete.cardGrid?.roleLayouts?.some(rl => rl.roleId === ROLE_EXEC_ID)).toBe(false);
+    });
+
+    it('configures a Card Grid placement via <mj-dashboard-part-dialog Mode="edit"> and edits Properties & Wires via <mj-dashboard-properties-dialog>, persisting to MJ: Dashboard User States', async () => {
+        const { fixture, editor, dashboard, viewer, userStates } = await setupEditor({
+            config: createCardGridConfig(),
+            canEdit: false,
+            userRoleIds: [ROLE_SALES_ID],
+        });
+
+        // Enter personal Customize mode
+        Click(fixture, '.dashboard-editor-customize');
+        fixture.detectChanges();
+
+        // 1. Viewer emits configure-part-requested -> opens unified <mj-dashboard-part-dialog Mode="edit">
+        viewer.PanelInteraction.emit({
+            panelId: 'p-pipeline',
+            interactionType: 'custom',
+            payload: { action: 'configure-part-requested' },
+        });
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(editor.PartDialogMode).toBe('edit');
+        expect(editor.EditPartPanel?.id).toBe('p-pipeline');
+        expect(Query(fixture, 'mj-dashboard-part-dialog')).not.toBeNull();
+
+        // Save updated title + config from the part dialog -> persists to personal MJ: Dashboard User States
+        await editor.OnPartDialogSaved({
+            PartType: { ID: 'pt-comp', Name: 'Component', Icon: 'fa-solid fa-cube' } as unknown as MJDashboardPartTypeEntity,
+            Title: 'Enterprise Pipeline',
+            Icon: 'fa-solid fa-chart-line',
+            Config: { type: 'Component', componentName: 'SalesPipeline', props: { stage: 'Negotiation' } },
+        });
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(Query(fixture, 'mj-dashboard-part-dialog')).toBeNull();
+        expect(dashboard.Save).not.toHaveBeenCalled();
+        expect(userStates).toHaveLength(1);
+        const stateAfterConfig = ParseCardGridUserStateJson(userStates[0].UserState);
+        expect(stateAfterConfig.overlay.placements['p-pipeline']?.title).toBe('Enterprise Pipeline');
+        expect(stateAfterConfig.overlay.placements['p-pipeline']?.config?.props).toEqual({ stage: 'Negotiation' });
+
+        // 2. Click Properties button in Customize header -> opens unified <mj-dashboard-properties-dialog>
+        Click(fixture, '.dashboard-editor-properties');
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(editor.PropertiesDialogOpen).toBe(true);
+        expect(Query(fixture, 'mj-dashboard-properties-dialog')).not.toBeNull();
+
+        // Save dashboard properties & wires -> updates live viewer and persists to MJ: Dashboard User States
+        await editor.OnPropertiesDialogSaved({
+            Properties: [{ Name: 'Region', Type: 'string', Default: { Value: 'NA' } }],
+            Wires: [{ Panel: 'p-pipeline', Event: 'RegionSelected', Value: 'region', Property: 'Region' }],
+        });
+        await flushMicrotasks();
+        fixture.detectChanges();
+
+        expect(Query(fixture, 'mj-dashboard-properties-dialog')).toBeNull();
+        expect(viewer.SetPropertiesAndWires).toHaveBeenCalledWith(
+            [{ Name: 'Region', Type: 'string', Default: { Value: 'NA' } }],
+            [{ Panel: 'p-pipeline', Event: 'RegionSelected', Value: 'region', Property: 'Region' }],
+        );
+        const stateAfterProps = ParseCardGridUserStateJson(userStates[0].UserState);
+        expect(stateAfterProps.properties).toEqual([{ Name: 'Region', Type: 'string', Default: { Value: 'NA' } }]);
+        expect(stateAfterProps.wires).toEqual([{ Panel: 'p-pipeline', Event: 'RegionSelected', Value: 'region', Property: 'Region' }]);
     });
 });

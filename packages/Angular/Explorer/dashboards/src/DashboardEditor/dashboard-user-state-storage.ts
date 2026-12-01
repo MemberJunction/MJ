@@ -11,11 +11,14 @@ import {
 import {
     DEFAULT_CARD_GRID_COL_SPAN,
     DEFAULT_CARD_GRID_ROW_SPAN,
+    IsBuiltInDataViewPartType,
     type CardGridPlacement,
     type CardGridPlacementConfig,
     type CardGridUserOverrides,
     type CardGridUserPlacementOverride,
     type CardGridWidgetRef,
+    type DashboardProperty,
+    type DashboardWire,
 } from '@memberjunction/ng-dashboard-viewer';
 import type { DashboardOverrideBreakdown } from './dashboard-layer-state';
 
@@ -64,6 +67,10 @@ export interface DashboardCardGridUserState {
     versions: DashboardLayoutVersion[];
     activeVersionId: string | null;
     updatedAt: string;
+    /** Optional personal dashboard properties persisted when customized on the personal layer. */
+    properties?: DashboardProperty[];
+    /** Optional personal event wires persisted when customized on the personal layer. */
+    wires?: DashboardWire[];
 }
 
 /** Input when appending a new layout snapshot via {@link AppendLayoutVersion}. */
@@ -154,12 +161,16 @@ export function ParseCardGridUserStateJson(
             : null;
         const rawUpdatedAt = section['updatedAt'];
         const updatedAt = typeof rawUpdatedAt === 'string' ? rawUpdatedAt : '';
+        const properties = parsePersonalProperties(section['properties']);
+        const wires = parsePersonalWires(section['wires']);
 
         return {
             overlay,
             versions,
             activeVersionId,
             updatedAt,
+            ...(properties ? { properties } : {}),
+            ...(wires ? { wires } : {}),
         };
     } catch {
         return EmptyDashboardCardGridUserState();
@@ -191,6 +202,12 @@ export function MergeCardGridUserStateJson(
         versions: state.versions.map(serializeVersionToJson),
         activeVersionId: state.activeVersionId,
         updatedAt: state.updatedAt || new Date().toISOString(),
+        ...(state.properties && state.properties.length > 0
+            ? { properties: JSON.parse(JSON.stringify(state.properties)) as JsonValue }
+            : {}),
+        ...(state.wires && state.wires.length > 0
+            ? { wires: JSON.parse(JSON.stringify(state.wires)) as JsonValue }
+            : {}),
     };
     root[CARD_GRID_USER_STATE_KEY] = serializedSection;
     return JSON.stringify(root);
@@ -201,6 +218,8 @@ function serializeOverridesToJson(overrides: CardGridUserOverrides): JsonObject 
     for (const [key, rawEntry] of Object.entries(overrides.placements ?? {})) {
         const entry = rawEntry as CardGridPlacementOverrideWithRowBreak;
         const serializedEntry: JsonObject = { placementId: entry.placementId };
+        if (entry.title !== undefined) serializedEntry['title'] = entry.title;
+        if (entry.icon !== undefined) serializedEntry['icon'] = entry.icon;
         if (entry.colSpan !== undefined) serializedEntry['colSpan'] = entry.colSpan;
         if (entry.rowSpan !== undefined) serializedEntry['rowSpan'] = entry.rowSpan;
         if (entry.heightPx !== undefined) serializedEntry['heightPx'] = entry.heightPx;
@@ -225,6 +244,9 @@ function serializePlacementToJson(placement: CardGridPlacement): JsonObject {
     if (placement.widgetRef.compiledWidgetClassName) {
         widgetRef['compiledWidgetClassName'] = placement.widgetRef.compiledWidgetClassName;
     }
+    if (placement.widgetRef.partTypeName) {
+        widgetRef['partTypeName'] = placement.widgetRef.partTypeName;
+    }
     const obj: JsonObject = {
         placementId: placement.placementId,
         widgetRef,
@@ -245,12 +267,17 @@ function serializePlacementToJson(placement: CardGridPlacement): JsonObject {
 
 function serializePlacementConfigToJson(config: CardGridPlacementConfig): JsonObject {
     const obj: JsonObject = {};
-    if (config.type !== undefined) obj['type'] = config.type;
-    if (config.props !== undefined) obj['props'] = { ...config.props };
-    if (config.inputMappings !== undefined) {
+    for (const [key, value] of Object.entries(config)) {
+        if (value === undefined || key === 'inputMappings') continue;
+        obj[key] = JSON.parse(JSON.stringify(value)) as JsonValue;
+    }
+    if (Array.isArray(config.inputMappings) && config.inputMappings.length > 0) {
         obj['inputMappings'] = config.inputMappings.map((m): JsonObject => {
             const mapped: JsonObject = { Input: m.Input };
             if (m.Property !== undefined) mapped['Property'] = m.Property;
+            if (m.Default !== undefined) {
+                mapped['Default'] = JSON.parse(JSON.stringify(m.Default)) as JsonValue;
+            }
             return mapped;
         });
     }
@@ -436,6 +463,8 @@ export function SaveDashboardCardGridUserState(
         versions: state.versions.map(cloneVersion),
         activeVersionId: state.activeVersionId,
         updatedAt: state.updatedAt || new Date().toISOString(),
+        ...(state.properties && state.properties.length > 0 ? { properties: state.properties.map(p => ({ ...p })) } : {}),
+        ...(state.wires && state.wires.length > 0 ? { wires: state.wires.map(w => ({ ...w })) } : {}),
     };
 
     const prior = pendingSavesByScope.get(scopeKey) ?? Promise.resolve(true);
@@ -724,6 +753,12 @@ function parseOverlayObject(rawOverlay: JsonValue | undefined): CardGridUserOver
             : key;
         const cleanEntry: CardGridPlacementOverrideWithRowBreak = { placementId };
 
+        if (typeof entry['title'] === 'string' && entry['title'].trim()) {
+            cleanEntry.title = entry['title'].trim();
+        }
+        if (typeof entry['icon'] === 'string' && entry['icon'].trim()) {
+            cleanEntry.icon = entry['icon'].trim();
+        }
         if (typeof entry['colSpan'] === 'number' && Number.isFinite(entry['colSpan'])) {
             cleanEntry.colSpan = entry['colSpan'];
         }
@@ -766,23 +801,28 @@ function parseAddedPlacements(rawAdded: JsonValue | undefined): CardGridPlacemen
         const placementId = typeof entry['placementId'] === 'string' ? entry['placementId'].trim() : '';
         if (!placementId || seen.has(placementId)) continue;
         const rawRef = entry['widgetRef'];
-        if (!IsJsonObject(rawRef)) continue;
+        const refObj = IsJsonObject(rawRef) ? rawRef : null;
+        const rawConfig = IsJsonObject(entry['config']) ? entry['config'] : null;
+        const configType = rawConfig && typeof rawConfig['type'] === 'string' ? rawConfig['type'].trim() : '';
+        const partTypeName = (refObj && typeof refObj['partTypeName'] === 'string' ? refObj['partTypeName'].trim() : '')
+            || (IsBuiltInDataViewPartType(configType) ? configType : '');
 
-        const componentName = typeof rawRef['componentName'] === 'string' ? rawRef['componentName'].trim() : '';
-        const compiledWidgetClassName = typeof rawRef['compiledWidgetClassName'] === 'string'
-            ? rawRef['compiledWidgetClassName'].trim()
+        const componentName = refObj && typeof refObj['componentName'] === 'string' ? refObj['componentName'].trim() : '';
+        const compiledWidgetClassName = refObj && typeof refObj['compiledWidgetClassName'] === 'string'
+            ? refObj['compiledWidgetClassName'].trim()
             : '';
-        if (!componentName && !compiledWidgetClassName) continue;
+        if (!componentName && !compiledWidgetClassName && !IsBuiltInDataViewPartType(partTypeName)) continue;
 
         const widgetRef: CardGridWidgetRef = {
             ...(componentName ? { componentName } : {}),
-            ...(typeof rawRef['componentNamespace'] === 'string' && rawRef['componentNamespace'].trim()
-                ? { componentNamespace: rawRef['componentNamespace'].trim() }
+            ...(refObj && typeof refObj['componentNamespace'] === 'string' && refObj['componentNamespace'].trim()
+                ? { componentNamespace: refObj['componentNamespace'].trim() }
                 : {}),
-            ...(typeof rawRef['componentVersion'] === 'string' && rawRef['componentVersion'].trim()
-                ? { componentVersion: rawRef['componentVersion'].trim() }
+            ...(refObj && typeof refObj['componentVersion'] === 'string' && refObj['componentVersion'].trim()
+                ? { componentVersion: refObj['componentVersion'].trim() }
                 : {}),
             ...(compiledWidgetClassName ? { compiledWidgetClassName } : {}),
+            ...(partTypeName ? { partTypeName } : {}),
         };
 
         const rawSurface = entry['surface'];
@@ -878,4 +918,32 @@ function generateVersionId(createdAt: string): string {
     const ts = Date.parse(createdAt);
     const stamp = Number.isFinite(ts) ? ts : Date.now();
     return `ver-${stamp}-${suffix}`;
+}
+
+function parsePersonalProperties(raw: JsonValue | undefined): DashboardProperty[] | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const result: DashboardProperty[] = [];
+    for (const item of raw) {
+        if (!IsJsonObject(item)) continue;
+        const name = typeof item['Name'] === 'string' ? item['Name'].trim() : '';
+        const type = typeof item['Type'] === 'string' ? item['Type'].trim() : '';
+        if (!name || !type) continue;
+        result.push({ ...(item as unknown as DashboardProperty), Name: name });
+    }
+    return result.length > 0 ? result : undefined;
+}
+
+function parsePersonalWires(raw: JsonValue | undefined): DashboardWire[] | undefined {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const result: DashboardWire[] = [];
+    for (const item of raw) {
+        if (!IsJsonObject(item)) continue;
+        const panel = typeof item['Panel'] === 'string' ? item['Panel'].trim() : '';
+        const event = typeof item['Event'] === 'string' ? item['Event'].trim() : '';
+        const value = typeof item['Value'] === 'string' ? item['Value'].trim() : '';
+        const property = typeof item['Property'] === 'string' ? item['Property'].trim() : '';
+        if (!panel || !event || !value || !property) continue;
+        result.push({ Panel: panel, Event: event, Value: value, Property: property });
+    }
+    return result.length > 0 ? result : undefined;
 }

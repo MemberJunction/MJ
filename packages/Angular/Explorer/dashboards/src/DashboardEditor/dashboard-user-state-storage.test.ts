@@ -372,5 +372,62 @@ describe('dashboard-user-state-storage', () => {
                 heightPx: null,
             });
         });
+
+        it('round-trips Data & Views placements, inputMappings defaults, placement title/icon overrides, and personal properties/wires', () => {
+            const raw = MergeCardGridUserStateJson(null, {
+                overlay: {
+                    placements: {
+                        'p-base': {
+                            placementId: 'p-base',
+                            title: 'Unread Alerts',
+                            icon: 'fa-solid fa-bell-slash',
+                            config: {
+                                type: 'Component',
+                                props: { unreadOnly: true },
+                                inputMappings: [{ Input: 'unreadOnly', Default: { Value: true } }],
+                            },
+                        },
+                    },
+                    addedPlacements: [
+                        {
+                            placementId: 'user-part-1',
+                            widgetRef: { partTypeName: 'Query' },
+                            title: 'Top Deals Query',
+                            icon: 'fa-solid fa-database',
+                            colSpan: 6,
+                            rowSpan: 1,
+                            heightPx: 384,
+                            order: 4,
+                            config: {
+                                type: 'Query',
+                                queryId: 'q-999',
+                                inputMappings: [{ Input: 'Region', Property: 'ActiveRegion', Default: { Value: 'West' } }],
+                            },
+                        },
+                    ],
+                },
+                versions: [],
+                activeVersionId: null,
+                updatedAt: '2026-11-30T14:00:00.000Z',
+                properties: [{ Name: 'ActiveRegion', Type: 'string', Default: { Value: 'EMEA' } }],
+                wires: [{ Panel: 'p-base', Event: 'RegionChanged', Value: 'region', Property: 'ActiveRegion' }],
+            });
+
+            const parsed = ParseCardGridUserStateJson(raw);
+            expect(parsed.overlay.placements['p-base']?.title).toBe('Unread Alerts');
+            expect(parsed.overlay.placements['p-base']?.icon).toBe('fa-solid fa-bell-slash');
+            expect(parsed.overlay.placements['p-base']?.config?.props).toEqual({ unreadOnly: true });
+            expect(parsed.overlay.placements['p-base']?.config?.inputMappings).toEqual([{ Input: 'unreadOnly', Default: { Value: true } }]);
+
+            expect(parsed.overlay.addedPlacements).toHaveLength(1);
+            expect(parsed.overlay.addedPlacements?.[0].widgetRef).toEqual({ partTypeName: 'Query' });
+            expect(parsed.overlay.addedPlacements?.[0].config).toEqual({
+                type: 'Query',
+                queryId: 'q-999',
+                inputMappings: [{ Input: 'Region', Property: 'ActiveRegion', Default: { Value: 'West' } }],
+            });
+            expect(parsed.properties).toEqual([{ Name: 'ActiveRegion', Type: 'string', Default: { Value: 'EMEA' } }]);
+            expect(parsed.wires).toEqual([{ Panel: 'p-base', Event: 'RegionChanged', Value: 'region', Property: 'ActiveRegion' }]);
+        });
     });
 });
