@@ -114,7 +114,7 @@ export class FindGraphPathAction extends BaseAction {
             return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: 'No active graph names were provided.' } };
         }
         for (const name of scope.Names) {
-            if (!GraphEngine.Instance.GetGraph(name)) {
+            if (!(await GraphEngine.Instance.GetGraphForUser(name, contextUser, undefined, params.Provider, 'Read'))) {
                 return { Failure: { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` } };
             }
         }

@@ -9,5 +9,93 @@
     "primaryKey": {
       "ID": "ABDE453D-DA37-4FE8-ADE8-73BA3A0DF1D5"
     }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Canon",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000001"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Canon",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000002"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Library Knowledge",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "Read"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000003"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Library Knowledge",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000004"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=Library Knowledge",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000005"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Schema",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "PermissionLevel": "Read"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000006"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Schema",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000007"
+    }
+  },
+  {
+    "fields": {
+      "GraphID": "@lookup:MJ: Graphs.Name=MJ Schema",
+      "UserID": null,
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "PermissionLevel": "Use"
+    },
+    "primaryKey": {
+      "ID": "C1E4A801-7B3F-4D29-9A10-100000000008"
+    }
   }
 ]

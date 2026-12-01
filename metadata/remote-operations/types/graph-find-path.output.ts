@@ -58,4 +58,8 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
 }

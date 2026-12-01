@@ -157,6 +157,22 @@ export function ParseAsOfDate(input?: EffectiveDateInput, now?: Date): ParsedAsO
     return { Valid: parsed.Valid, Date: parsed.Date, IsDateOnly: parsed.IsDateOnly };
 }
 
+const LOGGED_INVALID_STORED_DATES = new Set<string>();
+const MAX_LOGGED_INVALID_STORED_DATES = 1000; // Caps process memory while preventing repeated log spam (Finding 313)
+
+function logInvalidStoredDateOnce(fieldName: 'EffectiveFrom' | 'EffectiveTo', rawValue: EffectiveDateInput): void {
+    const key = `${fieldName}|${String(rawValue)}`;
+    if (LOGGED_INVALID_STORED_DATES.has(key)) {
+        return;
+    }
+    if (LOGGED_INVALID_STORED_DATES.size < MAX_LOGGED_INVALID_STORED_DATES) {
+        LOGGED_INVALID_STORED_DATES.add(key);
+    }
+    LogError(
+        `EffectiveDateFilter: stored ${fieldName} value '${String(rawValue)}' failed strict ISO-8601 parsing; failing closed.`,
+    );
+}
+
 /**
  * Convert a raw `EffectiveFrom` or `EffectiveTo` value into a valid `Date` or `null`.
  */
@@ -202,9 +218,7 @@ export function IsConceptEffectiveAsOf(
     if (effectiveFrom != null) {
         const parsedFrom = parseDateValue(effectiveFrom);
         if (!parsedFrom.Valid) {
-            LogError(
-                `EffectiveDateFilter: stored EffectiveFrom value '${String(effectiveFrom)}' failed strict ISO-8601 parsing; failing closed.`,
-            );
+            logInvalidStoredDateOnce('EffectiveFrom', effectiveFrom);
             return false;
         }
         fromMs = parsedFrom.Date.getTime();
@@ -214,9 +228,7 @@ export function IsConceptEffectiveAsOf(
     if (effectiveTo != null) {
         const parsedTo = parseDateValue(effectiveTo);
         if (!parsedTo.Valid) {
-            LogError(
-                `EffectiveDateFilter: stored EffectiveTo value '${String(effectiveTo)}' failed strict ISO-8601 parsing; failing closed.`,
-            );
+            logInvalidStoredDateOnce('EffectiveTo', effectiveTo);
             return false;
         }
         toMs = parsedTo.Date.getTime();

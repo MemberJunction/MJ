@@ -87,6 +87,8 @@ export * from "./generic/column-descriptors";
 export * from "./generic/data-table";
 export * from "./generic/data-snapshot";
 export * from "./generic/permissionInterfaces";
+export * from "./generic/visibility";
+export * from "./generic/visibilityAudit";
 export * from "./generic/entitySubtypeResolver";
 export * from "./generic/entitySubtypeDriver";
 export * from "./generic/contextTokens";
