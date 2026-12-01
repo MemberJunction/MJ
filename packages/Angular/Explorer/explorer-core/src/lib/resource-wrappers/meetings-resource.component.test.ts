@@ -4,11 +4,12 @@ import { ResourceData } from '@memberjunction/core-entities';
 
 const mockGetMeeting = vi.fn();
 const mockStartMeeting = vi.fn();
+const mockMarkForCheck = vi.fn();
 
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
   OnInit: class {},
-  inject: vi.fn(),
+  inject: vi.fn(() => ({ markForCheck: mockMarkForCheck })),
   ChangeDetectorRef: class {},
 }));
 
@@ -180,6 +181,22 @@ describe('MeetingsResource', () => {
 
       expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100');
       expect(resource.Phase).toBe('live');
+    });
+
+    it('re-renders once the start settles, since the GraphQL reply does not trigger change detection', async () => {
+      let settle: (r: { Success: boolean }) => void = () => undefined;
+      mockStartMeeting.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+      resource.ActiveMeeting = sampleMeeting;
+      resource.Phase = 'lobby';
+
+      const joining = resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+      expect(resource.Starting).toBe(true);
+      mockMarkForCheck.mockClear();
+      settle({ Success: true });
+      await joining;
+
+      expect(resource.Phase).toBe('live');
+      expect(mockMarkForCheck).toHaveBeenCalled();
     });
 
     it('stays in the lobby with the reason when the start fails', async () => {

@@ -1,4 +1,4 @@
-import { Component, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { LogError } from '@memberjunction/core';
@@ -132,6 +132,7 @@ import {
   ],
 })
 export class MeetingsResource extends BaseResourceComponent implements OnInit {
+  private readonly cdr = inject(ChangeDetectorRef);
   public Phase: 'list' | 'schedule' | 'lobby' | 'live' = 'list';
   public ActiveMeeting: MeetingInfo | null = null;
   public EditingMeeting: MeetingInfo | null = null;
@@ -214,13 +215,18 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       return;
     }
     this.StartError = null;
-    if (!(await this.startMeetingIfHost())) {
-      return;
+    try {
+      if (!(await this.startMeetingIfHost())) {
+        return;
+      }
+      this.StartWithMic = prefs.startWithAudio;
+      this.StartWithCam = prefs.startWithVideo;
+      this.LiveRoomName = this.ActiveMeeting?.RoomName || '';
+      this.Phase = 'live';
+    } finally {
+      // The GraphQL reply arrives outside change detection, so the lobby would stay on screen without this.
+      this.cdr.markForCheck();
     }
-    this.StartWithMic = prefs.startWithAudio;
-    this.StartWithCam = prefs.startWithVideo;
-    this.LiveRoomName = this.ActiveMeeting?.RoomName || '';
-    this.Phase = 'live';
   }
 
   /**
@@ -233,6 +239,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       return true;
     }
     this.Starting = true;
+    this.cdr.markForCheck();
     try {
       const result = await new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance).StartMeeting(meeting.ID);
       if (!result.Success) {
