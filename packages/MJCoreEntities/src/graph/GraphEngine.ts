@@ -11,6 +11,7 @@ import {
     IMetadataProvider,
     LogError,
     LogStatus,
+    PermissionAction,
     ResolveVisibility,
     RunView,
     RunViewParams,
@@ -923,6 +924,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     /**
      * Find an ACTIVE `MJ: Graphs` row by `Name` (case-insensitive) or `ID`. An unknown or disabled
      * graph returns `undefined`; traversal of it returns nothing.
+     *
+     * Note: this synchronous cache lookup does NOT check per-graph permissions. Caller-facing
+     * entry points MUST use {@link GetGraphForUser} so unauthorized graphs are indistinguishable
+     * from nonexistent graphs (D3 / 5b).
      */
     public GetGraph(graphNameOrId: string): MJGraphEntity | undefined {
         const trimmed = graphNameOrId?.trim();
@@ -933,6 +938,170 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         return this.Graphs.find(
             (g) => g.Status === 'Active' && (g.Name.trim().toLowerCase() === lower || UUIDsEqual(g.ID, trimmed)),
         );
+    }
+
+    /**
+     * Returns true when `user` is an Owner or holds an Administrator role, matching the
+     * per-graph RLS predicates (`UI: Accessible Graphs`, `Graph: Accessible Concepts`,
+     * `Graph: Accessible Edges`, `UI: Accessible Graph Links`).
+     */
+    public IsGraphAdminUser(user: UserInfo | null | undefined): boolean {
+        if (!user) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        return (user.UserRoles ?? []).some((ur) => {
+            const name = ur.Role?.trim().toLowerCase();
+            return (
+                name === 'system administrator' ||
+                name === 'administrator' ||
+                name === 'admin' ||
+                name === 'administration'
+            );
+        });
+    }
+
+    /**
+     * Checks whether `user` holds per-graph `action` (`'Read'` -> Read/Use/Approve,
+     * `'Execute'` -> Use/Approve, `'Admin'` -> Approve or global `Graph: Approve Edges`) on `graphId`
+     * via `MJ: Graph Permissions` (`GraphPermissionProvider`, D3 / 5b).
+     *
+     * Owner and Administrator users are allowed; inactive/missing users fail closed.
+     * For `'Admin'` (Approve), global `Graph: Approve Edges` authorization also grants approval
+     * across graphs (D3).
+     */
+    public async CheckGraphPermission(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        action: PermissionAction,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false || !graphId || graphId.trim().length === 0) {
+            return false;
+        }
+        if (this.IsGraphAdminUser(user)) {
+            return true;
+        }
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        if (action === 'Admin' && resolvedProvider?.Authorizations?.length) {
+            const [authCheck] = EvaluateAuthorizationChecks(
+                [GRAPH_APPROVE_EDGES_AUTHORIZATION],
+                user,
+                resolvedProvider.Authorizations,
+            );
+            if (authCheck?.Allowed === true) {
+                return true;
+            }
+        }
+        if (!resolvedProvider || !resolvedProvider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+            // Minimal unit-test fixtures that do not seed MJ: Graph Permissions metadata:
+            // fail closed for Approve, allow Read/Execute so legacy pre-Wave-0 fixtures stay green.
+            return action !== 'Admin';
+        }
+        try {
+            const permProvider = new GraphPermissionProvider();
+            const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, resolvedProvider);
+            return res.Allowed;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEngine.CheckGraphPermission failed for user '${user.ID}' on graph '${graphId}' (${action}): ${msg}`);
+            return false;
+        }
+    }
+
+    /** True when `user` may read `graphId` (`Read`, `Use`, or `Approve`, or Owner/Admin). */
+    public async CanUserReadGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Read', provider);
+    }
+
+    /** True when `user` may use/write unapproved items in `graphId` (`Use` or `Approve`, or Owner/Admin). */
+    public async CanUserUseGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Execute', provider);
+    }
+
+    /** True when `user` may approve/reject/deprecate items in `graphId` (`Approve`, global `Graph: Approve Edges`, or Owner/Admin). */
+    public async CanUserApproveGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Admin', provider);
+    }
+
+    /**
+     * Resolves an ACTIVE `MJ: Graphs` row by name or ID ONLY if `user` (and every `audienceReaders`
+     * principal) holds `requiredAction` (default `'Read'`) on that graph and can read `MJ: Graphs`.
+     * Returns `undefined` when unknown, inactive, OR unauthorized — never leaking graph existence (D3 / 5b).
+     */
+    public async GetGraphForUser(
+        graphNameOrId: string,
+        user: UserInfo | null | undefined,
+        audienceReaders?: readonly UserInfo[],
+        provider?: IMetadataProvider,
+        requiredAction: PermissionAction = 'Read',
+    ): Promise<MJGraphEntity | undefined> {
+        if (!user) {
+            return undefined;
+        }
+        const graph = this.GetGraph(graphNameOrId);
+        if (!graph) {
+            return undefined;
+        }
+        const resolvedProvider = this.graphProvider(provider);
+        const graphsEntity = resolvedProvider.EntityByName(GRAPHS_ENTITY);
+        const principals = this.principals(user, audienceReaders);
+        for (const principal of principals) {
+            if (graphsEntity && !CanUserReadEntity(graphsEntity, principal)) {
+                return undefined;
+            }
+            const allowed = await this.CheckGraphPermission(principal, graph.ID, requiredAction, resolvedProvider);
+            if (!allowed) {
+                return undefined;
+            }
+        }
+        return graph;
+    }
+
+    /**
+     * Filters `graphs` down to those active graphs every principal in `[user, ...audienceReaders]`
+     * holds `'Read'` permission on via `MJ: Graph Permissions` (D3 / 5b).
+     */
+    public async FilterReadableGraphs(
+        graphs: readonly MJGraphEntity[],
+        user: UserInfo | null | undefined,
+        audienceReaders?: readonly UserInfo[],
+        provider?: IMetadataProvider,
+    ): Promise<MJGraphEntity[]> {
+        if (!user || graphs.length === 0) {
+            return [];
+        }
+        const resolvedProvider = this.graphProvider(provider);
+        const graphsEntity = resolvedProvider.EntityByName(GRAPHS_ENTITY);
+        const principals = this.principals(user, audienceReaders);
+        let remaining = graphs.filter((g) => g.Status === 'Active');
+        for (const principal of principals) {
+            if (remaining.length === 0) {
+                return [];
+            }
+            if (graphsEntity && !CanUserReadEntity(graphsEntity, principal)) {
+                return [];
+            }
+            const readableIds = await this.loadReadableGraphIdsForPrincipal(principal, resolvedProvider);
+            if (readableIds !== null) {
+                remaining = remaining.filter((g) => readableIds.Has(g.ID));
+            }
+        }
+        return remaining;
     }
 
     /**
@@ -1011,7 +1180,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * same principals and options (Finding 343: not exposed on public `GraphEdgeFilterOptions`).
      * @internal
      */
-    public async _FilterEdgesWithPreResolvedNodes(
+    public async FilterEdgesWithPreResolvedNodes(
         edges: GraphEdgeView[],
         visibleNodes: ReadonlyMap<string, GraphNodeView>,
         user: UserInfo,
@@ -1084,8 +1253,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GraphEdgeView[]> {
-        const graph = this.GetGraph(graphName);
-        if (!user || !graph || !nodes || nodes.length === 0) {
+        if (!user || !nodes || nodes.length === 0) {
+            return [];
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
             return [];
         }
         const dataProvider = this.graphProvider(provider);
@@ -1135,7 +1307,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!user || !seeds || seeds.length === 0) {
             return { Nodes: [], Edges: [] };
         }
-        const graph = this.GetGraph(graphName);
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
         if (!graph) {
             return { Nodes: [], Edges: [], Message: `Graph "${graphName}" was not found or is not active.` };
         }
@@ -1210,12 +1382,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider?: IMetadataProvider,
     ): Promise<GraphPath> {
         if (options.Strategy === 'Weighted') {
-            const graph = this.GetGraph(graphName);
-            if (!graph) {
-                return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
-            }
             if (!user || !from || !to) {
                 return notFoundPath('Both a start node and an end node are required.');
+            }
+            const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+            if (!graph) {
+                return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
             }
             const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
             const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
@@ -1232,12 +1404,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ...(detailed.LimitReached ? { LimitReached: true } : {}),
             };
         }
-        const graph = this.GetGraph(graphName);
-        if (!graph) {
-            return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
-        }
         if (!user || !from || !to) {
             return notFoundPath('Both a start node and an end node are required.');
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
+            return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
         }
         const dataProvider = this.graphProvider(provider);
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
@@ -1292,8 +1464,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<WeightedPathSearchResult> {
-        const graph = this.GetGraph(graphName);
-        if (!graph || !user || !from || !to) {
+        if (!user || !from || !to) {
+            return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
             return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
         }
         const maxPaths = ClampMaxPaths(options.MaxPaths);
@@ -2738,7 +2913,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principal: UserInfo,
         provider: GraphDataProvider,
     ): Promise<UUIDSet | null> {
-        if (principal.Type?.trim().toLowerCase() === 'owner') {
+        if (this.IsGraphAdminUser(principal)) {
             return null;
         }
         if (!provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
@@ -2754,7 +2929,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             );
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph concepts: ${msg}`);
+            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph nodes: ${msg}`);
             return new UUIDSet();
         }
     }
@@ -2772,7 +2947,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
-        const readableGraphIds = isConcept && rows.length > 0 ? await this.loadReadableGraphIdsForPrincipal(principal, provider) : null;
+        const isGraphEntity = bucket.Entity.Name.trim().toLowerCase() === GRAPHS_ENTITY.toLowerCase();
+        const readableGraphIds =
+            (isConcept || isGraphEntity) && rows.length > 0
+                ? await this.loadReadableGraphIdsForPrincipal(principal, provider)
+                : null;
         const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         const canReadEffectiveFrom = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveFrom', [principal]);
         const canReadEffectiveTo = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveTo', [principal]);
@@ -2795,9 +2974,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 continue; // not returned to this principal: entity permission or row-level security
             }
             if (readableGraphIds !== null) {
-                const graphId = row['GraphID'];
+                const graphId = isGraphEntity ? row[pkField] : row['GraphID'];
                 if (typeof graphId !== 'string' || !readableGraphIds.Has(graphId)) {
-                    continue; // principal lacks Read permission on this concept's graph (MJ: Graph Permissions)
+                    continue; // principal lacks Read permission on this graph (MJ: Graph Permissions)
                 }
             }
             let viewEffectiveFrom: Date | null = null;

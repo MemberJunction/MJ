@@ -420,7 +420,7 @@ async function resolveStoredEdgesForPrincipals(
         Provider: provider,
         ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
     });
-    const policyAllowedEdges = await engine._FilterEdgesWithPreResolvedNodes(edgeViews, visibleNodes, user, audienceReaders, {
+    const policyAllowedEdges = await engine.FilterEdgesWithPreResolvedNodes(edgeViews, visibleNodes, user, audienceReaders, {
         Graph: graph,
         IncludeProposed: includeProposed,
         StaleMemberPolicy: stalePolicy,

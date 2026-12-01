@@ -1,0 +1,543 @@
+import {
+    BaseEntity,
+    CompositeKey,
+    EntityInfo,
+    GetDataHooks,
+    IMetadataProvider,
+    LogError,
+    Metadata,
+    PostRunViewHook,
+    PreRunViewHook,
+    RegisterDataHook,
+    RegisterPostRunViewProtectedEntity,
+    RunView,
+    RunViewParams,
+    RunViewResult,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GraphPermissionProvider } from '@memberjunction/core-entities';
+import { EntityNamesMatch, ResolveTargetEntityNameAsync, StripSyntheticFieldsFromRow } from './ArtifactSecurityHookHelpers';
+import { IsGraphLinkAdminUser } from './MJGraphLinkEntityServer.server';
+
+const RECORD_CHANGES_ENTITY_NAME = 'MJ: Record Changes';
+
+/**
+ * Entities whose `MJ: Record Changes` audit rows contain graph-scoped state (link targets,
+ * concept text, edge descriptions, graph metadata) and therefore require `Read` permission
+ * on the owning graph before a non-admin caller can read those change rows (Finding 298 / D70).
+ */
+export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
+    'MJ: Graphs',
+    'MJ: Graph Concepts',
+    'MJ: Graph Edges',
+    'MJ: Graph Links',
+] as const;
+
+const REQUIRED_SECURITY_FIELDS = ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON'] as const;
+
+const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_GRAPH_RC_SECURITY_PARAMS__';
+const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
+
+function getInternalParamsSet(): WeakSet<object> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
+        if (existing instanceof WeakSet) {
+            return existing;
+        }
+        const created = new WeakSet<object>();
+        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
+        return created;
+    }
+    return new WeakSet<object>();
+}
+
+function getOriginalFieldsMap(): WeakMap<RunViewParams, string[]> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_ORIGINAL_FIELDS];
+        if (existing instanceof WeakMap) {
+            return existing;
+        }
+        const created = new WeakMap<RunViewParams, string[]>();
+        store[GLOBAL_KEY_ORIGINAL_FIELDS] = created;
+        return created;
+    }
+    return new WeakMap<RunViewParams, string[]>();
+}
+
+function resolveProvider(hookProvider: IMetadataProvider | undefined, contextUser: UserInfo | undefined): IMetadataProvider | null {
+    return (
+        hookProvider ??
+        contextUser?.OwningProvider ??
+        Metadata.Provider ?? // global-provider-ok: fallback when provider is not attached to user
+        null
+    );
+}
+
+function isExemptUser(user: UserInfo | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    return WellKnownUserSource.Instance.IsSystemUser(user) || IsGraphLinkAdminUser(user);
+}
+
+function readRowField(row: unknown, fieldName: string): unknown {
+    if (!row || typeof row !== 'object') {
+        return undefined;
+    }
+    if (row instanceof BaseEntity) {
+        return row.Get(fieldName);
+    }
+    return (row as Record<string, unknown>)[fieldName];
+}
+
+function readJsonFieldCaseInsensitive(obj: Record<string, unknown>, targetLower: string): unknown {
+    for (const [k, v] of Object.entries(obj)) {
+        if (k.trim().toLowerCase() === targetLower) {
+            return v;
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Extracts all `GraphID` UUIDs referenced by a `MJ: Record Changes` row's `FullRecordJSON` and/or
+ * `ChangesJSON` payloads (including both `OldValue` and `NewValue` on a graph reparent).
+ */
+export function ExtractGraphIdsFromRecordChangePayloads(
+    fullRecordJson: string | null | undefined,
+    changesJson: string | null | undefined,
+): string[] {
+    const seen = new UUIDSet();
+    const ids: string[] = [];
+    const add = (candidate: unknown): void => {
+        if (typeof candidate !== 'string') {
+            return;
+        }
+        const trimmed = candidate.trim();
+        if (trimmed.length > 0 && !seen.Has(trimmed)) {
+            seen.Add(trimmed);
+            ids.push(trimmed);
+        }
+    };
+
+    if (typeof fullRecordJson === 'string' && fullRecordJson.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(fullRecordJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                add(readJsonFieldCaseInsensitive(parsed as Record<string, unknown>, 'graphid'));
+            }
+        } catch {
+            // Malformed JSON — fail closed via empty extraction unless live lookup resolves it.
+        }
+    }
+
+    if (typeof changesJson === 'string' && changesJson.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(changesJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const entry = readJsonFieldCaseInsensitive(parsed as Record<string, unknown>, 'graphid');
+                if (typeof entry === 'string') {
+                    add(entry);
+                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+                    const changeObj = entry as Record<string, unknown>;
+                    add(readJsonFieldCaseInsensitive(changeObj, 'oldvalue'));
+                    add(readJsonFieldCaseInsensitive(changeObj, 'newvalue'));
+                }
+            }
+        } catch {
+            // Malformed JSON — handled fail-closed downstream.
+        }
+    }
+
+    return ids;
+}
+
+/**
+ * Extracts the bare primary-key UUID from a `MJ: Record Changes.RecordID` value (handling both
+ * `'ID|<uuid>'` concatenated keys and bare `'<uuid>'` strings).
+ */
+export function ExtractSingleRecordIdFromChange(entity: EntityInfo, rawRecordId: string | null | undefined): string | null {
+    const trimmed = typeof rawRecordId === 'string' ? rawRecordId.trim() : '';
+    if (trimmed.length === 0) {
+        return null;
+    }
+    try {
+        const key = CompositeKey.FromRecordID(entity, trimmed);
+        const firstVal = key.KeyValuePairs[0]?.Value;
+        const normalized = firstVal != null ? String(firstVal).trim() : '';
+        return normalized.length > 0 ? normalized : null;
+    } catch {
+        const pipeIdx = trimmed.indexOf('|');
+        const fallback = pipeIdx >= 0 ? trimmed.slice(pipeIdx + 1).trim() : trimmed;
+        return fallback.length > 0 ? fallback : null;
+    }
+}
+
+interface GraphScopedEntityIndex {
+    readonly GraphsEntityID: string | null;
+    readonly ByEntityId: UUIDMap<EntityInfo>;
+}
+
+function buildGraphScopedEntityIndex(provider: IMetadataProvider): GraphScopedEntityIndex {
+    const byId = new UUIDMap<EntityInfo>();
+    let graphsEntityId: string | null = null;
+    for (const name of GRAPH_SCOPED_RECORD_CHANGE_ENTITIES) {
+        const ent = provider.EntityByName(name);
+        if (ent) {
+            byId.Set(ent.ID, ent);
+            if (name === 'MJ: Graphs') {
+                graphsEntityId = ent.ID;
+            }
+        }
+    }
+    return { GraphsEntityID: graphsEntityId, ByEntityId: byId };
+}
+
+async function loadReadableGraphIdsForUser(
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<UUIDSet> {
+    if (!provider.EntityByName('MJ: Graph Permissions')) {
+        return new UUIDSet();
+    }
+    try {
+        const permProvider = new GraphPermissionProvider();
+        const resources = await permProvider.GetUserResources(user, 'Graphs', provider);
+        return new UUIDSet(
+            resources
+                .filter((r) => r.Actions.includes('Read'))
+                .map((r) => r.ResourceID),
+        );
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`GraphRecordChangesReadSecurityHook: failed loading readable graphs for user '${user.ID}': ${msg}`);
+        return new UUIDSet();
+    }
+}
+
+async function lookupLiveGraphIdsByRecordIds(
+    entity: EntityInfo,
+    recordIds: readonly string[],
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<UUIDMap<string>> {
+    const out = new UUIDMap<string>();
+    const unique = Array.from(new Set(recordIds.filter((id) => id.trim().length > 0)));
+    if (unique.length === 0) {
+        return out;
+    }
+    const pkName = entity.FirstPrimaryKey?.Name; // first-pk-ok: Graph entities all use single GUID PK 'ID'
+    if (!pkName) {
+        return out;
+    }
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
+    const params: RunViewParams = {
+        EntityName: entity.Name,
+        ExtraFilter: `[${pkName}] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        Fields: [pkName, 'GraphID'],
+        ResultType: 'simple',
+    };
+    getInternalParamsSet().add(params);
+    try {
+        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(params, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const row of res.Results) {
+                const recId = row[pkName];
+                const graphId = row['GraphID'];
+                if (typeof recId === 'string' && typeof graphId === 'string' && graphId.trim().length > 0) {
+                    out.Set(recId, graphId.trim());
+                }
+            }
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`GraphRecordChangesReadSecurityHook: live GraphID lookup failed for '${entity.Name}': ${msg}`);
+    }
+    return out;
+}
+
+/**
+ * Evaluates which rows in `rows` (`MJ: Record Changes` rows) belong to a graph-scoped entity
+ * and fail the caller's per-graph `Read` check. Returns the set of 0-based indices to DROP.
+ */
+async function findDeniedRecordChangeIndices(
+    rows: readonly unknown[],
+    index: GraphScopedEntityIndex,
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<Set<number>> {
+    const graphRows: Array<{
+        RowIndex: number;
+        Entity: EntityInfo;
+        RecordId: string | null;
+        GraphIds: string[];
+    }> = [];
+
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const entityId = String(readRowField(row, 'EntityID') ?? '').trim();
+        if (!entityId) {
+            continue;
+        }
+        const entity = index.ByEntityId.Get(entityId);
+        if (!entity) {
+            continue;
+        }
+        const rawRecordId = readRowField(row, 'RecordID');
+        const recordId = ExtractSingleRecordIdFromChange(entity, typeof rawRecordId === 'string' ? rawRecordId : null);
+        let graphIds: string[] = [];
+        if (index.GraphsEntityID && UUIDsEqual(entity.ID, index.GraphsEntityID)) {
+            if (recordId) {
+                graphIds = [recordId];
+            }
+        } else {
+            const fullJson = readRowField(row, 'FullRecordJSON');
+            const changesJson = readRowField(row, 'ChangesJSON');
+            graphIds = ExtractGraphIdsFromRecordChangePayloads(
+                typeof fullJson === 'string' ? fullJson : null,
+                typeof changesJson === 'string' ? changesJson : null,
+            );
+        }
+        graphRows.push({ RowIndex: i, Entity: entity, RecordId: recordId, GraphIds: graphIds });
+    }
+
+    if (graphRows.length === 0) {
+        return new Set<number>();
+    }
+
+    // Batch live lookups for any non-Graph rows whose JSON payloads omitted GraphID
+    const missingByEntity = new UUIDMap<{ Entity: EntityInfo; RecordIds: string[] }>();
+    for (const item of graphRows) {
+        if (
+            item.GraphIds.length === 0 &&
+            item.RecordId &&
+            (!index.GraphsEntityID || !UUIDsEqual(item.Entity.ID, index.GraphsEntityID))
+        ) {
+            const bucket = missingByEntity.Get(item.Entity.ID) ?? { Entity: item.Entity, RecordIds: [] };
+            bucket.RecordIds.push(item.RecordId);
+            missingByEntity.Set(item.Entity.ID, bucket);
+        }
+    }
+    const liveGraphByEntityAndRecord = new UUIDMap<UUIDMap<string>>();
+    for (const [entityId, bucket] of missingByEntity) {
+        liveGraphByEntityAndRecord.Set(
+            entityId,
+            await lookupLiveGraphIdsByRecordIds(bucket.Entity, bucket.RecordIds, provider, user),
+        );
+    }
+
+    const readableGraphIds = await loadReadableGraphIdsForUser(user, provider);
+    const denied = new Set<number>();
+    for (const item of graphRows) {
+        let effectiveGraphIds = item.GraphIds;
+        if (effectiveGraphIds.length === 0 && item.RecordId) {
+            const liveGraphId = liveGraphByEntityAndRecord.Get(item.Entity.ID)?.Get(item.RecordId);
+            if (liveGraphId) {
+                effectiveGraphIds = [liveGraphId];
+            }
+        }
+        // Fail closed: if GraphID cannot be established OR any referenced graph is unreadable, drop row.
+        if (effectiveGraphIds.length === 0 || !effectiveGraphIds.every((gid) => readableGraphIds.Has(gid))) {
+            denied.add(item.RowIndex);
+        }
+    }
+    return denied;
+}
+
+/**
+ * Server-side `PreRunView` hook for `MJ: Record Changes` (Finding 298).
+ * Ensures `EntityID`, `RecordID`, `FullRecordJSON`, and `ChangesJSON` are projected when a
+ * non-admin caller specifies a narrow `Fields` list, so `PostRunView` can filter graph-scoped
+ * change history without mutating the caller's requested shape afterward.
+ */
+export const GraphRecordChangesPreRunViewHook: PreRunViewHook = async (
+    params: RunViewParams,
+    contextUser: UserInfo | undefined,
+    hookProvider?: IMetadataProvider,
+): Promise<RunViewParams> => {
+    if (!params || !contextUser || getInternalParamsSet().has(params) || isExemptUser(contextUser)) {
+        return params;
+    }
+    const provider = resolveProvider(hookProvider, contextUser);
+    if (!provider || provider.ProviderType !== 'Database') {
+        return params;
+    }
+    const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
+    if (!entityName || !EntityNamesMatch(entityName, RECORD_CHANGES_ENTITY_NAME, provider)) {
+        return params;
+    }
+    if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
+        return params;
+    }
+    const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
+    const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));
+    if (missing.length === 0) {
+        return params;
+    }
+    getOriginalFieldsMap().set(params, [...params.Fields]);
+    params.Fields = [...params.Fields, ...missing];
+    return params;
+};
+
+/**
+ * Server-side `PostRunView` hook for `MJ: Record Changes` (Finding 298).
+ * Filters out change-history rows for `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
+ * `MJ: Graph Links` whenever the caller lacks `Read` permission on the owning graph (including
+ * `count_only` queries). Never mutates `results.Results` in place.
+ */
+export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
+    params: RunViewParams,
+    results: RunViewResult,
+    contextUser: UserInfo | undefined,
+    hookProvider?: IMetadataProvider,
+): Promise<RunViewResult> => {
+    const originalFieldsMap = getOriginalFieldsMap();
+    const originalFields = originalFieldsMap.get(params);
+    originalFieldsMap.delete(params);
+
+    if (!results?.Success || getInternalParamsSet().has(params)) {
+        return results;
+    }
+
+    const provider = resolveProvider(hookProvider, contextUser);
+    if (!provider || provider.ProviderType !== 'Database') {
+        return results;
+    }
+    const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
+    if (!entityName || !EntityNamesMatch(entityName, RECORD_CHANGES_ENTITY_NAME, provider)) {
+        return results;
+    }
+    if (!contextUser) {
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+    if (isExemptUser(contextUser)) {
+        return stripSyntheticFieldsIfNeeded(results, originalFields);
+    }
+
+    const index = buildGraphScopedEntityIndex(provider);
+    if (index.ByEntityId.Size === 0) {
+        return stripSyntheticFieldsIfNeeded(results, originalFields);
+    }
+
+    try {
+        if (params.ResultType === 'count_only') {
+            return await adjustCountOnlyResult(params, results, index, contextUser, provider);
+        }
+
+        const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
+        if (rows.length === 0) {
+            return results;
+        }
+
+        const denied = await findDeniedRecordChangeIndices(rows, index, contextUser, provider);
+        if (denied.size === 0) {
+            return stripSyntheticFieldsIfNeeded(results, originalFields);
+        }
+
+        const filteredRows = rows
+            .filter((_row, idx) => !denied.has(idx))
+            .map((row) => (originalFields ? stripRowSyntheticFields(row, originalFields) : row));
+        const removedCount = rows.length - filteredRows.length;
+        return {
+            ...results,
+            Results: filteredRows,
+            RowCount: filteredRows.length,
+            TotalRowCount: Math.max(
+                filteredRows.length,
+                (results.TotalRowCount ?? results.RowCount ?? rows.length) - removedCount,
+            ),
+        };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`GraphRecordChangesPostRunViewHook failed; failing closed: ${msg}`);
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+};
+
+function stripRowSyntheticFields(row: unknown, originalFields: string[]): unknown {
+    return row != null && typeof row === 'object' ? StripSyntheticFieldsFromRow(row, originalFields) : row;
+}
+
+function stripSyntheticFieldsIfNeeded(
+    results: RunViewResult,
+    originalFields: string[] | undefined,
+): RunViewResult {
+    if (!originalFields || !Array.isArray(results.Results)) {
+        return results;
+    }
+    return {
+        ...results,
+        Results: (results.Results as unknown[]).map((row) => stripRowSyntheticFields(row, originalFields)),
+    };
+}
+
+async function adjustCountOnlyResult(
+    params: RunViewParams,
+    results: RunViewResult,
+    index: GraphScopedEntityIndex,
+    user: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RunViewResult> {
+    const rawCount = results.TotalRowCount ?? 0;
+    if (rawCount <= 0) {
+        return results;
+    }
+    const entityIdList = Array.from(index.ByEntityId.Keys())
+        .map((id) => `'${EscapeSQLString(id)}'`)
+        .join(',');
+    const graphEntityFilter = `[EntityID] IN (${entityIdList})`;
+    const callerFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0
+        ? `(${params.ExtraFilter}) AND (${graphEntityFilter})`
+        : graphEntityFilter;
+
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
+    const probeParams: RunViewParams = {
+        EntityName: RECORD_CHANGES_ENTITY_NAME,
+        ExtraFilter: callerFilter,
+        Fields: [...REQUIRED_SECURITY_FIELDS],
+        ResultType: 'simple',
+        IgnoreMaxRows: true,
+    };
+    getInternalParamsSet().add(probeParams);
+    const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
+    if (!probeRes.Success) {
+        LogError(`GraphRecordChangesPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+    const graphRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
+    if (graphRows.length === 0) {
+        return results;
+    }
+    const denied = await findDeniedRecordChangeIndices(graphRows, index, user, provider);
+    if (denied.size === 0) {
+        return results;
+    }
+    return {
+        ...results,
+        TotalRowCount: Math.max(0, rawCount - denied.size),
+    };
+}
+
+/**
+ * Ensures {@link GraphRecordChangesPreRunViewHook} and {@link GraphRecordChangesPostRunViewHook}
+ * are registered and `MJ: Record Changes` is protected from differential-cache / raw-view bypasses.
+ * Idempotent.
+ */
+export function EnsureGraphRecordChangesReadHookRegistered(): void {
+    const existingPre = GetDataHooks<PreRunViewHook>('PreRunView');
+    if (!existingPre.includes(GraphRecordChangesPreRunViewHook)) {
+        RegisterDataHook('PreRunView', GraphRecordChangesPreRunViewHook);
+    }
+    const existingPost = GetDataHooks<PostRunViewHook>('PostRunView');
+    if (!existingPost.includes(GraphRecordChangesPostRunViewHook)) {
+        RegisterDataHook('PostRunView', GraphRecordChangesPostRunViewHook);
+    }
+    RegisterPostRunViewProtectedEntity(RECORD_CHANGES_ENTITY_NAME);
+}
+
+// Auto-register when @memberjunction/core-entities-server is loaded
+EnsureGraphRecordChangesReadHookRegistered();

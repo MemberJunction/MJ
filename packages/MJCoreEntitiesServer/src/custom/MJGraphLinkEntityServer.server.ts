@@ -243,10 +243,10 @@ async function defaultCheckLinkedRecordReadable(
         if (visible.size === 0) {
             return false;
         }
-        // Also refuse when the node policy redacted the target (neutral label + null description)
-        // so redacted records cannot be linked either (Finding 336).
+        // Also refuse when the node policy redacted the target (neutral label) so redacted records
+        // cannot be linked regardless of whether Description is null or non-null (Finding 336 / Wave 2 Review 18 note #2).
         for (const view of visible.values()) {
-            if (view.Description === null && view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID)) {
+            if (view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID)) {
                 return false;
             }
         }

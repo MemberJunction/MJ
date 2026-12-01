@@ -551,7 +551,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Status: 'InvalidParameter', Path: emptyPath(INVALID_HOPFIRST_MAXPATHS_MESSAGE), Candidates: [] };
         }
         await this.EnsureConfigured(user, provider);
-        const graph = GraphEngine.Instance.GetGraph(graphName);
+        const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
         if (!graph) {
             return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${graphName}" was not found or is not active.`), Candidates: [] };
         }
@@ -661,7 +661,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 return { Status: 'GraphNotFound', Path: emptyPath('No active graph names were provided.'), Candidates: [] };
             }
             for (const name of graphNames) {
-                const graph = GraphEngine.Instance.GetGraph(name);
+                const graph = await GraphEngine.Instance.GetGraphForUser(name, user, options.AudienceReaders, provider, 'Read');
                 if (!graph || graph.Status !== 'Active') {
                     return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${name}" was not found or is not active.`), Candidates: [] };
                 }
@@ -839,7 +839,8 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const refs: GraphNodeRef[] = graphs.map((g) => ({ EntityName: 'MJ: Graphs', RecordID: g.ID }));
         const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, { Provider: provider });
         const visibleGraphIds = new UUIDSet(Array.from(visible.values()).map((v) => v.RecordID));
-        return graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        const visibleGraphs = graphs.filter((g) => visibleGraphIds.Has(g.ID));
+        return GraphEngine.Instance.FilterReadableGraphs(visibleGraphs, user, options.AudienceReaders, provider);
     }
 
     private resolveSearchGraphs(graphNames: readonly string[] | undefined): MJGraphEntity[] {
@@ -991,7 +992,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         provider?: IMetadataProvider,
     ): Promise<DomainProposal[]> {
         await this.EnsureConfigured(user, provider);
-        const graph = GraphEngine.Instance.GetGraph(graphName);
+        const graph = await GraphEngine.Instance.GetGraphForUser(graphName, user, undefined, provider, 'Read');
         if (!graph) {
             return [];
         }

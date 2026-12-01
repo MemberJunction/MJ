@@ -1013,11 +1013,11 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
             [NODE_T, 'T'],
         ]);
         const chainEdges = [
-            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B }),
-            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C }),
-            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D }),
-            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X }),
-            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T }),
+            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B, forwardPath: 'Index' }),
+            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C, forwardPath: 'Index' }),
+            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D, forwardPath: 'Index' }),
+            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X, forwardPath: 'Index' }),
+            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T, forwardPath: 'Index' }),
         ];
         const res = await FindWeightedPathsDetailed({
             From: refNode(NODE_A),

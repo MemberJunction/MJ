@@ -597,7 +597,7 @@ export const CanonWave0Checks: NamedCheck[] = [
     // =========================================================================
     {
         Id: `${BUNDLE}.CW2`,
-        Name: 'CW2: Slice 0.2 metadata invariants (MJ: Graphs UI RLS off + UI-only RunView reads MJ Canon & Library Knowledge, AuthoritativeFor endpoints, D41 settings, GraphPermissionProvider None deny)',
+        Name: 'CW2: Slice 0.2 + Wave 3 metadata invariants (MJ: Graphs UI RLS bound + UI-only RunView reads MJ Canon and hides ungranted graphs, AuthoritativeFor endpoints, D41 settings, GraphPermissionProvider None deny)',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -605,7 +605,7 @@ export const CanonWave0Checks: NamedCheck[] = [
             let failed = false;
 
             try {
-                // 1. MJ: Graphs UI role EntityPermission MUST NOT have ReadRLSFilterID bound in Wave 0
+                // 1. MJ: Graphs UI role EntityPermission MUST have ReadRLSFilterID bound to UI: Accessible Graphs (Wave 3 / D4)
                 const graphsEntity = ctx.Provider.EntityByName('MJ: Graphs');
                 const uiRole = ctx.Provider.Roles.find((r) => r.Name === 'UI');
                 Assert(graphsEntity != null && uiRole != null, 'MJ: Graphs entity and UI role must exist');
@@ -620,11 +620,12 @@ export const CanonWave0Checks: NamedCheck[] = [
                 );
                 Assert(permRes.Success && permRes.Results.length === 1, 'Expected MJ: Graphs UI EntityPermission row');
                 Assert(
-                    permRes.Results[0].ReadRLSFilterID == null,
-                    `MJ: Graphs UI ReadRLSFilterID must ship NULL (off) in Wave 0, got: ${permRes.Results[0].ReadRLSFilterID}`,
+                    permRes.Results[0].ReadRLSFilterID != null,
+                    'MJ: Graphs UI ReadRLSFilterID must be bound in Wave 3 (D4)',
                 );
 
-                // 2. Finding #7 regression guard (Finding #26): UI-only user still reads MJ Canon & Library Knowledge via plain RunView
+                // 2. D4 regression guard: UI-only user reads MJ Canon via plain RunView and cannot see ungranted throwaway graph
+                const privateGraph = await createThrowawayGraph(ctx, 'Canon', `cw2-private-${suffix}`, cleanups);
                 const uiOnlyUser = roleScopedUser(ctx, 'UI', `cw2-ui-${suffix}`);
                 const uiGraphsRes = await rv.RunView<{ ID: string; Name: string }>(
                     {
@@ -637,7 +638,7 @@ export const CanonWave0Checks: NamedCheck[] = [
                 Assert(uiGraphsRes.Success, `UI-only RunView of MJ: Graphs failed: ${uiGraphsRes.ErrorMessage}`);
                 const visibleGraphNames = new Set(uiGraphsRes.Results.map((g) => g.Name));
                 Assert(visibleGraphNames.has('MJ Canon'), 'UI-only user must read MJ Canon via plain RunView');
-                Assert(visibleGraphNames.has('Library Knowledge'), 'UI-only user must read Library Knowledge via plain RunView');
+                Assert(!visibleGraphNames.has(privateGraph.Name), 'UI-only user must NOT read an ungranted graph via plain RunView (D4)');
 
                 // 3. Restored (Finding #26): AuthoritativeFor edge type + its seeded endpoint rows
                 const authEdgeRes = await rv.RunView<{ ID: string; Name: string; AllowStored: boolean }>(

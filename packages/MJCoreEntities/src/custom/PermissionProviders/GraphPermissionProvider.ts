@@ -99,7 +99,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             };
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const rows = (await this.fetchPermissionsForGraph(resourceId, provider, user)).filter((r) =>
+            UUIDsEqual(r.GraphID, resourceId),
+        );
         const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
         if (deniedByRow) {
             return {
@@ -140,7 +142,9 @@ export class GraphPermissionProvider extends PermissionProviderBase {
             return [];
         }
 
-        const rows = await this.fetchPermissionsForGraph(resourceId, provider, user);
+        const rows = (await this.fetchPermissionsForGraph(resourceId, provider, user)).filter((r) =>
+            UUIDsEqual(r.GraphID, resourceId),
+        );
         const { actions, deniedByRow } = this.evaluateUserRows(user, rows);
         if (deniedByRow || actions.length === 0) {
             return [];

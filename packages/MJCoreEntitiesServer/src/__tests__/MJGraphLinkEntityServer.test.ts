@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { Subject } from 'rxjs';
 import {
     BaseEntity,
     CompositeKey,
@@ -9,7 +10,7 @@ import {
     UserInfo,
     UserRoleInfo,
 } from '@memberjunction/core';
-import type { IMetadataProvider, PermissionAction, RunViewParams, RunViewResult } from '@memberjunction/core';
+import type { IMetadataProvider, PermissionAction, PostCommitToken, RunViewParams, RunViewResult } from '@memberjunction/core';
 import {
     GraphAccessPolicyRegistry,
     GraphEngine,
@@ -361,7 +362,7 @@ describe('MJGraphLinkEntityServer invariants & access gate (D70, Findings 265, 2
             expect(moveDenied.results[0].Message).toBe(GRAPH_LINK_ACCESS_DENIED_MESSAGE);
             expect(rvMock).toHaveBeenCalledTimes(1);
 
-            // 6. Node access policy returns a redacted view (neutral label, null description) -> refused (Finding 336)
+            // 6. Node access policy returns a redacted view (neutral label, even with non-null description) -> refused (Finding 336 / Wave 2 Review 18 note #2)
             rvMock.mockResolvedValueOnce({
                 Success: true,
                 Results: [{ ID: 'R-123' }],
@@ -378,7 +379,7 @@ describe('MJGraphLinkEntityServer invariants & access gate (D70, Findings 265, 2
                 EntityID: ENTITY_ID,
                 RecordID: 'R-123',
                 Label: NeutralGraphNodeLabel('MJ: Roles', 'R-123'),
-                Description: null,
+                Description: 'Non-null redacted placeholder description',
             };
             const filterSpy = vi
                 .spyOn(GraphEngine.Instance, 'FilterNodesForUser')
@@ -484,6 +485,68 @@ describe('Graph RLS cache invalidation on MJGraphPermissionEntityServer & MJUser
         } finally {
             saveSpy.mockRestore();
             delSpy.mockRestore();
+            invSpy.mockRestore();
+        }
+    });
+
+    it('defers graph RLS cache invalidation until commit for TransactionGroups and ambient transactions, skipping rollback (Finding 334)', async () => {
+        const saveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const invSpy = vi.spyOn(LocalCacheManager.Instance, 'InvalidateEntityCaches').mockResolvedValue(undefined);
+        try {
+            // 1. TransactionGroup: no invalidation until TransactionNotifications$ emits success=true
+            const commitNotifier = new Subject<{ success: boolean }>();
+            const tgCommit = { TransactionNotifications$: commitNotifier.asObservable() };
+            const gpCommit = Object.create(MJGraphPermissionEntityServer.prototype) as MJGraphPermissionEntityServer;
+            Object.defineProperty(gpCommit, 'ProviderToUse', { get: () => provider, configurable: true });
+            Object.defineProperty(gpCommit, 'TransactionGroup', { get: () => tgCommit, configurable: true });
+
+            expect(await gpCommit.Save()).toBe(true);
+            expect(invSpy).not.toHaveBeenCalled();
+
+            commitNotifier.next({ success: true });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            for (const name of GRAPH_PERMISSION_DEPENDENT_ENTITIES) {
+                expect(invSpy).toHaveBeenCalledWith(name, provider);
+            }
+
+            // 2. TransactionGroup rollback: success=false MUST NOT invalidate
+            invSpy.mockClear();
+            const rollbackNotifier = new Subject<{ success: boolean }>();
+            const tgRollback = { TransactionNotifications$: rollbackNotifier.asObservable() };
+            const gpRollback = Object.create(MJGraphPermissionEntityServer.prototype) as MJGraphPermissionEntityServer;
+            Object.defineProperty(gpRollback, 'ProviderToUse', { get: () => provider, configurable: true });
+            Object.defineProperty(gpRollback, 'TransactionGroup', { get: () => tgRollback, configurable: true });
+
+            expect(await gpRollback.Save()).toBe(true);
+            rollbackNotifier.next({ success: false });
+            await Promise.resolve();
+            expect(invSpy).not.toHaveBeenCalled();
+
+            // 3. Ambient DB transaction: captured PostCommitToken defers via provider.RunAfterCommit
+            invSpy.mockClear();
+            const queuedTasks: Array<{ task: () => void | Promise<void>; token?: PostCommitToken }> = [];
+            const activeToken: PostCommitToken = { Epoch: 7, FrameIds: [1] };
+            const txProvider = Object.assign({}, provider, {
+                CapturePostCommitToken: () => activeToken,
+                RunAfterCommit: (task: () => void | Promise<void>, _desc?: string, token?: PostCommitToken) => {
+                    queuedTasks.push({ task, token });
+                },
+            });
+            const gpAmbient = Object.create(MJGraphPermissionEntityServer.prototype) as MJGraphPermissionEntityServer;
+            Object.defineProperty(gpAmbient, 'ProviderToUse', { get: () => txProvider, configurable: true });
+            Object.defineProperty(gpAmbient, 'TransactionGroup', { get: () => null, configurable: true });
+
+            expect(await gpAmbient.Save()).toBe(true);
+            expect(invSpy).not.toHaveBeenCalled();
+            expect(queuedTasks).toHaveLength(1);
+            expect(queuedTasks[0].token).toBe(activeToken);
+
+            await queuedTasks[0].task();
+            for (const name of GRAPH_PERMISSION_DEPENDENT_ENTITIES) {
+                expect(invSpy).toHaveBeenCalledWith(name, txProvider);
+            }
+        } finally {
+            saveSpy.mockRestore();
             invSpy.mockRestore();
         }
     });

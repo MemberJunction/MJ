@@ -26,6 +26,12 @@ import {
     type GraphDataProvider,
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import {
+    CheckGraphApproveAuthorization,
+    CheckGraphUseAuthorization,
+    CollectAffectedGraphIds,
+    ResolveStoredGraphId,
+} from './graphPermissionGuard';
 
 /** Maximum character length permitted for `SourceRecordID` and `TargetRecordID`. */
 export const MAX_GRAPH_EDGE_RECORD_ID_LENGTH = 400;
@@ -632,11 +638,14 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
             Authorizations: provider.Authorizations,
             InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
         };
-        const approval = EvaluateGraphEdgeApproval(approvalInput);
+        const approval = await this.evaluateApprovalAsync(approvalInput, provider);
         if (approval.Error) {
             errors.push(approval.Error);
         } else if (!clientStampError) {
-            if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
+            const useError = await this.evaluateUseAccessErrorAsync(provider);
+            if (useError) {
+                errors.push(useError);
+            } else if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
                 this.stampReview(this.ContextCurrentUser.ID);
             } else {
                 const forgedKey = FindReviewStampChange(this.storedAttributes(), this.Attributes);
@@ -700,9 +709,13 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
                 Authorizations: provider.Authorizations,
                 InPipelineApprovalScope: IsInGraphPipelineApprovalScope(this.ContextCurrentUser),
             };
-            const approval = EvaluateGraphEdgeApproval(approvalInput);
+            const approval = await this.evaluateApprovalAsync(approvalInput, provider);
             if (approval.Error) {
                 return this.refuseOperation(this.IsSaved ? 'update' : 'create', approval.Error.Message);
+            }
+            const useError = await this.evaluateUseAccessErrorAsync(provider);
+            if (useError) {
+                return this.refuseOperation(this.IsSaved ? 'update' : 'create', useError.Message);
             }
             if (approval.ShouldStampReview && this.ContextCurrentUser?.ID) {
                 this.stampReview(this.ContextCurrentUser.ID);
@@ -748,28 +761,69 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
     }
 
     /**
-     * Refuses deleting an `Approved` edge without `Graph: Approve Edges` ({@link GraphEdgeDeleteRefusal}),
-     * except an `Inferred` edge the Content Pipeline retracts inside its retraction scope.
-     * The delete path loads the stored row first, so `Status` is the stored value.
+     * Refuses deleting an `Approved` or `Provisional` edge without `Graph: Approve Edges` or
+     * per-graph `Approve` permission (D3 / 5b), except an `Inferred` edge the Content Pipeline
+     * retracts inside its retraction scope; and requires per-graph `Use` permission for unapproved
+     * edge deletes outside retraction scope.
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         const provider = this.ProviderToUse;
-        const authorizations = IsGraphDataProvider(provider) ? provider.Authorizations : undefined;
-        const refusal = GraphEdgeDeleteRefusal(this.previousStatus() ?? this.Status, this.ContextCurrentUser, authorizations, {
-            InScope: IsInGraphPipelineRetractionScope(this.ContextCurrentUser),
-            Origin: this.Origin,
-        });
+        const graphProvider = IsGraphDataProvider(provider) ? provider : undefined;
+        const storedStatus = this.previousStatus() ?? this.Status;
+        const inRetractionScope = IsInGraphPipelineRetractionScope(this.ContextCurrentUser);
+        const storedGraphId = ResolveStoredGraphId(this);
+
+        let refusal: string | null = null;
+        if (storedStatus !== 'Approved' && storedStatus !== 'Provisional') {
+            if (!inRetractionScope) {
+                const useErr = await CheckGraphUseAuthorization(this.ContextCurrentUser, [storedGraphId], graphProvider);
+                refusal = useErr ? useErr.Message : null;
+            }
+        } else if (!(inRetractionScope && this.Origin === 'Inferred')) {
+            const globalDenial = ApproveEdgesDenialReason(this.ContextCurrentUser, graphProvider?.Authorizations);
+            const denial = await CheckGraphApproveAuthorization(
+                this.ContextCurrentUser,
+                [storedGraphId],
+                graphProvider,
+                globalDenial,
+            );
+            if (denial) {
+                const label = storedStatus === 'Provisional' ? 'provisional' : 'approved';
+                refusal = `Deleting a${storedStatus === 'Provisional' ? '' : 'n'} ${label} graph edge is a review decision and ${denial}.`;
+            }
+        }
+
         if (refusal) {
-            const result = new BaseEntityResult();
-            result.Success = false;
-            result.Type = 'delete';
-            result.Message = refusal;
-            result.StartedAt = new Date();
-            result.EndedAt = new Date();
-            this.RegisterResultHistoryEntry(result);
-            return false;
+            return this.refuseOperation('delete', refusal);
         }
         return super.Delete(options);
+    }
+
+    private async evaluateApprovalAsync(
+        approvalInput: GraphEdgeApprovalInput,
+        provider: GraphDataProvider,
+    ): Promise<GraphEdgeApprovalVerdict> {
+        if (!GraphEdgeSaveNeedsApproval(approvalInput) || IsPipelinePolicyApprovedCreate(approvalInput)) {
+            return { Error: null, ShouldStampReview: false };
+        }
+        const globalDenial = ApproveEdgesDenialReason(approvalInput.User, approvalInput.Authorizations);
+        const denial = await CheckGraphApproveAuthorization(
+            approvalInput.User,
+            CollectAffectedGraphIds(this),
+            provider,
+            globalDenial,
+        );
+        if (denial) {
+            return { Error: approvalError(denial, approvalInput.NextStatus), ShouldStampReview: false };
+        }
+        return { Error: null, ShouldStampReview: true };
+    }
+
+    private async evaluateUseAccessErrorAsync(provider: GraphDataProvider): Promise<ValidationErrorInfo | null> {
+        if (IsInGraphPipelineApprovalScope(this.ContextCurrentUser)) {
+            return null;
+        }
+        return CheckGraphUseAuthorization(this.ContextCurrentUser, CollectAffectedGraphIds(this), provider);
     }
 
     /** The stored `Attributes` before this save; `null` for a create. */
