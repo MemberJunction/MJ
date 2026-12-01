@@ -280,13 +280,22 @@ async function readConfiguredMediaLimitSettings(context: StageContext): Promise<
  * When BOTH driver capabilities and `canon.media.*` settings are absent, logs a SINGLE deduplicated
  * `LogStatus` + `context.Log.Warning` once per run (never once per process or per section).
  */
-async function resolveMediaLimitsForContext(context: StageContext): Promise<MediaLoaderLimits> {
+interface ResolvedContextMediaLimits {
+    readonly Limits: MediaLoaderLimits;
+    readonly DriverClass: string | null;
+    readonly ModelName: string | null;
+}
+
+async function resolveMediaLimitsForContext(context: StageContext): Promise<ResolvedContextMediaLimits> {
     const rawLimits = context.Configuration['MediaLimits'];
     const explicitLimits: MediaLoaderLimits =
         rawLimits && typeof rawLimits === 'object' ? (rawLimits as MediaLoaderLimits) : {};
     const appSettingLimits = await readConfiguredMediaLimitSettings(context);
     let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
     let fallbackReason: string | null = null;
+    let resolvedPrimaryLabel: string | null = null;
+    let resolvedDriverClass: string | null = null;
+    let resolvedModelName: string | null = null;
     const engine = AIEngine.Instance;
     if (!engine.Loaded) {
         fallbackReason = 'AIEngine is not loaded';
@@ -309,11 +318,14 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
             if (!primary || !primary.DriverClass) {
                 fallbackReason = `no primary model driver resolved for prompt '${prompt.Name}'`;
             } else {
+                resolvedDriverClass = primary.DriverClass;
+                resolvedModelName = primary.ModelName;
+                resolvedPrimaryLabel = `${primary.ModelName} (${primary.DriverClass})`;
                 const snap = AIPromptRunner.InspectDriverFileCapabilities(primary.DriverClass);
                 if (snap.SupportsFiles && snap.MaxFileSize > 0) {
                     driverCaps = { MaxFileSize: snap.MaxFileSize, MaxFilesPerRequest: snap.MaxFilesPerRequest };
                 } else {
-                    fallbackReason = `primary model '${primary.ModelName}' (${primary.DriverClass}) declares no file capability metadata`;
+                    fallbackReason = `primary model '${resolvedPrimaryLabel}' declares no file capability metadata`;
                 }
             }
         }
@@ -322,7 +334,9 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
     const runScopeKey: object = ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context;
     if (detailed.UsedFallbackDefaults && !HasLoggedMediaLimitFallback(runScopeKey)) {
         MarkMediaLimitFallbackLogged(runScopeKey);
-        const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
+        const driverSuffix = resolvedPrimaryLabel ? ` for primary model '${resolvedPrimaryLabel}'` : '';
+        const reasonDetail =
+            fallbackReason ?? `missing driver/setting field(s) [${detailed.FallbackFields.join(', ')}]${driverSuffix}`;
         const notice =
             `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +
             `applying fallback media limits (${detailed.Limits.MaxBytesPerBlock} bytes/block, ` +
@@ -333,7 +347,11 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
             LogStatus(notice);
         }
     }
-    return detailed.Limits;
+    return {
+        Limits: detailed.Limits,
+        DriverClass: resolvedDriverClass,
+        ModelName: resolvedModelName,
+    };
 }
 
 /**
@@ -354,13 +372,16 @@ async function hydrateChunksWithMedia(
         return [...chunks];
     }
 
-    const limits = await resolveMediaLimitsForContext(context);
+    const resolvedLimits = await resolveMediaLimitsForContext(context);
+    const limits = resolvedLimits.Limits;
     const allowedHostsRaw = context.Configuration['AllowedRemoteMediaHosts'];
     const allowedRemoteMediaHosts = Array.isArray(allowedHostsRaw)
         ? allowedHostsRaw.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
         : undefined;
     const loader = new ContentMediaLoader({
-        ...limits,
+        ...resolvedLimits.Limits,
+        DriverClass: resolvedLimits.DriverClass,
+        ModelName: resolvedLimits.ModelName,
         RunScope: ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context,
         ...(allowedRemoteMediaHosts ? { AllowedRemoteMediaHosts: allowedRemoteMediaHosts } : {}),
     });

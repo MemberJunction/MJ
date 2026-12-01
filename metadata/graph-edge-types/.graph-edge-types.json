@@ -334,5 +334,19 @@
     "primaryKey": {
       "ID": "3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5"
     }
+  },
+  {
+    "fields": {
+      "GraphID": null,
+      "Name": "Tagged",
+      "Description": "Connects a record or concept to an active tag applied via MJ: Tagged Items. Derived on read by the Tag edge provider; never stored, and tags are never Canon members (D22).",
+      "IsDirected": true,
+      "InverseName": "Tags",
+      "DefaultWeight": 0.7,
+      "AllowStored": false
+    },
+    "primaryKey": {
+      "ID": "D2200001-0000-4000-B000-000000000001"
+    }
   }
 ]

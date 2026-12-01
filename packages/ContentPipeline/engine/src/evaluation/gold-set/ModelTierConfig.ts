@@ -128,6 +128,16 @@ export interface CorpusRunSpendTelemetry {
     readonly TotalCostUSD: number;
     readonly CostUnknown: boolean;
     readonly PromptRunIDs: readonly string[];
+    /** Cumulative USD spend across all extraction attempts including failed/retried attempts (Finding 221). */
+    readonly TotalAttemptSpendUSD?: number;
+    /** True when any failed/retried attempt had unknown cost (e.g., threw mid-call; Finding 221). */
+    readonly AttemptCostUnknown?: boolean;
+}
+
+/** Optional attempt-level spend totals captured by the baseline runner across retries (Finding 221). */
+export interface CorpusAttemptSpendSummary {
+    readonly TotalAttemptSpendUSD: number;
+    readonly AttemptCostUnknown: boolean;
 }
 
 /** Persisted model-path baseline snapshot (Wave 1b.2) holding converted predictions and separate raw model outputs. */
@@ -558,10 +568,18 @@ export function BuildModelTierBaselineSnapshot(
     recordedAtIso: string = new Date().toISOString(),
     promptTemplateSha256?: string,
     maxCostPerDocUSD?: number,
+    attemptSpend?: CorpusAttemptSpendSummary,
 ): ModelTierBaselineSnapshot {
     AssertNoEphemeralConceptIDsInDocuments(candidate.Documents, `BuildModelTierBaselineSnapshot(${tierConfig.Tier})`);
     const scoreReport = ScoreGoldSetExtraction(corpus, candidate, scorerOptions);
-    const spendTelemetry = AggregateCorpusSpendTelemetry(candidate.Documents);
+    const baseSpend = AggregateCorpusSpendTelemetry(candidate.Documents);
+    const spendTelemetry: CorpusRunSpendTelemetry = attemptSpend
+        ? {
+              ...baseSpend,
+              TotalAttemptSpendUSD: Math.round(attemptSpend.TotalAttemptSpendUSD * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE,
+              AttemptCostUnknown: attemptSpend.AttemptCostUnknown,
+          }
+        : baseSpend;
     return {
         SchemaVersion: 'canon-wave1b-model-baseline/v1',
         RecordedAtIso: recordedAtIso,
@@ -658,6 +676,16 @@ export function VerifyModelTierBaselineSnapshot(
         throw new Error(
             `${baseline.Tier} baseline TotalCostUSD drifted: recorded ${baseline.SpendTelemetry.TotalCostUSD}, recomputed ${recomputedSpend.TotalCostUSD}`,
         );
+    }
+    if (baseline.SpendTelemetry.TotalAttemptSpendUSD !== undefined) {
+        if (
+            !Number.isFinite(baseline.SpendTelemetry.TotalAttemptSpendUSD) ||
+            baseline.SpendTelemetry.TotalAttemptSpendUSD + SPEND_DRIFT_TOLERANCE_USD < baseline.SpendTelemetry.TotalCostUSD
+        ) {
+            throw new Error(
+                `${baseline.Tier} baseline TotalAttemptSpendUSD (${baseline.SpendTelemetry.TotalAttemptSpendUSD}) must be finite and >= TotalCostUSD (${baseline.SpendTelemetry.TotalCostUSD})`,
+            );
+        }
     }
 
     return rescored;

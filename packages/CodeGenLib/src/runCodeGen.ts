@@ -410,6 +410,16 @@ export class RunCodeGenBase {
             pipelineSuccess = false;
           } else {
             SucceedSpinner('SQL scripts and execution completed');
+            // Re-sync EntityIndex rows after SQL execution so any newly created
+            // IDX_AUTO_MJ_FKEY_* indexes are recorded in the same CodeGen pass
+            // (preserving warm-twice idempotency).
+            const postSqlIndexSyncOk = await reporter.phase('syncEntityIndexesPostSql', () =>
+              manageMD.SyncEntityIndexes(conn),
+            );
+            if (!postSqlIndexSyncOk) {
+              this.RecordStepFailure('SYNC_ENTITY_INDEXES_POST_SQL', 'Post-SQL entity index sync failed');
+              pipelineSuccess = false;
+            }
           }
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');
