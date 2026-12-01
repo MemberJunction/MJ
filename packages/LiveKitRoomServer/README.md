@@ -121,7 +121,8 @@ The egress sink and registration both use one MJStorage account: the first accou
 
 The provider must be `AWS S3 Storage`, `Google Cloud Storage` or `Azure Blob Storage`, and the account's credential
 must hold the bucket (or container) and keys, because the egress sink is built from it. A recording start fails
-with a message naming what is missing.
+with a message naming what is missing. When the variable is unset, recordings go to the egress server's own storage
+(self-hosted only; LiveKit Cloud refuses them) and are not registered.
 
 Optional **copy-to-canonical** ("copy into Box") — set a *different* canonical provider via
 `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER` to read

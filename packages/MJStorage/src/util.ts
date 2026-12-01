@@ -199,7 +199,7 @@ export async function ResolveAccountStorageConfig(options: AccountStorageDriverO
       contextUser,
       subsystem: 'FileStorage',
     });
-    LogStatus(`[initializeDriverWithAccountCredentials] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
+    LogStatus(`[ResolveAccountStorageConfig] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
     return { Source: 'Credential', Values: { ...resolved.values } };
   }
 

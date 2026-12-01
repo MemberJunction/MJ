@@ -212,13 +212,18 @@ One MJStorage account serves both sides: the egress sink is built from it when r
 
 | Provider (`ServerDriverKey`) | Egress sink | Credential values the sink needs |
 |---|---|---|
-| `AWS S3 Storage` | S3 | `defaultBucket`, `region`, `accessKeyID`, `secretAccessKey` (optional `keyPrefix`, default `/`) |
+| `AWS S3 Storage` | S3 | `defaultBucket`, `region`, `accessKeyID`, `secretAccessKey` |
 | `Google Cloud Storage` | GCS | `defaultBucket`, `keyJSON` |
 | `Azure Blob Storage` | Azure Blob | `accountName`, `accountKey`, `defaultContainer` |
 
 The values must be on the account's credential (or the provider's `Configuration`): the driver's `STORAGE_*`
 environment fallbacks are not used for the egress sink. Any other provider, or a missing value, fails the
-recording **start** with a message naming the problem. When the variable is unset, a recording cannot start.
+recording **start** with a message naming the problem. The object key comes from the account's driver itself, so an
+S3 key prefix applies wherever the driver reads it from (credential, `mj.config`, or `STORAGE_AWS_KEY_PREFIX`).
+
+When the variable is unset, recordings go to the egress server's own storage, as they did before this setting:
+that works only on a self-hosted egress server configured with storage (LiveKit Cloud refuses it), and the file is
+not registered.
 
 #### Point-at-sink (default) vs. copy-to-canonical ("copy into Box")
 
