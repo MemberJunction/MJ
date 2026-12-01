@@ -499,3 +499,21 @@ Hosts upgrading from pre-MJ #6842 data ship two active, on-demand `FieldRules` R
 1. Run each process first with **`DryRun = true`** (via `RunRecordProcessAction` / `Run Record Process` or the Record Process Runner UX) to inspect the per-edge diff without writing.
 2. Re-run with **`DryRun = false`** as a user holding the **`Graph: Approve Edges`** (`GRAPH_APPROVE_EDGES_AUTHORIZATION`) authorization, since re-pointing an `Approved` edge is a governed review decision enforced by `MJGraphEdgeEntityServer`.
 3. Both scope filters select only unmigrated rows, so a second run is idempotent and matches zero edges.
+
+---
+
+## 16. Graph Links & Permission Boundaries (Slice 2.5 / D70)
+
+`MJ: Graph Links` (`MJGraphLinkEntity`) attaches any MJ record to a graph via a polymorphic `(EntityID, RecordID)` pair decorated with `EntityField.EntityIDFieldName = 'EntityID'` in [`metadata/entities/.polymorphic-fk-entity-fields.json`](../metadata/entities/.polymorphic-fk-entity-fields.json). Graph links are pure organizational/context pointers (`Owns`, `Scope`, `References`, `Source`, `Other`) and have zero side effects on subgraph traversal, concept resolution, authority ranking, or `GraphStage` extraction.
+
+- **Write Gate & Target-Record Validation (`MJGraphLinkEntityServer`)**:
+  - Implemented in [`MJGraphLinkEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJGraphLinkEntityServer.server.ts).
+  - Creating, updating (checking both previous and new `GraphID` on reparent), or deleting a link requires Owner/Admin or `Use` / `Approve` (`'Execute'`) on the target graph via `GraphPermissionProvider` (`EvaluateGraphLinkWriteAccess`).
+  - Creating a link or modifying `EntityID` / `RecordID` verifies in a single caller-scoped read (`VerifyGraphLinkTargetReadable`) that the linked record exists and is readable by the caller (enforcing entity Read permissions, Read RLS filters, and PostRunView ACL hooks). Unauthorized graphs and missing/unreadable records fail closed with the identical neutral message (`GRAPH_LINK_ACCESS_DENIED_MESSAGE`).
+  - Links are gated on write in Wave 2; concepts (`MJ: Graph Concepts`) and edges (`MJ: Graph Edges`) gain matching write-time graph permission checks in Wave 3.
+- **Read Isolation & Role Scope (Wave 2 vs. Wave 3)**:
+  - Ordinary `UI` users are filtered by the `UI: Accessible Graph Links` RLS filter bound to `ReadRLSFilterID`, `UpdateRLSFilterID`, and `DeleteRLSFilterID` on `MJ: Graph Links` ([`metadata/row-level-security-filters/.graph-rls-filters.json`](../metadata/row-level-security-filters/.graph-rls-filters.json), [`metadata/entity-permissions/.canon-graph-permissions.json`](../metadata/entity-permissions/.canon-graph-permissions.json)).
+  - Per standard MJ role-RLS rules, `Developer` and `Integration` roles hold unfiltered `Read` on `MJ: Graph Links` (so a user holding `Developer` or `Integration` alongside `UI` is exempt from the `UI` RLS filter in Wave 2). Per-graph read rules for every role — together with binding `UI: Accessible Graphs` and concept/edge read filters — ship in Wave 3.
+- **RLS Cache Invalidation (`MJGraphPermissionEntityServer` & `MJUserRoleEntityServer`)**:
+  - Mutations to `MJ: Graph Permissions` ([`MJGraphPermissionEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJGraphPermissionEntityServer.server.ts)) and role membership changes on `MJ: User Roles` ([`MJUserRoleEntityServer.server.ts`](../packages/MJCoreEntitiesServer/src/custom/MJUserRoleEntityServer.server.ts)) invalidate `LocalCacheManager` RunView slots for `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and `MJ: Graph Links` (propagating across API replicas when backed by Redis pub/sub).
+

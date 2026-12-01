@@ -5,6 +5,8 @@ import {
     EntityInfo,
     EntitySaveOptions,
     IMetadataProvider,
+    LocalCacheManager,
+    LogError,
     Metadata,
     UserInfo,
     ValidationErrorInfo,
@@ -29,6 +31,28 @@ const UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE =
     'Could not determine which user and role this assignment granted before the edit, so the change cannot be ' +
     "checked against the MJ system user's field access. Refusing to save rather than risk removing a role the " +
     'server depends on. Reload the record and try again.';
+
+/**
+ * Entities whose RLS predicates depend on `MJ: User Roles` (both role-level `GraphPermission`
+ * grants and admin-role checks in `UI: Accessible Graphs` / `UI: Accessible Graph Links`).
+ */
+const GRAPH_RLS_DEPENDENT_ENTITIES = [
+    'MJ: Graphs',
+    'MJ: Graph Concepts',
+    'MJ: Graph Edges',
+    'MJ: Graph Links',
+] as const;
+
+function isMetadataProvider(candidate: object | null | undefined): candidate is IMetadataProvider {
+    return (
+        candidate != null &&
+        'Entities' in candidate &&
+        'EntityByID' in candidate &&
+        typeof candidate.EntityByID === 'function' &&
+        'EntityByName' in candidate &&
+        typeof candidate.EntityByName === 'function'
+    );
+}
 
 /**
  * Server-side `MJ: User Roles` entity. It carries TWO independent guards that happen to protect the
@@ -224,6 +248,9 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 return this.refuse(this.IsSaved ? 'update' : 'create', rejection);
             }
             saved = await super.Save(options);
+            if (saved) {
+                await this.invalidateDependentGraphCaches();
+            }
             return saved;
         } finally {
             this.settleGroupWrite(saved);
@@ -389,9 +416,29 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 return this.refuse('delete', rejection);
             }
             deleted = await super.Delete(options);
+            if (deleted) {
+                await this.invalidateDependentGraphCaches();
+            }
             return deleted;
         } finally {
             this.settleGroupWrite(deleted);
+        }
+    }
+
+    /**
+     * Invalidates `LocalCacheManager` RunView slots for graph entities whose RLS filters consult
+     * `MJ: User Roles`, propagating across API nodes via Redis pub/sub when backed by a shared
+     * cache provider (Finding 295).
+     */
+    private async invalidateDependentGraphCaches(): Promise<void> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        for (const entityName of GRAPH_RLS_DEPENDENT_ENTITIES) {
+            try {
+                await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, provider);
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`MJUserRoleEntityServer: failed to invalidate cache for "${entityName}": ${msg}`);
+            }
         }
     }
 
