@@ -853,7 +853,7 @@ export class TestingInstrumentationService {
       },
       {
         EntityName: 'MJ: Test Run Feedbacks',
-        ExtraFilter: `CreatedAt >= '${start.toISOString()}'`,
+        ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}'`,
         Fields: ['TestRunID'],
         ResultType: 'simple',
         CacheLocal: true
@@ -915,7 +915,7 @@ export class TestingInstrumentationService {
     type FeedbackStatItem = {Rating: number; IsCorrect: boolean};
     const feedbackResult = await rv.RunView<FeedbackStatItem>({
       EntityName: 'MJ: Test Run Feedbacks',
-      ExtraFilter: `CreatedAt >= '${start.toISOString()}' AND CreatedAt <= '${end.toISOString()}'`,
+      ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}' AND __mj_CreatedAt <= '${end.toISOString()}'`,
       Fields: ['Rating', 'IsCorrect'],
       ResultType: 'simple',
       CacheLocal: true
@@ -962,6 +962,7 @@ export class TestingInstrumentationService {
     try {
       const feedback = await this.metadata.GetEntityObject<MJTestRunFeedbackEntity>('MJ: Test Run Feedbacks');
       feedback.TestRunID = testRunID;
+      feedback.ReviewerUserID = this.metadata.CurrentUser.ID;
       feedback.Rating = rating;
       feedback.IsCorrect = isCorrect;
       feedback.Comments = comments;
@@ -971,6 +972,7 @@ export class TestingInstrumentationService {
         this.refresh(); // Refresh data after submission
         return true;
       }
+      console.error('Error submitting feedback:', feedback.LatestResult?.CompleteMessage);
       return false;
     } catch (error) {
       console.error('Error submitting feedback:', error);
@@ -1116,7 +1118,7 @@ export class TestingInstrumentationService {
       },
       {
         EntityName: 'MJ: Test Run Feedbacks',
-        ExtraFilter: `CreatedAt >= '${start.toISOString()}'`,
+        ExtraFilter: `__mj_CreatedAt >= '${start.toISOString()}'`,
         Fields: ['ID', 'TestRunID', 'Rating', 'IsCorrect', 'Comments'],
         ResultType: 'simple',
         CacheLocal: true
