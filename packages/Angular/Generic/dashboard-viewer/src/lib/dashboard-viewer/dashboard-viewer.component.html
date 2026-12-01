@@ -53,6 +53,15 @@
             Add Part
           </button>
         }
+        @if (IsCardGridMode && HasActiveCardGridOverrides) {
+          <button
+            class="toolbar-button"
+            (click)="ResetToDefault()"
+            title="Restore base Card Grid layout">
+            <i class="fa-solid fa-rotate-left"></i>
+            Reset Layout
+          </button>
+        }
         @if (showEditButton) {
           <button
             class="toolbar-button"
@@ -81,10 +90,320 @@
     </div>
   }
 
-  <!-- Layout Container -->
-  <div class="layout-container" #layoutContainer>
+  <!-- Golden Layout Container (default layout mode) -->
+  <div class="layout-container" [class.hidden-layout]="IsCardGridMode" #layoutContainer>
     <!-- Golden Layout will render panels here -->
   </div>
+
+  <!-- Card Grid Container (opt-in Card Grid layout mode with 2D Bento geometry & direct-manipulation canvas editing) -->
+  @if (IsCardGridMode && ResolvedCardGrid) {
+    <div #cardGridCanvas
+         class="card-grid-canvas"
+         [class.card-grid-canvas--customizing]="IsEditing"
+         [class.card-grid-canvas--mobile]="IsMobileCardGrid"
+         (dragover)="OnCanvasDragOver($event)"
+         (dragleave)="OnCanvasDragLeave($event)"
+         (drop)="OnCanvasDrop($event)">
+
+      <div #cardGridContainer
+           class="card-grid-container"
+           [class.card-grid-container--customizing]="IsEditing"
+           [class.card-grid-container--mobile]="IsMobileCardGrid"
+           [class.card-grid-container--dragging]="DraggingPlacementId !== null"
+           [class.card-grid-container--widget-drag-over]="CanvasWidgetDragOver"
+           [style.grid-template-columns]="'repeat(' + ResolvedCardGrid.Columns + ', minmax(0, 1fr))'"
+           [style.gap.px]="ResolvedCardGrid.GapPx">
+        @for (placement of ResolvedCardGrid.Placements; track placement.placementId; let idx = $index) {
+          @if (ShouldRenderLandingZoneBefore(idx)) {
+            <div class="card-grid-landing-zone"
+                 data-landing-zone="true"
+                 [attr.data-target-index]="ActiveLandingTargetIndex"
+                 [style.grid-column]="'span ' + LandingZoneColSpan"
+                 [style.grid-row]="'span ' + LandingZoneRowSpan"
+                 aria-hidden="true">
+              <div class="card-grid-landing-zone__pill">
+                <i [class]="CanvasWidgetDragOver ? 'fa-solid fa-plus' : 'fa-solid fa-arrow-down'" aria-hidden="true"></i>
+                <span>Drop here</span>
+                <span class="card-grid-landing-zone__size">{{ LandingZoneDimensionsLabel }}</span>
+              </div>
+            </div>
+          }
+
+          <div class="card-grid-item"
+               [class.card-grid-item--locked]="placement.locked"
+               [class.card-grid-item--frameless]="placement.frameless && !IsEditing"
+               [class.card-grid-item--explicit-height]="EffectiveCardHeightPx(placement) !== null"
+               [class.card-grid-item--customizing]="IsEditing && CanMutateCardGridPlacement(placement)"
+               [class.card-grid-item--dragging]="DraggingPlacementId === placement.placementId"
+               [class.card-grid-item--resizing]="ResizingPlacementId === placement.placementId"
+               [attr.data-placement-id]="placement.placementId"
+               [attr.data-layer-origin]="placement.layerOrigin"
+               [attr.data-col-span]="EffectiveCardColSpan(placement)"
+               [attr.data-row-span]="EffectiveCardRowSpan(placement)"
+               [attr.data-height-px]="EffectiveCardHeightPx(placement)"
+               [attr.data-self-headed]="placement.selfHeaded ? 'true' : null"
+               [attr.data-start-new-row]="EffectiveCardStartNewRow(placement) ? 'true' : null"
+               [style.order]="GetPreviewOrderIndex(placement.placementId, idx)"
+               [style.--mj-drag-row-span]="EffectiveCardRowSpan(placement)"
+               [style.grid-column]="EffectiveCardGridColumn(placement)"
+               [style.grid-row]="EffectiveCardGridRow(placement)"
+               [style.height.px]="EffectiveCardHeightPx(placement)"
+               (pointerdown)="OnCardDragPointerDown($event, placement)"
+               (pointermove)="OnCardDragPointerMove($event)"
+               (pointerup)="OnCardDragPointerUp($event)"
+               (pointercancel)="OnCardDragPointerCancel($event)">
+
+          <!-- Direct-manipulation tactile Customize overlay chrome (lifts card gently on canvas) -->
+          @if (IsEditing) {
+            <div class="card-grid-customize-bar"
+                 [class.card-grid-customize-bar--locked]="!CanMutateCardGridPlacement(placement)">
+              <div class="card-grid-customize-pill">
+                @if (!CanMutateCardGridPlacement(placement)) {
+                  <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                } @else if (!IsMobileCardGrid) {
+                  <i class="fa-solid fa-grip-vertical card-grid-grip-icon" aria-hidden="true"></i>
+                }
+                <span class="card-grid-customize-title">
+                  {{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}
+                </span>
+                @if (!IsMobileCardGrid) {
+                  <span class="card-grid-width-badge">
+                    {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement), EffectiveCardHeightPx(placement)) }}
+                  </span>
+                }
+                <span class="card-grid-origin-pill"
+                      [class]="'card-grid-origin-pill card-grid-origin-pill--' + GetPlacementOriginVariant(placement)"
+                      [attr.data-layer-origin]="placement.layerOrigin"
+                      [title]="FormatPlacementOriginTooltip(placement)">
+                  @if (placement.locked) {
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                  }
+                  {{ FormatPlacementOriginLabel(placement) }}
+                </span>
+              </div>
+              <div class="card-grid-customize-actions">
+                @if (IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
+                  <button
+                    type="button"
+                    class="card-grid-move-pill"
+                    data-move-up="true"
+                    [disabled]="!CanMoveCardGridPlacement(idx, -1, placement)"
+                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' up'"
+                    title="Move up"
+                    (click)="OnMoveCardGridPlacement(placement, -1); $event.stopPropagation()">
+                    <i class="fa-solid fa-arrow-up" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class="card-grid-move-pill"
+                    data-move-down="true"
+                    [disabled]="!CanMoveCardGridPlacement(idx, 1, placement)"
+                    [attr.aria-label]="'Move ' + (placement.title || placement.placementId) + ' down'"
+                    title="Move down"
+                    (click)="OnMoveCardGridPlacement(placement, 1); $event.stopPropagation()">
+                    <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                  </button>
+                }
+                @if (CanToggleLock) {
+                  <button
+                    type="button"
+                    class="card-grid-lock-pill"
+                    [class.card-grid-lock-pill--locked]="placement.locked"
+                    data-lock-toggle="true"
+                    [attr.aria-pressed]="placement.locked"
+                    [attr.aria-label]="(placement.locked ? 'Unlock ' : 'Lock ') + (placement.title || placement.placementId)"
+                    [title]="placement.locked ? 'Unlock placement (allow users to customize)' : 'Lock placement (prevent user overrides)'"
+                    (click)="OnToggleCardGridPlacementLock(placement); $event.stopPropagation()">
+                    <i [class]="placement.locked ? 'fa-solid fa-lock' : 'fa-solid fa-lock-open'" aria-hidden="true"></i>
+                  </button>
+                }
+                @if (CanMutateCardGridPlacement(placement)) {
+                  <button
+                    type="button"
+                    class="card-grid-remove-pill"
+                    [attr.aria-label]="'Remove ' + (placement.title || placement.placementId)"
+                    title="Hide or remove card"
+                    (click)="OnRemoveCardGridPlacement(placement.placementId); $event.stopPropagation()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                }
+              </div>
+            </div>
+          } @else if (!placement.frameless && !placement.selfHeaded && config?.settings?.showHeaders !== false) {
+            <div class="card-grid-item__header">
+              <div class="card-grid-item__title">
+                @if (placement.icon) {
+                  <i [class]="placement.icon" aria-hidden="true"></i>
+                }
+                <span>{{ placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId }}</span>
+              </div>
+              <div class="card-grid-item__meta">
+                @if (placement.locked) {
+                  <span class="card-grid-item__lock" title="Locked placement">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                  </span>
+                }
+              </div>
+            </div>
+          }
+
+          <div class="card-grid-item__body"
+               [attr.inert]="IsEditing ? '' : null">
+            <ng-container #cardGridSlot></ng-container>
+          </div>
+
+          <!-- Single live WYSIWYG drop blueprint overlay inside the dragged card's own moving grid cell -->
+          @if (DraggingPlacementId === placement.placementId) {
+            <div class="card-grid-drop-blueprint" data-drop-blueprint="true" aria-hidden="true">
+              <div class="card-grid-drop-blueprint__pill">
+                <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                <span>Drop here</span>
+                <span class="card-grid-drop-blueprint__size">
+                  {{ FormatPlacementSize(EffectiveCardColSpan(placement), EffectiveCardRowSpan(placement), EffectiveCardHeightPx(placement)) }}
+                </span>
+              </div>
+            </div>
+          }
+
+          <!-- Direct 2D drag-to-resize handles (desktop only; hidden on mobile/touch so scroll is never hijacked) -->
+          @if (IsEditing && !IsMobileCardGrid && CanMutateCardGridPlacement(placement)) {
+            @if (ResizingPlacementId === placement.placementId && (ResizingPreviewColSpan !== null || ResizingPreviewHeightPx !== null)) {
+              <div class="card-grid-resize-ghost" aria-live="polite">
+                <span class="card-grid-resize-ghost-badge">
+                  {{ FormatResizeGhostText(placement) }}
+                </span>
+              </div>
+            }
+            <div class="card-grid-resize-handle card-grid-resize-handle--right"
+                 role="slider"
+                 tabindex="0"
+                 data-resize-handle="right"
+                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width'"
+                 [attr.aria-valuemin]="CardGridMinColSpan"
+                 [attr.aria-valuemax]="ResolvedCardGrid.Columns"
+                 [attr.aria-valuenow]="EffectiveCardColSpan(placement)"
+                 [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
+                 title="Drag to resize width (or use Left/Right arrows)"
+                 (pointerdown)="OnCardResizePointerDown($event, placement, 'width')"
+                 (pointermove)="OnCardResizePointerMove($event)"
+                 (pointerup)="OnCardResizePointerUp($event)"
+                 (pointercancel)="OnCardResizePointerCancel($event)"
+                 (keydown)="OnCardResizeKeydown($event, placement)">
+              <span class="card-grid-resize-pill"></span>
+            </div>
+            <div class="card-grid-resize-handle-bottom"
+                 role="slider"
+                 tabindex="0"
+                 data-resize-handle="bottom"
+                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' height'"
+                 [attr.aria-valuemin]="CardGridMinHeightPx"
+                 [attr.aria-valuemax]="CardGridMaxHeightPx"
+                 [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
+                 [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
+                 title="Drag to resize height · Double-click to reset to Auto"
+                 (pointerdown)="OnCardResizePointerDown($event, placement, 'height')"
+                 (pointermove)="OnCardResizePointerMove($event)"
+                 (pointerup)="OnCardResizePointerUp($event)"
+                 (pointercancel)="OnCardResizePointerCancel($event)"
+                 (dblclick)="OnCardResizeHeightReset($event, placement)"
+                 (keydown)="OnCardResizeKeydown($event, placement)">
+              <span class="card-grid-resize-pill-horizontal"></span>
+            </div>
+            <div class="card-grid-resize-handle-corner"
+                 role="slider"
+                 tabindex="0"
+                 data-resize-handle="corner"
+                 [attr.aria-label]="'Resize ' + (placement.title || placement.placementId) + ' width and height'"
+                 [attr.aria-valuemin]="CardGridMinHeightPx"
+                 [attr.aria-valuemax]="CardGridMaxHeightPx"
+                 [attr.aria-valuenow]="EffectiveCardHeightPx(placement) ?? 0"
+                 [attr.aria-valuetext]="GetResizeAriaValueText(placement)"
+                 title="Drag corner to resize width & height · Double-click to reset height to Auto"
+                 (pointerdown)="OnCardResizePointerDown($event, placement, 'both')"
+                 (pointermove)="OnCardResizePointerMove($event)"
+                 (pointerup)="OnCardResizePointerUp($event)"
+                 (pointercancel)="OnCardResizePointerCancel($event)"
+                 (dblclick)="OnCardResizeHeightReset($event, placement)"
+                 (keydown)="OnCardResizeKeydown($event, placement)">
+              <span class="card-grid-resize-corner-grip" aria-hidden="true"></span>
+            </div>
+          }
+        </div>
+      }
+
+      @if (ShouldRenderLandingZoneAtEnd()) {
+        <div class="card-grid-landing-zone"
+             data-landing-zone="true"
+             [attr.data-target-index]="ActiveLandingTargetIndex"
+             [style.grid-column]="'span ' + LandingZoneColSpan"
+             [style.grid-row]="'span ' + LandingZoneRowSpan"
+             aria-hidden="true">
+          <div class="card-grid-landing-zone__pill">
+            <i [class]="CanvasWidgetDragOver ? 'fa-solid fa-plus' : 'fa-solid fa-arrow-down'" aria-hidden="true"></i>
+            <span>Drop here</span>
+            <span class="card-grid-landing-zone__size">{{ LandingZoneDimensionsLabel }}</span>
+          </div>
+        </div>
+      }
+      </div>
+    </div>
+
+    <!-- Floating elevated drag ghost following pointer smoothly during drag -->
+    @if (DragGhost) {
+      <div class="card-grid-drag-ghost"
+           data-drag-ghost="true"
+           role="status"
+           aria-live="polite"
+           [style.transform]="'translate3d(' + DragGhost.ClientX + 'px, ' + DragGhost.ClientY + 'px, 0)'">
+        <div class="card-grid-drag-ghost__header">
+          <i [class]="DragGhost.Icon" class="card-grid-drag-ghost__icon" aria-hidden="true"></i>
+          <span class="card-grid-drag-ghost__title">{{ DragGhost.Title }}</span>
+          <span class="card-grid-drag-ghost__badge">{{ DragGhost.DimensionsLabel }}</span>
+        </div>
+        <div class="card-grid-drag-ghost__hint">
+          <i class="fa-solid fa-arrows-up-down-left-right" aria-hidden="true"></i>
+          <span>Drop onto highlighted slot · Esc to cancel</span>
+        </div>
+      </div>
+    }
+
+    <!-- Minimal floating glass customization bar (+ Add Widget · Reset · Done) -->
+    @if (ShouldShowCardGridFloatingBar) {
+      <div class="card-grid-floating-bar"
+           [class.card-grid-floating-bar--hide-mobile]="HideFloatingBarOnMobile"
+           role="toolbar"
+           aria-label="Dashboard customization controls">
+        <button
+          type="button"
+          class="floating-bar-btn floating-bar-btn--accent"
+          [class.is-active]="CardGridCatalogOpen"
+          [attr.aria-expanded]="CardGridCatalogOpen"
+          (click)="OnFloatingAddWidgetClick()">
+          <i [class]="CardGridCatalogOpen ? 'fa-solid fa-xmark' : 'fa-solid fa-plus'" aria-hidden="true"></i>
+          <span>{{ CardGridCatalogOpen ? 'Close Gallery' : 'Add Widget' }}</span>
+        </button>
+        @if (EffectiveHasCardGridOverrides || CardGridHiddenCount > 0) {
+          <span class="floating-bar-divider" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="floating-bar-btn floating-bar-btn--ghost"
+            title="Restore default layout"
+            (click)="OnFloatingResetClick()">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
+            <span>Reset</span>
+          </button>
+        }
+        <span class="floating-bar-divider" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="floating-bar-btn floating-bar-btn--done"
+          (click)="OnFloatingDoneClick()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          <span>Done</span>
+        </button>
+      </div>
+    }
+  }
 
   <!-- Empty State: Add part shows in edit mode, and in view mode to a user who can edit -->
   @if (!HasPanels && !isLoading) {

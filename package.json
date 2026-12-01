@@ -33,6 +33,7 @@
     "packages/AngularElements/*",
     "packages/Web/*",
     "packages/React/*",
+    "packages/UI/*",
     "packages/Scheduling/*",
     "packages/TestingFramework/*",
     "packages/Credentials/*",

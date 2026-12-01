@@ -14,6 +14,12 @@ export const View = 'View';
 export const Text = 'Text';
 export const ScrollView = 'ScrollView';
 export const Pressable = 'Pressable';
-export const StyleSheet = { create: <T>(styles: T): T => styles };
+export const Image = 'Image';
+export const ActivityIndicator = 'ActivityIndicator';
+export const StyleSheet = { create: <T>(styles: T): T => styles, hairlineWidth: 0.5, absoluteFillObject: {} };
 export const Linking = { openURL: vi.fn(() => Promise.resolve(true)) };
-export const Platform = { OS: 'ios' as const };
+export const Platform = {
+    OS: 'ios' as const,
+    select: <T>(options: { ios?: T; android?: T; default?: T }): T | undefined =>
+        options.ios ?? options.default ?? options.android,
+};

@@ -3,9 +3,7 @@ Don't say "You're absolutely right" each time I correct you. Mix it up, that's s
 
 # MemberJunction Development Guide
 
-<!-- Deliberately small (~200 lines): longer files eat context and reduce adherence. Detailed guidance
-     lives in path-scoped rules, nested CLAUDE.md files, and skills — see the routing table below.
-     `npm run check:claude-md` enforces the budget, parity with AGENTS.md, and link health. -->
+<!-- Kept <18 KB; details live in .claude/rules/, nested CLAUDE.md, and skills. Checked by npm run check:claude-md. -->
 
 Everything below is either **unrecoverable if violated** (so it must survive `/compact`) or **true
 on every task regardless of what you're touching**. Everything else loads on demand — see
@@ -17,45 +15,28 @@ on every task regardless of what you're touching**. Everything else loads on dem
 
 ### 1. SAFE COMMITS & PR WORKFLOW
 - **PR & branch tasks**: When asked to create, fix, or update a PR/branch, commit and push your changes to that branch
+- **Changeset required**: Every PR touching `packages/`, migrations, or `metadata/` needs a `.changeset/<slug>.md` ([rules](.claude/rules/changesets.md)); run `npm run check:changeset`
 - **Shared checkouts**: When not asked for a PR or commit, ask before running `git commit`
 - **Stage explicitly**: Use `git add <file>` for your task's files — **NEVER `git add -A`/`.`** or commit unrelated WIP
 - **NEVER commit or push directly to `next` or `main`**
 
 ### 2. NO DESTRUCTIVE GIT OPERATIONS WITHOUT EXPLICIT APPROVAL
-- **NEVER run `git checkout -- <file>` or `git restore <file>`** to discard changes without the user explicitly approving — even in bypass/auto-approve permission mode
-- **NEVER run `git reset --hard`** without explicit approval
-- These commands destroy uncommitted work (staged and unstaged) and cannot be undone
-- If you need to undo YOUR changes to a file, use `git diff` to identify only your changes and reverse them with targeted `Edit` calls — this preserves the user's other in-progress work
-- **NEVER update title/description of merged PRs** without explicit approval each time
-- Always ask before modifying any historical git data
+- **NEVER run `git checkout -- <file>`, `git restore <file>`, or `git reset --hard`** without explicit user approval — even in bypass/auto-approve mode (destroys uncommitted work).
+- To undo YOUR changes to a file, inspect `git diff` and reverse them with targeted `Edit` calls, preserving other WIP.
+- **NEVER update title/description of merged PRs** or modify historical git data without explicit approval.
 
 ### 3. FEATURE BRANCHES MUST TRACK SAME-NAMED REMOTE BRANCHES
 
-**Why this matters**: if a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` sends commits **directly to `next`**, bypassing PR review and potentially breaking the main branch for everyone.
+If a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` writes **directly to `next`**, bypassing PR review.
 
 ```bash
-# ✅ CORRECT — create branch and push with upstream tracking to the same-named remote
-git checkout -b my-feature-branch
-git push -u origin my-feature-branch
-
-# ❌ WRONG — a branch created from next tracks origin/next by default. DANGEROUS.
-git checkout next
-git checkout -b my-feature-branch
+# ✅ CORRECT — tracks same-named remote
+git checkout -b my-feature-branch && git push -u origin my-feature-branch
+# ❌ WRONG — created from next, tracks origin/next by default
+git checkout next && git checkout -b my-feature-branch
 ```
 
-**Before every push**, verify tracking:
-```bash
-git branch -vv
-# * my-feature [origin/my-feature]  ✅ tracks same name
-# * my-feature [origin/next]        ❌ tracks next — fix before pushing
-```
-
-Fix incorrect tracking with:
-```bash
-git branch --set-upstream-to=origin/my-feature-branch my-feature-branch
-```
-
-**This is a non-negotiable safety requirement.**
+**Before every push**, verify `git branch -vv` shows `[origin/<same-name>]` (not `[origin/next]`). Fix with `git branch --set-upstream-to=origin/<branch> <branch>`. **Non-negotiable.**
 
 ### 4. START WORK ON A FEATURE BRANCH
 Before starting a new line of work, check the current branch. It must be (a) separate from the remote default branch and (b) named for the work being requested. If not, **ask first**, then cut and switch to one.
@@ -72,12 +53,13 @@ cd packages/PackageName && pnpm test
 ```
 If tests fail because of your change, **update them**. If they fail for other reasons, **fix them**. Never leave broken tests behind. Never assume tests still pass after changing signatures, names, return values, or behavior.
 
-**Integration tests** — the deterministic tier must be run headless and pass:
+**Integration tests** — local integration testing **ALWAYS** requires running **BOTH** suites headless (PR CI runs only the `$0` deterministic gate; local dev/agent runs must also exercise live LLM calls with MJAPI up and `AI_VENDOR_API_KEY__*` extracted into `.env` + `packages/MJAPI/.env` via script without reading/printing secret values):
 ```bash
 pnpm run test:integration    # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bundle while iterating
 ```
-Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
+Unit tests passing is **not sufficient** — integration tests catch package seams that unit tests mock away. Run after migrations + CodeGen. Details: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
 
 **Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`.
 

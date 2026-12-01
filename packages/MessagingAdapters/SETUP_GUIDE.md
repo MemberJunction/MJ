@@ -562,7 +562,7 @@ When `ExplorerBaseURL` is configured, responses include a "View in MJ Explorer" 
 ### Teams: "Sorry, an error occurred"
 
 - Verify `MICROSOFT_APP_ID` and `MICROSOFT_APP_PASSWORD` are correct
-- Check Azure Bot Service → **Test in Web Chat** to test without Teams
+- Check Azure Bot Service → **Test in Web Chat** to test without Teams (note: Web Chat does not provide a verified Entra email, so unmapped Web Chat senders are refused by default unless `AllowFallbackUser: true` is temporarily enabled for dev/test)
 - Verify messaging endpoint URL matches your `RootPath`
 
 ### Agent not found

@@ -826,15 +826,81 @@ describe('TeamsAdapter', () => {
             expect(mocks.getMember).toHaveBeenCalledTimes(2);
         });
 
-        it('does not trust client-supplied from.email on non-msteams Bot Framework channels (Web Chat / Emulator)', async () => {
+        it('does not trust client-supplied from.email on non-msteams Bot Framework channels even with a trusted tenantId', async () => {
             const adapter = await createInitializedAdapter();
+            // Include TRUSTED_TENANT_ID so checkActivityTenant passes and ONLY the channelId === 'msteams' guard blocks from.email
             const webchatCtx = createMockTurnContext({
                 channelId: 'webchat',
                 from: { id: 'wc-user-1', name: 'Web Chat User', email: 'bot@company.com' },
-                conversation: { id: 'conv-wc', conversationType: 'personal' },
+                conversation: { id: 'conv-wc', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
             });
-            const msg = adapter.MapTeamsActivity(webchatCtx as never);
-            expect(msg.SenderEmail).toBeUndefined();
+            const webchatMsg = adapter.MapTeamsActivity(webchatCtx as never);
+            expect(webchatMsg.SenderEmail).toBeUndefined();
+
+            // Control: msteams with the same trusted tenantId DOES preserve from.email
+            const teamsCtx = createMockTurnContext({
+                channelId: 'msteams',
+                from: { id: 'ms-user-1', name: 'Teams User', email: 'alice@company.com' },
+                conversation: { id: 'conv-ms', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+            });
+            const teamsMsg = adapter.MapTeamsActivity(teamsCtx as never);
+            expect(teamsMsg.SenderEmail).toBe('alice@company.com');
+
+            // Control: msteams with an untrusted tenantId strips from.email
+            const untrustedCtx = createMockTurnContext({
+                channelId: 'msteams',
+                from: { id: 'ext-user-1', name: 'External User', email: 'bot@company.com' },
+                conversation: { id: 'conv-ext', conversationType: 'personal', tenantId: 'untrusted-tenant-id' },
+            });
+            const untrustedMsg = adapter.MapTeamsActivity(untrustedCtx as never);
+            expect(untrustedMsg.SenderEmail).toBeUndefined();
+        });
+
+        it('strips client-supplied from.email in HandleFormSubmit on non-msteams channels even with a trusted tenantId', async () => {
+            const adapter = await createInitializedAdapter();
+            const captured: IncomingMessage[] = [];
+            const handleSpy = vi.spyOn(adapter, 'HandleMessage').mockImplementation(async (msg: IncomingMessage) => {
+                captured.push(msg);
+            });
+
+            try {
+                // Non-msteams channel (webchat) carrying TRUSTED_TENANT_ID + spoofed from.email -> SenderEmail must be stripped
+                const webchatSubmit = createMockTurnContext({
+                    id: 'form-act-webchat-1',
+                    channelId: 'webchat',
+                    from: { id: 'wc-user-1', name: 'Web Chat User', email: 'bot@company.com' },
+                    conversation: { id: 'conv-wc-form', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-1' },
+                });
+                await adapter.HandleFormSubmit(webchatSubmit as never);
+
+                // Untrusted tenant on msteams -> SenderEmail must be stripped
+                const untrustedSubmit = createMockTurnContext({
+                    id: 'form-act-untrusted-1',
+                    channelId: 'msteams',
+                    from: { id: 'ext-user-1', name: 'External User', email: 'bot@company.com' },
+                    conversation: { id: 'conv-ext-form', conversationType: 'personal', tenantId: 'untrusted-tenant-id' },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-2' },
+                });
+                await adapter.HandleFormSubmit(untrustedSubmit as never);
+
+                // Trusted msteams tenant -> SenderEmail is preserved
+                const trustedSubmit = createMockTurnContext({
+                    id: 'form-act-trusted-1',
+                    channelId: 'msteams',
+                    from: { id: 'ms-user-1', name: 'Teams User', email: 'alice@company.com' },
+                    conversation: { id: 'conv-ms-form', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID },
+                    value: { action: 'mj:form_submit', mj_form_q1: 'answer-3' },
+                });
+                await adapter.HandleFormSubmit(trustedSubmit as never);
+
+                expect(captured).toHaveLength(3);
+                expect(captured[0].SenderEmail).toBeUndefined();
+                expect(captured[1].SenderEmail).toBeUndefined();
+                expect(captured[2].SenderEmail).toBe('alice@company.com');
+            } finally {
+                handleSpy.mockRestore();
+            }
         });
 
         it('logs a startup warning and reports HasConfiguredTenants=false when no tenant ID is configured', async () => {

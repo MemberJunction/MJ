@@ -10,8 +10,11 @@ paths:
 MemberJunction uses **Vitest** as the standard unit testing framework across all packages. Jest is
 deprecated and all packages have been migrated to Vitest.
 
-> The *gate* — "no change is done until the package's unit tests AND the deterministic integration
-> tier pass" — lives in the root [`CLAUDE.md`](../../CLAUDE.md). This file is the how.
+> The *gate* — "no change is done until the package's unit tests AND integration tests pass" — lives
+> in the root [`CLAUDE.md`](../../CLAUDE.md). While PR CI runs only the `$0` deterministic integration
+> gate, **local developer/agent integration test runs MUST ALWAYS execute BOTH `"Integration Tests — Deterministic"`
+> AND `"Integration Tests — Live Model"`** (with MJAPI up and `AI_VENDOR_API_KEY__*` loaded into both
+> `.env` and `packages/MJAPI/.env` via script without printing secrets). This file is the how for Vitest.
 
 ## Running tests
 
@@ -84,5 +87,5 @@ return value, or modifying behavior.
 
 ## Related
 
-- **Integration tests** (real DB + GraphQL, the deterministic tier) — [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../guides/INTEGRATION_TESTING_QUICKSTART.md)
+- **Integration tests** (real DB + GraphQL + live LLMs: PR CI runs deterministic only; local runs MUST execute both `"Integration Tests — Deterministic"` and `"Integration Tests — Live Model"`) — [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../guides/INTEGRATION_TESTING_QUICKSTART.md)
 - **Angular component tests** (class-level vs DOM-level, `TestBed`) — [`guides/ANGULAR_TESTING_GUIDE.md`](../../guides/ANGULAR_TESTING_GUIDE.md)

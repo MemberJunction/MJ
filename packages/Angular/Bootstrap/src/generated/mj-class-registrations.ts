@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (534 classes)
+// @memberjunction/core-entities (536 classes)
 import {
     AIAgentPermissionProvider,
     AISkillPermissionProvider,
@@ -97,6 +97,7 @@ import {
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -447,6 +448,7 @@ import {
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -723,13 +725,23 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (74 classes)
+// @memberjunction/ng-core-entity-forms (85 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
+    AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
     ActionCategoryHierarchyPanel,
+    AgentCapabilitiesPanel,
+    AgentGovernancePanel,
+    AgentGuardrailsPayloadPanel,
+    AgentKnowledgeMemoryPanel,
+    AgentOverviewPanel,
+    AgentPromptsPanel,
+    AgentRealtimePanel,
+    AgentRunsSessionsPanel,
+    AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
     BrandKitGenerationPolicyPanelComponent,
     CompanyHeaderPanel,
@@ -756,6 +768,7 @@ import {
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -806,14 +819,16 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (126 classes)
+// @memberjunction/ng-dashboards (134 classes)
 import {
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
     ActionsOverviewComponent,
+    ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
@@ -856,6 +871,7 @@ import {
     DashboardBrowserResourceComponent,
     DashboardsCategoriesResourceComponent,
     DataExplorerDashboardComponent,
+    DataExplorerEntitiesWidgetComponent,
     DataExplorerResourceComponent,
     DatabaseDesignerDashboardComponent,
     DuplicateDetectionResourceComponent,
@@ -869,6 +885,9 @@ import {
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
+    HomeNotificationsSummaryWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeQuickAccessWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -901,12 +920,14 @@ import {
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
+    SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
+    SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
     TelephonyOperationsDashboardComponent,
@@ -1036,6 +1057,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
     MJAIAgentStepPathEntity,
+    MJAIAgentStepTypeEntity,
     MJAIAgentSuggestionEntity,
     MJAIAgentTypeEntity,
     MJAIAgentUserPolicyEntity,
@@ -1163,11 +1185,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCompanyIntegrationObjectEntity,
     MJCompanyIntegrationObjectFieldEntity,
     MJCompanyIntegrationRecordMapEntity,
-    MJCompanyIntegrationRunAPILogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCompanyIntegrationRunAPILogEntity,
     MJCompanyIntegrationRunDetailEntity,
     MJCompanyIntegrationRunEntity,
     MJCompanyIntegrationSyncWatermarkEntity,
@@ -1367,11 +1389,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
-    MJPhoneNumberEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJPhoneNumberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
@@ -1394,6 +1416,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
@@ -1570,12 +1593,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     VideoProductionViewerComponent,
     XlsxArtifactViewerComponent,
     AgentMentionProvider,
-    ArtifactWorkspaceChannel,
-    ClientContextChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    ArtifactWorkspaceChannel,
+    ClientContextChannel,
     IdentityVerificationChannel,
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
@@ -1607,8 +1630,18 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
     AIAgentCategoryOverviewPanel,
+    AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
     ActionCategoryHierarchyPanel,
+    AgentCapabilitiesPanel,
+    AgentGovernancePanel,
+    AgentGuardrailsPayloadPanel,
+    AgentKnowledgeMemoryPanel,
+    AgentOverviewPanel,
+    AgentPromptsPanel,
+    AgentRealtimePanel,
+    AgentRunsSessionsPanel,
+    AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
     BrandKitGenerationPolicyPanelComponent,
     CompanyHeaderPanel,
@@ -1635,6 +1668,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJEntityFormComponentExtended,
     MJFileFormComponentExtended,
     MJListFormComponentExtended,
+    MJListFormPolicy,
     MJQueryFormComponentExtended,
     MJRubricBandFormComponentExtended,
     MJRubricCategoryFormComponentExtended,
@@ -1679,12 +1713,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
     TagEngineBase,
+    AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
     ActionExecutionMonitoringComponent,
     ActionExplorerComponent,
     ActionsOverviewComponent,
+    ActionsSummaryWidgetComponent,
     ActivityComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
@@ -1727,6 +1763,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     DashboardBrowserResourceComponent,
     DashboardsCategoriesResourceComponent,
     DataExplorerDashboardComponent,
+    DataExplorerEntitiesWidgetComponent,
     DataExplorerResourceComponent,
     DatabaseDesignerDashboardComponent,
     DuplicateDetectionResourceComponent,
@@ -1740,6 +1777,9 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
+    HomeNotificationsSummaryWidgetComponent,
+    HomePinnedShortcutsWidgetComponent,
+    HomeQuickAccessWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -1757,6 +1797,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     OverviewComponent,
     PSModelEvaluationPanel,
     PSModelsResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     PSPipelineBindingsPanel,
     PSPredictionsResourceComponent,
     PSProtocolVersionsPanel,
@@ -1772,16 +1816,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     SchedulesComponent,
     SchedulingActivityResourceComponent,
     SchedulingDashboardComponent,
+    SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SecurityPermissionsComponent,
     SettingsExplorerComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
+    SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
     TelephonyOperationsDashboardComponent,
@@ -1839,7 +1881,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 844;
+export const CLASS_REGISTRATIONS_COUNT = 865;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

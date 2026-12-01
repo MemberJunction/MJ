@@ -2182,8 +2182,9 @@ describe('BaseMessagingAdapter', () => {
                 const delegAdapter = new TestAdapter(defaultSettings);
                 await delegAdapter.Initialize();
 
-                // Deactivate Target Agent in live AIEngineBase cache AFTER Initialize()
-                aiEngineState.agents[1]['Status'] = 'Disabled';
+                // Replace Target Agent in live AIEngineBase cache AFTER Initialize() (do not mutate
+                // in place, so any stale reference still held in this.availableAgents stays 'Active').
+                aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Disabled' };
 
                 await delegAdapter.HandleMessage(createMessage({
                     IsDirectMessage: true,
@@ -2219,8 +2220,8 @@ describe('BaseMessagingAdapter', () => {
             );
             expect(before.agent?.Name).toBe('Live Agent');
 
-            // Deactivate Live Agent in live AIEngineBase cache AFTER Initialize()
-            aiEngineState.agents[1]['Status'] = 'Disabled';
+            // Replace Live Agent in live AIEngineBase cache AFTER Initialize() (do not mutate in place)
+            aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Disabled' };
 
             const afterMention = await secAdapter.testResolveAgent(
                 createMessage({ Text: '@Live Agent hi', MentionedAgentNames: ['Live Agent'] }),
@@ -2231,7 +2232,7 @@ describe('BaseMessagingAdapter', () => {
             expect(afterMention.multiAgentNote).toBeNull();
 
             // Restore Active, then simulate GetEffectivePermissions throwing -> must fail closed (NotFound, never Allowed)
-            aiEngineState.agents[1]['Status'] = 'Active';
+            aiEngineState.agents[1] = { ...aiEngineState.agents[1], Status: 'Active' };
             const { AIAgentPermissionHelper } = await import('@memberjunction/ai-engine-base');
             const origImpl = vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).getMockImplementation();
             vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).mockRejectedValueOnce(new Error('DB transient failure'));
@@ -2339,6 +2340,144 @@ describe('BaseMessagingAdapter', () => {
             expect(aliceReply.agent).toBeNull();
             expect(aliceReply.refusalMessage).toContain("don't have permission");
             expect(aliceReply.refusalMessage).not.toContain('Finance Agent');
+        });
+
+        it('refuses unauthorized reply through HandleMessage in a Slack-style thread served by a restricted agent without leaking its name or falling through to default', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const executedAgents: string[] = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { agent: { Name: string } }) => {
+                    executedAgents.push(params.agent.Name);
+                    return {
+                        agentResult: {
+                            success: true,
+                            payload: {},
+                            agentRun: { Message: `Reply from ${params.agent.Name}`, Steps: [] },
+                        },
+                        conversationId: 'slack-restricted-convo-1',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Turn 1: Bob (admin) starts a Slack thread with @Finance Agent -> Finance Agent runs and is remembered on thread 't-restricted'
+            secAdapter.MockThreadHistory = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-restricted',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'bob-platform-id',
+                SenderEmail: bob.Email,
+                Text: '@Finance Agent pull Q4 numbers',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent']);
+
+            // Turn 2: Alice (non-admin, cannot view or run Finance Agent) replies in that same thread.
+            // Platform returns non-empty Slack thread history (MockThreadHistory).
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-restricted',
+                    ChannelID: 'C1',
+                    SenderID: 'bob-platform-id',
+                    SenderEmail: bob.Email,
+                    Text: '@Finance Agent pull Q4 numbers',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-restricted-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Finance Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-restricted-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-restricted',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'show me too',
+                MentionedAgentNames: [],
+            }));
+
+            // Must refuse without naming Finance Agent AND must NOT fall through to Default Agent
+            expect(executedAgents).toEqual(['Finance Agent']);
+            expect(secAdapter.FinalMessages).toHaveLength(1);
+            expect(secAdapter.FinalMessages[0].PlainText).toContain("don't have permission");
+            expect(secAdapter.FinalMessages[0].PlainText).not.toContain('Finance Agent');
+
+            // Contrast case (existence oracle stays closed): Alice starts a SEPARATE thread mentioning @Finance Agent.
+            // Finance Agent never serves it (Default Agent serves it and is remembered).
+            secAdapter.MockThreadHistory = [];
+            secAdapter.FinalMessages = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-unverified',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: '@Finance Agent hello',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent']);
+
+            // Alice replies in that unverified thread with Slack history still showing '@Finance Agent' in the root message.
+            // Because Default Agent (not Finance Agent) was remembered, Alice gets Default Agent with no refusal confirming Finance Agent exists.
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-unverified',
+                    ChannelID: 'C1',
+                    SenderID: 'alice-platform-id',
+                    SenderEmail: alice.Email,
+                    Text: '@Finance Agent hello',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-unverified-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Default Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+            secAdapter.FinalUpdates = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-unverified-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-unverified',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'follow up',
+                MentionedAgentNames: [],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent', 'Default Agent']);
+            const unverifiedOutputs = [
+                ...secAdapter.FinalMessages.map(m => m.PlainText),
+                ...secAdapter.FinalUpdates.map(u => u.response.PlainText),
+            ];
+            expect(unverifiedOutputs).toHaveLength(1);
+            expect(unverifiedOutputs[0]).not.toContain("don't have permission");
+            expect(unverifiedOutputs[0]).not.toContain('Finance Agent');
         });
 
         it('refuses when user lacks CanRun on the default agent itself', async () => {

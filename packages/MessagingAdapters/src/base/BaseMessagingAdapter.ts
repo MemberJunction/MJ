@@ -340,10 +340,11 @@ export abstract class BaseMessagingAdapter {
             dbLastAgentId = loaded.lastAgentId;
         }
 
-        // 8. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun)
-        const rememberedAgentId = effectiveThreadHistory.length === 0
-            ? (existingEntry?.lastAgentId ?? dbLastAgentId)
-            : undefined;
+        // 8. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun).
+        //    Always pass the remembered agent when available — including on platforms like Slack that return
+        //    thread history — so replies in a thread served by a restricted agent are refused without leaking
+        //    the agent's name instead of falling through to the default agent.
+        const rememberedAgentId = existingEntry?.lastAgentId ?? dbLastAgentId;
         const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(
             effectiveMessage,
             contextUser,
@@ -937,9 +938,9 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Authorize the agent remembered from the active MJ Conversation (used on platforms like
-     * Teams where platform thread history is unavailable), enforcing permissions for `contextUser`
-     * without leaking hidden agent names.
+     * Authorize the agent remembered from the active MJ Conversation (across both platforms that
+     * provide thread history such as Slack and DB-backed platforms such as Teams), enforcing
+     * permissions for `contextUser` without leaking hidden agent names.
      */
     private async resolveRememberedAgent(
         agentId: string,

@@ -275,6 +275,38 @@ describe('TeamsMessagingExtension', () => {
 
             const health = await extension.HealthCheck();
             expect(health.Healthy).toBe(false);
+            expect(health.Details!.tenantConfigured).toBe(false);
+        });
+
+        it('should report Details.tenantConfigured=true when MicrosoftAppTenantId is configured and false when unconfigured', async () => {
+            const origTenantEnv = process.env.MICROSOFT_APP_TENANT_ID;
+            delete process.env.MICROSOFT_APP_TENANT_ID;
+            try {
+                // Without any tenant setting or env var
+                const app1 = createMockApp();
+                await extension.Initialize(app1, createConfig({
+                    MicrosoftAppTenantId: undefined,
+                    AllowedTenantIDs: undefined,
+                }));
+                const unconfiguredHealth = await extension.HealthCheck();
+                expect(unconfiguredHealth.Healthy).toBe(true);
+                expect(unconfiguredHealth.Details!.tenantConfigured).toBe(false);
+
+                await extension.Shutdown();
+
+                // With MicrosoftAppTenantId configured
+                const app2 = createMockApp();
+                await extension.Initialize(app2, createConfig({
+                    MicrosoftAppTenantId: 'tenant-guid-1234',
+                }));
+                const configuredHealth = await extension.HealthCheck();
+                expect(configuredHealth.Healthy).toBe(true);
+                expect(configuredHealth.Details!.tenantConfigured).toBe(true);
+            } finally {
+                if (origTenantEnv !== undefined) {
+                    process.env.MICROSOFT_APP_TENANT_ID = origTenantEnv;
+                }
+            }
         });
     });
 
