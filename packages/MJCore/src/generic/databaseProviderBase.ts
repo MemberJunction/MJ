@@ -637,7 +637,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * @param childEntities The child entities to search
      * @param recordPKValue The primary key value to find
      */
-    protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
+    protected abstract BuildChildDiscoverySQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string,
+        includeDeleted?: boolean
+    ): string;
 
     /**
      * Builds a batched UNION ALL query probing all `childEntities`' `BaseView`s for a set
@@ -988,12 +992,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     public async FindISAChildEntity(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        options?: { includeDeleted?: boolean }
     ): Promise<{ ChildEntityName: string } | null> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue, options?.includeDeleted === true);
         if (!unionSQL) return null;
 
         const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
@@ -1011,17 +1016,19 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * @param entityInfo The parent entity whose children to search
      * @param recordPKValue The primary key value to find in child tables
      * @param contextUser Optional context user for audit/permission purposes
+     * @param options Optional lookup options (`includeDeleted: true` probes child base tables)
      * @returns Array of child entity names found (empty if none)
      */
     public async FindISAChildEntities(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        options?: { includeDeleted?: boolean }
     ): Promise<{ ChildEntityName: string }[]> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue, options?.includeDeleted === true);
         if (!unionSQL) return [];
 
         const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
@@ -3558,7 +3565,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             throw new Error(`Entity ${request.EntityName} is an IS-A subtype; merging subtype records is not supported yet`);
         if (e.ChildEntities.length > 0) {
             for (const key of [request.SurvivingRecordCompositeKey, ...request.RecordsToMerge]) {
-                const child = await this.FindISAChildEntity(e, key.Values(), contextUser);
+                // Include soft-deleted subtype rows so a hidden subtype still blocks merging its parent (#6805 PR 1).
+                const child = await this.FindISAChildEntity(e, key.Values(), contextUser, { includeDeleted: true });
                 if (child)
                     throw new Error(`Record ${key.ToString()} of ${request.EntityName} has a ${child.ChildEntityName} subtype row; merging records another entity extends is not supported yet`);
             }

@@ -7097,7 +7097,13 @@ export abstract class BaseEntity<T = unknown> {
             return true;
         }
 
-        // Overlapping: check if other children still reference this parent
+        // Overlapping: check if other children still reference this parent.
+        // If this child is soft-deleted under a Hard parent, this row itself still holds
+        // an FK reference to the parent, so preserve the parent.
+        if (this.EntityInfo.DeleteType === 'Soft' && parentInfo.DeleteType === 'Hard') {
+            return false;
+        }
+
         const provider = this.ProviderToUse;
         if (!provider?.FindISAChildEntities) {
             // Provider doesn't support child discovery — err on the side of caution
@@ -7107,11 +7113,16 @@ export abstract class BaseEntity<T = unknown> {
         const remainingChildren = await provider.FindISAChildEntities(
             parentInfo,
             this.PrimaryKey.Values(),
-            this._contextCurrentUser
+            this._contextCurrentUser,
+            { includeDeleted: true }
         );
 
-        // If no remaining children, safe to delete parent
-        return remainingChildren.length === 0;
+        // Exclude this child's own soft-deleted row (when parent is Soft); any remaining
+        // sibling (live or soft-deleted) preserves the parent.
+        const otherSiblings = remainingChildren.filter(
+            r => !sameEntityName(r.ChildEntityName, this.EntityInfo.Name)
+        );
+        return otherSiblings.length === 0;
     }
 
 
@@ -9540,20 +9551,33 @@ export abstract class BaseEntity<T = unknown> {
                 // (e.g., entity created without Load, or child discovery is not available).
                 // If CascadeDeletes is enabled, auto-delete child records through the chain.
                 if (this.EntityInfo.IsParentType && !_options.IsParentEntityDelete && !this._childEntity) {
-                    const childCheck = await this.CheckForChildRecords();
-                    if (childCheck.HasChildren) {
-                        if (this.EntityInfo.CascadeDeletes) {
-                            // CascadeDeletes enabled: auto-delete the child record
-                            // This will recursively cascade through the IS-A chain
-                            const cascadeResult = await this.CascadeDeleteChildRecord(childCheck, _options);
+                    if (this.EntityInfo.CascadeDeletes) {
+                        // CascadeDeletes enabled: check live children first to auto-delete through the chain
+                        const liveCheck = await this.CheckForChildRecords();
+                        if (liveCheck.HasChildren) {
+                            const cascadeResult = await this.CascadeDeleteChildRecord(liveCheck, _options);
                             if (!cascadeResult) {
                                 throw new Error(
-                                    `Cascade delete failed for ${childCheck.ChildEntityName} child record ` +
+                                    `Cascade delete failed for ${liveCheck.ChildEntityName} child record ` +
                                     `of ${this.EntityInfo.Name} '${this.PrimaryKey.Values()}'.`
                                 );
                             }
-                            // After cascade, proceed with our own delete (parent chain will be handled)
-                        } else {
+                        } else if (this.EntityInfo.DeleteType === 'Hard') {
+                            // A soft-deleted subtype row still holds an FK to a Hard parent
+                            const deletedCheck = await this.CheckForChildRecords({ includeDeleted: true });
+                            if (deletedCheck.HasChildren) {
+                                throw new Error(
+                                    `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
+                                    `it is referenced as a ${deletedCheck.ChildEntityName} record. ` +
+                                    `Delete the ${deletedCheck.ChildEntityName} record first, ` +
+                                    `or enable CascadeDeletes on the ${this.EntityInfo.Name} entity.`
+                                );
+                            }
+                        }
+                    } else {
+                        // Parent-delete protection: include soft-deleted subtype rows (#6805 PR 1)
+                        const childCheck = await this.CheckForChildRecords({ includeDeleted: true });
+                        if (childCheck.HasChildren) {
                             throw new Error(
                                 `Cannot delete ${this.EntityInfo.Name} record '${this.PrimaryKey.Values()}': ` +
                                 `it is referenced as a ${childCheck.ChildEntityName} record. ` +
@@ -9779,7 +9803,7 @@ export abstract class BaseEntity<T = unknown> {
      * while child type records referencing it still exist.
      * @returns Object with HasChildren flag and the name of the child entity found
      */
-    protected async CheckForChildRecords(): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
+    protected async CheckForChildRecords(options?: { includeDeleted?: boolean }): Promise<{ HasChildren: boolean; ChildEntityName: string }> {
         const childEntities = this.EntityInfo.ChildEntities;
         if (childEntities.length === 0) {
             return { HasChildren: false, ChildEntityName: '' };
@@ -9791,11 +9815,18 @@ export abstract class BaseEntity<T = unknown> {
         // (executes inside any active transaction on this.ProviderToUse in 1 round-trip instead of K).
         const entityProvider = this.ProviderToUse;
         if (typeof entityProvider?.FindISAChildEntity === 'function') {
-            const found = await entityProvider.FindISAChildEntity(
-                this.EntityInfo,
-                String(pkValue),
-                this._contextCurrentUser
-            );
+            const found = options !== undefined
+                ? await entityProvider.FindISAChildEntity(
+                    this.EntityInfo,
+                    String(pkValue),
+                    this._contextCurrentUser,
+                    options
+                )
+                : await entityProvider.FindISAChildEntity(
+                    this.EntityInfo,
+                    String(pkValue),
+                    this._contextCurrentUser
+                );
             if (found?.ChildEntityName) {
                 return { HasChildren: true, ChildEntityName: found.ChildEntityName };
             }
@@ -10012,7 +10043,27 @@ export abstract class BaseEntity<T = unknown> {
         const pkValue = this.PrimaryKey.Values();
         if (!pkValue) return;
 
-        // Build all sibling queries and execute them in a single batch on
+        // Tier 1: Probe child base tables via FindISAChildEntities(..., { includeDeleted: true })
+        // so soft-deleted sibling rows hidden by BaseView still enforce the disjoint constraint (#6805 PR 1).
+        const entityProvider = this.ProviderToUse;
+        if (typeof entityProvider?.FindISAChildEntities === 'function') {
+            const matches = await entityProvider.FindISAChildEntities(
+                parentEntityInfo,
+                String(pkValue),
+                this._contextCurrentUser,
+                { includeDeleted: true }
+            );
+            const conflicting = matches.find(m => !sameEntityName(m.ChildEntityName, this.EntityInfo.Name));
+            if (conflicting) {
+                throw new Error(
+                    `Cannot create ${this.EntityInfo.Name} record: ID '${pkValue}' already exists as ${conflicting.ChildEntityName}. ` +
+                    `A ${parentEntityInfo.Name} record can only be one child type at a time.`
+                );
+            }
+            return;
+        }
+
+        // Tier 2 fallback: Build all sibling queries and execute them in a single batch on
         // this instance's provider so an uncommitted sibling on the same
         // graph connection is visible (host RunView would miss it).
         const rv = new RunView(this.RunViewProviderToUse);

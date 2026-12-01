@@ -3563,7 +3563,8 @@ export class SQLServerDataProvider
    */
   protected override BuildChildDiscoverySQL(
     childEntities: EntityInfo[],
-    recordPKValue: string
+    recordPKValue: string,
+    includeDeleted: boolean = false
   ): string {
     const dialect = this.getDialect();
     const pkValueLit = dialect.QuoteStringLiteral(recordPKValue);
@@ -3573,7 +3574,8 @@ export class SQLServerDataProvider
       .filter(child => child.PrimaryKeys.length > 0)
       .map(child => {
         const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-        const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
+        const objectName = includeDeleted ? child.BaseTable : child.BaseView;
+        const sourceRef = dialect.QuoteSchema(schema, objectName);
         const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
         const nameLit = dialect.QuoteStringLiteral(child.Name);
         return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${pkValueLit}`;
