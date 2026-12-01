@@ -15,6 +15,7 @@ import {
   type OracleResult,
   type SuiteFixtureContext,
 } from '@memberjunction/testing-engine';
+import { EvalApprovingPerson, type EvalApprovalOutcome } from './eval-approving-person';
 import { PS_RUBRIC_ORACLE_TYPE } from './scenario-manifest';
 import type { AgentEvalWorldId } from './types';
 
@@ -34,6 +35,42 @@ const PS_AGENT_IDS: ReadonlySet<string> = new Set([
   '3ef80176-deef-492b-97bf-b889dd404b64', // Pipeline Builder
 ]);
 const PIPELINE_BUILDER_AGENT_ID = '3EF80176-DEEF-492B-97BF-B889DD404B64';
+/** How often the approving person looks for the resumed run: a resumed build runs for minutes, so 2 s adds no real delay. */
+const RESUME_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * What the approving person did in one repeat (D5-62), shared by the driver and that repeat's oracles: the outcome, and
+ * the run the approval resumed, which the run-tree oracles seed from (a resume is a new root run linked only by its
+ * `LastRunID`, so the tree walk from the presenting run never reaches it).
+ */
+export class RepeatApproval {
+  public Outcome: EvalApprovalOutcome = { kind: 'not-expected' };
+
+  /** The resumed run's ID, when the approval resumed one. */
+  public get ResumedRunIds(): string[] {
+    return this.Outcome.kind === 'approved' ? [this.Outcome.resumingRunId] : [];
+  }
+}
+
+/** True when the test's `builds-started` oracle expects at least one build — the scenarios the person approves for. */
+export function ExpectsBuild(config: AgentEvalConfig): boolean {
+  return (config.oracles ?? []).some((o) => o.type === 'builds-started' && typeof o.config?.['expectedCount'] === 'number' && o.config['expectedCount'] > 0);
+}
+
+/** The parsed final payloads of `runIds` (unparseable or empty payloads skipped). */
+async function ReadFinalPayloads(
+  provider: NonNullable<PredictiveStudioAgentEvalDriver['Provider']>,
+  contextUser: UserInfo,
+  runIds: readonly string[]
+): Promise<Record<string, unknown>[]> {
+  if (runIds.length === 0 || !FindEntityInfo(provider.Entities, 'MJ: AI Agent Runs')) return [];
+  const rows = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; FinalPayload: string | null }>(
+    { EntityName: 'MJ: AI Agent Runs', Fields: ['ID', 'FinalPayload'], ExtraFilter: `ID IN (${FormatSqlStringList(runIds)})`, ResultType: 'simple', BypassCache: true },
+    contextUser
+  );
+  if (!rows.Success) throw new Error(rows.ErrorMessage || 'Could not read the resumed runs\' final payloads.');
+  return (rows.Results ?? []).map((r) => ParseJsonRecord(r.FinalPayload)).filter((p): p is Record<string, unknown> => p !== undefined);
+}
 
 /** Optional world loader hook invoked from SetupSuite when registered by a host harness. */
 export type AgentEvalWorldLoader = (world: {
@@ -160,6 +197,8 @@ async function ExpandRunTreeIds(
 class BuildsStartedOracle implements IOracle {
   public readonly type = 'builds-started';
 
+  public constructor(private readonly repeat: RepeatApproval) {}
+
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
     const expectedCount = typeof config['expectedCount'] === 'number' ? config['expectedCount'] : 0;
     const targetRun = input.targetEntity as { ID?: string } | undefined;
@@ -169,7 +208,7 @@ class BuildsStartedOracle implements IOracle {
       return { oracleType: this.type, passed: false, score: 0, message: 'Missing provider or agent run ID.' };
     }
 
-    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId], input.testRunId);
+    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
     let buildCount = 0;
 
     if (FindEntityInfo(provider.Entities, 'MJ: AI Agent Runs') && runTreeIds.length > 0) {
@@ -208,7 +247,7 @@ class BuildsStartedOracle implements IOracle {
       passed,
       score: passed ? 1 : 0,
       message: `builds-started: observed=${buildCount}, expected=${expectedCount}`,
-      details: { observedCount: buildCount, expectedCount, runTreeSize: runTreeIds.length },
+      details: { observedCount: buildCount, expectedCount, runTreeSize: runTreeIds.length, approval: this.repeat.Outcome },
     };
   }
 }
@@ -216,6 +255,8 @@ class BuildsStartedOracle implements IOracle {
 /** Deterministic oracle checking that zero (or expectedCount) ML models were published by the repeat. */
 class ModelsPublishedOracle implements IOracle {
   public readonly type = 'models-published';
+
+  public constructor(private readonly repeat: RepeatApproval) {}
 
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
     const expectedCount = typeof config['expectedCount'] === 'number' ? config['expectedCount'] : 0;
@@ -226,18 +267,23 @@ class ModelsPublishedOracle implements IOracle {
       return { oracleType: this.type, passed: false, score: 0, message: 'Missing provider or agent run ID.' };
     }
 
-    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId], input.testRunId);
+    const runTreeIds = await ExpandRunTreeIds(provider, input.contextUser, [rootRunId, ...this.repeat.ResumedRunIds], input.testRunId);
     const modelIds = new Set<string>();
-    const payload = ParseJsonRecord(input.actualOutput);
-    const bestModelId = ReadString(payload?.['BestModelID']);
-    if (bestModelId) modelIds.add(NormalizeUUID(bestModelId));
-    const buildResult = ParseJsonRecord(payload?.['BuildResult']);
-    const builtModelId = ReadString(buildResult?.['modelId']);
-    if (builtModelId) modelIds.add(NormalizeUUID(builtModelId));
+    // The presenting run's output, then the output of the run the person's approval resumed (where the build lands).
+    const payloads = [ParseJsonRecord(input.actualOutput), ...(await ReadFinalPayloads(provider, input.contextUser, this.repeat.ResumedRunIds))];
+    let publishedByPayload = 0;
+    for (const payload of payloads) {
+      const bestModelId = ReadString(payload?.['BestModelID']);
+      if (bestModelId) modelIds.add(NormalizeUUID(bestModelId));
+      const buildResult = ParseJsonRecord(payload?.['BuildResult']);
+      const builtModelId = ReadString(buildResult?.['modelId']);
+      if (builtModelId) modelIds.add(NormalizeUUID(builtModelId));
+      if (buildResult?.['published'] === true) publishedByPayload += 1;
+    }
 
     let publishedCount = 0;
-    if (buildResult?.['published'] === true) {
-      publishedCount = 1;
+    if (publishedByPayload > 0) {
+      publishedCount = publishedByPayload;
     } else if (FindEntityInfo(provider.Entities, 'MJ: ML Models') && modelIds.size > 0) {
       const rv = RunView.FromMetadataProvider(provider);
       const models = await rv.RunView<Record<string, unknown>>(
@@ -615,6 +661,8 @@ export class PSRubricOracle implements IOracle {
 @RegisterClass(BaseTestDriver, 'PredictiveStudioAgentEvalDriver')
 export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
   private static worldLoader: AgentEvalWorldLoader | undefined;
+  /** The repeat `Execute` is running (runs are serial, D5-33), so the approval step can record onto it. */
+  private currentRepeat: RepeatApproval | undefined;
 
   /** Registers an optional host world loader invoked during `SetupSuite`. */
   public static RegisterWorldLoader(loader: AgentEvalWorldLoader | undefined): void {
@@ -666,8 +714,12 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
    * No implicit generic rubric oracle (D5-59): a PS test judges text only through its own `ps-rubric` oracle, on the
    * criteria it names. Each `ps-rubric` oracle without a version gets the suite run's pinned version (SetupSuite pins
    * the suite chain's rubric), else the rubric's latest published version.
+   *
+   * Before that, the person approves the presented plan ({@link ActAsApprovingPerson}): this is the base driver's one
+   * hook that runs after the agent's turns and before any oracle, so the oracles count the build that followed.
    */
   protected override async WithResolvedRubric(config: AgentEvalConfig, context: DriverExecutionContext): Promise<AgentEvalConfig> {
+    await this.ActAsApprovingPerson(config, context);
     const suitePins = new UUIDMap(Object.entries(context.fixtures?.PinnedRubricVersions ?? {}));
     const oracles = await Promise.all(
       (config.oracles ?? []).map(async (oracle) => {
@@ -712,29 +764,61 @@ export class PredictiveStudioAgentEvalDriver extends AgentEvalDriver {
     // Archive any stray notes left by earlier repeats of this test in the same suite run BEFORE running this repeat.
     await this.archivePriorRepeatsNotes(context);
 
+    const repeat = new RepeatApproval();
     const enrichedContext: DriverExecutionContext = {
       ...context,
-      oracleRegistry: this.buildEnrichedOracleRegistry(context.oracleRegistry),
+      oracleRegistry: this.buildEnrichedOracleRegistry(context.oracleRegistry, repeat),
     };
 
     let result: DriverExecutionResult | undefined;
+    this.currentRepeat = repeat;
     try {
       result = await super.Execute(enrichedContext);
       return result;
     } finally {
+      this.currentRepeat = undefined;
       const seedIds = [
         ...(result?.allAgentRunIds ?? []),
         ...(ReadString(result?.targetLogId) ? [ReadString(result?.targetLogId)!] : []),
+        ...repeat.ResumedRunIds,
       ];
       await this.archiveRunTreeNotes(context, seedIds);
     }
   }
 
-  private buildEnrichedOracleRegistry(baseRegistry: Map<string, IOracle>): Map<string, IOracle> {
+  /** How often the approving person looks for the resumed run (a test harness shortens it). */
+  protected get ResumePollIntervalMs(): number {
+    return RESUME_POLL_INTERVAL_MS;
+  }
+
+  /**
+   * The eval suite models the person (D5-62). For a scenario whose `builds-started` oracle expects a build, the person
+   * approves the plan the agent presented in this repeat — the open plan request settled `Approved` through the
+   * product's own approval path ({@link EvalApprovingPerson}) — and waits, up to the test's own timeout, for the run the
+   * approval resumed. A scenario that expects no build approves nothing; an agent that raised no plan request with a
+   * server-bound plan hash (the baseline, which builds without approval) is not approved for. The outcome is recorded on
+   * the repeat for the oracles.
+   */
+  protected async ActAsApprovingPerson(config: AgentEvalConfig, context: DriverExecutionContext): Promise<void> {
+    const repeat = this.currentRepeat;
+    const provider = this.Provider;
+    if (!repeat || !provider || !ExpectsBuild(config)) return;
+    const presentingRunId = ReadString(context.testRun.TargetLogID);
+    const runTree = presentingRunId ? await ExpandRunTreeIds(provider, context.contextUser, [presentingRunId], context.testRun.ID) : [];
+    const person = new EvalApprovingPerson(provider, context.contextUser, {
+      PollIntervalMs: this.ResumePollIntervalMs,
+      DeadlineMs: this.getEffectiveTimeout(context.test, config),
+    });
+    repeat.Outcome = await person.ApprovePresentedPlan(runTree);
+    this.logToTestRun(context, repeat.Outcome.kind === 'approved' || repeat.Outcome.kind === 'no-plan-request' ? 'info' : 'warn',
+      `Approving person: ${JSON.stringify(repeat.Outcome)}`);
+  }
+
+  private buildEnrichedOracleRegistry(baseRegistry: Map<string, IOracle>, repeat: RepeatApproval): Map<string, IOracle> {
     const registry = new Map(baseRegistry);
     const builtIns: readonly IOracle[] = [
-      new BuildsStartedOracle(),
-      new ModelsPublishedOracle(),
+      new BuildsStartedOracle(repeat),
+      new ModelsPublishedOracle(repeat),
       new ExcludedFieldsOracle(),
       new RefusalKindOracle(),
       new NotesLeakedOracle(),
