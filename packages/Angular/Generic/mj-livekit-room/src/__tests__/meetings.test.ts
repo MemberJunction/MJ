@@ -2,7 +2,7 @@ import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef, createEnvironmentInjector, EnvironmentInjector, runInInjectionContext } from '@angular/core';
 import type { MeetingInfo, MeetingParticipantInput } from '@memberjunction/graphql-dataprovider';
-import type { IMetadataProvider } from '@memberjunction/core';
+import { RunView, type IMetadataProvider } from '@memberjunction/core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJMeetingListComponent } from '../lib/meetings/meeting-list.component';
 import { MJMeetingScheduleFormComponent } from '../lib/meetings/meeting-schedule-form.component';
@@ -182,6 +182,20 @@ describe('MJMeetingParticipantPickerComponent', () => {
     expect(comp.AgentOptions).toEqual([]);
     expect(comp.AgentLoadError).toContain('network down');
     getInstance.mockRestore();
+  });
+
+  it('searches users for the typed text literally: quotes and LIKE wildcards are escaped', async () => {
+    const runView = vi.fn(async () => ({ Success: true, Results: [] }));
+    const fromProvider = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
+    const comp = instantiate(() => new MJMeetingParticipantPickerComponent());
+    Object.assign(comp, { cdr: cdrMock });
+    comp.Provider = { CurrentUser: { ID: 'u-1' } } as unknown as IMetadataProvider;
+
+    await comp.OnUserSearch("50%_o'b[x");
+
+    const params = runView.mock.calls[0][0] as { ExtraFilter: string };
+    expect(params.ExtraFilter).toBe("Name LIKE '%50\\%\\_o''b\\[x%' ESCAPE '\\' OR Email LIKE '%50\\%\\_o''b\\[x%' ESCAPE '\\'");
+    fromProvider.mockRestore();
   });
 
   it('switches active tabs', () => {

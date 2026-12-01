@@ -13,6 +13,15 @@ interface SelectableOption {
   Secondary?: string;
 }
 
+/**
+ * A `LIKE '%text%'` pattern that matches `text` literally, for a clause written with `ESCAPE '\'`. `%`, `_` and `[`
+ * are wildcards (`[` on SQL Server), so a search for `%` would otherwise match every user. Valid on SQL Server and
+ * PostgreSQL alike, then quoted with `EscapeSQLString`.
+ */
+function likeContainsPattern(text: string): string {
+  return `%${EscapeSQLString(text.replace(/[\\%_[]/g, (c) => `\\${c}`))}%`;
+}
+
 @Component({
   selector: 'mj-meeting-participant-picker',
   standalone: true,
@@ -433,10 +442,10 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const escaped = EscapeSQLString(q);
+      const pattern = likeContainsPattern(q);
       const res = await rv.RunView<{ ID: string; Name: string; Email: string }>({
         EntityName: 'MJ: Users',
-        ExtraFilter: `Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%'`,
+        ExtraFilter: `Name LIKE '${pattern}' ESCAPE '\\' OR Email LIKE '${pattern}' ESCAPE '\\'`,
         MaxRows: 10,
         ResultType: 'simple',
       });
