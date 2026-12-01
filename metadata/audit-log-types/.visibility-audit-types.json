@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "Visibility Evaluation",
+      "Description": "Batched visibility audit event emitted by ResolveVisibility (U3 / D6) for SearchEngine, GraphEngine, and concept read-rule evaluations. Details JSON records caller, principalIds, counts, and per-node outcomes with deciding steps.",
+      "ParentID": null,
+      "AuthorizationID": null
+    },
+    "primaryKey": {
+      "ID": "B7D4A1F2-8C39-4E6B-91D5-4A2E7C8F3019"
+    }
+  }
+]

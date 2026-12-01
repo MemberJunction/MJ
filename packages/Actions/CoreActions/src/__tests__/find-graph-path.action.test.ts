@@ -42,6 +42,7 @@ describe('FindGraphPathAction', () => {
             return names.some((n) => n.toLowerCase() === 'mj canon') ? [canon] : [];
         });
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
+        vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'Concepts', 'get').mockReturnValue([]);
         resolveConceptsSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockImplementation(async (text: string) => ({
             Status: 'Matched',

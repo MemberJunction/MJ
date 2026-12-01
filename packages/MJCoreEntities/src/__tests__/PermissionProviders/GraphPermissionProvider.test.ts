@@ -229,6 +229,20 @@ describe('GraphPermissionProvider', () => {
             const res = await provider.CheckPermission(USER_A, 'Graphs', 'G-CANON', 'Admin');
             expect(res.Allowed).toBe(true);
         });
+
+        it('Finding 373: throws loudly (fails closed) when MJ: Graph Permissions RunView fails instead of returning []', async () => {
+            runViewQueue.push({ Success: false, Results: [], ErrorMessage: 'transient db timeout' });
+            await expect(provider.CheckPermission(USER_A, 'Graphs', 'G-CANON', 'Read')).rejects.toThrow('transient db timeout');
+
+            runViewQueue.push({ Success: false, Results: [], ErrorMessage: 'transient db timeout' });
+            await expect(provider.GetEffectivePermissions(USER_A, 'Graphs', 'G-CANON')).rejects.toThrow('transient db timeout');
+
+            runViewQueue.push({ Success: false, Results: [], ErrorMessage: 'transient db timeout' });
+            await expect(provider.GetUserResources(USER_A)).rejects.toThrow('transient db timeout');
+
+            runViewQueue.push({ Success: false, Results: [], ErrorMessage: 'transient db timeout' });
+            await expect(provider.GetResourcePermissions('Graphs', 'G-CANON')).rejects.toThrow('transient db timeout');
+        });
     });
 
     describe('GetEffectivePermissions', () => {
