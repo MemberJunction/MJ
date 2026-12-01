@@ -3,6 +3,7 @@ import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
 import { TrimTrailingStatementTerminators } from '../Misc/sql_text';
 import type { SQLObjectFailure } from './sqlPassFailures';
+import { FormatDeleteIndicatorLiteral } from './delete-indicator';
 
 /**
  * Topologically orders an entity's alternate base views by `ParentID` so parent
@@ -522,6 +523,17 @@ export abstract class CodeGenDatabaseProvider {
      * so the provider only needs to assemble the platform-specific SQL.
      */
     abstract generateBaseView(context: BaseViewGenerationContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Generates the companion unfiltered base view (`<GeneratedViewName>_All`) for
+     * soft-delete entities (or IS-A children with a soft-delete ancestor). Identical
+     * SELECT/JOIN list to `generateBaseView`, with no soft-delete `WHERE` filter so
+     * server-side `IncludeDeleted` reads can inspect deleted rows. Returns `''` for
+     * hard-delete entities with no soft-delete ancestors.
+     */
+    GenerateUnfilteredBaseView(_context: BaseViewGenerationContext): string {
+        return '';
+    }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
 
@@ -1489,6 +1501,22 @@ export abstract class CodeGenDatabaseProvider {
                 continue;
             }
 
+            const isDeleteIndicator = ef.IsDeleteIndicatorField || entity.IsDeleteIndicatorField(ef);
+            if (isDeleteIndicator) {
+                // Delete-indicator columns are never caller parameters on spCreate.
+                // When an explicit DeleteIndicatorLiveValue is configured, stamp it on INSERT
+                // so NOT NULL columns without a DB default succeed; otherwise omit the column
+                // and let the DB default or NULL apply.
+                if (entity.DeleteIndicatorLiveValue != null) {
+                    if (!usingParameterPrefix) {
+                        parts.push(dialect.QuoteIdentifier(ef.Name));
+                    } else {
+                        parts.push(FormatDeleteIndicatorLiteral(ef, entity.DeleteIndicatorLiveValue, 'live', dialect));
+                    }
+                }
+                continue;
+            }
+
             if (!usingParameterPrefix) {
                 // Column-name list: emit dialect-quoted identifier.
                 parts.push(dialect.QuoteIdentifier(ef.Name));
@@ -1573,7 +1601,8 @@ export abstract class CodeGenDatabaseProvider {
                 ef.IsVirtual ||
                 !ef.AllowUpdateAPI ||
                 ef.AutoIncrement ||
-                ef.IsSpecialDateField
+                ef.IsSpecialDateField ||
+                ef.IsDeleteIndicatorField
             ) {
                 continue;
             }

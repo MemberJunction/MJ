@@ -305,6 +305,18 @@ export interface FindISAChildOptions {
 }
 
 /**
+ * Options for `IEntityDataProvider.Load`.
+ */
+export interface EntityLoadOptions {
+    /**
+     * **Server-side only.** When `true` on a `DeleteType = 'Soft'` entity, loads from the
+     * companion unfiltered base view (`<GeneratedViewName>_All`) so a soft-deleted row can be
+     * loaded with all joined and IS-A parent columns intact (#6805). Never exposed over GraphQL.
+     */
+    IncludeDeleted?: boolean;
+}
+
+/**
  * Interface for entity data providers.
  * Defines core CRUD operations and record change tracking.
  * Implementations handle database-specific operations for entity persistence.
@@ -312,11 +324,19 @@ export interface FindISAChildOptions {
 export interface IEntityDataProvider {
     Config(configData: ProviderConfigDataBase): Promise<boolean>
 
-    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo) : Promise<{}>
+    Load(entity: BaseEntity, CompositeKey: CompositeKey, EntityRelationshipsToLoad: string[], user: UserInfo, options?: EntityLoadOptions) : Promise<{}>
 
     Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions) : Promise<{}>
 
     Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo) : Promise<boolean>
+
+    /**
+     * **Server-side only.** Restores a soft-deleted record by clearing `__mj_DeletedAt`
+     * (and writing `DeleteIndicatorLiveValue` when a delete indicator is configured).
+     * Requires `Delete` permission on the entity and refuses if any `Soft` IS-A ancestor is
+     * soft-deleted (#6805). Never exposed over GraphQL.
+     */
+    Restore?(entity: BaseEntity, user: UserInfo): Promise<boolean>
 
     GetRecordChanges(entityName: string, CompositeKey: CompositeKey): Promise<RecordChange[]>
 

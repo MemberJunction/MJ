@@ -3191,6 +3191,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         const effectiveAbvName = this.resolveEffectiveAbvNameFromParams(params, resolvedViewEntity);
+        if (params?.IncludeDeleted === true) {
+            if (effectiveAbvName) {
+                throw new Error(
+                    `IncludeDeleted cannot be combined with AlternateBaseView '${effectiveAbvName}' on entity '${entityInfo.Name}'.`
+                );
+            }
+            if (IsMaterializedDataSource(params?.DataSource)) {
+                throw new Error(
+                    `IncludeDeleted cannot be combined with DataSource: 'Materialized' on entity '${entityInfo.Name}'.`
+                );
+            }
+            if (entityInfo.DeleteType === 'Soft') {
+                return { schemaName: entityInfo.SchemaName, viewName: entityInfo.UnfilteredBaseViewName };
+            }
+        }
+
         if (effectiveAbvName) {
             if (IsMaterializedDataSource(params?.DataSource)) {
                 throw new Error(
@@ -8772,6 +8788,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         compositeKey: CompositeKey,
         entityRelationshipsToLoad: string[] | null = null,
         user: UserInfo,
+        options?: { IncludeDeleted?: boolean },
     ): Promise<Record<string, unknown> | null> {
         const entityInfo = entity.EntityInfo;
 
@@ -8831,7 +8848,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         //
         // Unrestricted users keep the literal `SELECT *` — byte-identical SQL, no plan churn.
         const selectList = this.buildFieldSecuritySelectList(entityInfo, user);
-        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseView)} WHERE ${fullWhere}`;
+        const targetView = options?.IncludeDeleted === true && entityInfo.DeleteType === 'Soft'
+            ? entityInfo.UnfilteredBaseViewName
+            : entityInfo.BaseView;
+        const sql = `SELECT ${selectList} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, targetView)} WHERE ${fullWhere}`;
         const queryParams = rlsParameters.length > 0 ? rlsParameters : undefined;
         const rawData = await this.ExecuteSQL<Record<string, unknown>>(sql, queryParams, undefined, user);
         const d = await this.PostProcessRows(rawData, entityInfo, user);
@@ -8881,6 +8901,128 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return ret;
         }
         return null;
+    }
+
+    /**
+     * **Server-side only.** Restores a soft-deleted record by clearing `__mj_DeletedAt`
+     * (and writing `DeleteIndicatorLiveValue` when a delete indicator is configured).
+     *
+     * Enforces:
+     * - Entity must have `DeleteType === 'Soft'`.
+     * - Caller `user` must have `Delete` permission on the entity (#6805 D3).
+     * - For IS-A child entities, every `Soft` ancestor in `ParentChain` must be live (#6805 D8).
+     * - Records an `Update` entry in `MJ: Record Changes` when `TrackRecordChanges` is enabled.
+     */
+    public async Restore(entity: BaseEntity, user: UserInfo): Promise<boolean> {
+        const entityInfo = entity.EntityInfo;
+        if (entityInfo.DeleteType !== 'Soft') {
+            throw new Error(`Cannot restore '${entityInfo.Name}': entity does not use soft deletes (DeleteType='${entityInfo.DeleteType}').`);
+        }
+
+        if (!user) {
+            throw new Error(`Cannot restore '${entityInfo.Name}': a valid user context is required.`);
+        }
+        const perms = entityInfo.GetUserPermisions(user);
+        if (!perms?.CanDelete) {
+            throw new Error(`User '${user.Email || user.Name || user.ID}' does not have Delete permission to restore '${entityInfo.Name}'.`);
+        }
+
+        // IS-A ancestor guard (D8): refuse restoring a child while any Soft ancestor is soft-deleted.
+        if (entityInfo.IsChildType && entityInfo.ParentChain.length > 0) {
+            const deletedCol = this.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+            const liveAlias = this.QuoteIdentifier('IsLive');
+            for (const ancestor of entityInfo.ParentChain) {
+                if (ancestor.DeleteType !== 'Soft') continue;
+                const ancestorWhere = this.BuildPrimaryKeyWhereClause(ancestor, entity.PrimaryKey);
+                const ancestorTable = this.QuoteSchemaAndView(ancestor.SchemaName, ancestor.BaseTable);
+                const checkSql = `SELECT 1 AS ${liveAlias} FROM ${ancestorTable} WHERE ${ancestorWhere} AND ${deletedCol} IS NULL`;
+                const rows = await this.ExecuteSQL<Record<string, unknown>>(checkSql, undefined, undefined, user);
+                if (!rows || rows.length === 0) {
+                    throw new Error(
+                        `Cannot restore ${entityInfo.Name} record '${entity.PrimaryKey.Values()}': IS-A parent '${ancestor.Name}' is soft-deleted. Restore '${ancestor.Name}' first.`
+                    );
+                }
+            }
+        }
+
+        const oldData = entityInfo.TrackRecordChanges
+            ? await this.Load(entity, entity.PrimaryKey, null, user, { IncludeDeleted: true })
+            : null;
+
+        const deletedCol = this.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const setClauses: string[] = [`${deletedCol} = NULL`];
+        const indicatorField = entityInfo.DeleteIndicatorField;
+        if (indicatorField) {
+            const liveLiteral = this.formatDeleteIndicatorLiteral(
+                indicatorField,
+                entityInfo.DeleteIndicatorLiveValue,
+                'live'
+            );
+            setClauses.push(`${this.QuoteIdentifier(indicatorField.Name)} = ${liveLiteral}`);
+        }
+
+        const pkWhere = this.BuildPrimaryKeyWhereClause(entityInfo, entity.PrimaryKey);
+        const tableRef = this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.BaseTable);
+        const updateSql = `UPDATE ${tableRef} SET ${setClauses.join(', ')} WHERE ${pkWhere} AND ${deletedCol} IS NOT NULL`;
+        await this.ExecuteSQL(updateSql, undefined, undefined, user);
+
+        const liveData = await this.Load(entity, entity.PrimaryKey, null, user);
+        if (!liveData) {
+            return false;
+        }
+
+        if (entityInfo.TrackRecordChanges && oldData) {
+            await this.LogRecordChange(
+                liveData,
+                oldData,
+                entityInfo.Name,
+                entity.PrimaryKey.ToConcatenatedString(),
+                entityInfo,
+                'Update',
+                user
+            );
+        }
+
+        return true;
+    }
+
+    /**
+     * Formats a SQL literal for a delete indicator column's live or deleted value
+     * according to the field's type and the provider's SQL dialect.
+     */
+    protected formatDeleteIndicatorLiteral(
+        field: EntityFieldInfo,
+        rawValue: string | null | undefined,
+        kind: 'deleted' | 'live'
+    ): string {
+        const dialect = this.Dialect;
+        const isBool = field.TSType === EntityFieldTSType.Boolean;
+        const isNumber = field.TSType === EntityFieldTSType.Number;
+
+        if (rawValue === null || rawValue === undefined) {
+            if (isBool) {
+                if (kind === 'deleted') {
+                    return dialect.BooleanLiteral(true);
+                }
+                return field.AllowsNull ? dialect.NullLiteral : dialect.BooleanLiteral(false);
+            }
+            return dialect.NullLiteral;
+        }
+
+        if (isBool) {
+            const truthy = rawValue.trim().toLowerCase() === 'true' || rawValue.trim() === '1';
+            return dialect.BooleanLiteral(truthy);
+        }
+
+        if (isNumber) {
+            const parsed = Number(rawValue);
+            if (!Number.isFinite(parsed)) {
+                throw new Error(`Invalid numeric DeleteIndicator ${kind} value '${rawValue}' for field '${field.Name}'.`);
+            }
+            return String(parsed);
+        }
+
+        return dialect.QuoteStringLiteral(rawValue);
     }
 
     /**

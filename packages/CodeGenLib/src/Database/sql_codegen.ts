@@ -6,6 +6,7 @@ import path from 'path';
 import { SQLUtilityBase } from './sql';
 import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
 import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
+import { BuildDeleteIndicatorBackfillSQL } from './delete-indicator';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
@@ -1776,6 +1777,17 @@ export class SQLCodeGenBase {
                 ? await this.GenerateBaseViewPieces(pool, entity)
                 : { viewSQL: '', viewPermSQL: '' };
 
+            const unfilteredViewPieces = generatesView && this.entityNeedsUnfilteredBaseView(entity)
+                ? await this.GenerateUnfilteredBaseViewPieces(pool, entity)
+                : { viewSQL: '', viewPermSQL: '' };
+
+            const combinedViewSQL = unfilteredViewPieces.viewSQL
+                ? viewPieces.viewSQL + '\n' + this._dbProvider.BatchSeparator + '\n' + unfilteredViewPieces.viewSQL
+                : viewPieces.viewSQL;
+            const combinedViewPermSQL = unfilteredViewPieces.viewPermSQL
+                ? viewPieces.viewPermSQL + unfilteredViewPieces.viewPermSQL
+                : viewPieces.viewPermSQL;
+
             const crudCreateSQL =
                 entity.AllowCreateAPI && entity.spCreateGenerated && !entity.VirtualEntity
                     ? this.generateSPCreate(entity)
@@ -1814,12 +1826,12 @@ export class SQLCodeGenBase {
             phaseResult = await this._dbProvider.executeEntityPhased!({
                 entity,
                 tvfSQL,
-                viewSQL: viewPieces.viewSQL,
+                viewSQL: combinedViewSQL,
                 crudCreateSQL,
                 crudUpdateSQL,
                 crudDeleteSQL,
                 ftsSQL,
-                viewPermSQL: viewPieces.viewPermSQL,
+                viewPermSQL: combinedViewPermSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
             });
@@ -2417,6 +2429,32 @@ export class SQLCodeGenBase {
                     files.push(filePath);
                 }
                 sRet += sLogged + '\n' + this._dbProvider.BatchSeparator + '\n';
+
+                // Companion unfiltered base view (<GeneratedViewName>_All) for Soft-delete entities (#6805)
+                if (this.entityNeedsUnfilteredBaseView(options.entity)) {
+                    const unfilteredPieces = await this.GenerateUnfilteredBaseViewPieces(options.pool, options.entity);
+                    if (unfilteredPieces.viewSQL) {
+                        const unfilteredFull = this.GenerateSingleEntitySQLFileHeader(options.entity, options.entity.UnfilteredBaseViewName)
+                            + unfilteredPieces.viewSQL
+                            + unfilteredPieces.viewPermSQL;
+                        const unfilteredFilePath = path.join(
+                            options.directory,
+                            this.SQLUtilityObject.getDBObjectFileName('view', options.entity.SchemaName, options.entity.UnfilteredBaseViewName, false, true)
+                        );
+                        if (options.writeFiles) {
+                            this.writeFileIfChanged(unfilteredFilePath, unfilteredFull);
+                            this.logSQLForNewOrModifiedEntity(
+                                options.entity,
+                                unfilteredFull,
+                                `Unfiltered Base View SQL for ${options.entity.Name}`,
+                                options.enableSQLLoggingForNewOrModifiedEntities,
+                                baseViewChanged
+                            );
+                            files.push(unfilteredFilePath);
+                        }
+                        sRet += unfilteredFull + '\n' + this._dbProvider.BatchSeparator + '\n';
+                    }
+                }
             }
             // always generate permissions for the base view
             const permHeader = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Permissions for ' + options.entity.BaseView);
@@ -3394,6 +3432,95 @@ export class SQLCodeGenBase {
             viewSQL,
             viewPermSQL: permissions,
         };
+    }
+
+    /**
+     * Returns true when an entity requires a companion unfiltered base view (`<GeneratedViewName>_All`)
+     * for server-side `IncludeDeleted` reads: either the entity itself is `DeleteType = 'Soft'` or
+     * an IS-A ancestor in its `ParentChain` is `DeleteType = 'Soft'`.
+     */
+    protected entityNeedsUnfilteredBaseView(entity: EntityInfo): boolean {
+        if (entity.DeleteType === 'Soft') {
+            return true;
+        }
+        if (entity.IsChildType) {
+            return entity.ParentChain.some(p => p.DeleteType === 'Soft');
+        }
+        return false;
+    }
+
+    /**
+     * Generates the companion unfiltered base view (`<GeneratedViewName>_All`) and its
+     * GRANT permissions for soft-delete entities. Returns empty strings for entities
+     * that do not need an unfiltered view.
+     */
+    async GenerateUnfilteredBaseViewPieces(
+        pool: CodeGenConnection,
+        entity: EntityInfo
+    ): Promise<{ viewSQL: string; viewPermSQL: string }> {
+        if (!this.entityNeedsUnfilteredBaseView(entity)) {
+            return { viewSQL: '', viewPermSQL: '' };
+        }
+        const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
+        let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity.Fields);
+        const relatedFieldsJoinString: string = this.generateBaseViewJoins(entity, entity.Fields);
+        if (entity.SupportsGeoCoding && entity.Name.trim().toLowerCase() !== 'mj: record geo codes') {
+            const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+            const geoFieldsSelect = HasNativeLatLngFields(entity.Fields)
+                ? this.generateNativeGeoFields(entity.Fields, classNameFirstChar, qi)
+                : (ShouldJoinRecordGeoCodes(entity) ? this.generateRecordGeoCodeFields(qi) : '');
+            if (geoFieldsSelect) {
+                relatedFieldsString += (relatedFieldsString ? ',\n' : '') + geoFieldsSelect;
+            }
+        }
+        const embeddedGeo = this.generateEmbeddedGeoSelect(entity, classNameFirstChar);
+        if (embeddedGeo.select) {
+            relatedFieldsString += (relatedFieldsString ? ',\n' : '') + embeddedGeo.select;
+        }
+        const recursiveFKs = this.detectRecursiveForeignKeys(entity);
+        const rootFields = recursiveFKs.length > 0 ? this.generateRootFieldSelects(entity, recursiveFKs, classNameFirstChar) : '';
+        const rootJoins = recursiveFKs.length > 0 ? this.generateRootIDJoins(recursiveFKs, classNameFirstChar, entity) : '';
+        const parentFieldsString: string = this.generateParentEntityFieldSelects(entity);
+        const parentJoinsString: string = this.generateParentEntityJoins(entity, classNameFirstChar);
+
+        const context: BaseViewGenerationContext = {
+            entity,
+            relatedFieldsSelect: relatedFieldsString,
+            relatedFieldsJoins: relatedFieldsJoinString,
+            parentFieldsSelect: parentFieldsString,
+            parentJoins: parentJoinsString,
+            rootFieldsSelect: rootFields,
+            rootJoins: rootJoins,
+        };
+        const viewSQL = this._dbProvider.GenerateUnfilteredBaseView(context);
+        if (!viewSQL) {
+            return { viewSQL: '', viewPermSQL: '' };
+        }
+        const basePerms = this.generateViewPermissions(entity);
+        const viewPermSQL = basePerms
+            ? basePerms.split(entity.BaseView).join(entity.UnfilteredBaseViewName)
+            : '';
+        return { viewSQL, viewPermSQL };
+    }
+
+    /**
+     * Runs the idempotent delete-indicator backfill for an entity (`B1–B2`).
+     * Counts rows where the delete indicator holds the deleted value while `__mj_DeletedAt IS NULL`,
+     * logs the count, and executes the `UPDATE` when count > 0. Returns the number of rows stamped.
+     */
+    public async BackfillDeleteIndicatorForEntity(pool: CodeGenConnection, entity: EntityInfo): Promise<number> {
+        const backfill = BuildDeleteIndicatorBackfillSQL(entity, this._dbProvider.Dialect);
+        if (!backfill) {
+            return 0;
+        }
+        const countResult = await pool.query(backfill.countSQL);
+        const count = Number(countResult.recordset?.[0]?.Cnt ?? countResult.recordset?.[0]?.cnt ?? 0);
+        if (count > 0) {
+            logStatus(`   Backfilling __mj_DeletedAt for ${count} row(s) on '${entity.Name}' matching delete indicator...`);
+            await pool.query(backfill.updateSQL);
+            SQLLogging.appendToSQLLogFile(backfill.updateSQL, `Backfill __mj_DeletedAt from delete indicator for ${entity.Name}`);
+        }
+        return count;
     }
 
     /**

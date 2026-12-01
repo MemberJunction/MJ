@@ -9798,6 +9798,52 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
+     * **Server-side only.** Loads a record by primary key including soft-deleted rows
+     * (`DeleteType = 'Soft'`) from the companion unfiltered base view (`<GeneratedViewName>_All`),
+     * preserving joined and IS-A parent columns (#6805). Refused on non-database providers
+     * (never exposed over GraphQL).
+     */
+    public async LoadIncludeDeleted(compositeKey: CompositeKey): Promise<boolean> {
+        const provider = this.ProviderToUse;
+        const md = provider as unknown as IMetadataProvider;
+        if (!provider || md.ProviderType !== ProviderType.Database) {
+            throw new Error(
+                `LoadIncludeDeleted is server-side only and cannot be called on a non-database provider for '${this.EntityInfo?.Name}'.`
+            );
+        }
+        const data = await provider.Load(this, compositeKey, null, this._contextCurrentUser, { IncludeDeleted: true });
+        if (!data) {
+            return false;
+        }
+        return this.LoadFromData(data);
+    }
+
+    /**
+     * **Server-side only.** Restores a soft-deleted record by clearing `__mj_DeletedAt`
+     * (and writing `DeleteIndicatorLiveValue` when a delete indicator is configured).
+     * Requires `Delete` permission on the entity and refuses if any `Soft` IS-A ancestor
+     * is currently soft-deleted (#6805). Never exposed over GraphQL.
+     */
+    public async Restore(): Promise<boolean> {
+        const provider = this.ProviderToUse;
+        const md = provider as unknown as IMetadataProvider;
+        if (!provider || md.ProviderType !== ProviderType.Database || typeof provider.Restore !== 'function') {
+            throw new Error(
+                `Restore is server-side only and is not supported by the current provider for '${this.EntityInfo?.Name}'.`
+            );
+        }
+        const restored = await provider.Restore(this, this._contextCurrentUser);
+        if (restored) {
+            // Reload the now-live record from BaseView so in-memory fields reflect the restored row
+            const liveData = await provider.Load(this, this.PrimaryKey, null, this._contextCurrentUser);
+            if (liveData) {
+                await this.LoadFromData(liveData);
+            }
+        }
+        return restored;
+    }
+
+    /**
      * Checks if this entity has any child records in IS-A child entity tables.
      * Used for parent delete protection — a parent record cannot be deleted
      * while child type records referencing it still exist.

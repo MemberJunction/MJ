@@ -1545,6 +1545,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserView row this proc deletes; deleted first."
+    },
+    {
+      "table": "Entity",
+      "column": "DeleteIndicatorFieldID",
+      "references": "EntityField",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to an EntityField row this proc deletes; cleared before deleting EntityField."
     }
   ]
 }

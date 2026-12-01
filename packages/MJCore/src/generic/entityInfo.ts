@@ -2578,7 +2578,8 @@ export class EntityFieldInfo extends BaseInfo {
         // truly read-only virtual fields like joined display names (AllowUpdateAPI=0).
         return !this.AllowUpdateAPI ||
                this.IsPrimaryKey ||
-               this.IsSpecialDateField;
+               this.IsSpecialDateField ||
+               this.IsDeleteIndicatorField;
     }
 
     /**
@@ -2615,6 +2616,16 @@ export class EntityFieldInfo extends BaseInfo {
         if (this.IsVirtual) return false;
         if (this.ExtendedType === 'GeoLongitude') return true;
         return this.ExtendedType === 'Geo' && /^(lng|lon|long|longitude)$/i.test(this.Name);
+    }
+
+    /**
+     * Returns true when this field is the owning entity's configured soft-delete
+     * indicator column (`Entity.DeleteIndicatorFieldID`). Managed exclusively by
+     * `spDelete`, `Restore`, and the delete-indicator trigger — never written via
+     * `spCreate` / `spUpdate` or `BaseEntity.Save()`.
+     */
+    get IsDeleteIndicatorField(): boolean {
+        return this._owningEntity != null && this._owningEntity.IsDeleteIndicatorField(this);
     }
 
     /**
@@ -2838,6 +2849,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (this.IsVirtual) return false;
         if (this.IsComputed) return false;
         if (this.IsSpecialDateField) return false;
+        if (this.IsDeleteIndicatorField) return false;
         if (this.IsPrimaryKey) {
             return isUpdate || !this.AutoIncrement;
         }
@@ -3874,6 +3886,46 @@ export class EntityInfo extends BaseInfo {
      * Type of delete operation: Hard (physical delete) or Soft (mark as deleted)
      */
     DeleteType: 'Hard' | 'Soft' = 'Hard'
+    /**
+     * Optional FK to `MJ: Entity Fields` naming a physical column on this entity's own base table
+     * kept in step with `__mj_DeletedAt`. Allowed only when {@link DeleteType} is `'Soft'` (#6805).
+     */
+    DeleteIndicatorFieldID: string | null = null
+    /**
+     * Value of {@link DeleteIndicatorFieldID} that indicates a deleted row (e.g. `'1'`).
+     * `null` defaults to `1`/`true` for bit/boolean indicators; required for string/numeric indicators.
+     */
+    DeleteIndicatorDeletedValue: string | null = null
+    /**
+     * Value written back to {@link DeleteIndicatorFieldID} when a soft-deleted row is restored.
+     * `null` writes `NULL` for nullable columns (or `0`/`false` for non-nullable bit/boolean indicators).
+     */
+    DeleteIndicatorLiveValue: string | null = null
+
+    /**
+     * Resolves the {@link EntityFieldInfo} referenced by {@link DeleteIndicatorFieldID}, or `null`
+     * when no delete indicator is configured.
+     */
+    get DeleteIndicatorField(): EntityFieldInfo | null {
+        if (!this.DeleteIndicatorFieldID) return null;
+        return this.Fields.find(f => UUIDsEqual(f.ID, this.DeleteIndicatorFieldID)) ?? null;
+    }
+
+    /**
+     * Name of the companion unfiltered base view (`<GeneratedViewName>_All`) generated for
+     * `DeleteType = 'Soft'` entities and used by server-side `IncludeDeleted` reads (#6805).
+     */
+    get UnfilteredBaseViewName(): string {
+        return `${this.GeneratedViewName}_All`;
+    }
+
+    /**
+     * Returns `true` when `field` is this entity's configured delete indicator column.
+     */
+    public IsDeleteIndicatorField(field: EntityFieldInfo | null | undefined): boolean {
+        if (!field || !this.DeleteIndicatorFieldID) return false;
+        return UUIDsEqual(field.ID, this.DeleteIndicatorFieldID);
+    }
     /**
      * Whether records in this entity can be merged together
      */

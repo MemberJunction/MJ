@@ -174,5 +174,103 @@ export function ApplyAllSchemasFlag(fileEmit: { dirtySchemaOnly: boolean }): voi
 
 /** Tree-shaking / dynamic-load anchor — referenced by the CLI plugin loader. */
 export function LoadCodeGenPlugins(): void {
-  // no-op; importing this module triggers the @RegisterClass decorator above.
+  // no-op; importing this module triggers the @RegisterClass decorators above.
+}
+
+type ReconcileSoftDeletesFlags = Interfaces.InferredFlags<(typeof ReconcileSoftDeletesPlugin)['flags']>;
+
+/**
+ * Pluggable `mj codegen reconcile-soft-deletes` command (#6805 R1–R2).
+ *
+ * Scans entities configured with a soft-delete indicator column (`Entity.DeleteIndicatorFieldID`)
+ * and reports rows where the indicator column and `__mj_DeletedAt` have drifted out of sync.
+ * Defaults to report-only mode; pass `--repair` to reconcile `__mj_DeletedAt` to match the
+ * indicator column in both directions.
+ */
+@RegisterClass(BaseCLIPlugin, 'codegen:reconcile-soft-deletes')
+export class ReconcileSoftDeletesPlugin extends BaseCLIPlugin {
+  static description =
+    'Detect and optionally repair drift between soft-delete indicator columns and __mj_DeletedAt. Report-only by default; pass --repair to fix drift (indicator wins).';
+
+  static Examples = [
+    { command: '<%= config.bin %> <%= command.id %>', description: 'Report drift across all entities with a delete indicator' },
+    { command: '<%= config.bin %> <%= command.id %> --entity "Customers"', description: 'Report drift for a single entity' },
+    { command: '<%= config.bin %> <%= command.id %> --repair', description: 'Repair drift across all entities (indicator wins in both directions)' },
+  ];
+
+  static flags = {
+    entity: Flags.string({
+      description: 'Restrict reconciliation to a single entity name (case-insensitive).',
+    }),
+    repair: Flags.boolean({
+      description: 'Repair drifted rows by aligning __mj_DeletedAt to the delete indicator column. Omit for report-only mode.',
+      default: false,
+    }),
+  };
+
+  static Usage: PluginUsage = {
+    domain: 'codegen',
+    command: 'codegen reconcile-soft-deletes',
+    summary: 'Detect or repair drift between soft-delete indicator columns and __mj_DeletedAt',
+    flags: [
+      { name: '--entity <name>', type: 'string', description: 'Restrict to a single entity name' },
+      { name: '--repair', type: 'boolean', description: 'Repair drifted rows (default: report-only)' },
+    ],
+    runtime: { class: 'moderate', typicalSeconds: 5, note: 'scans entities configured with a soft-delete indicator column' },
+  };
+
+  protected async Execute(): Promise<MJCLIResult> {
+    const startMs = Date.now();
+    const flags = this.GetFlags<ReconcileSoftDeletesFlags>();
+    const codegen = await import('../index.js');
+    const { initializeConfig, configInfo, ReconcileDeleteIndicator, CodeGenDatabaseProvider } = codegen;
+    const { MJGlobal } = await import('@memberjunction/global');
+    const { DatabaseProviderBase } = await import('@memberjunction/core');
+
+    initializeConfig(process.cwd());
+    const dbPlatform = configInfo.dbPlatform ?? 'sqlserver';
+    const dbProvider = MJGlobal.Instance.ClassFactory.CreateInstance<InstanceType<typeof CodeGenDatabaseProvider>>(
+      CodeGenDatabaseProvider,
+      dbPlatform
+    );
+    if (!dbProvider) {
+      return {
+        success: false,
+        command: 'codegen reconcile-soft-deletes',
+        durationSeconds: (Date.now() - startMs) / 1000,
+        errors: [{ message: `Unsupported dbPlatform '${dbPlatform}'.` }],
+      };
+    }
+
+    const ds = await dbProvider.SetupDataSource();
+    const provider = ds.provider;
+    if (!(provider instanceof DatabaseProviderBase)) {
+      return {
+        success: false,
+        command: 'codegen reconcile-soft-deletes',
+        durationSeconds: (Date.now() - startMs) / 1000,
+        errors: [{ message: 'SetupDataSource() did not return a DatabaseProviderBase instance.' }],
+      };
+    }
+
+    const reports = await ReconcileDeleteIndicator(provider, {
+      EntityName: flags.entity,
+      Repair: Boolean(flags.repair),
+      ContextUser: ds.currentUser,
+    });
+    return {
+      success: true,
+      command: 'codegen reconcile-soft-deletes',
+      durationSeconds: (Date.now() - startMs) / 1000,
+      data: {
+        mode: flags.repair ? 'repair' : 'report',
+        entitiesChecked: reports.length,
+        reports,
+      },
+    };
+  }
+
+  protected async Cleanup(result: MJCLIResult): Promise<void> {
+    process.exit(result.success ? 0 : 1);
+  }
 }

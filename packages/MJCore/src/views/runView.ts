@@ -382,6 +382,13 @@ export class RunViewParams {
      */
     AlternateBaseView?: string;
     /**
+     * **Server-side only.** When `true` on a `DeleteType = 'Soft'` entity, reads from the
+     * companion unfiltered base view (`<GeneratedViewName>_All`) so soft-deleted rows are
+     * included alongside live rows with all joined and IS-A parent columns intact (#6805).
+     * Never exposed over GraphQL.
+     */
+    IncludeDeleted?: boolean;
+    /**
      * An optional SQL WHERE clause that you can add to the existing filters on a stored view. For dynamic views, you can either
      * run a view without a filter (if the entity definition allows it with AllowAllRowsAPI=1) or filter with any valid SQL WHERE clause.
      *
@@ -854,6 +861,7 @@ export class RunViewParams {
         // Including binary fields changes the columns returned, so a toggle must trigger a reload.
         // undefined and false mean the same thing and must not cause a spurious one.
         if ((a.IncludeBinaryFields === true) !== (b.IncludeBinaryFields === true)) return false;
+        if ((a.IncludeDeleted === true) !== (b.IncludeDeleted === true)) return false;
         if (a.TimeZone !== b.TimeZone) return false;
         if (ViewPropertyValuesKey(a.Properties, a.ServerProperties) !== ViewPropertyValuesKey(b.Properties, b.ServerProperties)) return false;
         if (RunViewParametersKey(a.Parameters) !== RunViewParametersKey(b.Parameters)) return false;

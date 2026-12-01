@@ -42,6 +42,7 @@ export type CRUDSprocType = 'create' | 'update' | 'delete';
 export function ShouldIncludeFieldInParams(field: EntityFieldInfo, sprocType: CRUDSprocType): boolean {
     if (field.IsVirtual) return false;
     if (field.IsSpecialDateField) return false;
+    if (field.IsDeleteIndicatorField) return false;
 
     if (sprocType === 'delete') {
         // DELETE only takes PK params — no non-PK fields participate.

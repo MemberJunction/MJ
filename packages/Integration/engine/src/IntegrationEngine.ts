@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { RefreshCatalogScope, RunInWarmedCatalogScope, UnpinCatalogObjects, WarmCatalogObject } from './CatalogScope.js';
-import { CompositeKey, DatabaseProviderBase, IMetadataProvider, LogError, LogStatusEx, Metadata, RunView, type UserInfo, TransactionGroupBase, BaseEntity, EntitySaveOptions, EntityDeleteOptions } from '@memberjunction/core';
+import { CompositeKey, DatabaseProviderBase, EntityInfo, IMetadataProvider, LogError, LogStatusEx, Metadata, RunView, type UserInfo, TransactionGroupBase, BaseEntity, EntitySaveOptions, EntityDeleteOptions } from '@memberjunction/core';
 import { RunOwnershipLostError, RunOwnershipService, type TerminalRunStatus } from './RunOwnershipService.js';
 import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
@@ -386,6 +386,16 @@ export const TOMBSTONE_COLUMNS: ReadonlyArray<string> = ['__mj_integration_IsTom
 /** True when an entity has at least one integration tombstone column, so SoftDelete can actually archive it. */
 export function CanArchive(fields: ReadonlyArray<{ Name: string }> | undefined): boolean {
     return (fields ?? []).some(f => TOMBSTONE_COLUMNS.includes(f.Name));
+}
+
+/**
+ * True when an entity supports `DeleteBehavior = 'SoftDelete'`: either it uses MJ Core soft
+ * delete (`DeleteType === 'Soft'`) or it carries integration tombstone columns (#6805 E1–E2).
+ */
+export function CanSoftDelete(
+    entityInfo: { DeleteType?: string; Fields?: ReadonlyArray<{ Name: string }> } | undefined
+): boolean {
+    return entityInfo?.DeleteType === 'Soft' || CanArchive(entityInfo?.Fields);
 }
 
 /** Default safety cap on pages fetched per object per run; Configuration `maxBatchesPerMap` overrides it. */
@@ -5093,10 +5103,11 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const md = this.ProviderToUse;
         const entity = await md.GetEntityObject(record.MJEntityName, contextUser);
         this.enrolInWriteGroup(entity);
-        const pkFields = md.EntityByName(record.MJEntityName)?.PrimaryKeys ?? [];
-        const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields));
+        const entityInfo = md.EntityByName(record.MJEntityName);
+        const pkFields = entityInfo?.PrimaryKeys ?? [];
+        const loaded = await this.loadEntityForSync(entity, this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields), entityInfo);
         const fields = entity.Fields ?? [];
-        if (!loaded || (CanArchive(fields) && this.isArchived(entity, n => fields.some(f => f.Name === n)))) {
+        if (!loaded || this.isSoftDeleted(entity) || (CanArchive(fields) && this.isArchived(entity, n => fields.some(f => f.Name === n)))) {
             result.RecordsSkipped++;
             return;
         }
@@ -5845,9 +5856,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 return;
             }
             if (entityMap.DeleteBehavior === 'SoftDelete') {
-                // Same rule as the orphan sweep: an entity with no tombstone columns cannot be archived, so
-                // the row is written live and the map warns once per run instead of failing silently.
-                if (CanArchive(this.ProviderToUse.EntityByName(record.MJEntityName)?.Fields)) {
+                // Entities with MJ Core soft delete (DeleteType = 'Soft') or integration tombstone columns
+                // can be soft-deleted (#6805 E1–E2). Hard-delete entities without tombstones warn once.
+                if (CanSoftDelete(this.ProviderToUse.EntityByName(record.MJEntityName))) {
                     record.SourceDeleted = true;
                 } else {
                     this.warnSoftDeleteUnsupported(entityMap, logger);
@@ -5993,10 +6004,66 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         const provablyAbsent = this.isProvablyAbsent(mappedPK, precheck);
 
         const existed = mappedPK != null && !provablyAbsent
-            ? await entity.InnerLoad(this.buildEntityPrimaryKey(mappedPK, pkFields))
+            ? await this.loadEntityForSync(entity, this.buildEntityPrimaryKey(mappedPK, pkFields), entityInfo)
             : false;
 
+        const isCoreSoftDelete = entityInfo?.DeleteType === 'Soft';
         if (existed) {
+            // #6805 E3, E4, E7, E8: handle existing rows that are soft-deleted in MJ Core.
+            if (isCoreSoftDelete && this.isSoftDeleted(entity)) {
+                const entityRecordID = entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|');
+                if (record.SourceDeleted) {
+                    await this.queueRecordMap(
+                        recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
+                        entityRecordID, contextUser, 'Adopted',
+                    );
+                    return 'skipped';
+                }
+                const fields = entity.Fields ?? [];
+                if (!this.hasIntegrationTombstone(entity, fields)) {
+                    // Deleted by MJ (e.g. record merge E7 or manual delete E8) without an integration tombstone:
+                    // leave deleted with a warning instead of resurrecting.
+                    const message =
+                        `${record.MJEntityName} ${entityRecordID} is soft-deleted in MJ without an integration tombstone ` +
+                        `(e.g. deleted manually or by record merge); leaving deleted even though source reports it active.`;
+                    console.warn(`[IntegrationEngine] ${message}`);
+                    keylessLogger?.warning(
+                        entityMap.ExternalObjectName ?? entityMap.ID,
+                        'SOFT_DELETED_IN_MJ',
+                        message,
+                        { entity: record.MJEntityName, entityRecordID, externalID: record.ExternalRecord.ExternalID },
+                    );
+                    return 'skipped';
+                }
+                // #6805 E4: Integration-tombstoned row whose source flag cleared — restore first, then save updates.
+                const restored = await entity.Restore();
+                if (!restored) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to restore soft-deleted ${record.MJEntityName} record ${entityRecordID}: ${errMsg}`);
+                }
+            } else if (isCoreSoftDelete && record.SourceDeleted) {
+                // Live row now flagged deleted by source under SoftDelete: update fields/tombstones and call Delete().
+                this.setEntityFields(entity, record.MappedFields);
+                this.setStandardIntegrationFields(entity, record);
+                this.validateEntity(entity, record.MJEntityName);
+                const saved = await entity.Save(this.syncSaveOptions);
+                if (!saved) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to save ${record.MJEntityName} before soft-delete: ${errMsg}`);
+                }
+                const deleted = await entity.Delete(this.syncDeleteOptions);
+                if (!deleted) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to soft-delete ${record.MJEntityName} record: ${errMsg}`);
+                }
+                const entityRecordID = entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|');
+                await this.queueRecordMap(
+                    recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
+                    entityRecordID, contextUser, 'Adopted',
+                );
+                return 'updated';
+            }
+
             // Content-hash fast path (the upsert-path complement to UpdateRecord's matched-path precheck):
             // if the existing row's STORED hash equals the recomputed hash of the incoming mapped fields,
             // the record is provably unchanged — re-establish the (possibly-cleared) record map and SKIP
@@ -6040,12 +6107,18 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // A5: Pre-write validation
         this.validateEntity(entity, record.MJEntityName);
 
-        const saved = await entity.Save(this.syncSaveOptions);
-        if (!saved) {
-            const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
-            if (schemaErr) throw schemaErr;
-            throw new Error(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`);
+        // #6805 E5–E6: Never-seen record arriving already flagged as deleted on a DeleteType='Soft' entity:
+        // create live and call Delete() inside a single transaction; roll back both if Delete() fails.
+        if (!existed && record.SourceDeleted && isCoreSoftDelete) {
+            await this.saveAndSoftDeleteInTransaction(entity, record);
+        } else {
+            const saved = await entity.Save(this.syncSaveOptions);
+            if (!saved) {
+                const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
+                if (schemaErr) throw schemaErr;
+                throw new Error(`Failed to ${existed ? 'update' : 'create'} ${record.MJEntityName} record: ${errMsg}`);
+            }
         }
 
         // Use the entity's actual PK as the EntityRecordID in the record map, NOT the external ID.
@@ -6188,7 +6261,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         this.enrolInWriteGroup(entity);
         const entityInfo = md.EntityByName(record.MJEntityName);
         const pkFields = entityInfo?.PrimaryKeys ?? [];
-        const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields));
+        const loaded = await this.loadEntityForSync(entity, this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields), entityInfo);
         if (!loaded) {
             // Matched-ID row vanished — fall back to upsert by PK (insert; or update/skip if PK exists)
             const outcome = await this.createRecord(record, companyIntegration, entityMap, contextUser, recordMaps, logger, precheckHashes);
@@ -6196,6 +6269,65 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             else if (outcome === 'skipped') result.RecordsSkipped++;
             else result.RecordsCreated++;
             return;
+        }
+
+        // #6805 E1–E4, E7, E8: Handle MJ Core soft-delete lifecycle on matched records.
+        const isCoreSoftDelete = entityInfo?.DeleteType === 'Soft';
+        if (isCoreSoftDelete) {
+            if (this.isSoftDeleted(entity)) {
+                if (record.SourceDeleted) {
+                    result.RecordsSkipped++;
+                    await this.queueRecordMap(
+                        recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
+                        entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|'), contextUser, 'Adopted',
+                    );
+                    return;
+                }
+                const fields = entity.Fields ?? [];
+                if (!this.hasIntegrationTombstone(entity, fields)) {
+                    const entityRecordID = entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|');
+                    const message =
+                        `${record.MJEntityName} ${entityRecordID} is soft-deleted in MJ without an integration tombstone ` +
+                        `(e.g. deleted manually or by record merge); leaving deleted even though source reports it active.`;
+                    console.warn(`[IntegrationEngine] ${message}`);
+                    logger?.warning(
+                        entityMap.ExternalObjectName ?? entityMap.ID,
+                        'SOFT_DELETED_IN_MJ',
+                        message,
+                        { entity: record.MJEntityName, entityRecordID, externalID: record.ExternalRecord.ExternalID },
+                    );
+                    result.RecordsSkipped++;
+                    return;
+                }
+                // #6805 E4: Integration-tombstoned row whose source flag cleared — restore before writing updates.
+                const restored = await entity.Restore();
+                if (!restored) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to restore soft-deleted ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`);
+                }
+            } else if (record.SourceDeleted) {
+                // #6805 E1–E2: Live row flagged deleted by source under SoftDelete — update fields/tombstones and call Delete().
+                this.setEntityFields(entity, record.MappedFields);
+                this.setStandardIntegrationFields(entity, record);
+                this.validateEntity(entity, record.MJEntityName);
+                const saved = await entity.Save(this.syncSaveOptions);
+                if (!saved) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to update ${record.MJEntityName} record ${record.MatchedMJRecordID} before soft-delete: ${errMsg}`);
+                }
+                const deleted = await entity.Delete(this.syncDeleteOptions);
+                if (!deleted) {
+                    const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                    throw new Error(`Failed to soft-delete ${record.MJEntityName} record ${record.MatchedMJRecordID}: ${errMsg}`);
+                }
+                const entityRecordID = entity.PrimaryKey.KeyValuePairs.map(kv => String(kv.Value)).join('|');
+                await this.queueRecordMap(
+                    recordMaps, companyIntegration.ID, record.ExternalRecord.ExternalID, entityMap.EntityID,
+                    entityRecordID, contextUser, 'Adopted',
+                );
+                result.RecordsDeleted++;
+                return;
+            }
         }
 
         // Set only the BUSINESS fields first, and evaluate dirtiness BEFORE the integration
@@ -6316,9 +6448,12 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // so it stays valid on both targets (does NOT reintroduce the SS-brackets-break-PG problem).
             const dialect = (this.ProviderToUse as DatabaseProviderBase).Dialect;
             const extraFilter = BuildContentHashPrefetchFilter(pkNames, ids, dialect);
+            const isSoftDeleteEntity = entityInfo.DeleteType === 'Soft';
             const res = await rv.RunView<Record<string, string>>({
                 EntityName: entityName,
-                Fields: [...pkNames, CONTENT_HASH_COLUMN],
+                Fields: isSoftDeleteEntity
+                    ? [...pkNames, CONTENT_HASH_COLUMN, EntityInfo.DeletedAtFieldName]
+                    : [...pkNames, CONTENT_HASH_COLUMN],
                 ExtraFilter: extraFilter,
                 ResultType: 'simple',
                 // A plain RunView is NOT unbounded — it falls back to the entity's UserViewMaxRows
@@ -6338,6 +6473,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // --max-old-space-size value fixes it and box RAM is the binding constraint.
                 // BypassCache makes the call O(batch), matching LoadAllRecordMaps below.
                 BypassCache: true,
+                ...(isSoftDeleteEntity ? { IncludeDeleted: true } : {}),
             }, contextUser);
             if (!res.Success) return undefined;
             const Hashes = new Map<string, string>();
@@ -6348,6 +6484,11 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 // Presence is recorded for EVERY returned row. A row whose hash is NULL still exists,
                 // and treating "no hash" as "no row" would turn an update into a duplicate insert.
                 Present.add(key);
+                // Do not populate Hashes for soft-deleted rows so they always flow through the
+                // restore / SOFT_DELETED_IN_MJ decision path instead of content-hash skipping.
+                if (isSoftDeleteEntity && row[EntityInfo.DeletedAtFieldName] != null) {
+                    continue;
+                }
                 const hash = row[CONTENT_HASH_COLUMN];
                 if (typeof hash === 'string' && hash.length > 0) {
                     Hashes.set(key, hash);
@@ -6407,8 +6548,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         this.enrolInWriteGroup(entity);
         const entityInfo = md.EntityByName(record.MJEntityName);
         const pkFields = entityInfo?.PrimaryKeys ?? [];
-        const loaded = await entity.InnerLoad(this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields));
-        if (!loaded) {
+        const loaded = await this.loadEntityForSync(entity, this.buildEntityPrimaryKey(record.MatchedMJRecordID, pkFields), entityInfo);
+        if (!loaded || this.isSoftDeleted(entity)) {
             console.log(`[IntegrationEngine] Skipping delete for ${record.MJEntityName} ${record.MatchedMJRecordID} — record not found in MJ DB (may have been deleted already)`);
             return 'gone';
         }
@@ -6450,19 +6591,114 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger?: SyncLogger
     ): Promise<'archived' | 'refused' | 'failed'> {
         const fields = entity.Fields ?? [];
-        if (!CanArchive(fields)) {
+        const entityInfo = entity.EntityInfo ?? this.ProviderToUse?.EntityByName?.(entityMap.Entity);
+        const isCoreSoftDelete = entityInfo?.DeleteType === 'Soft';
+        const hasTombstones = CanArchive(fields);
+
+        if (!isCoreSoftDelete && !hasTombstones) {
             this.warnSoftDeleteUnsupported(entityMap, logger);
             return 'refused';
         }
-        const hasField = (n: string) => fields.some(f => f.Name === n);
-        const now = new Date().toISOString();
-        if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
-        if (hasField('__mj_integration_LastSyncedAt')) entity.Set('__mj_integration_LastSyncedAt', now);
-        if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
-        if (hasField('__mj_integration_DeletedDetectedAt') && !entity.Get('__mj_integration_DeletedDetectedAt')) {
-            entity.Set('__mj_integration_DeletedDetectedAt', now);
+        if (hasTombstones) {
+            const hasField = (n: string) => fields.some(f => f.Name === n);
+            const now = new Date().toISOString();
+            if (hasField('__mj_integration_SyncStatus')) entity.Set('__mj_integration_SyncStatus', 'Archived');
+            if (hasField('__mj_integration_LastSyncedAt')) entity.Set('__mj_integration_LastSyncedAt', now);
+            if (hasField('__mj_integration_IsTombstoned')) entity.Set('__mj_integration_IsTombstoned', true);
+            if (hasField('__mj_integration_DeletedDetectedAt') && !entity.Get('__mj_integration_DeletedDetectedAt')) {
+                entity.Set('__mj_integration_DeletedDetectedAt', now);
+            }
+            const saved = await entity.Save(this.syncSaveOptions);
+            if (!saved) return 'failed';
         }
-        return (await entity.Save(this.syncSaveOptions)) ? 'archived' : 'failed';
+        if (isCoreSoftDelete) {
+            const deleted = await entity.Delete(this.syncDeleteOptions);
+            if (!deleted) return 'failed';
+        }
+        return 'archived';
+    }
+
+    /**
+     * Loads an entity by primary key, including soft-deleted rows when the target entity uses
+     * MJ Core soft delete (`DeleteType = 'Soft'`) so hidden rows are found instead of falling
+     * through to duplicate creates (#6805 E3).
+     */
+    private async loadEntityForSync(
+        entity: BaseEntity,
+        pk: CompositeKey,
+        entityInfo: { DeleteType?: string } | undefined
+    ): Promise<boolean> {
+        if (entityInfo?.DeleteType === 'Soft' && typeof entity.LoadIncludeDeleted === 'function') {
+            return entity.LoadIncludeDeleted(pk);
+        }
+        return entity.InnerLoad(pk);
+    }
+
+    /** True when the loaded entity row has a non-null `__mj_DeletedAt` timestamp. */
+    private isSoftDeleted(entity: { Get(fieldName: string): unknown }): boolean {
+        return entity.Get(EntityInfo.DeletedAtFieldName) != null;
+    }
+
+    /**
+     * True when the loaded row carries an integration tombstone proving the integration itself
+     * archived/deleted it (as opposed to a manual MJ delete or record merge, #6805 E4/E7/E8).
+     */
+    private hasIntegrationTombstone(
+        entity: { Get(fieldName: string): unknown },
+        fields: ReadonlyArray<{ Name: string }>
+    ): boolean {
+        return CanArchive(fields) && this.isArchived(entity, n => fields.some(f => f.Name === n));
+    }
+
+    /**
+     * Creates a never-seen record live and immediately soft-deletes it in a single database
+     * transaction (#6805 E5–E6). If `Delete()` fails, the transaction rolls back so no live
+     * row is left behind.
+     */
+    private async saveAndSoftDeleteInTransaction(
+        entity: BaseEntity,
+        record: MappedRecord
+    ): Promise<void> {
+        const provider = this.ProviderToUse as unknown as {
+            BeginTransaction?: () => Promise<void>;
+            CommitTransaction?: () => Promise<void>;
+            RollbackTransaction?: () => Promise<void>;
+        };
+        const hasOuterGroup = Boolean(entity.TransactionGroup);
+        const canTx = !hasOuterGroup
+            && typeof provider.BeginTransaction === 'function'
+            && typeof provider.CommitTransaction === 'function'
+            && typeof provider.RollbackTransaction === 'function';
+
+        if (canTx) {
+            await provider.BeginTransaction!();
+        }
+        try {
+            const saved = await entity.Save(this.syncSaveOptions);
+            if (!saved) {
+                const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                const schemaErr = DetectSchemaNotGenerated(record.MJEntityName, errMsg);
+                if (schemaErr) throw schemaErr;
+                throw new Error(`Failed to create ${record.MJEntityName} record: ${errMsg}`);
+            }
+            const deleted = await entity.Delete(this.syncDeleteOptions);
+            if (!deleted) {
+                const errMsg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+                throw new Error(`Failed to soft-delete newly created ${record.MJEntityName} record: ${errMsg}`);
+            }
+            if (canTx) {
+                await provider.CommitTransaction!();
+            }
+        } catch (err) {
+            if (canTx) {
+                try {
+                    await provider.RollbackTransaction!();
+                } catch {
+                    // Preserve original error if rollback itself fails
+                }
+            }
+            throw err;
+        }
     }
 
     private warnSoftDeleteUnsupported(entityMap: ICompanyIntegrationEntityMap, logger?: SyncLogger): void {

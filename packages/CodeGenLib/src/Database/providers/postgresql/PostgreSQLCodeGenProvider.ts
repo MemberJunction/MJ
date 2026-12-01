@@ -33,6 +33,7 @@ import * as fs from 'fs';
 import path from 'path';
 import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
+import { ValidateDeleteIndicator, FormatDeleteIndicatorLiteral } from '../../delete-indicator';
 
 const pgDialect = new PostgreSQLDialect();
 
@@ -436,6 +437,40 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
 END $vw_regen$;
+`;
+    }
+
+    /**
+     * Generates the companion unfiltered base view (`<GeneratedViewName>_All`) for
+     * soft-delete entities (or IS-A children with a soft-delete ancestor). Identical
+     * SELECT/JOIN list to `generateBaseView`, with no soft-delete `WHERE` clause so
+     * server-side `IncludeDeleted` reads can inspect soft-deleted rows.
+     */
+    override GenerateUnfilteredBaseView(context: BaseViewGenerationContext): string {
+        const { entity } = context;
+        const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
+        if (!whereClause) {
+            return '';
+        }
+        const viewName = entity.UnfilteredBaseViewName;
+        const selectParts = this.buildBaseViewSelectParts(context, alias);
+        const fromParts = this.buildBaseViewFromParts(context, entity, alias);
+        const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
+
+        return `
+------------------------------------------------------------
+----- UNFILTERED BASE VIEW (INCLUDE DELETED) FOR ENTITY: ${entity.Name}
+-----               SCHEMA:      ${entity.SchemaName}
+-----               BASE TABLE:  ${entity.BaseTable}
+-----               PRIMARY KEY: ${entity.PrimaryKeys.map((pk: EntityFieldInfo) => pk.Name).join(', ')}
+------------------------------------------------------------
+CREATE OR REPLACE VIEW ${quotedView}
+AS
+SELECT
+    ${selectParts}
+FROM
+    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts};
 `;
     }
 
@@ -1092,15 +1127,22 @@ ${permissions}
      * Returns an empty string if the entity has no `__mj_UpdatedAt` field.
      */
     generateTimestampTrigger(entity: EntityInfo): string {
+        const indicatorCheck = ValidateDeleteIndicator(entity);
+        if (!indicatorCheck.Valid) {
+            throw new Error(indicatorCheck.ErrorMessage);
+        }
+
         const updatedAtField = entity.Fields.find(
             (f: EntityFieldInfo) => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
         );
-        if (!updatedAtField) return '';
 
         const trigFnName = `fn_trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
         const trigName = `trg_update_${this.toSnakeCase(entity.BaseTableCodeName)}`;
 
-        return `
+        if (!indicatorCheck.HasIndicator || !indicatorCheck.Field) {
+            if (!updatedAtField) return '';
+
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
@@ -1116,6 +1158,51 @@ DROP TRIGGER IF EXISTS ${pgDialect.QuoteIdentifier(trigName)} ON ${pgDialect.Quo
 
 CREATE TRIGGER ${pgDialect.QuoteIdentifier(trigName)}
 BEFORE UPDATE ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+FOR EACH ROW
+EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
+`;
+        }
+
+        const indicatorCol = pgDialect.QuoteIdentifier(indicatorCheck.Field.Name);
+        const deletedAtCol = pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName);
+        const deletedLit = FormatDeleteIndicatorLiteral(
+            indicatorCheck.Field,
+            entity.DeleteIndicatorDeletedValue,
+            'deleted',
+            pgDialect
+        );
+        const updatedAtLine = updatedAtField
+            ? `        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW() AT TIME ZONE 'UTC';\n`
+            : '';
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} and delete indicator ${indicatorCol} for the ${entity.BaseTable} table
+------------------------------------------------------------
+CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+${updatedAtLine}        IF NEW.${indicatorCol} IS DISTINCT FROM OLD.${indicatorCol} THEN
+            IF NEW.${indicatorCol} = ${deletedLit} AND NEW.${deletedAtCol} IS NULL THEN
+                NEW.${deletedAtCol} := NOW() AT TIME ZONE 'UTC';
+            ELSIF NEW.${indicatorCol} IS DISTINCT FROM ${deletedLit} AND NEW.${deletedAtCol} IS NOT NULL THEN
+                NEW.${deletedAtCol} := NULL;
+            END IF;
+        END IF;
+    ELSIF TG_OP = 'INSERT' THEN
+        IF NEW.${indicatorCol} = ${deletedLit} AND NEW.${deletedAtCol} IS NULL THEN
+            NEW.${deletedAtCol} := NOW() AT TIME ZONE 'UTC';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ${pgDialect.QuoteIdentifier(trigName)} ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)};
+
+CREATE TRIGGER ${pgDialect.QuoteIdentifier(trigName)}
+BEFORE INSERT OR UPDATE ON ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
 FOR EACH ROW
 EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
 `;
@@ -2999,9 +3086,26 @@ WHERE p.prokind IN ('f', 'p')
             `${pgDialect.QuoteIdentifier(k.Name)} = ${pgDialect.ParameterRef(k.CodeName)}`
         ).join(' AND ');
 
+        const indicatorCheck = ValidateDeleteIndicator(entity);
+        if (!indicatorCheck.Valid) {
+            throw new Error(indicatorCheck.ErrorMessage);
+        }
+
         let deleteBody: string;
         if (entity.DeleteType === 'Hard') {
             deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
+        } else if (indicatorCheck.HasIndicator && indicatorCheck.Field) {
+            const deletedLit = FormatDeleteIndicatorLiteral(
+                indicatorCheck.Field,
+                entity.DeleteIndicatorDeletedValue,
+                'deleted',
+                pgDialect
+            );
+            deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
+    SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW() AT TIME ZONE 'UTC',
+        ${pgDialect.QuoteIdentifier(indicatorCheck.Field.Name)} = ${deletedLit}
+    WHERE ${whereClause}
+        AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL;`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
     SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW() AT TIME ZONE 'UTC'

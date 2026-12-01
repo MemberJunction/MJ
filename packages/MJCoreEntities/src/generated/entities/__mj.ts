@@ -71422,6 +71422,46 @@ export class MJEntityEntity extends BaseEntity<MJEntityEntityType> {
     }
 
     /**
+    * * Field Name: DeleteIndicatorFieldID
+    * * Display Name: Delete Indicator Field ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entity Fields (vwEntityFields.ID)
+    * * Description: Optional FK to an EntityField on this entity whose physical column is kept in sync with __mj_DeletedAt for DeleteType = 'Soft' entities.
+    */
+    get DeleteIndicatorFieldID(): string | null {
+        return this.Get('DeleteIndicatorFieldID');
+    }
+    set DeleteIndicatorFieldID(value: string | null) {
+        this.Set('DeleteIndicatorFieldID', value);
+    }
+
+    /**
+    * * Field Name: DeleteIndicatorDeletedValue
+    * * Display Name: Delete Indicator Deleted Value
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Value written to the DeleteIndicatorFieldID column when a row is soft-deleted (e.g. '1', 'Y', 'Deleted'). Required for non-boolean indicator columns; defaults to 1/TRUE for bit/boolean.
+    */
+    get DeleteIndicatorDeletedValue(): string | null {
+        return this.Get('DeleteIndicatorDeletedValue');
+    }
+    set DeleteIndicatorDeletedValue(value: string | null) {
+        this.Set('DeleteIndicatorDeletedValue', value);
+    }
+
+    /**
+    * * Field Name: DeleteIndicatorLiveValue
+    * * Display Name: Delete Indicator Live Value
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional value written to the DeleteIndicatorFieldID column when a soft-deleted row is restored or inserted (e.g. '0', 'N', 'Active'). When NULL, Restore sets the column to NULL (or 0/FALSE for non-nullable bit/boolean).
+    */
+    get DeleteIndicatorLiveValue(): string | null {
+        return this.Get('DeleteIndicatorLiveValue');
+    }
+    set DeleteIndicatorLiveValue(value: string | null) {
+        this.Set('DeleteIndicatorLiveValue', value);
+    }
+
+    /**
     * * Field Name: AllowRecordMerge
     * * Display Name: Allow Record Merge
     * * SQL Data Type: bit

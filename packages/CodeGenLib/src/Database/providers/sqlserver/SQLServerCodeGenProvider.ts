@@ -20,6 +20,7 @@ import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
+import { ValidateDeleteIndicator, FormatDeleteIndicatorLiteral } from '../../delete-indicator';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -179,6 +180,46 @@ ${whereClause}GO`;
             return '';
         }
         return `WHERE\n    ${predicates.join('\n    AND ')}\n`;
+    }
+
+    /**
+     * Generates the companion unfiltered base view (`<GeneratedViewName>_All`) for
+     * soft-delete entities (or IS-A children with a soft-delete ancestor). Identical
+     * SELECT/JOIN list to `generateBaseView`, with no soft-delete `WHERE` clause so
+     * server-side `IncludeDeleted` reads can inspect soft-deleted rows.
+     */
+    override GenerateUnfilteredBaseView(context: BaseViewGenerationContext): string {
+        const entity = context.entity;
+        const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
+        if (!whereClause) {
+            return '';
+        }
+        const viewName = entity.UnfilteredBaseViewName;
+        const baseTableSelect = this.baseTableSelectList(
+            entity,
+            alias,
+            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
+        );
+
+        return `
+------------------------------------------------------------
+----- UNFILTERED BASE VIEW (INCLUDE DELETED) FOR ENTITY: ${entity.Name}
+-----               SCHEMA:      ${entity.SchemaName}
+-----               BASE TABLE:  ${entity.BaseTable}
+-----               PRIMARY KEY: ${entity.PrimaryKeys.map(pk => pk.Name).join(', ')}
+------------------------------------------------------------
+IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
+    DROP VIEW [${entity.SchemaName}].[${viewName}];
+GO
+
+CREATE VIEW [${entity.SchemaName}].[${viewName}]
+AS
+SELECT
+    ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
+FROM
+    [${entity.SchemaName}].[${entity.BaseTable}] AS ${alias}${context.parentJoins ? '\n' + context.parentJoins : ''}${context.relatedFieldsJoins ? '\n' + context.relatedFieldsJoins : ''}${context.rootJoins}
+GO`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -468,7 +509,8 @@ GO${permissions}
         const efParamString = this.generateCRUDParamString(entity.Fields, true);
         const permissions = this.generateCRUDPermissions(entity, spName, 'Update');
         const hasUpdatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.trim().toLowerCase()) !== undefined;
-        const updatedAtTrigger = hasUpdatedAtField ? this.generateTimestampTrigger(entity) : '';
+        const hasDeleteIndicator = Boolean(entity.DeleteIndicatorFieldID);
+        const updatedAtTrigger = (hasUpdatedAtField || hasDeleteIndicator) ? this.generateTimestampTrigger(entity) : '';
         const updateFields = this.generateUpdateFieldString(entity.Fields);
         const pkWhereClause = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
         const isDatestampsOnly = entity.SaveReturnMode === 'datestamps_only';
@@ -551,15 +593,38 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
+            const indicatorCheck = ValidateDeleteIndicator(entity);
+            if (!indicatorCheck.Valid) {
+                throw new Error(indicatorCheck.ErrorMessage);
+            }
             deleteCode = `    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {
-            deleteCode = `    UPDATE
+            const indicatorCheck = ValidateDeleteIndicator(entity);
+            if (!indicatorCheck.Valid) {
+                throw new Error(indicatorCheck.ErrorMessage);
+            }
+            if (indicatorCheck.HasIndicator && indicatorCheck.Field) {
+                const deletedLit = FormatDeleteIndicatorLiteral(
+                    indicatorCheck.Field,
+                    entity.DeleteIndicatorDeletedValue,
+                    'deleted',
+                    ssDialect
+                );
+                deleteCode = `    UPDATE
+        [${entity.SchemaName}].[${entity.BaseTable}]
+    SET
+        ${EntityInfo.DeletedAtFieldName} = GETUTCDATE(),
+        [${indicatorCheck.Field.Name}] = ${deletedLit}
+${deleteCode}        AND ${EntityInfo.DeletedAtFieldName} IS NULL -- don't update the record if it's already been deleted via a soft delete`;
+            } else {
+                deleteCode = `    UPDATE
         [${entity.SchemaName}].[${entity.BaseTable}]
     SET
         ${EntityInfo.DeletedAtFieldName} = GETUTCDATE()
 ${deleteCode}        AND ${EntityInfo.DeletedAtFieldName} IS NULL -- don't update the record if it's already been deleted via a soft delete`;
+            }
         }
 
         let sNullSelect = '';
@@ -604,10 +669,17 @@ GO${permissions}
      * have an `__mj_UpdatedAt` field.
      */
     generateTimestampTrigger(entity: EntityInfo): string {
-        const updatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim());
-        if (!updatedAtField) return '';
+        const indicatorCheck = ValidateDeleteIndicator(entity);
+        if (!indicatorCheck.Valid) {
+            throw new Error(indicatorCheck.ErrorMessage);
+        }
 
-        return `
+        const updatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim());
+
+        if (!indicatorCheck.HasIndicator || !indicatorCheck.Field) {
+            if (!updatedAtField) return '';
+
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
@@ -631,6 +703,83 @@ BEGIN
         INNER JOIN
             INSERTED AS I ON
             ${entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ')};
+    END
+END;
+GO`;
+        }
+
+        const indicatorCol = indicatorCheck.Field.Name;
+        const deletedLit = FormatDeleteIndicatorLiteral(
+            indicatorCheck.Field,
+            entity.DeleteIndicatorDeletedValue,
+            'deleted',
+            ssDialect
+        );
+        const pkJoin = entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ');
+        const updatedAtBlock = updatedAtField
+            ? `    IF EXISTS (SELECT 1 FROM DELETED) AND NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE()
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin};
+    END
+`
+            : '';
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} and delete indicator [${indicatorCol}] for the ${entity.BaseTable} table
+------------------------------------------------------------
+IF OBJECT_ID('[${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}]', 'TR') IS NOT NULL
+    DROP TRIGGER [${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}];
+GO
+CREATE TRIGGER [${entity.SchemaName}].trgUpdate${entity.BaseTableCodeName}
+ON [${entity.SchemaName}].[${entity.BaseTable}]
+AFTER INSERT, UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+${updatedAtBlock}    IF NOT EXISTS (SELECT 1 FROM DELETED)
+    BEGIN
+        -- Direct INSERT arriving already flagged as deleted: stamp __mj_DeletedAt
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            [${EntityInfo.DeletedAtFieldName}] = GETUTCDATE()
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin}
+        WHERE
+            I.[${indicatorCol}] = ${deletedLit}
+            AND _organicTable.[${EntityInfo.DeletedAtFieldName}] IS NULL;
+    END
+    ELSE IF UPDATE([${indicatorCol}])
+    BEGIN
+        -- Direct UPDATE changing the delete indicator: keep __mj_DeletedAt in step
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            [${EntityInfo.DeletedAtFieldName}] = CASE
+                WHEN I.[${indicatorCol}] = ${deletedLit} AND _organicTable.[${EntityInfo.DeletedAtFieldName}] IS NULL THEN GETUTCDATE()
+                WHEN (I.[${indicatorCol}] <> ${deletedLit} OR I.[${indicatorCol}] IS NULL) AND _organicTable.[${EntityInfo.DeletedAtFieldName}] IS NOT NULL THEN NULL
+                ELSE _organicTable.[${EntityInfo.DeletedAtFieldName}]
+            END
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin}
+        WHERE
+            (I.[${indicatorCol}] = ${deletedLit} AND _organicTable.[${EntityInfo.DeletedAtFieldName}] IS NULL)
+            OR ((I.[${indicatorCol}] <> ${deletedLit} OR I.[${indicatorCol}] IS NULL) AND _organicTable.[${EntityInfo.DeletedAtFieldName}] IS NOT NULL);
     END
 END;
 GO`;
@@ -1525,7 +1674,7 @@ GO
         // Then, add all updateable fields with the same prefix
         const sortedFields = SortBySequenceAndCreatedAt(entity.Fields);
         for (const ef of sortedFields) {
-            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField) {
+            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField && !ef.IsDeleteIndicatorField && !entity.IsDeleteIndicatorField(ef)) {
                 if (declarations !== '')
                     declarations += '\n    ';
                 declarations += `DECLARE @${varPrefix}_${ef.CodeName} ${ef.SQLFullType}`;
@@ -1664,7 +1813,7 @@ WHERE s.name IN (${inList})`;
     override GeneratePreInsertDefaultAssignments(entity: EntityInfo): string {
         const lines: string[] = [];
         for (const ef of entity.Fields) {
-            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField) {
+            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField || ef.IsDeleteIndicatorField || entity.IsDeleteIndicatorField(ef)) {
                 continue;
             }
             if (!ef.HasDefaultValue || !this.isPreInsertDefault(ef)) {
