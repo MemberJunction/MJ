@@ -4,6 +4,7 @@
  * The generic processor, working-record hydrate/commit, and the built-in stages.
  */
 export * from './EntityFieldMap.js';
+export * from './LookupNames.js';
 export * from './WorkingRecordHydrator.js';
 export * from './WorkingRecordCommitter.js';
 export * from './ItemEmbeddingRollup.js';
@@ -12,6 +13,9 @@ export * from './HeadlessPageRenderer.js';
 export * from './PipelineProcessor.js';
 export * from './ContentSourceConfigurationResolver.js';
 export * from './AccessResolver.js';
+export * from './LoginSession.js';
+export * from './FormLoginAccessDriver.js';
+export * from './BrowserLoginAccessDriver.js';
 export * from './ContentFetcher.js';
 export * from './ContentMediaLoader.js';
 export * from './ContentPipelineDeleteMarker.js';
