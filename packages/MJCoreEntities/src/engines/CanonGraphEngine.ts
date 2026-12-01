@@ -156,6 +156,8 @@ export interface GraphPathRequestResult {
     Candidates: ConceptMatch[];
     /** The graph the path was searched in, when a search ran (set by {@link CanonGraphEngine.FindPathAcrossGraphs}). */
     GraphName?: string;
+    /** Alternative ranked paths beyond the top `Path` when `MaxPaths > 1` (MJ #6956). */
+    AlternativePaths?: GraphPath[];
 }
 
 /**
@@ -554,6 +556,13 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!start.Node || !end.Node) {
             return { Status: 'EndpointNotFound', Path: emptyPath(undefined), Candidates: [] };
         }
+        if (options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1)) {
+            const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, options, user, provider);
+            if (paths.length > 0 && paths[0].Found) {
+                return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [] };
+            }
+            return { Status: 'NoPath', Path: emptyPath(undefined), AlternativePaths: [], Candidates: [] };
+        }
         const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
         return { Status: path.Found ? 'Found' : 'NoPath', Path: path, Candidates: [] };
     }
@@ -618,8 +627,19 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (shared.length === 0) {
             return { Status: 'NoPath', Path: emptyPath('The two endpoints are not in a common graph.'), Candidates: [] };
         }
+        const useMultiPath = options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1);
         let firstNoPath: { GraphName: string; Path: GraphPath } | null = null;
         for (const graph of shared) {
+            if (useMultiPath) {
+                const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, options, user, provider);
+                if (paths.length > 0 && paths[0].Found) {
+                    return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [], GraphName: graph.Name };
+                }
+                if (!firstNoPath) {
+                    firstNoPath = { GraphName: graph.Name, Path: emptyPath(undefined) };
+                }
+                continue;
+            }
             const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
             if (path.Found) {
                 return { Status: 'Found', Path: path, Candidates: [], GraphName: graph.Name };

@@ -3,11 +3,13 @@ import { BaseAction } from '@memberjunction/actions';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
+    ClampMaxPaths,
     GraphEngine,
     type ConceptMatch,
     type GraphEndpointInput,
     type GraphPath,
     type GraphPathRequestResult,
+    type GraphPathStrategy,
     type GraphTraversalOptions,
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
@@ -16,6 +18,7 @@ import {
     GetGraphActionBoolean,
     GetGraphActionNumber,
     GetGraphActionParam,
+    GetGraphActionString,
     GetGraphActionWeight,
     ParseGraphActionStringList,
     ParseGraphEndpoint,
@@ -26,6 +29,8 @@ import {
 /** Result returned by {@link FindGraphPathAction}. */
 export interface FindGraphPathActionResult extends ActionResultSimple {
     Path?: GraphPath;
+    /** Top-k ranked paths when `MaxPaths > 1` or `Strategy = 'Weighted'` (MJ #6956). */
+    Paths?: GraphPath[];
     PromptText?: string;
     HopCount?: number;
     /** The concepts an endpoint fits about equally well, each with its graph, when `ResultCode` is `AMBIGUOUS_ENDPOINT`. */
@@ -72,8 +77,11 @@ export class FindGraphPathAction extends BaseAction {
             if ('Failure' in scope) {
                 return scope.Failure;
             }
-            const traversalOptions = this.buildTraversalOptions(params);
-            return this.searchRequestedGraphs(params, scope.Explicit, scope.GraphNames, from, to, traversalOptions, params.ContextUser);
+            const parsedOptions = this.buildTraversalOptions(params);
+            if ('Failure' in parsedOptions) {
+                return parsedOptions.Failure;
+            }
+            return this.searchRequestedGraphs(params, scope.Explicit, scope.GraphNames, from, to, parsedOptions.Options, params.ContextUser);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`FindGraphPathAction failed: ${msg}`);
@@ -120,16 +128,41 @@ export class FindGraphPathAction extends BaseAction {
         return this.buildResult(params, explicitLabel, result);
     }
 
-    private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
+    private buildTraversalOptions(
+        params: RunActionParams,
+    ): { Options: GraphTraversalOptions } | { Failure: FindGraphPathActionResult } {
         const depth = GetGraphActionNumber(params, 'Depth', FindGraphPathAction.MAX_DEPTH);
         const maxNodes = GetGraphActionNumber(params, 'MaxNodes', FindGraphPathAction.MAX_NODES_CAP);
+        const rawStrategy = GetGraphActionString(params, 'Strategy');
+        let strategy: GraphPathStrategy = 'HopFirst';
+        if (rawStrategy) {
+            const norm = rawStrategy.toLowerCase();
+            if (norm === 'hopfirst') {
+                strategy = 'HopFirst';
+            } else if (norm === 'weighted') {
+                strategy = 'Weighted';
+            } else {
+                return {
+                    Failure: {
+                        Success: false,
+                        ResultCode: 'INVALID_PARAMETER',
+                        Message: `Strategy must be 'HopFirst' or 'Weighted' (received '${rawStrategy}').`,
+                    },
+                };
+            }
+        }
+        const maxPaths = ClampMaxPaths(GetGraphActionNumber(params, 'MaxPaths', 1));
         return {
-            Depth: Math.max(1, Math.min(FindGraphPathAction.MAX_DEPTH, Math.floor(depth))),
-            MaxNodes: Math.max(1, Math.min(FindGraphPathAction.MAX_NODES_CAP, Math.floor(maxNodes))),
-            Direction: 'Both',
-            EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
-            MinWeight: GetGraphActionWeight(params, 'MinWeight'),
-            IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
+            Options: {
+                Depth: Math.max(1, Math.min(FindGraphPathAction.MAX_DEPTH, Math.floor(depth))),
+                MaxNodes: Math.max(1, Math.min(FindGraphPathAction.MAX_NODES_CAP, Math.floor(maxNodes))),
+                Direction: 'Both',
+                EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
+                MinWeight: GetGraphActionWeight(params, 'MinWeight'),
+                IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
+                Strategy: strategy,
+                MaxPaths: maxPaths,
+            },
         };
     }
 
@@ -156,7 +189,7 @@ export class FindGraphPathAction extends BaseAction {
             case 'EndpointNotFound':
                 return { Success: false, ResultCode: 'ENDPOINT_NOT_FOUND', Message: `${result.Endpoint ?? 'An endpoint'} does not name a concept that you can see.` };
             default:
-                return this.pathResult(params, explicitGraphLabel, result.GraphName, path);
+                return this.pathResult(params, explicitGraphLabel, result.GraphName, path, result.AlternativePaths);
         }
     }
 
@@ -165,10 +198,16 @@ export class FindGraphPathAction extends BaseAction {
         explicitGraphLabel: string | undefined,
         searchedGraphName: string | undefined,
         path: GraphPath,
+        alternativePaths?: GraphPath[],
     ): FindGraphPathActionResult {
-        const promptText = GraphEngine.Instance.DescribePathForPrompt(path, params.Provider);
+        const allPaths: GraphPath[] = path.Found ? [path, ...(alternativePaths ?? [])] : [];
+        const promptText =
+            allPaths.length > 1
+                ? GraphEngine.Instance.DescribePathsForPrompt(allPaths, params.Provider)
+                : GraphEngine.Instance.DescribePathForPrompt(path, params.Provider);
         const hopCount = path.Found ? path.Edges.length : 0;
         SetGraphActionOutput(params, 'Path', path);
+        SetGraphActionOutput(params, 'Paths', allPaths);
         SetGraphActionOutput(params, 'PromptText', promptText);
         SetGraphActionOutput(params, 'HopCount', hopCount);
         if (!path.Found) {
@@ -179,10 +218,19 @@ export class FindGraphPathAction extends BaseAction {
                 ResultCode: 'NO_PATH',
                 Message: `No connection found${scopeSuffix} between the two endpoints.${detail}`.trim(),
                 Path: path,
+                Paths: [],
                 PromptText: promptText,
                 HopCount: 0,
             };
         }
-        return { Success: true, ResultCode: 'SUCCESS', Message: promptText, Path: path, PromptText: promptText, HopCount: hopCount };
+        return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Message: promptText,
+            Path: path,
+            Paths: allPaths,
+            PromptText: promptText,
+            HopCount: hopCount,
+        };
     }
 }

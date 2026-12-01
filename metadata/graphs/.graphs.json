@@ -241,5 +241,54 @@
       "lastModified": "2026-11-24T20:26:48.239Z",
       "checksum": "99cfe339c2795a0d2e1e2a95322aa8dbfac85cd2dc24fa907a9f4fe9fb6d31ed"
     }
+  },
+  {
+    "fields": {
+      "Name": "MJ Schema",
+      "Description": "Active schema graph over MemberJunction entities, foreign-key references (with live index and cardinality metadata), and alternate base views. Non-Canon graph used for weighted schema path ranking (MJ #6956, D45).",
+      "GraphTypeID": "@lookup:MJ: Graph Types.Name=Knowledge",
+      "LoadMode": "OnDemand",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D2400001-0000-4000-B000-000000000001"
+    },
+    "relatedEntities": {
+      "MJ: Graph Edge Providers": [
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Schema Entity Metadata",
+            "Description": "References (foreign keys with index/cardinality attributes) and Is A edges projected from loaded entity metadata, with no database queries.",
+            "DriverClass": "EntityMetadataEdgeProvider",
+            "Configuration": {
+              "Include": [
+                "References",
+                "IsA"
+              ]
+            },
+            "Sequence": 10,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2400002-0000-4000-B000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "GraphID": "@parent:ID",
+            "Name": "Schema Alternate Base Views",
+            "Description": "Subsets edges from each alternate base view to the entity (and parent view) whose rows it narrows.",
+            "DriverClass": "AlternateBaseViewEdgeProvider",
+            "Configuration": null,
+            "Sequence": 20,
+            "IsActive": true
+          },
+          "primaryKey": {
+            "ID": "D2400003-0000-4000-B000-000000000003"
+          }
+        }
+      ]
+    }
   }
 ]

@@ -176,6 +176,50 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "Strategy",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Path search strategy: 'HopFirst' (default fewest-hop BFS) or 'Weighted' (exact additive-cost lexicographic Dijkstra where Canon meaning wins and physical index/row-count cost breaks ties).",
+            "IsRequired": false,
+            "DefaultValue": "HopFirst"
+          },
+          "primaryKey": {
+            "ID": "D2400010-0000-4000-B000-000000000010"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPaths",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum alternative loopless paths to return (1 to 5). Default: 1.",
+            "IsRequired": false,
+            "DefaultValue": "1"
+          },
+          "primaryKey": {
+            "ID": "D2400011-0000-4000-B000-000000000011"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Paths",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Top-k ranked paths found (when MaxPaths > 1 or Strategy is Weighted), each with Nodes, Edges, PathWeight, SemanticTier, TotalCost, and PhysicalCost.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2400012-0000-4000-B000-000000000012"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Path",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -320,6 +364,17 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:57.076Z",
             "checksum": "5135f93951979068bbb754f0d90b8948be5b8617b21b2c84aa03ea41f5abdee8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "An optional parameter such as Strategy had an unrecognized value."
+          },
+          "primaryKey": {
+            "ID": "D2400013-0000-4000-B000-000000000013"
           }
         },
         {

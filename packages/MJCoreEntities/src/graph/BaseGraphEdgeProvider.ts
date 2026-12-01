@@ -104,8 +104,11 @@ export interface GraphEdgeView {
  */
 export type GraphEdgeSlice = GraphEdgeView;
 
+/** Path search ranking strategy for {@link GraphEngine.FindPath} / {@link GraphEngine.FindPaths}. */
+export type GraphPathStrategy = 'HopFirst' | 'Weighted';
+
 /**
- * Options controlling bounded graph traversal (`GetEdges` and `Subgraph`).
+ * Options controlling bounded graph traversal (`GetEdges`, `Subgraph`, `FindPath`, `FindPaths`).
  */
 export interface GraphTraversalOptions {
     /** Traversal direction relative to seed/frontier nodes (`'Both'` by default). */
@@ -139,6 +142,15 @@ export interface GraphTraversalOptions {
      * window (D16 / MJ #6998). Defaults to the current instant when omitted.
      */
     AsOfDate?: Date | string;
+    /**
+     * Path search strategy (`'HopFirst'` default BFS, or `'Weighted'` exact additive-cost Dijkstra
+     * with lexicographic Canon-first ranking and physical index/row-count tie-breaking, MJ #6956).
+     */
+    Strategy?: GraphPathStrategy;
+    /**
+     * Maximum alternative loopless paths returned by {@link GraphEngine.FindPaths} (`1..5`, default `1`).
+     */
+    MaxPaths?: number;
 }
 
 /**
@@ -160,10 +172,16 @@ export interface GraphPath {
     Found: boolean;
     Nodes: GraphNodeView[];
     Edges: GraphEdgeView[];
-    /** Product of the path's edge weights, decayed per hop (`0` when not found). */
+    /** Product of the path's edge weights, decayed per hop (`0` when not found; `exp(-TotalCost)` in `Weighted` mode). */
     PathWeight: number;
     /** Why nothing was found: an unknown graph, no connection within the limits, or a cap reached. */
     Message?: string;
+    /** Lexicographic semantic tier in `Weighted` mode (`0` = Canon-endorsed, `1` = Schema, `2` = Superseded/Proposed). */
+    SemanticTier?: number;
+    /** Total additive path cost in `Weighted` mode (lower is better). */
+    TotalCost?: number;
+    /** Physical access-path cost component in `Weighted` mode (breaks ties within the same semantic tier). */
+    PhysicalCost?: number;
 }
 
 /**

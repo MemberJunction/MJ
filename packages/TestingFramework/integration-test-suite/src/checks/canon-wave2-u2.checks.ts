@@ -69,7 +69,7 @@ async function runCleanups(cleanups: CleanupFn[]): Promise<void> {
     }
 }
 
-const checks: NamedCheck[] = [
+export const CanonWave2U2Checks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.W2U1`,
         Name: 'W2U1: MJ Canon registers all 5 U2+D22 derived providers, Tagged has AllowStored=false and cannot be stored, and MJ: Tags has no Canon adapter',
@@ -427,6 +427,6 @@ const checks: NamedCheck[] = [
     },
 ];
 
-for (const check of checks) {
+for (const check of CanonWave2U2Checks) {
     IntegrationCheckRegistry.Instance.Register(check);
 }

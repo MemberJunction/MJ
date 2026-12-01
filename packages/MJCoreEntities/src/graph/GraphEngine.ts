@@ -67,6 +67,13 @@ import {
     GRAPH_DEFAULT_EDGE_TYPE,
 } from './BaseGraphEdgeProvider';
 import { CoerceEffectiveDate, FormatEffectiveWindow, IsConceptEffectiveAsOf, type EffectiveDateInput } from './EffectiveDateFilter';
+import {
+    ClampMaxPaths,
+    DescribePathsWithAnnotations,
+    DescribePathWithAnnotations,
+    FindWeightedPaths,
+    IsActiveEntityForPathSearch,
+} from './WeightedPathFinder';
 
 /** Depth used when the caller gives none. */
 export const GRAPH_DEFAULT_DEPTH = 2;
@@ -270,6 +277,8 @@ interface TraversalLimits {
     MaxNodes: number;
     /** Stop expanding as soon as this node key is admitted (path search). */
     StopAtKey?: string;
+    /** Decision D45: exclude non-Active entities (and their fields/ABVs) during path search. */
+    ActiveEntitiesOnly?: boolean;
 }
 
 /** What one {@link GraphEngine.traverse} run reached. */
@@ -755,6 +764,18 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GraphPath> {
+        if (options.Strategy === 'Weighted') {
+            const paths = await this.FindPaths(graphName, from, to, { ...options, MaxPaths: 1 }, user, provider);
+            if (paths.length > 0 && paths[0].Found) {
+                return paths[0];
+            }
+            const graph = this.GetGraph(graphName);
+            if (!graph) {
+                return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
+            }
+            const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
+            return notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}.`);
+        }
         const graph = this.GetGraph(graphName);
         if (!graph) {
             return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
@@ -765,7 +786,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
         const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
         const stopAtKey = this.nodeKey(this.normalizeNodeRef(to, this.graphProvider(provider)), this.graphProvider(provider));
-        const run = await this.traverse(graph, [from], options, { MaxDepth: maxDepth, MaxNodes: maxNodes, StopAtKey: stopAtKey }, user, provider);
+        const run = await this.traverse(
+            graph,
+            [from],
+            options,
+            { MaxDepth: maxDepth, MaxNodes: maxNodes, StopAtKey: stopAtKey, ActiveEntitiesOnly: true },
+            user,
+            provider,
+        );
         if (!run.discovered.has(stopAtKey)) {
             const limit = run.capped ? ` (the search stopped at the ${maxNodes}-node limit)` : '';
             return notFoundPath(`No path found within ${maxDepth} hop${maxDepth === 1 ? '' : 's'}${limit}.`);
@@ -774,25 +802,74 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     }
 
     /**
+     * Find up to `options.MaxPaths` (`1..5`, default `1`) loopless paths from `from` to `to` in
+     * `graphName` that the caller (and every `options.AudienceReaders`) may see, enforcing Decision
+     * D45 (never crossing an entity whose `Status` is not `'Active'`).
+     *
+     * When `options.Strategy === 'Weighted'` (MJ #6956), runs exact additive-cost lexicographic
+     * Dijkstra + Yen's Top-k ranking where Canon semantic meaning always wins and physical index /
+     * row-count cost only breaks ties within the same semantic tier.
+     */
+    public async FindPaths(
+        graphName: string,
+        from: GraphNodeRef,
+        to: GraphNodeRef,
+        options: GraphTraversalOptions,
+        user: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<GraphPath[]> {
+        const graph = this.GetGraph(graphName);
+        if (!graph || !user || !from || !to) {
+            return [];
+        }
+        const maxPaths = ClampMaxPaths(options.MaxPaths);
+        if (options.Strategy !== 'Weighted' && maxPaths === 1) {
+            const single = await this.FindPath(graphName, from, to, { ...options, Strategy: 'HopFirst' }, user, provider);
+            return single.Found ? [single] : [];
+        }
+        const dataProvider = this.graphProvider(provider);
+        const principals = this.principals(user, options.AudienceReaders);
+        const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
+        const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
+        const minWeight = options.MinWeight ?? 0;
+        const includeProposed = options.IncludeProposed === true;
+        const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
+        const asOfDate = options.AsOfDate;
+        const normalizedFrom = this.normalizeNodeRef(from, dataProvider);
+        const normalizedTo = this.normalizeNodeRef(to, dataProvider);
+
+        return FindWeightedPaths({
+            From: normalizedFrom,
+            To: normalizedTo,
+            MaxDepth: maxDepth,
+            MaxNodes: maxNodes,
+            MaxPaths: maxPaths,
+            MinWeight: minWeight,
+            NodeKey: (ref) => this.nodeKey(this.normalizeNodeRef(ref, dataProvider), dataProvider),
+            GetEdgesForFrontier: (frontier) =>
+                this.getEdgesForFrontier(graph, frontier, options, principals, dataProvider),
+            ResolveVisibleNodes: (candidates) =>
+                this.resolveVisibleNodes(candidates, principals, dataProvider, includeProposed, stalePolicy, asOfDate, true),
+        });
+    }
+
+    /**
      * Render a {@link GraphPath} as one Markdown line per hop for LLM prompt injection. Each edge is
-     * shown in its own direction, so a hop taken against an edge reads `<--`.
+     * shown in its own direction, so a hop taken against an edge reads `<--`. Enriches `References`
+     * hops with physical index/scan annotations when present (MJ #6956).
      */
     public DescribePathForPrompt(path: GraphPath, provider?: IMetadataProvider): string {
-        if (!path.Found || path.Nodes.length === 0) {
-            return path.Message ? `No graph path found. ${path.Message}` : 'No graph path found.';
-        }
         const resolvedProvider = this.graphProvider(provider);
-        const lines: string[] = [`### Graph Path (${path.Edges.length} hop${path.Edges.length === 1 ? '' : 's'}, weight ${path.PathWeight.toFixed(2)})`];
-        lines.push(`- **[${path.Nodes[0].EntityName}] ${path.Nodes[0].Label}**`);
-        for (let i = 0; i < path.Edges.length; i++) {
-            const edge = path.Edges[i];
-            const next = path.Nodes[i + 1];
-            const forward = this.nodeKey(edge.Source, resolvedProvider) === path.Nodes[i].Key;
-            const arrow = !edge.IsDirected ? '<-->' : forward ? '-->' : '<--';
-            const desc = edge.Description ? ` (${edge.Description})` : '';
-            lines.push(`  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${desc} **[${next.EntityName}] ${next.Label}**`);
-        }
-        return lines.join('\n');
+        return DescribePathWithAnnotations(path, (ref) => this.nodeKey(ref, resolvedProvider));
+    }
+
+    /**
+     * Render up to top-k {@link GraphPath} entries as compact Markdown for LLM prompt injection,
+     * showing semantic tier badges, hop counts, costs, and physical index/scan annotations (MJ #6956).
+     */
+    public DescribePathsForPrompt(paths: readonly GraphPath[], provider?: IMetadataProvider): string {
+        const resolvedProvider = this.graphProvider(provider);
+        return DescribePathsWithAnnotations(paths, (ref) => this.nodeKey(ref, resolvedProvider));
     }
 
     /**
@@ -817,14 +894,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const discovered = new Map<string, DiscoveredNode>();
         const visibleByKey = new Map<string, GraphNodeView>();
         const maxNodes = limits.MaxNodes;
-        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey, asOfDate);
+        const activeEntitiesOnly = limits.ActiveEntitiesOnly === true;
+        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey, asOfDate, activeEntitiesOnly);
         let capped = false;
         const reachedStop = (): boolean => limits.StopAtKey != null && discovered.has(limits.StopAtKey);
 
         for (let hop = 1; hop <= limits.MaxDepth && frontier.length > 0 && !reachedStop(); hop++) {
             const stepEdges = await this.getEdgesForFrontier(graph, frontier.map((f) => f.Node), options, principals, dataProvider);
             const candidates = this.rankCandidates(stepEdges, frontier, discovered, minWeight, hop, dataProvider);
-            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy, asOfDate);
+            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly);
             const admitted = this.admitCandidates(candidates, visible, maxNodes, hop, discovered, visibleByKey);
             capped = capped || admitted.Capped;
             frontier = admitted.Next;
@@ -937,9 +1015,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         discovered: Map<string, DiscoveredNode>,
         visibleByKey: Map<string, GraphNodeView>,
         asOfDate?: Date | string,
+        activeEntitiesOnly = false,
     ): Promise<DiscoveredNode[]> {
         const normalized = seeds.map((s) => this.normalizeNodeRef(s, provider));
-        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy, asOfDate);
+        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly);
         const frontier: DiscoveredNode[] = [];
         for (const seed of normalized) {
             const key = this.nodeKey(seed, provider);
@@ -1516,6 +1595,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy = 'Hide',
         asOfDate?: Date | string,
+        activeEntitiesOnly = false,
     ): Promise<Map<string, GraphNodeView>> {
         if (candidates.length === 0 || principals.length === 0) {
             return new Map<string, GraphNodeView>();
@@ -1523,7 +1603,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         LoadCoreCanonMemberAdapters();
         const normalized = candidates.map((c) => this.normalizeNodeRef(c, provider));
         const perPrincipal = await Promise.all(
-            principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy, 0, asOfDate)),
+            principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy, 0, asOfDate, activeEntitiesOnly)),
         );
         const visible = perPrincipal[0];
         for (const other of perPrincipal.slice(1)) {
@@ -1606,6 +1686,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         stalePolicy: StaleMemberPolicy = 'Hide',
         policyDepth = 0,
         asOfDate?: Date | string,
+        activeEntitiesOnly = false,
     ): Promise<Map<string, GraphNodeView>> {
         const visible = new Map<string, GraphNodeView>();
         if (policyDepth > MAX_POLICY_DEPTH) {
@@ -1623,7 +1704,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             seen.add(key);
             const kind = metadataNodeKind(node.EntityName);
             if (kind) {
-                const view = await this.resolveMetadataNode(kind, node, key, principal, provider, includeProposed, stalePolicy);
+                const view = await this.resolveMetadataNode(kind, node, key, principal, provider, includeProposed, stalePolicy, activeEntitiesOnly);
                 if (view) {
                     visible.set(key, view);
                 }
@@ -1786,23 +1867,35 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider: GraphDataProvider,
         includeProposed: boolean,
         stalePolicy: StaleMemberPolicy,
+        activeEntitiesOnly = false,
     ): Promise<GraphNodeView | null> {
         const base = { Key: key, EntityName: kind, EntityID: provider.EntityByName(kind)?.ID ?? node.EntityID };
         if (kind === 'MJ: Entities') {
             const target = provider.EntityByID(node.RecordID);
-            return target && CanUserReadEntity(target, principal)
-                ? { ...base, RecordID: target.ID, Label: target.DisplayNameOrName || target.Name, Icon: target.Icon || null, Description: target.Description || null }
-                : null;
+            if (!target || !CanUserReadEntity(target, principal)) {
+                return null;
+            }
+            if (activeEntitiesOnly && !IsActiveEntityForPathSearch(target)) {
+                return null;
+            }
+            return { ...base, RecordID: target.ID, Label: target.DisplayNameOrName || target.Name, Icon: target.Icon || null, Description: target.Description || null };
         }
         if (kind === 'MJ: Entity Fields') {
             const entry = this.metadataIndex(provider).FieldsById.Get(node.RecordID);
-            return entry && CanUserReadEntity(entry.Entity, principal)
-                ? { ...base, RecordID: entry.Field.ID, Label: `${entry.Entity.Name}.${entry.Field.Name}`, Icon: entry.Entity.Icon || null, Description: entry.Field.Description || null }
-                : null;
+            if (!entry || !CanUserReadEntity(entry.Entity, principal)) {
+                return null;
+            }
+            if (activeEntitiesOnly && !IsActiveEntityForPathSearch(entry.Entity)) {
+                return null;
+            }
+            return { ...base, RecordID: entry.Field.ID, Label: `${entry.Entity.Name}.${entry.Field.Name}`, Icon: entry.Entity.Icon || null, Description: entry.Field.Description || null };
         }
         if (kind === 'MJ: Entity Alternate Base Views') {
             const entry = this.metadataIndex(provider).ViewsById.Get(node.RecordID);
             if (!entry || !CanUserReadEntity(entry.Entity, principal) || !entry.View.IsUsable) {
+                return null;
+            }
+            if (activeEntitiesOnly && !IsActiveEntityForPathSearch(entry.Entity)) {
                 return null;
             }
             const evaluation = await this.evaluateWithAdapter(kind, entry.View, provider);
