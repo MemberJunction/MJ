@@ -272,11 +272,10 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
       const roomName = input.RoomName?.trim() || `mj-${randomUUID()}`;
-      if (input.RoomName?.trim()) {
-        const access = await AuthorizeRoomAccess(roomName, user, provider);
-        if (!access.Authorized) {
-          return failure(access.Reason ?? 'Room access denied.', roomName);
-        }
+      // A generated room name is new and ad-hoc, so this admits any signed-in user and still refuses anonymous guests.
+      const access = await AuthorizeRoomAccess(roomName, user, provider);
+      if (!access.Authorized) {
+        return failure(access.Reason ?? 'Room access denied.', roomName);
       }
 
       // Resolve the AIAgentSession the bridge will reference. The bridge row FK-references
@@ -492,15 +491,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
-      const access = await AuthorizeRoomAccess(input.RoomName, user, provider);
+      const room = input.RoomName?.trim() ?? '';
+      const access = await AuthorizeRoomAccess(room, user, provider);
       if (!access.Authorized) {
         return { Success: false, ErrorMessage: access.Reason ?? 'Room access denied.', EgressID: '', Status: '' };
       }
-      const info = await new LiveKitEgressService().StartRoomRecording({ RoomName: input.RoomName, Layout: input.Layout });
+      const info = await new LiveKitEgressService().StartRoomRecording({ RoomName: room, Layout: input.Layout });
 
       // Best-effort: correlate the live recording with the room's Meeting-Room Conversation (if it exists
       // yet) by stamping its EgressID. Never fail the start on this — the stop-flow resolves/creates it.
-      void correlateRecordingStart(input.RoomName, info.EgressID, user, provider);
+      void correlateRecordingStart(room, info.EgressID, user, provider);
 
       return { Success: true, EgressID: info.EgressID, Status: info.Status };
     } catch (error) {

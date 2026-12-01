@@ -97,6 +97,9 @@ export class LiveKitEgressService {
    * @param egressId The egress id returned by {@link StartRoomRecording}.
    */
   public async GetRoomForEgress(egressId: string): Promise<string | null> {
+    if (!egressId?.trim()) {
+      return null; // an empty filter would list every egress
+    }
     const list = await this.client.listEgress({ egressId });
     return list[0]?.roomName || null;
   }

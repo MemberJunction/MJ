@@ -60,7 +60,7 @@ vi.mock('../resolvers/meetingRecordingRegistration', () => ({
   correlateRecordingStart: vi.fn(async () => true),
 }));
 
-import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput } from '../resolvers/RealtimeBridgeResolver';
+import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, StartLiveKitAgentRoomSessionInput } from '../resolvers/RealtimeBridgeResolver';
 import type { AppContext } from '../types.js';
 
 /** A resolver subclass that supplies a fake authenticated user (GetUserFromPayload is protected). */
@@ -116,6 +116,19 @@ describe('RealtimeBridgeResolver', () => {
     const refuse = () => h.authorizeRoomAccess.mockResolvedValueOnce({ Authorized: false, Reason: 'You are not a participant in this room.' });
     beforeEach(() => {
       for (const fn of [h.startRecording, h.stopRecording, h.stopAgent, h.stopAll, h.sendNotification, h.authorizeRoomAccess]) fn.mockClear();
+    });
+
+    it('checks a generated room too, so a refused caller starts no agent', async () => {
+      refuse();
+      const result = await resolver.StartLiveKitAgentRoomSession(Object.assign(new StartLiveKitAgentRoomSessionInput(), { AgentID: 'agent-1' }), ctx);
+      expect(result.Success).toBe(false);
+      expect(h.authorizeRoomAccess).toHaveBeenCalledWith(expect.stringMatching(/^mj-/), expect.anything(), null);
+    });
+
+    it('records the trimmed room name', async () => {
+      await resolver.StartLiveKitRecording(Object.assign(new LiveKitRecordingInput(), { RoomName: ' room-1 ' }), ctx);
+      expect(h.authorizeRoomAccess).toHaveBeenLastCalledWith('room-1', expect.anything(), null);
+      expect(h.startRecording).toHaveBeenCalledWith(expect.objectContaining({ RoomName: 'room-1' }));
     });
 
     it('starts no recording when the room check refuses', async () => {
