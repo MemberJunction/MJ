@@ -204,7 +204,6 @@ export function ComputeStatTileProps(input: StatTileInputProps = {}): ComputedSt
 
   const cssVars: Record<string, string> = {
     ...cardHostVars,
-    ...metric.CssVars,
   };
   if (safeSize !== STAT_TILE_DEFAULTS.Size) {
     cssVars['--_mj-stat-tile-padding'] =

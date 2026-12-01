@@ -61,6 +61,9 @@ describe('ComputeStatTileProps', () => {
     );
     expect(compact.CssVars['--_mj-card-explicit-padding']).toBeUndefined();
     expect(compact.CssVars['--_mj-card-explicit-gap']).toBeUndefined();
+    expect(compact.CssVars['--_mj-metric-min-height']).toBeUndefined();
+    expect(compact.CssVars['--_mj-metric-gap']).toBeUndefined();
+    expect(compact.CssVars['--_mj-tone-bg']).toContain('--mj-card-bg');
     expect(compact.Classes).toEqual([
       'mj-stat-tile',
       'mj-stat-tile-xs',

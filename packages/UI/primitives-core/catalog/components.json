@@ -1874,7 +1874,7 @@
     },
     {
       "component": "metric",
-      "description": "Large metric minimum block height",
+      "description": "Large-density (Density=\"lg\") metric minimum block height",
       "fallsBackTo": "--mj-control-height-lg",
       "name": "--mj-metric-lg-min-height",
       "tier": "component"
@@ -1895,7 +1895,7 @@
     },
     {
       "component": "metric",
-      "description": "Small metric minimum block height",
+      "description": "Small-density (Density=\"sm\") metric minimum block height",
       "fallsBackTo": "--mj-control-height-sm",
       "name": "--mj-metric-sm-min-height",
       "tier": "component"
@@ -1916,14 +1916,14 @@
     },
     {
       "component": "metric",
-      "description": "Extra-small compact metric internal stack gap",
+      "description": "Extra-small compact (Size=\"xs\" or Density=\"xs\") metric internal stack gap",
       "fallsBackTo": "--mj-space-0-5",
       "name": "--mj-metric-xs-gap",
       "tier": "component"
     },
     {
       "component": "metric",
-      "description": "Extra-small metric minimum block height",
+      "description": "Extra-small compact (Size=\"xs\" or Density=\"xs\") metric minimum block height",
       "fallsBackTo": "--mj-control-height-xs",
       "name": "--mj-metric-xs-min-height",
       "tier": "component"

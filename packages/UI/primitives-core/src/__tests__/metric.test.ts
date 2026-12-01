@@ -92,6 +92,11 @@ describe('ComputeMetricProps', () => {
       'var(--mj-metric-lg-min-height, var(--mj-control-height-lg))',
     );
 
+    const customDensity = ComputeMetricProps({ Density: 'xl' });
+    expect(customDensity.CssVars['--_mj-metric-min-height']).toBe(
+      'var(--mj-metric-xl-min-height, var(--mj-control-height-xl))',
+    );
+
     const emptyStringVal = ComputeMetricProps({ Value: '   ', Trend: null });
     expect(emptyStringVal.FormattedValue).toBe('—');
     expect(emptyStringVal.SafeTrend).toBe('flat');
