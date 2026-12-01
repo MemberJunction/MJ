@@ -6,12 +6,16 @@
       "Sets ONLY TrackRecordChanges so caching and other CodeGen-managed attributes stay at their defaults."
     ],
     "fields": {
-      "Name": "MJ: Entity Indexes",
-      "BaseView": "vwEntityIndexes",
+      "Name": "MJ: Entity Indices",
+      "BaseView": "vwEntityIndices",
       "TrackRecordChanges": false
     },
     "primaryKey": {
-      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Indexes"
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Indices"
+    },
+    "sync": {
+      "lastModified": "2026-12-01T13:18:58.268Z",
+      "checksum": "7bb049307266a3c42d20fab0595b418fcc9eb200504db23152333eccd2b3419f"
     }
   },
   {
@@ -22,6 +26,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Entity Index Fields"
+    },
+    "sync": {
+      "lastModified": "2026-12-01T13:18:58.281Z",
+      "checksum": "a850232a1edf03bc9cf2dfc49f40172215a4ed9f65f7da6dc632d899e8cdff52"
     }
   }
 ]

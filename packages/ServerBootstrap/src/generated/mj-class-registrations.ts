@@ -248,7 +248,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (560 classes)
+// @memberjunction/core-entities (563 classes)
 import {
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
@@ -548,6 +548,8 @@ import {
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -588,6 +590,7 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2485,6 +2488,8 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -2508,12 +2513,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJFeatureValueEntity,
     MJFieldSuggestionEntity,
     MJFileCategoryEntity,
-    MJFileEntity,
-    MJFileEntityRecordLinkEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFileEntity,
+    MJFileEntityRecordLinkEntity,
     MJFileStorageAccountEntity,
     MJFileStorageAccountPermissionEntity,
     MJFileStorageProviderEntity,
@@ -2529,6 +2534,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -2711,13 +2717,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
-    MJUserRecordLogEntity,
-    MJUserRoleEntity,
-    MJUserRoutineEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserRecordLogEntity,
+    MJUserRoleEntity,
+    MJUserRoutineEntity,
     MJUserRoutineRecipientEntity,
     MJUserRoutineRunEntity,
     MJUserSettingEntity,
@@ -2915,13 +2921,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     YouTubeGetVideoAnalyticsAction,
     YouTubeScheduleVideoAction,
     YouTubeSearchVideosAction,
-    YouTubeUpdateVideoMetadataAction,
-    YouTubeUploadVideoAction,
-    PDLEnrichPeopleAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    YouTubeUpdateVideoMetadataAction,
+    YouTubeUploadVideoAction,
+    PDLEnrichPeopleAction,
     AWSKMSKeySource,
     AzureKeyVaultKeySource,
     ConfigFileKeySource,
@@ -3119,13 +3125,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     FlowAgentType,
     ForEachStepHandler,
     GenericBinaryToolLibrary,
-    HandoffStepHandler,
-    IdentityVerificationChannelServer,
-    InteractiveComponentChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HandoffStepHandler,
+    IdentityVerificationChannelServer,
+    InteractiveComponentChannelServer,
     JSONToolLibrary,
     LimitsGetDiagnosticsServerOperation,
     LimitsPauseRunServerOperation,
@@ -3323,13 +3329,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
-    MJResourcePermissionEntityServer,
-    MJRoleEntityServer,
-    MJRowLevelSecurityFilterEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJResourcePermissionEntityServer,
+    MJRoleEntityServer,
+    MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
     MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
@@ -3527,13 +3533,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubGetRepositoryContextAction,
     GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
-    GitHubMergePullRequestAction,
-    GitHubReadRepositoryFileAction,
-    GitHubSearchCodeAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GitHubMergePullRequestAction,
+    GitHubReadRepositoryFileAction,
+    GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
@@ -3698,7 +3704,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1546;
+export const CLASS_REGISTRATIONS_COUNT = 1549;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

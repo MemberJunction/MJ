@@ -269,6 +269,8 @@ import { MJEntityFieldValueFormComponent } from "./Entities/MJEntityFieldValue/m
 import { MJEntityFormComponent } from "./Entities/MJEntity/mjentity.form.component";
 import { MJEntityFormContributionFormComponent } from "./Entities/MJEntityFormContribution/mjentityformcontribution.form.component";
 import { MJEntityFormOverrideFormComponent } from "./Entities/MJEntityFormOverride/mjentityformoverride.form.component";
+import { MJEntityIndexFieldFormComponent } from "./Entities/MJEntityIndexField/mjentityindexfield.form.component";
+import { MJEntityIndexFormComponent } from "./Entities/MJEntityIndex/mjentityindex.form.component";
 import { MJEntityOrganicKeyFormComponent } from "./Entities/MJEntityOrganicKey/mjentityorganickey.form.component";
 import { MJEntityOrganicKeyRelatedEntityFormComponent } from "./Entities/MJEntityOrganicKeyRelatedEntity/mjentityorganickeyrelatedentity.form.component";
 import { MJEntityPermissionFormComponent } from "./Entities/MJEntityPermission/mjentitypermission.form.component";
@@ -308,6 +310,7 @@ import { MJGraphEdgeProviderFormComponent } from "./Entities/MJGraphEdgeProvider
 import { MJGraphEdgeTypeEndpointFormComponent } from "./Entities/MJGraphEdgeTypeEndpoint/mjgraphedgetypeendpoint.form.component";
 import { MJGraphEdgeTypeFormComponent } from "./Entities/MJGraphEdgeType/mjgraphedgetype.form.component";
 import { MJGraphFormComponent } from "./Entities/MJGraph/mjgraph.form.component";
+import { MJGraphLinkFormComponent } from "./Entities/MJGraphLink/mjgraphlink.form.component";
 import { MJGraphPermissionFormComponent } from "./Entities/MJGraphPermission/mjgraphpermission.form.component";
 import { MJGraphTypeFormComponent } from "./Entities/MJGraphType/mjgraphtype.form.component";
 import { MJIdentityClaimFormComponent } from "./Entities/MJIdentityClaim/mjidentityclaim.form.component";
@@ -1008,6 +1011,7 @@ declarations: [
     MJFeaturePipelineTypeFormComponent,
     MJGeneratedCodeFormComponent,
     MJGraphConceptTypeFormComponent,
+    MJGraphLinkFormComponent,
     MJInteractionLinkFormComponent,
     MJMLTrainingRunFormComponent,
     MJUserApplicationEntityFormComponent
@@ -1098,6 +1102,7 @@ declarations: [
     MJCompanyIntegrationFormComponent,
     MJConversationTypeFormComponent,
     MJEntityActionInvocationFormComponent,
+    MJEntityIndexFieldFormComponent,
     MJMCPServerFormComponent,
     MJPermissionDomainFormComponent,
     MJRecordChangeReplayRunFormComponent,
@@ -1163,6 +1168,7 @@ declarations: [
     MJCommunicationActivityFormComponent,
     MJCompanyIntegrationRunDetailFormComponent,
     MJConversationArtifactFormComponent,
+    MJEntityIndexFormComponent,
     MJEntityOrganicKeyRelatedEntityFormComponent,
     MJEntitySettingFormComponent,
     MJMagicLinkInviteAllowedPathFormComponent,

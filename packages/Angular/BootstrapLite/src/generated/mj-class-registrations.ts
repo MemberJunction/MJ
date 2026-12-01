@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (560 classes)
+// @memberjunction/core-entities (563 classes)
 import {
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
@@ -337,6 +337,8 @@ import {
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -377,6 +379,7 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -1168,6 +1171,8 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -1208,6 +1213,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -1253,13 +1259,13 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMLPredictionUnitEntity,
     MJMLScoringRunEntity,
     MJMLTrainingPipelineEntity,
-    MJMLTrainingRunEntity,
-    MJMLTrainingSnapshotEntity,
-    MJMagicLinkInviteAllowedDomainEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJMLTrainingRunEntity,
+    MJMLTrainingSnapshotEntity,
+    MJMagicLinkInviteAllowedDomainEntity,
     MJMagicLinkInviteAllowedPathEntity,
     MJMagicLinkInviteApplicationEntity,
     MJMagicLinkInviteEntity,
@@ -1457,13 +1463,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJFeaturePipelineVersionEntityExtended,
     MJRecordProcessEntityExtended,
     RecordProcessRunnerUXComponent,
-    AngularGraphQLDataProvider,
-    CalendarViewType,
-    CardsViewType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    AngularGraphQLDataProvider,
+    CalendarViewType,
+    CardsViewType,
     GridViewType,
     MapViewType,
     TimelineViewType,
@@ -1626,7 +1632,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 748;
+export const CLASS_REGISTRATIONS_COUNT = 751;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

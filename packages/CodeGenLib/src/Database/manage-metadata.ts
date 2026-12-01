@@ -7280,6 +7280,16 @@ export class ManageMetadataBase {
    }
 
    /**
+    * Public entry point for re-syncing `EntityIndex` and `EntityIndexField` rows after
+    * `manageSQLScriptsAndExecution` creates any new `IDX_AUTO_MJ_FKEY_*` indexes, so
+    * CodeGen converges in a single pass instead of waiting for a second run.
+    */
+   public async SyncEntityIndexes(pool: CodeGenConnection): Promise<boolean> {
+      const excludeSchemas = configInfo.excludeSchemas ?? [];
+      return this.syncEntityIndexes(pool, excludeSchemas);
+   }
+
+   /**
     * Makes `EntityIndex` and `EntityIndexField` match the database catalog (#6801) for every
     * non-virtual entity outside `excludeSchemas`. Preserves `Proposed` and `Rejected` rows,
     * promotes `Proposed` rows to `Active` when they appear in the database, and tags
