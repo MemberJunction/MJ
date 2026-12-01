@@ -11,6 +11,7 @@ import {
 } from '@memberjunction/core';
 import type { IMetadataProvider, PermissionAction, RunViewParams, RunViewResult } from '@memberjunction/core';
 import {
+    BuildGraphLinkTargetFilter,
     EvaluateGraphLinkWriteAccess,
     GRAPH_LINK_ACCESS_DENIED_MESSAGE,
     IsGraphLinkAdminUser,
@@ -22,6 +23,7 @@ import {
 } from '../custom/MJGraphLinkEntityServer.server';
 import {
     GRAPH_PERMISSION_DEPENDENT_ENTITIES,
+    InvalidateDependentGraphCaches,
     MJGraphPermissionEntityServer,
 } from '../custom/MJGraphPermissionEntityServer.server';
 import { MJUserRoleEntityServer } from '../custom/MJUserRoleEntityServer.server';
@@ -344,10 +346,43 @@ describe('MJGraphLinkEntityServer invariants & access gate (D70, Findings 265, 2
             const descOnly = createLink(provider, true, new Set(['Description']));
             expect(await descOnly.inst.Save()).toBe(true);
             expect(rvMock).not.toHaveBeenCalled();
+
+            // 5. Moving a saved link to another graph (GraphID dirty) -> re-checks target readability (Finding 336)
+            rvMock.mockClear();
+            const moveDenied = createLink(provider, true, new Set(['GraphID']));
+            expect(await moveDenied.inst.Save()).toBe(false);
+            expect(moveDenied.results[0].Message).toBe(GRAPH_LINK_ACCESS_DENIED_MESSAGE);
+            expect(rvMock).toHaveBeenCalledTimes(1);
         } finally {
             saveSpy.mockRestore();
             fromMdSpy.mockRestore();
         }
+    });
+
+    it('builds safe SQL filters with escaping, case-normalized PK names, SQL Server N prefix, and non-key refusal (Findings 337, 338)', () => {
+        // SQL Server Unicode prefix + single-quote escaping + case-insensitive PK lookup
+        const injectedKey = new CompositeKey([{ FieldName: 'id', Value: "x' OR 1=1 --" }]);
+        expect(BuildGraphLinkTargetFilter(rolesEntity, injectedKey, 'sqlserver')).toBe(
+            "[ID] = N'x'' OR 1=1 --'",
+        );
+
+        // PostgreSQL omits N prefix
+        expect(BuildGraphLinkTargetFilter(rolesEntity, injectedKey, 'postgresql')).toBe(
+            "[ID] = 'x'' OR 1=1 --'",
+        );
+
+        // Composite PK with mixed casing normalizes to canonical entity PK column names
+        const compKey = new CompositeKey([
+            { FieldName: 'orderid', Value: '11055' },
+            { FieldName: 'LINENO', Value: '3' },
+        ]);
+        expect(BuildGraphLinkTargetFilter(orderLineEntity, compKey, 'sqlserver')).toBe(
+            "[OrderID] = N'11055' AND [LineNo] = N'3'",
+        );
+
+        // Non-PK field name is refused (returns null)
+        const nonKey = new CompositeKey([{ FieldName: 'Name', Value: 'Admin' }]);
+        expect(BuildGraphLinkTargetFilter(rolesEntity, nonKey, 'sqlserver')).toBeNull();
     });
 });
 
@@ -402,6 +437,12 @@ describe('Graph RLS cache invalidation on MJGraphPermissionEntityServer & MJUser
             for (const name of GRAPH_PERMISSION_DEPENDENT_ENTITIES) {
                 expect(invSpy).toHaveBeenCalledWith(name, provider);
             }
+
+            // Finding 332: missing/invalid provider MUST NOT fall back to global `undefined`
+            invSpy.mockClear();
+            await InvalidateDependentGraphCaches(null, 'TestCaller');
+            await InvalidateDependentGraphCaches({}, 'TestCaller');
+            expect(invSpy).not.toHaveBeenCalled();
         } finally {
             saveSpy.mockRestore();
             delSpy.mockRestore();

@@ -446,17 +446,30 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
         const sortedCandidates = Array.from(candidateRefs.entries())
             .sort((a, b) => a[1].BestPriority - b[1].BestPriority || compareOrdinal(a[0], b[0]));
 
-        // Filter candidates through visibility BEFORE raising `limitReached` so hidden/unreadable
-        // neighbors never trigger a false node-limit truncation (Review 11).
-        const resolved = await input.ResolveVisibleNodes(sortedCandidates.map((c) => c[1].Ref));
+        // Findings 339 & Review 11: filter candidates through visibility in priority order in bounded
+        // batches (never sending unbounded hub neighborhoods in one ResolveVisibleNodes call), stopping
+        // as soon as `remainingBudget` visible nodes are admitted AND one extra visible candidate
+        // confirms `limitReached`, or all candidates are exhausted.
+        const remainingBudget = Math.max(0, maxNodes - visibleByKey.size);
         const visibleNewCandidates: Array<[string, GraphNodeView]> = [];
-        for (const [key] of sortedCandidates) {
-            const view = resolved.get(key);
-            if (view && !visibleByKey.has(key)) {
-                visibleNewCandidates.push([key, view]);
+        const minBatchSize = Math.max(1, Math.min(maxNodes, 25));
+        let cursor = 0;
+        while (cursor < sortedCandidates.length && visibleNewCandidates.length <= remainingBudget) {
+            const needed = remainingBudget + 1 - visibleNewCandidates.length;
+            const batchSize = Math.max(needed, minBatchSize);
+            const batch = sortedCandidates.slice(cursor, cursor + batchSize);
+            cursor += batch.length;
+            const resolved = await input.ResolveVisibleNodes(batch.map((c) => c[1].Ref));
+            for (const [key] of batch) {
+                const view = resolved.get(key);
+                if (view && !visibleByKey.has(key)) {
+                    visibleNewCandidates.push([key, view]);
+                    if (visibleNewCandidates.length > remainingBudget) {
+                        break;
+                    }
+                }
             }
         }
-        const remainingBudget = Math.max(0, maxNodes - visibleByKey.size);
         if (visibleNewCandidates.length > remainingBudget) {
             limitReached = true;
         }

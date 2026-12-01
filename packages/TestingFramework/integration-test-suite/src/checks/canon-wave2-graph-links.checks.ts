@@ -27,6 +27,7 @@ import {
     AUTHORITATIVE_FOR_EDGE_TYPE,
     CanonGraphEngine,
     GraphEngine,
+    MJEntityPermissionEntity,
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
@@ -37,6 +38,10 @@ import {
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import { GRAPH_LINK_ACCESS_DENIED_MESSAGE } from '@memberjunction/core-entities-server';
+import {
+    CreateRestrictedRoleAndUser,
+    DeleteRecordChangesForEntityRecord,
+} from './canon-wave2-security.fixtures';
 import {
     BasePipelineStage,
     ExtractSectionConceptsRequest,
@@ -589,38 +594,47 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                 );
                 assertNeutralDenial(rlsDeniedTarget, 'RLS-unreadable target record');
 
-                // Real record from an entity where UI role lacks CanRead (entity-level denial)
-                const deniedEntity = ctx.Provider.Entities.find(
-                    (e) =>
-                        e.PrimaryKeys.length === 1 &&
-                        !e.GetUserPermisions(restrictedUser).CanRead &&
-                        e.Name === 'MJ: Entity Permissions',
+                // Real record from an entity where caller genuinely lacks CanRead (Finding 331a: unconditional)
+                const noRoleReadActor = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `w2l3_entdeny_${tag}`,
+                    ReadEntities: ['MJ: Graphs'],
+                });
+                const glPerm = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
+                glPerm.NewRecord();
+                glPerm.EntityID = graphLinksMeta.ID;
+                glPerm.RoleID = noRoleReadActor.RoleID;
+                glPerm.CanRead = true;
+                glPerm.CanCreate = true;
+                glPerm.CanUpdate = true;
+                glPerm.CanDelete = true;
+                Assert(await glPerm.Save(), `Failed granting Graph Links perm to restricted role: ${glPerm.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', glPerm.ID);
+                    Assert(await glPerm.Delete(), `Failed deleting temp Graph Links perm: ${glPerm.LatestResult?.CompleteMessage}`);
+                });
+                await ctx.Provider.Refresh();
+                await saveGraphPermission(ctx, graphA.ID, { UserID: noRoleReadActor.User.ID }, 'Use', cleanups);
+                const refreshedRolesMeta = requireDefined(ctx.Provider.EntityByName('MJ: Roles'), 'MJ: Roles not found');
+                Assert(
+                    !refreshedRolesMeta.GetUserPermisions(noRoleReadActor.User).CanRead,
+                    'Expected restricted role to genuinely lack Read on MJ: Roles (Finding 331a)',
                 );
-                if (deniedEntity) {
-                    const pkName = deniedEntity.PrimaryKeys[0].Name;
-                    const oneRow = await rv.RunView<Record<string, string>>(
-                        { EntityName: deniedEntity.Name, Fields: [pkName], MaxRows: 1, ResultType: 'simple' },
-                        ctx.User,
-                    );
-                    if (oneRow.Success && oneRow.Results.length === 1) {
-                        const entityDeniedTarget = await ctx.Provider.GetEntityObject<MJGraphLinkEntity>(
-                            'MJ: Graph Links',
-                            restrictedUser,
-                        );
-                        entityDeniedTarget.NewRecord();
-                        entityDeniedTarget.GraphID = graphA.ID;
-                        entityDeniedTarget.EntityID = deniedEntity.ID;
-                        entityDeniedTarget.RecordID = String(oneRow.Results[0][pkName]);
-                        entityDeniedTarget.LinkType = 'References';
-                        Assert(
-                            !(await entityDeniedTarget.Save()),
-                            `Expected link to entity-Read-denied '${deniedEntity.Name}' record to be refused (Finding 294)`,
-                        );
-                        assertNeutralDenial(entityDeniedTarget, 'Entity-denied target record');
-                    }
-                }
+                const entityDeniedTarget = await ctx.Provider.GetEntityObject<MJGraphLinkEntity>(
+                    'MJ: Graph Links',
+                    noRoleReadActor.User,
+                );
+                entityDeniedTarget.NewRecord();
+                entityDeniedTarget.GraphID = graphA.ID;
+                entityDeniedTarget.EntityID = refreshedRolesMeta.ID;
+                entityDeniedTarget.RecordID = uiRoleId;
+                entityDeniedTarget.LinkType = 'References';
+                Assert(
+                    !(await entityDeniedTarget.Save()),
+                    'Expected link to entity-Read-denied MJ: Roles record to be refused (Findings 294, 331a)',
+                );
+                assertNeutralDenial(entityDeniedTarget, 'Entity-denied target record');
 
-                // 7. User-direct 'None' overrides role-level 'Use' on create, update, AND delete (Finding 293)
+                // 7. Role-level 'Use' alone allows writes, then user-direct 'None' overrides it (Findings 293, 331c)
                 const loadedWhileAllowed = await ctx.Provider.GetEntityObject<MJGraphLinkEntity>(
                     'MJ: Graph Links',
                     CompositeKey.FromID(ownerLink.ID),
@@ -628,6 +642,16 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                 );
                 Assert(await permA.Delete(), `Failed deleting user permA before role+deny check: ${permA.LatestResult?.CompleteMessage}`);
                 await saveGraphPermission(ctx, graphA.ID, { RoleID: uiRoleId }, 'Use', cleanups);
+
+                const roleUseProbe = await ctx.Provider.GetEntityObject<MJGraphLinkEntity>('MJ: Graph Links', restrictedUser);
+                roleUseProbe.NewRecord();
+                roleUseProbe.GraphID = graphA.ID;
+                roleUseProbe.EntityID = rolesMeta.ID;
+                roleUseProbe.RecordID = uiRoleId;
+                roleUseProbe.LinkType = 'Scope';
+                Assert(await roleUseProbe.Save(), `Role-level Use alone must allow create before None deny: ${roleUseProbe.LatestResult?.CompleteMessage}`);
+                Assert(await roleUseProbe.Delete(), `Role-level Use alone must allow delete before None deny: ${roleUseProbe.LatestResult?.CompleteMessage}`);
+
                 await saveGraphPermission(ctx, graphA.ID, { UserID: restrictedUser.ID }, 'None', cleanups);
 
                 const deniedCreate = await ctx.Provider.GetEntityObject<MJGraphLinkEntity>(
@@ -826,14 +850,14 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                     };
                 };
 
-                // Deterministic GraphStage extraction helper (no live LLM)
+                // Deterministic GraphStage extraction helper (no live LLM; same concept name in both passes, Finding 338)
                 const runDeterministicExtractionPass = async (passTag: string) => {
                     const extractFixture = await CreateDbFixture(ctx, cleanups, {
                         suffix: `w2l4-ext-${passTag}-${tag}`,
                         graph: tempCanonGraph,
                         chunkTexts: [`Deterministic parity extraction check for ${tag}.`],
                     });
-                    const extractedName = `W2L4 Extracted Concept ${passTag} ${tag}`;
+                    const extractedName = `W2L4 Extracted Concept ${tag}`;
                     const stubExtractor: IGraphModelExtractor = {
                         CanResolveModel: async () => ({ Resolved: true }),
                         ExtractSection: async (req: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> => ({
@@ -898,6 +922,10 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                     `Expected real ContentSource A to rank first at Bylaws (${bylawsTier.Rank}), got ${JSON.stringify(beforeOwner.rankedIds)}`,
                 );
                 AssertEqual(beforeExtraction.extractedCount, 1, 'Expected deterministic extraction pass to produce 1 concept');
+                // Finding 331b: prove restricted reader baseline is non-empty before asserting parity
+                Assert(beforeReader.tempGraphReadable, 'Expected restricted reader to see tempCanonGraph before links exist');
+                Assert(beforeReader.visibleNodes.length >= 1, 'Expected restricted reader to see >=1 visible node before links exist');
+                Assert(beforeReader.resolvedIds.length >= 1, 'Expected restricted reader to resolve parity concept before links exist');
 
                 // Add GraphLink rows across all 5 LinkTypes pointing to ACTUAL nodes in the subgraph under test
                 const linkTargets: Array<{

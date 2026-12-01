@@ -1074,4 +1074,41 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         expect(res.Paths).toHaveLength(1);
         expect(res.LimitReached).toBe(false);
     });
+
+    it('bounds ResolveVisibleNodes calls on high-degree hubs via priority-ordered batching (Finding 339)', async () => {
+        const entries: Array<[string, string]> = [
+            [NODE_A, 'HubStart'],
+            [NODE_T, 'Target'],
+        ];
+        const edges: GraphEdgeView[] = [];
+        for (let i = 0; i < 1000; i++) {
+            const id = `F0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
+            entries.push([id, `Neighbor_${i}`]);
+            edges.push(makeRefEdge({ id: `e-hub-${i}`, fromId: NODE_A, toId: id }));
+        }
+        edges.push(makeRefEdge({ id: 'e-to-t', fromId: `F0000000-0000-4000-8000-${String(1).padStart(12, '0')}`, toId: NODE_T }));
+
+        const nodes = makeNodeMap(entries);
+        const base = makeGraphCallbacks(nodes, edges);
+        let totalResolvedCandidates = 0;
+        const res = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 2,
+            MaxNodes: 10,
+            MaxPaths: 1,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            GetEdgesForFrontier: base.GetEdgesForFrontier,
+            ResolveVisibleNodes: async (candidates) => {
+                totalResolvedCandidates += candidates.length;
+                return base.ResolveVisibleNodes(candidates);
+            },
+        });
+
+        expect(res.LimitReached).toBe(true);
+        expect(res.NodesExpanded).toBeLessThanOrEqual(10);
+        // Must resolve only endpoints (2) + bounded first batch (~10), NEVER all 1,000 hub neighbors
+        expect(totalResolvedCandidates).toBeLessThanOrEqual(30);
+    });
 });

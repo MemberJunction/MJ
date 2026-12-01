@@ -2,26 +2,15 @@ import {
     BaseEntity,
     EntityDeleteOptions,
     EntitySaveOptions,
-    LocalCacheManager,
-    LogError,
 } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJGraphPermissionEntity } from '@memberjunction/core-entities';
-import { IsGraphLinkMetadataProvider } from './MJGraphLinkEntityServer.server';
+import {
+    GRAPH_PERMISSION_DEPENDENT_ENTITIES,
+    InvalidateDependentGraphCaches,
+} from './graphRlsCacheInvalidation';
 
-/**
- * Entities whose row-level security filters read `MJ: Graph Permissions` and `MJ: User Roles`.
- * Any grant, level change, `'None'` deny mutation on `MJ: Graph Permissions`, or role membership
- * change on `MJ: User Roles` invalidates cached RunView slots for these entities immediately so
- * callers neither miss a newly granted row nor see a revoked/denied row within the server cache
- * freshness window (D4 / D70 / Finding 295).
- */
-export const GRAPH_PERMISSION_DEPENDENT_ENTITIES = [
-    'MJ: Graphs',
-    'MJ: Graph Concepts',
-    'MJ: Graph Edges',
-    'MJ: Graph Links',
-] as const;
+export { GRAPH_PERMISSION_DEPENDENT_ENTITIES, InvalidateDependentGraphCaches };
 
 /**
  * Server-side entity class for `MJ: Graph Permissions`.
@@ -39,7 +28,7 @@ export class MJGraphPermissionEntityServer extends MJGraphPermissionEntity {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const saved = await super.Save(options);
         if (saved) {
-            await this.invalidateDependentGraphCaches();
+            await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJGraphPermissionEntityServer');
         }
         return saved;
     }
@@ -47,20 +36,8 @@ export class MJGraphPermissionEntityServer extends MJGraphPermissionEntity {
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         const deleted = await super.Delete(options);
         if (deleted) {
-            await this.invalidateDependentGraphCaches();
+            await InvalidateDependentGraphCaches(this.ProviderToUse, 'MJGraphPermissionEntityServer');
         }
         return deleted;
-    }
-
-    private async invalidateDependentGraphCaches(): Promise<void> {
-        const provider = IsGraphLinkMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
-        for (const entityName of GRAPH_PERMISSION_DEPENDENT_ENTITIES) {
-            try {
-                await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, provider);
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                LogError(`MJGraphPermissionEntityServer: failed to invalidate cache for "${entityName}": ${msg}`);
-            }
-        }
     }
 }

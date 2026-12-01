@@ -6,6 +6,7 @@ import {
     EntityInfo,
     EntitySaveOptions,
     IMetadataProvider,
+    LogError,
     PermissionAction,
     RunView,
     UserInfo,
@@ -14,7 +15,9 @@ import {
     ValidationResult,
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDSet } from '@memberjunction/global';
-import { GraphPermissionProvider, MJGraphLinkEntity } from '@memberjunction/core-entities';
+import { GraphAccessPolicyRegistry, GraphEngine, GraphPermissionProvider, MJGraphLinkEntity } from '@memberjunction/core-entities';
+import { IsGraphLinkMetadataProvider } from './graphRlsCacheInvalidation';
+export { IsGraphLinkMetadataProvider };
 
 /** Maximum character length permitted for `MJ: Graph Links.RecordID` (Finding 262). */
 export const MAX_GRAPH_LINK_RECORD_ID_LENGTH = 700;
@@ -34,21 +37,6 @@ const GRAPH_ADMIN_ROLE_NAMES = new Set([
     'admin',
     'administration',
 ]);
-
-/**
- * Type guard narrowing a provider reference to {@link IMetadataProvider} without falling back to
- * the global metadata provider.
- */
-export function IsGraphLinkMetadataProvider(candidate: object | null | undefined): candidate is IMetadataProvider {
-    return (
-        candidate != null &&
-        'Entities' in candidate &&
-        'EntityByID' in candidate &&
-        typeof candidate.EntityByID === 'function' &&
-        'EntityByName' in candidate &&
-        typeof candidate.EntityByName === 'function'
-    );
-}
 
 /**
  * Returns true when `user` is an Owner or holds an Administrator role, matching the
@@ -165,9 +153,38 @@ export type LinkedRecordReadabilityChecker = (
 ) => Promise<boolean>;
 
 /**
+ * Builds the `ExtraFilter` predicate matching `compositeKey` against `entity.PrimaryKeys`
+ * (Findings 294, 337, 338). Rejects any non-primary-key field name (`null`), normalizes column
+ * names from entity metadata, escapes string values via `EscapeSQLString`, and uses Unicode `N'...'`
+ * literals on SQL Server so non-ASCII keys are never coerced.
+ */
+export function BuildGraphLinkTargetFilter(
+    entity: EntityInfo,
+    compositeKey: CompositeKey,
+    platformKey?: string,
+): string | null {
+    const pkNameByLower = new Map<string, string>();
+    for (const pk of entity.PrimaryKeys) {
+        pkNameByLower.set(pk.Name.trim().toLowerCase(), pk.Name);
+    }
+    const literalPrefix = platformKey === 'postgresql' ? '' : 'N';
+    const predicates: string[] = [];
+    for (const kv of compositeKey.KeyValuePairs) {
+        const canonicalName = pkNameByLower.get(kv.FieldName.trim().toLowerCase());
+        if (!canonicalName) {
+            return null;
+        }
+        predicates.push(`[${canonicalName}] = ${literalPrefix}'${EscapeSQLString(String(kv.Value))}'`);
+    }
+    return predicates.length > 0 ? predicates.join(' AND ') : null;
+}
+
+/**
  * Verifies in one `RunView` call (`MaxRows: 1`, `ResultType: 'simple'`) that the linked record
  * exists and is readable by `user`. Using `RunView` enforces entity-level Read permissions,
  * Read RLS filters, and PostRunView row-level ACL hooks without invoking subclass Load hooks.
+ * When the target entity also has a graph node access policy (e.g. `MJ: AI Agents`, `MJ: AI Skills`
+ * whose ACLs live in permission tables rather than RLS), verifies that policy too (Finding 336).
  */
 async function defaultCheckLinkedRecordReadable(
     entity: EntityInfo,
@@ -175,43 +192,62 @@ async function defaultCheckLinkedRecordReadable(
     user: UserInfo,
     provider: IMetadataProvider,
 ): Promise<boolean> {
-    const pkNameByLower = new Map<string, string>();
-    for (const pk of entity.PrimaryKeys) {
-        pkNameByLower.set(pk.Name.trim().toLowerCase(), pk.Name);
-    }
-    const predicates: string[] = [];
-    for (const kv of compositeKey.KeyValuePairs) {
-        const canonicalName = pkNameByLower.get(kv.FieldName.trim().toLowerCase());
-        if (!canonicalName) {
-            return false;
-        }
-        predicates.push(`[${canonicalName}] = '${EscapeSQLString(String(kv.Value))}'`);
-    }
-    if (predicates.length === 0) {
+    const platformKey = 'PlatformKey' in provider && typeof provider.PlatformKey === 'string'
+        ? provider.PlatformKey
+        : undefined;
+    const extraFilter = BuildGraphLinkTargetFilter(entity, compositeKey, platformKey);
+    if (!extraFilter) {
         return false;
     }
 
     const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | number | boolean | null>>(
         {
             EntityName: entity.Name,
-            ExtraFilter: predicates.join(' AND '),
+            ExtraFilter: extraFilter,
             Fields: entity.PrimaryKeys.map((pk) => pk.Name),
             MaxRows: 1,
             ResultType: 'simple',
         },
         user,
     );
-    return res.Success === true && Array.isArray(res.Results) && res.Results.length === 1;
+    if (res.Success !== true) {
+        LogError(
+            `MJGraphLinkEntityServer: target readability RunView failed for entity '${entity.Name}' (${entity.ID}): ${res.ErrorMessage ?? 'unknown error'}`,
+        );
+        return false;
+    }
+    if (!Array.isArray(res.Results) || res.Results.length !== 1) {
+        return false;
+    }
+
+    // Finding 336: entities with table-backed node access policies (such as AI Agents and AI Skills)
+    // must also pass the caller's graph visibility check so hidden records cannot be linked.
+    if (GraphAccessPolicyRegistry.GetNodePolicy(entity.Name)) {
+        const recordId = compositeKey.KeyValuePairs.length === 1
+            ? String(compositeKey.KeyValuePairs[0].Value)
+            : compositeKey.ToConcatenatedString();
+        const visible = await GraphEngine.Instance.FilterNodesForUser(
+            [{ EntityName: entity.Name, EntityID: entity.ID, RecordID: recordId }],
+            user,
+            undefined,
+            { Provider: provider },
+        );
+        if (visible.size === 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
  * Verifies that `(entityId, recordId)` names a real record that `user` is permitted to read
- * (entity Read permission + Read RLS filter + PostRunView ACL hooks, Finding 294).
+ * (entity Read permission + Read RLS filter + PostRunView ACL hooks + graph node policy,
+ * Findings 294, 333, 336).
  *
  * Parses both scalar and composite `RecordID` values via {@link CompositeKey.FromRecordID}.
  * Every failure (unknown entity, invalid key shape, nonexistent record, unreadable record, or
  * provider error) fails closed with {@link GRAPH_LINK_ACCESS_DENIED_MESSAGE} so callers can never
- * probe whether a hidden record exists.
+ * probe whether a hidden record exists, while operational faults are logged via `LogError`.
  */
 export async function VerifyGraphLinkTargetReadable(
     user: UserInfo | null | undefined,
@@ -233,7 +269,11 @@ export async function VerifyGraphLinkTargetReadable(
     let compositeKey: CompositeKey;
     try {
         compositeKey = CompositeKey.FromRecordID(targetEntity, trimmedRecordId);
-    } catch {
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(
+            `MJGraphLinkEntityServer: failed parsing RecordID '${trimmedRecordId}' for entity '${targetEntity.Name}' (${targetEntity.ID}): ${msg}`,
+        );
         return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
     }
 
@@ -250,7 +290,11 @@ export async function VerifyGraphLinkTargetReadable(
             return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
         }
         return { Allowed: true };
-    } catch {
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(
+            `MJGraphLinkEntityServer: target readability check threw for entity '${targetEntity.Name}' (${targetEntity.ID}), RecordID '${trimmedRecordId}': ${msg}`,
+        );
         return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
     }
 }
@@ -398,7 +442,12 @@ export class MJGraphLinkEntityServer extends MJGraphLinkEntity {
 
         const entityIdField = this.GetFieldByName('EntityID');
         const recordIdField = this.GetFieldByName('RecordID');
-        const targetChanged = !this.IsSaved || entityIdField?.Dirty === true || recordIdField?.Dirty === true;
+        // Finding 336: also re-check target readability when moving a link to another graph.
+        const targetChanged =
+            !this.IsSaved ||
+            entityIdField?.Dirty === true ||
+            recordIdField?.Dirty === true ||
+            graphIdField?.Dirty === true;
         if (targetChanged) {
             const targetCheck = await VerifyGraphLinkTargetReadable(
                 this.ContextCurrentUser,
