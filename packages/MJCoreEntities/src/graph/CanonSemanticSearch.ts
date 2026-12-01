@@ -1,4 +1,4 @@
-import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, LogStatus, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import { ApplicationSettingEngine } from '../engines/ApplicationSettingEngine';
@@ -195,9 +195,9 @@ export async function ExecuteSemanticConceptResolution(
     // Finding 249: resolve "now" ONCE for the entire semantic resolution call.
     const effectiveAsOf = ResolveEffectiveAsOfDate(input.Options?.AsOfDate);
 
-    // Finding 254: when readable graphs contain concepts outside the effective window at effectiveAsOf,
-    // widen the vector fetch budget so expired/future concepts cannot crowd out effective concepts
-    // before post-search visibility and date filtering, then truncate surviving hits to topK.
+    // Findings 254 & 314: when readable graphs contain concepts outside the effective window at
+    // effectiveAsOf, widen the vector fetch budget progressively so expired/future concepts cannot
+    // crowd out topK in-effect concepts past 200, and log loudly if the safety ceiling is hit.
     const allowedGraphIds = new UUIDSet(input.ReadableGraphs.map((g) => g.ID));
     let ineffectiveInScope = 0;
     for (const c of GraphEngine.Instance.Concepts) {
@@ -209,84 +209,112 @@ export async function ExecuteSemanticConceptResolution(
             ineffectiveInScope++;
         }
     }
-    const MAX_OVERFETCH_TOP_K = 200; // Caps vector over-fetch headroom when many expired concepts share the index
-    const providerTopK =
-        ineffectiveInScope > 0 ? Math.min(Math.max(topK, MAX_OVERFETCH_TOP_K), topK + ineffectiveInScope) : topK;
-
-    let searchResult: SemanticConceptSearchResult;
-    try {
-        searchResult = await input.SearchProvider.SearchConcepts({
-            QueryText: query,
-            GraphIDs: input.ReadableGraphs.map((g) => g.ID),
-            TopK: providerTopK,
-            MinScore: minScore,
-            ContextUser: input.ContextUser,
-            Provider: input.Provider,
-        });
-    } catch (error: unknown) {
-        const reason = error instanceof Error ? error.message : String(error);
-        return {
-            Status: 'NoMatch',
-            Matches: [],
-            Candidates: [],
-            CoverageScore: 0,
-            UnavailableReason: reason || 'Semantic concept search failed.',
-        };
-    }
-
-    if (!searchResult.Ok) {
-        return {
-            Status: 'NoMatch',
-            Matches: [],
-            Candidates: [],
-            CoverageScore: 0,
-            UnavailableReason: searchResult.UnavailableReason ?? 'Semantic concept search is unavailable.',
-        };
-    }
-
-    const dedupedHits = deduplicateScopedHits(searchResult.Hits, allowedGraphIds, minScore);
-    if (dedupedHits.length === 0) {
-        return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
-    }
+    const INITIAL_OVERFETCH_TOP_K = 200; // Initial vector over-fetch window before progressive widening
+    const MAX_OVERFETCH_TOP_K = 2000; // Safety ceiling for progressive vector widening when hundreds of expired concepts share the index
+    const desiredBudget = ineffectiveInScope > 0 ? topK + ineffectiveInScope : topK;
+    const maxBudget = Math.min(Math.max(topK, desiredBudget), Math.max(topK, MAX_OVERFETCH_TOP_K));
+    let currentTopK =
+        ineffectiveInScope > 0 ? Math.min(Math.max(topK, INITIAL_OVERFETCH_TOP_K), maxBudget) : topK;
 
     const conceptEntity = input.Provider.EntityByName(CONCEPT_ENTITY);
     if (!conceptEntity) {
         return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
     }
 
-    const refs: GraphNodeRef[] = dedupedHits.map((h) => ({ EntityName: CONCEPT_ENTITY, RecordID: h.ConceptID }));
-    const visible = await GraphEngine.Instance.FilterNodesForUser(
-        refs,
-        input.ContextUser,
-        input.Options?.AudienceReaders,
-        {
-            IncludeProposed: includeProposed,
-            Provider: input.Provider,
-            AsOfDate: effectiveAsOf,
-        },
-    );
-
     const activeGraphsById = IndexByUUID(input.ReadableGraphs);
     const cachedConceptsById = GraphEngine.Instance.ConceptsByID;
-    const visibleMatches: ConceptMatch[] = [];
-    for (const hit of dedupedHits) {
-        const nodeKey = FormatGraphNodeKey(conceptEntity.ID, hit.ConceptID);
-        const view = visible.get(nodeKey);
-        if (!view) {
-            continue;
+    let visibleMatches: ConceptMatch[] = [];
+
+    while (true) {
+        let searchResult: SemanticConceptSearchResult;
+        try {
+            searchResult = await input.SearchProvider.SearchConcepts({
+                QueryText: query,
+                GraphIDs: input.ReadableGraphs.map((g) => g.ID),
+                TopK: currentTopK,
+                MinScore: minScore,
+                ContextUser: input.ContextUser,
+                Provider: input.Provider,
+            });
+        } catch (error: unknown) {
+            const reason = error instanceof Error ? error.message : String(error);
+            return {
+                Status: 'NoMatch',
+                Matches: [],
+                Candidates: [],
+                CoverageScore: 0,
+                UnavailableReason: reason || 'Semantic concept search failed.',
+            };
         }
-        const owningGraph = activeGraphsById.Get(hit.GraphID);
-        const cached = cachedConceptsById.Get(hit.ConceptID);
-        visibleMatches.push({
-            Node: view,
-            Score: ClampCoverageScore(hit.Score),
-            Kind: 'Semantic',
-            ...(cached ? { Status: cached.Status } : {}),
-            ...(owningGraph ? { GraphName: owningGraph.Name, GraphID: owningGraph.ID } : { GraphID: hit.GraphID }),
-        });
-        if (visibleMatches.length >= topK) {
+
+        if (!searchResult.Ok) {
+            return {
+                Status: 'NoMatch',
+                Matches: [],
+                Candidates: [],
+                CoverageScore: 0,
+                UnavailableReason: searchResult.UnavailableReason ?? 'Semantic concept search is unavailable.',
+            };
+        }
+
+        const dedupedHits = deduplicateScopedHits(searchResult.Hits, allowedGraphIds, minScore);
+        if (dedupedHits.length === 0) {
+            visibleMatches = [];
             break;
         }
+
+        const refs: GraphNodeRef[] = dedupedHits.map((h) => ({ EntityName: CONCEPT_ENTITY, RecordID: h.ConceptID }));
+        const visible = await GraphEngine.Instance.FilterNodesForUser(
+            refs,
+            input.ContextUser,
+            input.Options?.AudienceReaders,
+            {
+                IncludeProposed: includeProposed,
+                Provider: input.Provider,
+                AsOfDate: effectiveAsOf,
+            },
+        );
+
+        visibleMatches = [];
+        for (const hit of dedupedHits) {
+            const nodeKey = FormatGraphNodeKey(conceptEntity.ID, hit.ConceptID);
+            const view = visible.get(nodeKey);
+            if (!view) {
+                continue;
+            }
+            const owningGraph = activeGraphsById.Get(hit.GraphID);
+            const cached = cachedConceptsById.Get(hit.ConceptID);
+            visibleMatches.push({
+                Node: view,
+                Score: ClampCoverageScore(hit.Score),
+                Kind: 'Semantic',
+                ...(cached ? { Status: cached.Status } : {}),
+                ...(owningGraph ? { GraphName: owningGraph.Name, GraphID: owningGraph.ID } : { GraphID: hit.GraphID }),
+            });
+            if (visibleMatches.length >= topK) {
+                break;
+            }
+        }
+
+        const providerExhausted = searchResult.Hits.length < currentTopK;
+        if (visibleMatches.length >= topK || providerExhausted) {
+            break;
+        }
+        if (currentTopK >= maxBudget) {
+            if (desiredBudget > maxBudget) {
+                LogStatus(
+                    `CanonSemanticSearch: vector candidate fetch reached the ${maxBudget}-hit ceiling ` +
+                        `with ${visibleMatches.length}/${topK} visible in-effect concepts ` +
+                        `(${ineffectiveInScope} ineffective concepts in scope); results may be truncated.`,
+                );
+            }
+            break;
+        }
+        currentTopK = Math.min(maxBudget, currentTopK * 2);
+    }
+
+    if (visibleMatches.length === 0) {
+        return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
     }
 
     const classified = input.ClassifyMatches(visibleMatches);

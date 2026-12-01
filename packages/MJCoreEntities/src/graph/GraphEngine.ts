@@ -14,6 +14,7 @@ import {
     RunView,
     RunViewParams,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
@@ -51,6 +52,7 @@ import {
 } from './GraphAccessPolicy';
 import {
     BaseGraphEdgeProvider,
+    BuildSqlInClause,
     FormatGraphNodeKey,
     IsGraphDataProvider,
     MatchesEdgeTypeFilter,
@@ -66,6 +68,8 @@ import {
     type GraphTraversalOptions,
     GRAPH_DEFAULT_EDGE_TYPE,
 } from './BaseGraphEdgeProvider';
+import { NeutralGraphNodeLabel, SanitizeEdgeForVisibleNodes } from './GraphEdgeSanitizer';
+import { ParseComponentSpecificationRefs } from './providers/ComponentSpecParser';
 import {
     CoerceEffectiveDate,
     FormatEffectiveWindow,
@@ -261,6 +265,12 @@ export interface GraphNodeFilterOptions {
     AsOfDate?: Date | string;
 }
 
+/** Options for {@link GraphEngine.FilterEdgesForUser}. */
+export interface GraphEdgeFilterOptions extends GraphNodeFilterOptions {
+    /** Optional pre-resolved visible node map to avoid redundant node reads when already computed. */
+    VisibleNodes?: ReadonlyMap<string, GraphNodeView>;
+}
+
 /** A node admitted during traversal, with the best path that reached it. */
 interface DiscoveredNode {
     Node: GraphNodeRef;
@@ -315,97 +325,72 @@ interface MetadataNodeIndex {
     ViewsById: UUIDMap<{ Entity: EntityInfo; View: EntityAlternateBaseViewInfo }>;
 }
 
-/** Parsed entity and query references from a component `Specification` JSON payload. */
-export interface ParsedComponentSpecRefs {
-    readonly EntityNames: string[];
-    readonly QueryRefs: Array<{ readonly Name: string; readonly CategoryPath?: string }>;
-}
-
 /**
  * Engine-cached inverted index mapping lowercased entity names and query names to candidate
- * `Published` (`Approved` or `Pending`) `MJ: Components` IDs (Finding 230).
+ * `Published` (`Approved` or `Pending`) `MJ: Components` IDs (Findings 230 & 305).
  *
- * Built lazily on first lookup via paginated `RunView` (zero per-hop spec scan, zero 200-row cap)
- * and invalidated automatically on `MJ: Components` `save` / `delete` / `remote-invalidate` events.
- * Callers MUST still load matched component rows as `ctx.User` so entity permissions, RLS, FLS,
- * and `ComponentCanonMemberAdapter` (D20/D55) apply per caller.
+ * Built lazily on first lookup as the MJ system user via paginated `RunView` (zero per-hop spec
+ * scan, zero 200-row cap), keyed across per-request providers by connection identity, and
+ * invalidated automatically on `MJ: Components` `save` / `delete` / `remote-invalidate` events.
+ *
+ * Stores ONLY candidate component IDs — callers MUST load matched component rows and parse
+ * `Specification` strictly as `ctx.User` so entity permissions, RLS, FLS (including FLS on
+ * `Specification`), and `ComponentCanonMemberAdapter` (D20/D55) apply per caller.
  */
 export interface ComponentReadLookupIndex {
     readonly ByEntityNameLower: Map<string, UUIDSet>;
     readonly ByQueryNameLower: Map<string, UUIDSet>;
-    readonly ByComponentId: UUIDMap<ParsedComponentSpecRefs>;
 }
 
 const COMPONENTS_ENTITY = 'MJ: Components';
 const AGENT_TYPES_ENTITY = 'MJ: AI Agent Types';
 const COMPONENT_INDEX_PAGE_SIZE = 500; // Paginated batch size for building ComponentReadLookupIndex without a silent row cap
+const INDEX_FAILURE_COOLDOWN_MS = 30_000; // Cooldown before retrying a failed secondary index build (Finding 305)
 
-/**
- * Parse `entityName` and `dataRequirements.{entities,queries}` from a component's `Specification` JSON.
- * Logs malformed JSON via `LogError` instead of silently swallowing parse errors (Finding 235).
- */
-export function ParseComponentSpecificationRefs(
-    specRaw: string | null | undefined,
-    componentId?: string,
-): ParsedComponentSpecRefs {
-    const entityNames: string[] = [];
-    const queryRefs: Array<{ readonly Name: string; readonly CategoryPath?: string }> = [];
-    if (typeof specRaw !== 'string' || specRaw.trim().length === 0) {
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
+/** Connection-keyed cache store with a WeakMap fallback for mock providers without InstanceConnectionString. */
+interface ConnectionKeyedCache<T> {
+    ByKey: Map<string, T>;
+    ByProvider: WeakMap<IMetadataProvider, T>;
+}
+
+function createConnectionKeyedCache<T>(): ConnectionKeyedCache<T> {
+    return { ByKey: new Map<string, T>(), ByProvider: new WeakMap<IMetadataProvider, T>() };
+}
+
+function getFromCache<T>(cache: ConnectionKeyedCache<T>, key: string | null, provider: IMetadataProvider): T | undefined {
+    return key !== null ? cache.ByKey.get(key) : cache.ByProvider.get(provider);
+}
+
+function setInCache<T>(cache: ConnectionKeyedCache<T>, key: string | null, provider: IMetadataProvider, value: T): void {
+    if (key !== null) {
+        cache.ByKey.set(key, value);
+    } else {
+        cache.ByProvider.set(provider, value);
     }
-    let parsed: unknown;
+}
+
+function deleteFromCache<T>(cache: ConnectionKeyedCache<T>, key: string | null, provider: IMetadataProvider): void {
+    if (key !== null) {
+        cache.ByKey.delete(key);
+    } else {
+        cache.ByProvider.delete(provider);
+    }
+}
+
+/** Stable connection key for engine-level caches that must outlive per-request providers (Finding 305). */
+function resolveProviderCacheKey(provider: IMetadataProvider): string | null {
+    const conn = typeof provider.InstanceConnectionString === 'string' ? provider.InstanceConnectionString.trim() : '';
+    return conn.length > 0 ? `conn:${conn}` : null;
+}
+
+async function resolveSystemUserForIndex(provider: IMetadataProvider): Promise<UserInfo | null> {
     try {
-        parsed = JSON.parse(specRaw);
+        return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        LogError(
-            `ComponentMetadataEdgeProvider: failed parsing Specification JSON` +
-                `${componentId ? ` for component '${componentId}'` : ''}: ${msg}`,
-        );
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
+        LogError(`GraphEngine: failed resolving MJ system user for secondary index build: ${msg}`);
+        return null;
     }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
-    }
-    const spec = parsed as Record<string, unknown>;
-    if (typeof spec['entityName'] === 'string' && spec['entityName'].trim().length > 0) {
-        entityNames.push(spec['entityName'].trim());
-    }
-    const dataReq = spec['dataRequirements'];
-    if (dataReq && typeof dataReq === 'object' && !Array.isArray(dataReq)) {
-        const dr = dataReq as Record<string, unknown>;
-        if (Array.isArray(dr['entities'])) {
-            for (const entry of dr['entities']) {
-                if (typeof entry === 'string' && entry.trim().length > 0) {
-                    entityNames.push(entry.trim());
-                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const obj = entry as Record<string, unknown>;
-                    const name = typeof obj['name'] === 'string' ? obj['name'].trim() : '';
-                    if (name.length > 0) entityNames.push(name);
-                }
-            }
-        }
-        if (Array.isArray(dr['queries'])) {
-            for (const entry of dr['queries']) {
-                if (typeof entry === 'string' && entry.trim().length > 0) {
-                    queryRefs.push({ Name: entry.trim() });
-                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const obj = entry as Record<string, unknown>;
-                    const name =
-                        typeof obj['name'] === 'string'
-                            ? obj['name'].trim()
-                            : typeof obj['queryName'] === 'string'
-                              ? obj['queryName'].trim()
-                              : '';
-                    const cat = typeof obj['categoryPath'] === 'string' ? obj['categoryPath'].trim() : undefined;
-                    if (name.length > 0) {
-                        queryRefs.push(cat ? { Name: name, CategoryPath: cat } : { Name: name });
-                    }
-                }
-            }
-        }
-    }
-    return { EntityNames: entityNames, QueryRefs: queryRefs };
 }
 
 /** Metadata entities whose nodes are checked against metadata rather than read as data. */
@@ -454,21 +439,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private preloadGeneration = 0;
     /** Field, entity, and alternate-view lookups for metadata nodes; rebuilt when the provider's entity list changes. */
     private metadataNodeIndex: MetadataNodeIndex | null = null;
-    /** Cached UUIDMap of `this.Concepts`, built once per load and invalidated on concept entity events (Finding 257). */
-    private conceptsByIdCache: { Source: MJGraphConceptEntity[]; Length: number; Map: UUIDMap<MJGraphConceptEntity> } | null = null;
+    /** Cached UUIDMap of `this.Concepts`, built once per load and version-invalidated after concept entity events (Findings 257 & 312). */
+    private conceptsByIdCache: { Version: number; Source: MJGraphConceptEntity[]; Length: number; Map: UUIDMap<MJGraphConceptEntity> } | null = null;
+    private conceptsCacheVersion = 0;
     /** Cached result of the lightweight unloaded Canon-graph existence probe, keyed by provider. */
     private activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
     /** In-flight lightweight Canon-graph probes so concurrent callers share one query per provider. */
     private activeCanonGraphInFlight = new WeakMap<IMetadataProvider, Promise<boolean>>();
     /** Monotonic counter incremented when graph/type metadata changes so stale probes do not cache. */
     private activeCanonProbeGeneration = 0;
-    /** Lazy event-invalidated inverted index from entity/query names -> candidate component IDs (Finding 230). */
-    private componentReadIndexCache = new WeakMap<IMetadataProvider, ComponentReadLookupIndex>();
-    private componentReadIndexInFlight = new WeakMap<IMetadataProvider, Promise<ComponentReadLookupIndex | null>>();
+    /** Lazy event-invalidated inverted index from entity/query names -> candidate component IDs, keyed by connection (Findings 230 & 305). */
+    private componentReadIndexCache = createConnectionKeyedCache<ComponentReadLookupIndex>();
+    private componentReadIndexInFlight = createConnectionKeyedCache<Promise<ComponentReadLookupIndex | null>>();
+    private componentReadIndexFailedAt = createConnectionKeyedCache<number>();
     private componentReadIndexGeneration = 0;
-    /** Cached Flow `MJ: AI Agent Types` IDs per provider, invalidated on agent-type entity events (Finding 238). */
-    private flowAgentTypeIdsCache = new WeakMap<IMetadataProvider, UUIDSet>();
-    private flowAgentTypeIdsInFlight = new WeakMap<IMetadataProvider, Promise<UUIDSet | null>>();
+    /** Cached Flow `MJ: AI Agent Types` IDs keyed by connection, invalidated on agent-type entity events (Findings 238 & 305). */
+    private flowAgentTypeIdsCache = createConnectionKeyedCache<UUIDSet>();
+    private flowAgentTypeIdsInFlight = createConnectionKeyedCache<Promise<UUIDSet | null>>();
+    private flowAgentTypeIdsFailedAt = createConnectionKeyedCache<number>();
     private flowAgentTypeIdsGeneration = 0;
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
@@ -570,27 +558,30 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         this.activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
     }
 
-    /** Invalidate the cached entity/query -> component lookup index (Finding 230). */
+    /** Invalidate the cached entity/query -> component lookup index and any failure cooldown (Findings 230 & 305). */
     public InvalidateComponentReadIndex(): void {
         this.componentReadIndexGeneration++;
-        this.componentReadIndexCache = new WeakMap<IMetadataProvider, ComponentReadLookupIndex>();
-        this.componentReadIndexInFlight = new WeakMap<IMetadataProvider, Promise<ComponentReadLookupIndex | null>>();
+        this.componentReadIndexCache = createConnectionKeyedCache<ComponentReadLookupIndex>();
+        this.componentReadIndexInFlight = createConnectionKeyedCache<Promise<ComponentReadLookupIndex | null>>();
+        this.componentReadIndexFailedAt = createConnectionKeyedCache<number>();
     }
 
-    /** Invalidate the cached Flow `MJ: AI Agent Types` ID set (Finding 238). */
+    /** Invalidate the cached Flow `MJ: AI Agent Types` ID set and any failure cooldown (Findings 238 & 305). */
     public InvalidateFlowAgentTypeCache(): void {
         this.flowAgentTypeIdsGeneration++;
-        this.flowAgentTypeIdsCache = new WeakMap<IMetadataProvider, UUIDSet>();
-        this.flowAgentTypeIdsInFlight = new WeakMap<IMetadataProvider, Promise<UUIDSet | null>>();
+        this.flowAgentTypeIdsCache = createConnectionKeyedCache<UUIDSet>();
+        this.flowAgentTypeIdsInFlight = createConnectionKeyedCache<Promise<UUIDSet | null>>();
+        this.flowAgentTypeIdsFailedAt = createConnectionKeyedCache<number>();
     }
 
     /**
      * Returns the cached inverted lookup index mapping lowercased entity names and query names
-     * to candidate `Published` (`Approved` or `Pending`) `MJ: Components` IDs (Finding 230).
+     * to candidate `Published` (`Approved` or `Pending`) `MJ: Components` IDs (Findings 230 & 305).
      *
-     * Paginates across all matching components on first access (zero 200-row cap, zero per-hop spec
-     * scan) and automatically invalidates on `MJ: Components` entity events. Returns `null` on a
-     * failed database read (logged via `LogError`).
+     * Keyed by provider connection identity (`InstanceConnectionString`) so per-request server
+     * providers share one engine-level index, built as the MJ system user via paginated `RunView`,
+     * and invalidated automatically on `MJ: Components` entity events. Failed builds back off for
+     * {@link INDEX_FAILURE_COOLDOWN_MS} so they are not retried on every hop.
      */
     public async GetComponentReadIndex(
         provider?: IMetadataProvider,
@@ -600,35 +591,45 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!IsGraphDataProvider(resolvedProvider)) {
             return null;
         }
-        const cached = this.componentReadIndexCache.get(resolvedProvider);
+        const cacheKey = resolveProviderCacheKey(resolvedProvider);
+        const cached = getFromCache(this.componentReadIndexCache, cacheKey, resolvedProvider);
         if (cached) {
             return cached;
         }
-        const pending = this.componentReadIndexInFlight.get(resolvedProvider);
+        const failedAt = getFromCache(this.componentReadIndexFailedAt, cacheKey, resolvedProvider);
+        if (failedAt !== undefined && Date.now() - failedAt < INDEX_FAILURE_COOLDOWN_MS) {
+            return null;
+        }
+        const pending = getFromCache(this.componentReadIndexInFlight, cacheKey, resolvedProvider);
         if (pending) {
             return pending;
         }
-        const buildPromise = this.buildComponentReadIndex(resolvedProvider, fallbackUser).finally(() => {
-            if (this.componentReadIndexInFlight.get(resolvedProvider) === buildPromise) {
-                this.componentReadIndexInFlight.delete(resolvedProvider);
+        const buildPromise = this.buildComponentReadIndex(resolvedProvider, cacheKey, fallbackUser).finally(() => {
+            if (getFromCache(this.componentReadIndexInFlight, cacheKey, resolvedProvider) === buildPromise) {
+                deleteFromCache(this.componentReadIndexInFlight, cacheKey, resolvedProvider);
             }
         });
-        this.componentReadIndexInFlight.set(resolvedProvider, buildPromise);
+        setInCache(this.componentReadIndexInFlight, cacheKey, resolvedProvider, buildPromise);
         return buildPromise;
     }
 
     private async buildComponentReadIndex(
         provider: GraphDataProvider,
+        cacheKey: string | null,
         fallbackUser?: UserInfo,
     ): Promise<ComponentReadLookupIndex | null> {
         await this.SetupGlobalEventListener();
         const generation = this.componentReadIndexGeneration;
-        const readUser = this.ContextUser ?? provider.CurrentUser ?? fallbackUser;
+        const systemUser = await resolveSystemUserForIndex(provider);
+        const readUser = systemUser ?? this.ContextUser ?? provider.CurrentUser ?? fallbackUser;
+        // Share the connection-keyed cache only when built under a shared/engine identity (system user,
+        // engine ContextUser, or browser CurrentUser), never under an arbitrary caller's fallback scope.
+        const canCacheShared =
+            systemUser != null || this.ContextUser != null || provider.CurrentUser != null || cacheKey === null;
         const rv = RunView.FromMetadataProvider(provider);
 
         const byEntityNameLower = new Map<string, UUIDSet>();
         const byQueryNameLower = new Map<string, UUIDSet>();
-        const byComponentId = new UUIDMap<ParsedComponentSpecRefs>();
         const seenIds = new UUIDSet();
 
         let startRow = 0;
@@ -648,6 +649,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             );
             if (!res.Success) {
                 LogError(`GraphEngine: failed building component read index from ${COMPONENTS_ENTITY}: ${res.ErrorMessage}`);
+                if (generation === this.componentReadIndexGeneration) {
+                    setInCache(this.componentReadIndexFailedAt, cacheKey, provider, Date.now());
+                }
                 return null;
             }
             const page = Array.isArray(res.Results) ? res.Results : [];
@@ -659,7 +663,6 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 seenIds.Add(row.ID);
                 addedInPage++;
                 const refs = ParseComponentSpecificationRefs(row.Specification, row.ID);
-                byComponentId.Set(row.ID, refs);
                 for (const entName of refs.EntityNames) {
                     const key = entName.trim().toLowerCase();
                     if (!key) continue;
@@ -690,18 +693,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const index: ComponentReadLookupIndex = {
             ByEntityNameLower: byEntityNameLower,
             ByQueryNameLower: byQueryNameLower,
-            ByComponentId: byComponentId,
         };
-        if (generation === this.componentReadIndexGeneration) {
-            this.componentReadIndexCache.set(provider, index);
+        if (generation === this.componentReadIndexGeneration && canCacheShared) {
+            deleteFromCache(this.componentReadIndexFailedAt, cacheKey, provider);
+            setInCache(this.componentReadIndexCache, cacheKey, provider, index);
         }
         return index;
     }
 
     /**
      * Returns the cached set of Flow `MJ: AI Agent Types` IDs (`DriverClass = 'FlowAgentType'` or
-     * `Name = 'Flow'`) per provider, avoiding a `RunView` query on every traversal hop (Finding 238).
-     * Returns `null` on a failed `RunView` (logged via `LogError`; Finding 235).
+     * `Name = 'Flow'`) keyed by provider connection identity so per-request server providers share
+     * one engine-level cache, built as the MJ system user (Findings 238 & 305).
+     * Failed loads back off for {@link INDEX_FAILURE_COOLDOWN_MS} and log via `LogError`.
      */
     public async GetFlowAgentTypeIDs(
         provider?: IMetadataProvider,
@@ -711,27 +715,39 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!IsGraphDataProvider(resolvedProvider)) {
             return null;
         }
-        const cached = this.flowAgentTypeIdsCache.get(resolvedProvider);
+        const cacheKey = resolveProviderCacheKey(resolvedProvider);
+        const cached = getFromCache(this.flowAgentTypeIdsCache, cacheKey, resolvedProvider);
         if (cached) {
             return cached;
         }
-        const pending = this.flowAgentTypeIdsInFlight.get(resolvedProvider);
+        const failedAt = getFromCache(this.flowAgentTypeIdsFailedAt, cacheKey, resolvedProvider);
+        if (failedAt !== undefined && Date.now() - failedAt < INDEX_FAILURE_COOLDOWN_MS) {
+            return null;
+        }
+        const pending = getFromCache(this.flowAgentTypeIdsInFlight, cacheKey, resolvedProvider);
         if (pending) {
             return pending;
         }
-        const loadPromise = this.loadFlowAgentTypeIDs(resolvedProvider, fallbackUser).finally(() => {
-            if (this.flowAgentTypeIdsInFlight.get(resolvedProvider) === loadPromise) {
-                this.flowAgentTypeIdsInFlight.delete(resolvedProvider);
+        const loadPromise = this.loadFlowAgentTypeIDs(resolvedProvider, cacheKey, fallbackUser).finally(() => {
+            if (getFromCache(this.flowAgentTypeIdsInFlight, cacheKey, resolvedProvider) === loadPromise) {
+                deleteFromCache(this.flowAgentTypeIdsInFlight, cacheKey, resolvedProvider);
             }
         });
-        this.flowAgentTypeIdsInFlight.set(resolvedProvider, loadPromise);
+        setInCache(this.flowAgentTypeIdsInFlight, cacheKey, resolvedProvider, loadPromise);
         return loadPromise;
     }
 
-    private async loadFlowAgentTypeIDs(provider: GraphDataProvider, fallbackUser?: UserInfo): Promise<UUIDSet | null> {
+    private async loadFlowAgentTypeIDs(
+        provider: GraphDataProvider,
+        cacheKey: string | null,
+        fallbackUser?: UserInfo,
+    ): Promise<UUIDSet | null> {
         await this.SetupGlobalEventListener();
         const generation = this.flowAgentTypeIdsGeneration;
-        const readUser = this.ContextUser ?? provider.CurrentUser ?? fallbackUser;
+        const systemUser = await resolveSystemUserForIndex(provider);
+        const readUser = systemUser ?? this.ContextUser ?? provider.CurrentUser ?? fallbackUser;
+        const canCacheShared =
+            systemUser != null || this.ContextUser != null || provider.CurrentUser != null || cacheKey === null;
         const rv = RunView.FromMetadataProvider(provider);
         const res = await rv.RunView<{ ID: string; Name: string; DriverClass: string | null }>(
             {
@@ -744,6 +760,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         );
         if (!res.Success) {
             LogError(`GraphEngine: failed loading Flow agent types from ${AGENT_TYPES_ENTITY}: ${res.ErrorMessage}`);
+            if (generation === this.flowAgentTypeIdsGeneration) {
+                setInCache(this.flowAgentTypeIdsFailedAt, cacheKey, provider, Date.now());
+            }
             return null;
         }
         const ids = new UUIDSet();
@@ -752,8 +771,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ids.Add(row.ID);
             }
         }
-        if (generation === this.flowAgentTypeIdsGeneration) {
-            this.flowAgentTypeIdsCache.set(provider, ids);
+        if (generation === this.flowAgentTypeIdsGeneration && canCacheShared) {
+            deleteFromCache(this.flowAgentTypeIdsFailedAt, cacheKey, provider);
+            setInCache(this.flowAgentTypeIdsCache, cacheKey, provider, ids);
         }
         return ids;
     }
@@ -776,6 +796,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             this.InvalidateComponentReadIndex();
             this.InvalidateFlowAgentTypeCache();
             this.conceptsByIdCache = null;
+            this.conceptsCacheVersion++;
         }
         return super.Load(configs, provider, forceRefresh, contextUser);
     }
@@ -790,7 +811,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      * - a `MJ: Graph Edges` save or delete drops the edge's graph, and any graph whose entry holds that
      *   edge ID (an edge moved to another graph);
      * - a `MJ: Graphs` save or delete drops that graph (its `LoadMode` or `Status` may have changed);
-     * - a `MJ: Graph Concepts` change drops the cached `ConceptsByID` index;
+     * - a `MJ: Graph Concepts` change drops the cached `ConceptsByID` index AFTER `super` applies the in-place update (Finding 312);
      * - a `MJ: Components` change drops the cached component read lookup index;
      * - a `MJ: AI Agent Types` change drops the cached Flow agent-type IDs;
      * - a change that does not say which row (a remote invalidation) drops every entry.
@@ -807,14 +828,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             this.invalidateActiveCanonGraphCache();
         } else if (changed && entityName === GRAPH_TYPES_ENTITY.toLowerCase()) {
             this.invalidateActiveCanonGraphCache();
-        } else if (changed && entityName === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
-            this.conceptsByIdCache = null;
         } else if (changed && entityName === COMPONENTS_ENTITY.toLowerCase()) {
             this.InvalidateComponentReadIndex();
         } else if (changed && entityName === AGENT_TYPES_ENTITY.toLowerCase()) {
             this.InvalidateFlowAgentTypeCache();
         }
-        return super.HandleIndividualBaseEntityEvent(event);
+        const handled = await super.HandleIndividualBaseEntityEvent(event);
+        if (changed && entityName === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
+            // Finding 312: invalidate ConceptsByID AFTER super finishes updating _concepts in place
+            // so concurrent readers cannot rebuild and cache stale pre-update rows.
+            this.conceptsByIdCache = null;
+            this.conceptsCacheVersion++;
+        }
+        return handled;
     }
 
     /** Drops the preload entries whose graph ID matches `affects` (every entry when `null`). */
@@ -867,11 +893,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
      */
     public get ConceptsByID(): UUIDMap<MJGraphConceptEntity> {
         const list = this.Concepts;
-        if (this.conceptsByIdCache && this.conceptsByIdCache.Source === list && this.conceptsByIdCache.Length === list.length) {
+        if (
+            this.conceptsByIdCache &&
+            this.conceptsByIdCache.Version === this.conceptsCacheVersion &&
+            this.conceptsByIdCache.Source === list &&
+            this.conceptsByIdCache.Length === list.length
+        ) {
             return this.conceptsByIdCache.Map;
         }
         const map = IndexByUUID(list);
-        this.conceptsByIdCache = { Source: list, Length: list.length, Map: map };
+        this.conceptsByIdCache = { Version: this.conceptsCacheVersion, Source: list, Length: list.length, Map: map };
         return map;
     }
 
@@ -956,22 +987,41 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     /**
      * Runs registered {@link BaseGraphEdgeAccessPolicy} checks over `edges` for `user` and every
-     * `audienceReaders` principal. An edge survives only when every principal's policy allows it;
-     * edge types with no registered policy pass through unchanged.
+     * `audienceReaders` principal, drops edges with hidden endpoints, and sanitizes `Description`
+     * and name-bearing `Attributes` whenever either endpoint is redacted or FLS-name-hidden (Finding 307).
      */
     public async FilterEdgesForUser(
         edges: GraphEdgeView[],
         user: UserInfo,
         audienceReaders?: readonly UserInfo[],
-        options: GraphNodeFilterOptions = {},
+        options: GraphEdgeFilterOptions = {},
     ): Promise<GraphEdgeView[]> {
         if (!user || !edges || edges.length === 0) {
             return [];
         }
         const provider = this.graphProvider(options.Provider);
+        const principals = this.principals(user, audienceReaders);
+        const includeProposed = options.IncludeProposed === true;
         const stalePolicy = ResolveStaleMemberPolicy(this.resolveFilterGraphPolicy(options.Graph), options.StaleMemberPolicy);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
-        return this.applyEdgePolicies(edges, this.principals(user, audienceReaders), provider, options.IncludeProposed === true, stalePolicy, effectiveAsOf);
+        const allowed = await this.applyEdgePolicies(edges, principals, provider, includeProposed, stalePolicy, effectiveAsOf);
+        if (allowed.length === 0) {
+            return [];
+        }
+        let visibleNodes: ReadonlyMap<string, GraphNodeView>;
+        if (options.VisibleNodes) {
+            visibleNodes = options.VisibleNodes;
+        } else {
+            const endpoints: GraphNodeRef[] = [];
+            for (const edge of allowed) {
+                endpoints.push(edge.Source, edge.Target);
+            }
+            visibleNodes = await this.resolveVisibleNodes(endpoints, principals, provider, includeProposed, stalePolicy, effectiveAsOf);
+        }
+        const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, provider);
+        return allowed
+            .filter((edge) => visibleNodes.has(keyFn(edge.Source)) && visibleNodes.has(keyFn(edge.Target)))
+            .map((edge) => SanitizeEdgeForVisibleNodes(edge, visibleNodes, keyFn));
     }
 
     /**
@@ -1021,9 +1071,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             endpoints.push(edge.Source, edge.Target);
         }
         const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy, effectiveAsOf);
+        const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         return rawEdges
-            .filter((edge) => visible.has(this.nodeKey(edge.Source, dataProvider)) && visible.has(this.nodeKey(edge.Target, dataProvider)))
-            .map((edge) => this.sanitizeEdgeDescriptionForVisibleNodes(edge, visible, dataProvider));
+            .filter((edge) => visible.has(keyFn(edge.Source)) && visible.has(keyFn(edge.Target)))
+            .map((edge) => SanitizeEdgeForVisibleNodes(edge, visible, keyFn));
     }
 
     /**
@@ -1069,10 +1120,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             provider,
         );
 
+        const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const edges = new Map(
             (await this.collectEdgesBetween(graph, discovered, effectiveOptions, principals, dataProvider)).map((e) => [
                 e.ID,
-                this.sanitizeEdgeDescriptionForVisibleNodes(e, visibleByKey, dataProvider),
+                SanitizeEdgeForVisibleNodes(e, visibleByKey, keyFn),
             ]),
         );
         const nodes: GraphNodeView[] = [];
@@ -1082,7 +1134,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 nodes.push({ ...view, Hop: d.Hop, PathWeight: d.PathWeight, ParentKey: d.ParentKey, ViaEdgeID: d.ViaEdge?.ID ?? null });
             }
             if (d.ViaEdge && !edges.has(d.ViaEdge.ID)) {
-                edges.set(d.ViaEdge.ID, this.sanitizeEdgeDescriptionForVisibleNodes(d.ViaEdge, visibleByKey, dataProvider)); // the path edge, even if the final read was capped
+                edges.set(d.ViaEdge.ID, SanitizeEdgeForVisibleNodes(d.ViaEdge, visibleByKey, keyFn)); // the path edge, even if the final read was capped
             }
         }
         return {
@@ -1258,13 +1310,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             ResolveVisibleNodes: (candidates) =>
                 this.resolveVisibleNodes(candidates, principals, dataProvider, includeProposed, stalePolicy, asOfDate, true),
         });
-        if (detailed.LimitReached) {
+        const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
+        const sanitizedPaths = detailed.Paths.map((p) => {
+            const pathVisible = new Map<string, GraphNodeView>(p.Nodes.map((n) => [n.Key, n]));
             return {
-                ...detailed,
-                Paths: detailed.Paths.map((p) => ({ ...p, LimitReached: true })),
+                ...p,
+                Edges: p.Edges.map((e) => SanitizeEdgeForVisibleNodes(e, pathVisible, keyFn)),
+                ...(detailed.LimitReached ? { LimitReached: true } : {}),
             };
-        }
-        return detailed;
+        });
+        return {
+            ...detailed,
+            Paths: sanitizedPaths,
+        };
     }
 
     /**
@@ -1359,6 +1417,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private buildPath(targetKey: string, run: TraversalRun): GraphPath {
         const nodes: GraphNodeView[] = [];
         const edges: GraphEdgeView[] = [];
+        const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, run.dataProvider);
         let current = run.discovered.get(targetKey);
         const pathWeight = current?.PathWeight ?? 0;
         while (current) {
@@ -1367,7 +1426,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 nodes.push({ ...view, Hop: current.Hop, PathWeight: current.PathWeight, ParentKey: current.ParentKey, ViaEdgeID: current.ViaEdge?.ID ?? null });
             }
             if (current.ViaEdge) {
-                edges.push(current.ViaEdge);
+                edges.push(SanitizeEdgeForVisibleNodes(current.ViaEdge, run.visibleByKey, keyFn));
             }
             current = current.ParentKey ? run.discovered.get(current.ParentKey) : undefined;
         }
@@ -1826,27 +1885,64 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principals: UserInfo[],
         provider: GraphDataProvider,
     ): Promise<StoredEdgeRow[]> {
-        const params = this.buildStoredEdgeParams(graph, frontier, options, provider);
-        if (!params) {
+        const baseParams = this.buildStoredEdgeParams(graph, frontier, options, provider);
+        if (!baseParams) {
             return [];
         }
         const rv = RunView.FromMetadataProvider(provider);
-        const perPrincipal = await Promise.all(principals.map((p) => rv.RunView<StoredEdgeRow>(params, p)));
+        const perPrincipal = await Promise.all(
+            principals.map((p) => this.readStoredEdgesPaginatedForPrincipal(rv, baseParams, graph.Name, p)),
+        );
         let rows: StoredEdgeRow[] | null = null;
-        for (const res of perPrincipal) {
-            if (!res.Success) {
-                LogError(`GraphEngine: reading stored edges of graph "${graph.Name}" failed: ${res.ErrorMessage}`);
+        for (const principalRows of perPrincipal) {
+            if (principalRows === null) {
                 return [];
             }
-            if (res.Results.length >= GRAPH_MAX_STORED_EDGES_PER_STEP) {
-                LogStatus(
-                    `GraphEngine: an expansion step of graph "${graph.Name}" reached the ${GRAPH_MAX_STORED_EDGES_PER_STEP}-row stored-edge cap; the step may be missing edges.`,
-                );
-            }
-            const ids = new UUIDSet(res.Results.map((r) => r.ID));
-            rows = rows === null ? res.Results : rows.filter((r) => ids.Has(r.ID));
+            const ids = new UUIDSet(principalRows.map((r) => r.ID));
+            rows = rows === null ? principalRows : rows.filter((r) => ids.Has(r.ID));
         }
         return rows ?? [];
+    }
+
+    /**
+     * Paginates stored-edge reads for one principal in `GRAPH_MAX_STORED_EDGES_PER_STEP` pages
+     * ordered by `[ID]` so batched frontier reads never silently drop rows past 1,000 (Finding 311 / D38).
+     */
+    private async readStoredEdgesPaginatedForPrincipal(
+        rv: RunView,
+        baseParams: RunViewParams,
+        graphName: string,
+        principal: UserInfo,
+    ): Promise<StoredEdgeRow[] | null> {
+        const collected: StoredEdgeRow[] = [];
+        const seenIds = new UUIDSet();
+        let startRow = 0;
+        while (true) {
+            const pageParams: RunViewParams =
+                startRow === 0
+                    ? baseParams
+                    : { ...baseParams, StartRow: startRow, SkipTotalRowCount: true };
+            const res = await rv.RunView<StoredEdgeRow>(pageParams, principal);
+            if (!res.Success) {
+                LogError(`GraphEngine: reading stored edges of graph "${graphName}" failed: ${res.ErrorMessage}`);
+                return null;
+            }
+            const page = Array.isArray(res.Results) ? res.Results : [];
+            let addedInPage = 0;
+            for (const row of page) {
+                if (!row.ID || seenIds.Has(row.ID)) {
+                    continue;
+                }
+                seenIds.Add(row.ID);
+                collected.push(row);
+                addedInPage++;
+            }
+            if (page.length < GRAPH_MAX_STORED_EDGES_PER_STEP || addedInPage === 0) {
+                break;
+            }
+            startRow += page.length;
+        }
+        return collected;
     }
 
     private buildStoredEdgeParams(
@@ -1869,6 +1965,18 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (idsByEntityId.Size === 0) {
             return null;
         }
+        // Finding 311: push EdgeTypes into the SQL WHERE predicate so unrelated edges cannot crowd out
+        // requested edge types during batched frontier reads.
+        let edgeTypeFilterClause = '';
+        if (options.EdgeTypes && options.EdgeTypes.length > 0 && this.EdgeTypes.length > 0) {
+            const matchedEdgeTypeIds = this.EdgeTypes
+                .filter((et) => MatchesEdgeTypeFilter(et.Name, options.EdgeTypes))
+                .map((et) => et.ID);
+            if (matchedEdgeTypeIds.length === 0) {
+                return null;
+            }
+            edgeTypeFilterClause = ` AND ${BuildSqlInClause('EdgeTypeID', matchedEdgeTypeIds)}`;
+        }
         const side = (entityCol: string, recordCol: string): string[] => {
             const parts: string[] = [];
             for (const [entityId, recordIds] of idsByEntityId) {
@@ -1885,7 +1993,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const statuses = options.IncludeProposed === true ? `'Approved', 'Proposed'` : `'Approved'`;
         return {
             EntityName: GRAPH_EDGES_ENTITY,
-            ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] IN (${statuses}) AND (${clauses.join(' OR ')})`,
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] IN (${statuses})${edgeTypeFilterClause} AND (${clauses.join(' OR ')})`,
             Fields: STORED_EDGE_FIELDS,
             OrderBy: '[ID]',
             MaxRows: GRAPH_MAX_STORED_EDGES_PER_STEP,
@@ -2410,27 +2518,6 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         return index;
     }
 
-    /**
-     * Finding 231: if either endpoint of a surviving edge was redacted or had its name hidden by FLS
-     * (neutral label), clear `edge.Description` so the hidden node's name cannot leak through it.
-     */
-    private sanitizeEdgeDescriptionForVisibleNodes(
-        edge: GraphEdgeView,
-        visible: Map<string, GraphNodeView>,
-        provider: GraphDataProvider,
-    ): GraphEdgeView {
-        if (!edge.Description) {
-            return edge;
-        }
-        const sourceView = visible.get(this.nodeKey(edge.Source, provider));
-        const targetView = visible.get(this.nodeKey(edge.Target, provider));
-        const sourceNeutral =
-            sourceView != null && sourceView.Label === NeutralGraphNodeLabel(sourceView.EntityName, sourceView.RecordID);
-        const targetNeutral =
-            targetView != null && targetView.Label === NeutralGraphNodeLabel(targetView.EntityName, targetView.RecordID);
-        return sourceNeutral || targetNeutral ? { ...edge, Description: null } : edge;
-    }
-
     private async resolveDataNodes(
         buckets: DataNodeBucket[],
         principal: UserInfo,
@@ -2754,10 +2841,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     }
 }
 
-/** The label a node gets when its name field may not be shown: the entity name and the record key. */
-export function NeutralGraphNodeLabel(entityName: string, recordId: string): string {
-    return `${entityName} ${recordId}`;
-}
+export { NeutralGraphNodeLabel } from './GraphEdgeSanitizer';
 
 /** True when every principal may read `fieldName` on `entity` (MJ field-level security). */
 export function IsFieldReadableByAll(entity: EntityInfo, fieldName: string, principals: readonly UserInfo[]): boolean {

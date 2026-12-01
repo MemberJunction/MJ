@@ -292,7 +292,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'AI/Agents/src/memory-note-gate.ts': 1,
     'AI/Agents/src/realtime/realtime-client-session-service.ts': 1,
     'AI/BaseAIEngine/src/AIAgentPermissionHelper.ts': 1,
-    'AI/BaseAIEngine/src/AISkillPermissionHelper.ts': 1,
     'AI/BaseAIEngine/src/BaseAIEngine.ts': 6,
     'AI/CorePlus/src/conversation-routing-decision.ts': 1,
     'AI/CorePlus/src/task-graph/flow-graph-compiler.ts': 1,

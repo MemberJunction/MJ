@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
+    CanonGraphEngine,
     CanonMemberAdapterRegistry,
     GraphEngine,
     LoadGraphEdgeProviders,
@@ -201,13 +202,21 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 cleanups.push(async () => { await describesEdge.Delete(); });
 
                 // 2. Approved Component referencing MJ: Roles in Specification (0 stored edges!)
-                //    Finding 230: seed >200 filler components sorting before our component so the
-                //    200-row cap regression is proven fixed on both SQL Server and PostgreSQL.
+                //    Findings 230 & 306: count ONLY Published + Approved components, seed >200
+                //    Published + Approved fillers sorting before our component, prime the read index
+                //    BEFORE saving comp, and rely strictly on HandleIndividualBaseEntityEvent (zero
+                //    manual InvalidateComponentReadIndex or Config(true)) to invalidate it!
                 const existingCompRes = await rv.RunView<{ ID: string }>(
-                    { EntityName: 'MJ: Components', Fields: ['ID'], ResultType: 'simple', IgnoreMaxRows: true },
+                    {
+                        EntityName: 'MJ: Components',
+                        ExtraFilter: `[Status] = 'Published' AND [ApprovalStatus] = 'Approved'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                        IgnoreMaxRows: true,
+                    },
                     ctx.User,
                 );
-                Assert(existingCompRes.Success, `Failed counting components: ${existingCompRes.ErrorMessage}`);
+                Assert(existingCompRes.Success, `Failed counting Published+Approved components: ${existingCompRes.ErrorMessage}`);
                 const fillerNeeded = Math.max(0, 205 - existingCompRes.Results.length);
                 const fillerNamespace = `CanonTestFiller/${suffix}`;
                 if (fillerNeeded > 0) {
@@ -220,12 +229,12 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                         // Tiny leading AND trailing bytes so fillers sort before normal UUIDs on both SQL Server & PG
                         const fillerId = `0000${hex4}-0000-4000-8000-00000000${String(idx).padStart(4, '0')}`;
                         valuesSql.push(
-                            `('${fillerId}', '${EscapeSQLString(fillerNamespace)}', 'Filler_${suffix}_${idx}', '1.0.0', 0, 'Published', '${EscapeSQLString(emptySpec)}', ${isPg ? 'false, false, false, 0, false' : '0, 0, 0, 0, 0'})`,
+                            `('${fillerId}', '${EscapeSQLString(fillerNamespace)}', 'Filler_${suffix}_${idx}', '1.0.0', 0, 'Published', 'Approved', '${EscapeSQLString(emptySpec)}', ${isPg ? 'false, false, false, 0, false' : '0, 0, 0, 0, 0'})`,
                         );
                     }
                     await ExecDialectSQL(
                         ctx,
-                        `INSERT INTO ${compTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Namespace')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Version')}, ${QuoteIdent(ctx, 'VersionSequence')}, ${QuoteIdent(ctx, 'Status')}, ${QuoteIdent(ctx, 'Specification')}, ${QuoteIdent(ctx, 'HasCustomProps')}, ${QuoteIdent(ctx, 'HasCustomEvents')}, ${QuoteIdent(ctx, 'RequiresData')}, ${QuoteIdent(ctx, 'DependencyCount')}, ${QuoteIdent(ctx, 'HasRequiredCustomProps')}) VALUES ${valuesSql.join(', ')}`,
+                        `INSERT INTO ${compTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Namespace')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Version')}, ${QuoteIdent(ctx, 'VersionSequence')}, ${QuoteIdent(ctx, 'Status')}, ${QuoteIdent(ctx, 'ApprovalStatus')}, ${QuoteIdent(ctx, 'Specification')}, ${QuoteIdent(ctx, 'HasCustomProps')}, ${QuoteIdent(ctx, 'HasCustomEvents')}, ${QuoteIdent(ctx, 'RequiresData')}, ${QuoteIdent(ctx, 'DependencyCount')}, ${QuoteIdent(ctx, 'HasRequiredCustomProps')}) VALUES ${valuesSql.join(', ')}`,
                     );
                     cleanups.push(async () => {
                         await ExecDialectSQL(
@@ -235,6 +244,12 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                         GraphEngine.Instance.InvalidateComponentReadIndex();
                     });
                 }
+
+                // Prime the cached component read index BEFORE saving comp (raw SQL bypasses entity events),
+                // then save comp via BaseEntity and do NOT call InvalidateComponentReadIndex() — proving
+                // HandleIndividualBaseEntityEvent invalidates the cached index automatically (Finding 306).
+                GraphEngine.Instance.InvalidateComponentReadIndex();
+                await GraphEngine.Instance.GetComponentReadIndex(ctx.Provider, ctx.User);
 
                 const comp = await ctx.Provider.GetEntityObject<MJComponentEntity>('MJ: Components', ctx.User);
                 comp.NewRecord();
@@ -250,7 +265,6 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 });
                 Assert(await comp.Save(), `Failed saving approved component: ${comp.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => { await comp.Delete(); });
-                GraphEngine.Instance.InvalidateComponentReadIndex();
 
                 // 3. Approved code-bearing Action (two-step approval by a second admin user per MJActionEntityServer)
                 //    + Unapproved spoofed-Custom code-bearing Action (D53) via MJ: Entity Actions
@@ -441,8 +455,9 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 Assert(storedCheck.Success, `Stored edge check failed: ${storedCheck.ErrorMessage}`);
                 AssertEqual(storedCheck.Results.length, 0, 'Expected ZERO stored edges referencing any U2/D22 target artifact');
 
-                // Reload GraphEngine so preloaded stored Describes edge is indexed
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                // Finding 306: do NOT call GraphEngine.Instance.Config(true) here — HandleIndividualBaseEntityEvent
+                // must have already invalidated preloadedEdges (on describesEdge.Save()), updated Concepts (on
+                // concept.Save()), and invalidated the primed componentReadIndex (on comp.Save()).
 
                 // Traverse from concept in MJ Canon with depth 4
                 const sub = await GraphEngine.Instance.Subgraph(
@@ -631,13 +646,20 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                     GraphGrantIDs: [canon!.ID],
                 });
 
-                // (a) Entity user cannot read (MJ: Roles): zero edge and zero name leak
+                // (a) Entity user cannot read (MJ: Roles): assert seed concept IS visible first (Finding 307),
+                //     then verify zero edge and zero name leak to MJ: Roles
                 const restrictedFromConcept = await GraphEngine.Instance.Subgraph(
                     'MJ Canon',
                     [{ EntityName: 'MJ: Graph Concepts', RecordID: concept.ID }],
                     { Depth: 2, MaxNodes: 100 },
                     restricted.User,
                     ctx.Provider,
+                );
+                Assert(
+                    restrictedFromConcept.Nodes.some(
+                        (n) => n.EntityName === 'MJ: Graph Concepts' && UUIDsEqual(n.RecordID, concept.ID),
+                    ),
+                    'Restricted user must see the seed concept before asserting hidden neighbors do not appear (Finding 307)',
                 );
                 const conceptPayload = JSON.stringify(restrictedFromConcept);
                 Assert(
@@ -704,6 +726,86 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                         !tagPayload.includes(rlsHiddenConcept.Name),
                     'Restricted user must see no edge and no name for RLS-hidden tagged concept',
                 );
+
+                // (f) Finding 307: verify EVERY edge/node/document path for restricted user
+                //     (GetEdges, FindPath, FilterNodesForUser, and CanonDocumentRenderer — not only Subgraph)
+                const restrictedActionEdges = await GraphEngine.Instance.GetEdges(
+                    'MJ Canon',
+                    { EntityName: 'MJ: Actions', RecordID: approvedAction.ID },
+                    { Direction: 'In' },
+                    restricted.User,
+                    ctx.Provider,
+                );
+                const getEdgesPayload = JSON.stringify(restrictedActionEdges);
+                const restrictedActionEdgeIds = new UUIDSet(
+                    restrictedActionEdges.flatMap((e) => [e.Source.RecordID, e.Target.RecordID]),
+                );
+                Assert(
+                    restrictedActionEdgeIds.Has(flowAgent.ID) && restrictedActionEdgeIds.Has(activeSkill.ID),
+                    'GetEdges must still return open Flow Agent and open AI Skill edges for restricted user',
+                );
+                for (const forbidden of [
+                    { id: aclDeniedAgent.ID, name: aclDeniedAgent.Name, kind: 'ACL-denied agent' },
+                    { id: restrictedFlagAgent.ID, name: restrictedFlagAgent.Name, kind: 'IsRestricted agent' },
+                    { id: aclDeniedSkill.ID, name: aclDeniedSkill.Name, kind: 'ACL-denied skill' },
+                ]) {
+                    Assert(
+                        !restrictedActionEdgeIds.Has(forbidden.id),
+                        `GetEdges must not return any edge for ${forbidden.kind}`,
+                    );
+                    Assert(!getEdgesPayload.includes(forbidden.name), `GetEdges must not leak name of ${forbidden.kind}`);
+                }
+
+                const restrictedFindPath = await GraphEngine.Instance.FindPath(
+                    'MJ Canon',
+                    { EntityName: 'MJ: Actions', RecordID: approvedAction.ID },
+                    { EntityName: 'MJ: AI Agents', RecordID: aclDeniedAgent.ID },
+                    { Depth: 2 },
+                    restricted.User,
+                    ctx.Provider,
+                );
+                AssertEqual(restrictedFindPath.Found, false, 'FindPath must not reach ACL-denied agent');
+                Assert(!JSON.stringify(restrictedFindPath).includes(aclDeniedAgent.Name), 'FindPath must not leak ACL-denied agent name');
+
+                const restrictedFilteredNodes = await GraphEngine.Instance.FilterNodesForUser(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', RecordID: concept.ID },
+                        { EntityName: 'MJ: Graph Concepts', RecordID: rlsHiddenConcept.ID },
+                        { EntityName: 'MJ: Entities', RecordID: targetEntity!.ID },
+                        { EntityName: 'MJ: AI Agents', RecordID: flowAgent.ID },
+                        { EntityName: 'MJ: AI Agents', RecordID: aclDeniedAgent.ID },
+                        { EntityName: 'MJ: AI Agents', RecordID: restrictedFlagAgent.ID },
+                        { EntityName: 'MJ: AI Skills', RecordID: activeSkill.ID },
+                        { EntityName: 'MJ: AI Skills', RecordID: aclDeniedSkill.ID },
+                    ],
+                    restricted.User,
+                    undefined,
+                    { Graph: canon!, Provider: ctx.Provider },
+                );
+                const filteredNodeIds = new UUIDSet(Array.from(restrictedFilteredNodes.values()).map((n) => n.RecordID));
+                Assert(
+                    filteredNodeIds.Has(concept.ID) && filteredNodeIds.Has(flowAgent.ID) && filteredNodeIds.Has(activeSkill.ID),
+                    'FilterNodesForUser must include visible concept, open agent, and open skill',
+                );
+                for (const forbiddenId of [
+                    rlsHiddenConcept.ID,
+                    targetEntity!.ID,
+                    aclDeniedAgent.ID,
+                    restrictedFlagAgent.ID,
+                    aclDeniedSkill.ID,
+                ]) {
+                    Assert(!filteredNodeIds.Has(forbiddenId), `FilterNodesForUser must hide forbidden node '${forbiddenId}'`);
+                }
+
+                const restrictedDoc = await CanonGraphEngine.Instance.RenderCanonDocument(restricted.User, {
+                    GraphName: 'MJ Canon',
+                    Provider: ctx.Provider,
+                });
+                Assert(restrictedDoc.includes(concept.Name), 'RenderCanonDocument must include visible concept for restricted user');
+                Assert(!restrictedDoc.includes(rlsHiddenConcept.Name), 'RenderCanonDocument must not leak RLS-hidden concept name');
+                Assert(!restrictedDoc.includes(aclDeniedAgent.Name), 'RenderCanonDocument must not leak ACL-denied agent name');
+                Assert(!restrictedDoc.includes(restrictedFlagAgent.Name), 'RenderCanonDocument must not leak IsRestricted agent name');
+                Assert(!restrictedDoc.includes(aclDeniedSkill.Name), 'RenderCanonDocument must not leak ACL-denied skill name');
             } catch (err) {
                 failed = true;
                 throw err;

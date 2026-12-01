@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { EntityInfo, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type EntityInfo, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import {
     ComputeComponentFingerprintAsync,
     ComputeQueryFingerprintAsync,
@@ -32,6 +32,7 @@ const ENT_IDS = {
 };
 
 const TEST_USER = { ID: '20000000-0000-4000-8000-000000000001', Name: 'Test User' } as UserInfo;
+const SYSTEM_USER = { ID: '20000000-0000-4000-8000-000000000000', Name: 'MJ System', Type: 'Owner' } as UserInfo;
 const TEST_GRAPH = {
     ID: '5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44',
     Name: 'MJ Canon',
@@ -71,8 +72,10 @@ function ok(results: unknown[]): RunViewResult {
 describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
         LoadCoreCanonMemberAdapters();
         GraphEngine.Instance.InvalidateComponentReadIndex();
+        GraphEngine.Instance.InvalidateFlowAgentTypeCache();
     });
 
     it('ComponentMetadataEdgeProvider projects Reads (Entity & approved Query) and Composes, hiding stale/unapproved components (D20/D55)', async () => {
@@ -264,9 +267,9 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
             }
             if (params.EntityName === 'MJ: AI Agents') {
                 return ok([
-                    { ID: activeFlowAgentId, Name: 'Order Fulfillment Flow', TypeID: flowTypeId, Status: 'Active' },
-                    { ID: loopAgentId, Name: 'General Chat Loop', TypeID: loopTypeId, Status: 'Active' },
-                    { ID: disabledFlowId, Name: 'Retired Flow', TypeID: flowTypeId, Status: 'Disabled' },
+                    { ID: activeFlowAgentId, Name: 'Order Fulfillment Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
+                    { ID: loopAgentId, Name: 'General Chat Loop', TypeID: loopTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
+                    { ID: disabledFlowId, Name: 'Retired Flow', TypeID: flowTypeId, Status: 'Disabled', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
                 ]);
             }
             if (params.EntityName === 'MJ: Actions') {
@@ -536,5 +539,134 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
         await flowProvider.GetEdges({ Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-1' }], Direction: 'In' }, ctx);
         await flowProvider.GetEdges({ Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-2' }], Direction: 'In' }, ctx);
         expect(typeQueries).toBe(1);
+    });
+
+    it('Finding 305: shares ComponentReadIndex and FlowAgentType cache across per-request providers as system user, backs off on failure, and enforces Specification FLS', async () => {
+        const compId = '30000000-0000-4000-8000-000000000501';
+        const flowTypeId = '60000000-0000-4000-8000-000000000501';
+        const spec = JSON.stringify({ dataRequirements: { entities: [{ name: 'Orders' }] } });
+        const callerA = { ID: '20000000-0000-4000-8000-0000000000a1', Name: 'Caller A' } as UserInfo;
+        const callerB = { ID: '20000000-0000-4000-8000-0000000000b2', Name: 'Caller B' } as UserInfo;
+        const flsDeniedReader = { ID: '20000000-0000-4000-8000-0000000000c3', Name: 'NoSpec Reader' } as UserInfo;
+
+        const indexBuildUsers: Array<string | undefined> = [];
+        const flowTypeBuildUsers: Array<string | undefined> = [];
+
+        const makePerRequestProvider = (connString: string): GraphDataProvider => {
+            const entities = makeEntities().map((e) =>
+                e.Name === 'MJ: Components'
+                    ? ({
+                          ...e,
+                          IsFieldReadableByUser: (field: string, u: UserInfo) =>
+                              !(field.toLowerCase() === 'specification' && u.ID === flsDeniedReader.ID),
+                      } as unknown as EntityInfo)
+                    : e,
+            );
+            return {
+                InstanceConnectionString: connString,
+                Entities: entities,
+                EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+                EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.trim().toLowerCase()),
+                RunView: vi.fn(async (params: RunViewParams, user?: UserInfo) => {
+                    if (params.EntityName === 'MJ: Components') {
+                        const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                        if (!filter.includes('[ID] IN')) {
+                            indexBuildUsers.push(user?.ID);
+                            return ok([{ ID: compId, Specification: spec }]);
+                        }
+                        // Reader load: FLS omits Specification for flsDeniedReader
+                        return ok([
+                            {
+                                ID: compId,
+                                Name: 'OrdersWidget',
+                                Title: 'Orders Widget',
+                                Namespace: 'Sales',
+                                Status: 'Published',
+                                ApprovalStatus: 'Approved',
+                                ApprovedFingerprint: null,
+                                ApprovedAt: new Date('2026-01-01T00:00:00Z'),
+                                ApprovedByUserID: SYSTEM_USER.ID,
+                                ...(user?.ID === flsDeniedReader.ID ? {} : { Specification: spec }),
+                                Version: '1.0.0',
+                            },
+                        ]);
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Types') {
+                        flowTypeBuildUsers.push(user?.ID);
+                        return ok([{ ID: flowTypeId, Name: 'Flow', DriverClass: 'FlowAgentType' }]);
+                    }
+                    return ok([]);
+                }),
+                RunViews: vi.fn(async () => []),
+                RunQuery: vi.fn(async () => ({ Success: true, Results: [] })),
+            } as unknown as GraphDataProvider;
+        };
+
+        // Two distinct per-request provider objects sharing the same InstanceConnectionString
+        const reqProvider1 = makePerRequestProvider('mssql://prod-db:1433/mj');
+        const reqProvider2 = makePerRequestProvider('mssql://prod-db:1433/mj');
+        const reqProvider3 = makePerRequestProvider('mssql://prod-db:1433/mj');
+
+        const compProvider = new ComponentMetadataEdgeProvider();
+        const edgesA = await compProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: callerA, Provider: reqProvider1 },
+        );
+        const edgesB = await compProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: callerB, Provider: reqProvider2 },
+        );
+        expect(edgesA).toHaveLength(1);
+        expect(edgesB).toHaveLength(1);
+        // Index built ONCE across both per-request providers, strictly as SYSTEM_USER (never callerA)
+        expect(indexBuildUsers).toEqual([SYSTEM_USER.ID]);
+
+        // Reader denied Specification via FLS receives ZERO Reads edges (never leaks cached spec!)
+        const edgesDenied = await compProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: flsDeniedReader, Provider: reqProvider3 },
+        );
+        expect(edgesDenied).toHaveLength(0);
+        expect(indexBuildUsers).toEqual([SYSTEM_USER.ID]);
+
+        // FlowAgentType cache also shared across per-request providers and built ONCE as SYSTEM_USER
+        const flowProvider = new FlowAgentEdgeProvider();
+        await flowProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-1' }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: callerA, Provider: reqProvider1 },
+        );
+        await flowProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-2' }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: callerB, Provider: reqProvider2 },
+        );
+        expect(flowTypeBuildUsers).toEqual([SYSTEM_USER.ID]);
+
+        // Failure cooldown: failed build is NOT retried on every hop until invalidated
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        let failingAttempts = 0;
+        const failingConnProvider = {
+            ...makeProvider(() => {
+                failingAttempts++;
+                return {
+                    Success: false,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: 'transient db outage',
+                    UserViewRunID: '',
+                };
+            }),
+            InstanceConnectionString: 'mssql://failing-db:1433/mj',
+        } as GraphDataProvider;
+
+        expect(await GraphEngine.Instance.GetComponentReadIndex(failingConnProvider, callerA)).toBeNull();
+        expect(await GraphEngine.Instance.GetComponentReadIndex(failingConnProvider, callerB)).toBeNull();
+        expect(failingAttempts).toBe(1);
+
+        GraphEngine.Instance.InvalidateComponentReadIndex();
+        expect(await GraphEngine.Instance.GetComponentReadIndex(failingConnProvider, callerA)).toBeNull();
+        expect(failingAttempts).toBe(2);
+        errSpy.mockRestore();
     });
 });

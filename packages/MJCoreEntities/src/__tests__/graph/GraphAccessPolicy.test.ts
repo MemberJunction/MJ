@@ -8,11 +8,14 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { CanonGraphEngine } from '../../engines/CanonGraphEngine';
 import { GraphEngine } from '../../graph/GraphEngine';
 import {
     BaseGraphEdgeAccessPolicy,
     BaseGraphNodeAccessPolicy,
+    FilterViewableAIAgentIds,
+    FilterViewableAISkillIds,
     GraphAccessPolicyRegistry,
     LoadGraphEdgeProviders,
     type GraphAccessPolicyContext,
@@ -28,6 +31,7 @@ import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, StandardEntitySpec
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const executive = MakeUser('u-exec', ['Analyst', 'Executive']);
+const systemUser = MakeUser('u-system', ['Analyst', 'Executive'], 'Owner');
 
 const P = {
     Documents: 'a0000000-0000-4000-8000-000000000001',
@@ -507,6 +511,8 @@ describe('Graph access policies', () => {
         }
 
         it('enforces IsRestricted, 2x2 RBAC CanView, and derived-agent privacy on MJ: AI Agents & MJ: AI Skills', async () => {
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+            try {
             const rows = provenanceRows();
             rows['MJ: AI Agents'] = [
                 { ID: AGENT_OPEN, Name: 'Public Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
@@ -554,28 +560,174 @@ describe('Graph access policies', () => {
             expect(Array.from(sharedAgents.values()).map((n) => n.RecordID)).toEqual([AGENT_OPEN]);
             const sharedSkills = await GraphEngine.Instance.FilterNodesForUser(skillRefs, executive, [analyst]);
             expect(Array.from(sharedSkills.values()).map((n) => n.RecordID)).toEqual([SKILL_OPEN]);
+            } finally {
+                sysSpy.mockRestore();
+            }
         });
 
-        it('clears edge Description when an endpoint is Redacted so a redacted node name never leaks', async () => {
+        it('Finding 308: fails closed when no system user is available, logs errors on throw, fails closed on FLS-hidden IsRestricted, and batches >5,000 ACL rows without cap', async () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
             const rows = provenanceRows();
-            rows['MJ: Graph Edges'] = [
-                {
-                    ...StoredEdge(
-                        IDS.GraphNetwork,
-                        IDS.EdgeTypeRelated,
-                        'Related To',
-                        { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
-                        { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
-                        0.9,
-                        'Approved',
-                        'e0000000-0000-4000-8000-0000000000b1',
-                    ),
-                    Description: 'Connected to Linus confidentially',
-                },
+            rows['MJ: AI Agents'] = [
+                { ID: AGENT_OPEN, Name: 'Public Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
             ];
-            const { engine } = await engineWith(rows);
+            rows['MJ: AI Agent Permissions'] = [];
+            rows['MJ: AI Skills'] = [
+                { ID: SKILL_OPEN, Name: 'Public Skill', Status: 'Active', CreatedByUserID: null },
+            ];
+            rows['MJ: AI Skill Permissions'] = [];
+
+            const provider = sharedProvider.Reset(rows, aiAclSpecs());
+            await GraphEngine.Instance.Config(true, executive, provider as unknown as IMetadataProvider);
+
+            // 1. Browser / missing system user (GetSystemUser returns null): MUST fail closed (NOT treat 0 ACL as open)
+            const nullSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+            expect(await visibleRecordIds(GraphEngine.Instance, [{ EntityName: 'MJ: AI Agents', RecordID: AGENT_OPEN }], analyst)).toEqual([]);
+            expect(await visibleRecordIds(GraphEngine.Instance, [{ EntityName: 'MJ: AI Skills', RecordID: SKILL_OPEN }], analyst)).toEqual([]);
+            expect(errSpy).toHaveBeenCalled();
+            nullSysSpy.mockRestore();
+
+            // 2. GetSystemUser throws: logs via LogError and fails closed
+            errSpy.mockClear();
+            const throwSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockRejectedValue(new Error('auth service down'));
+            const failedAgents = await FilterViewableAIAgentIds(
+                [{ ID: AGENT_OPEN, OwnerUserID: null, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                provider,
+            );
+            expect(failedAgents).toBeNull();
+            expect(errSpy).toHaveBeenCalled();
+            throwSysSpy.mockRestore();
+
+            // 3. FLS hides IsRestricted (undefined or field denied): MUST fail closed even for owner!
+            const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+            const flsProvider = sharedProvider.Reset(rows, [
+                ...provenanceSpecs(),
+                { ID: AGENTS_ENT, Name: 'MJ: AI Agents', NameField: 'Name', Rule: { ReadRoles: 'all', DeniedReadFieldsByRole: { Analyst: ['IsRestricted'] } } },
+                { ID: AGENT_PERMS_ENT, Name: 'MJ: AI Agent Permissions' },
+                { ID: SKILLS_ENT, Name: 'MJ: AI Skills', NameField: 'Name' },
+                { ID: SKILL_PERMS_ENT, Name: 'MJ: AI Skill Permissions' },
+            ]);
+            const hiddenByFls = await FilterViewableAIAgentIds(
+                [{ ID: AGENT_OPEN, OwnerUserID: analyst.ID, BaseAgentID: null, IsRestricted: false }],
+                analyst,
+                flsProvider,
+            );
+            expect(hiddenByFls?.Size).toBe(0);
+            const undefinedIsRestricted = await FilterViewableAIAgentIds(
+                [{ ID: AGENT_OPEN, OwnerUserID: executive.ID, BaseAgentID: null, IsRestricted: undefined }],
+                executive,
+                flsProvider,
+            );
+            expect(undefinedIsRestricted?.Size).toBe(0);
+
+            // 4. >250 candidate IDs & >5,000 ACL rows: batched IN (...) reads succeed with zero 5,000-row cap!
+            const manyAgents = Array.from({ length: 210 }, (_, idx) => ({
+                ID: `ag100000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+                OwnerUserID: null,
+                BaseAgentID: null,
+                IsRestricted: false,
+            }));
+            const manyPerms: FakeRow[] = [];
+            // Give 205 agents 26 permission rows each (>5,300 total ACL rows!) with analyst granted on agent #210
+            for (let i = 0; i < 205; i++) {
+                const aid = manyAgents[i].ID;
+                for (let j = 0; j < 26; j++) {
+                    manyPerms.push({
+                        ID: `ap-${i}-${j}`,
+                        AgentID: aid,
+                        UserID: `other-user-${j}`,
+                        RoleID: null,
+                        CanView: true,
+                        CanRun: false,
+                        CanEdit: false,
+                        CanDelete: false,
+                    });
+                }
+            }
+            manyPerms.push({
+                ID: 'ap-target-210',
+                AgentID: manyAgents[209].ID,
+                UserID: analyst.ID,
+                RoleID: null,
+                CanView: true,
+                CanRun: false,
+                CanEdit: false,
+                CanDelete: false,
+            });
+            const batchProvider = sharedProvider.Reset({ ...rows, 'MJ: AI Agent Permissions': manyPerms }, aiAclSpecs());
+            batchProvider.ReadLog = [];
+            const viewableMany = await FilterViewableAIAgentIds(manyAgents, analyst, batchProvider);
+            expect(viewableMany).not.toBeNull();
+            // Agents 205..208 have 0 ACL rows (open) + agent 209 has analyst grant -> 5 viewable
+            expect(viewableMany!.Has(manyAgents[209].ID)).toBe(true);
+            expect(viewableMany!.Has(manyAgents[0].ID)).toBe(false);
+            // 210 candidates with batch size 200 -> 2 batched RunView calls, zero silent cap!
+            const aclReads = batchProvider.ReadLog.filter((r) => r.EntityName === 'MJ: AI Agent Permissions');
+            expect(aclReads).toHaveLength(2);
+            expect(aclReads.every((r) => r.UserID === systemUser.ID)).toBe(true);
+
+            // Also verify FilterViewableAISkillIds fails closed without system user
+            sysSpy.mockResolvedValueOnce(null);
+            const skillsNoSys = await FilterViewableAISkillIds(
+                [{ ID: SKILL_OPEN, CreatedByUserID: null }],
+                analyst,
+                batchProvider,
+            );
+            expect(skillsNoSys).toBeNull();
+
+            sysSpy.mockRestore();
+            errSpy.mockRestore();
+        });
+
+        it('Finding 307: sanitizes BOTH Description and name-bearing Attributes on EVERY edge path (GetEdges, Subgraph, FindPath HopFirst & Weighted, FindPaths, FilterEdgesForUser, CanonDocumentRenderer)', async () => {
+            const rows = provenanceRows();
+            const secretEdgeRow: FakeRow = {
+                ...StoredEdge(
+                    IDS.GraphNetwork,
+                    IDS.EdgeTypeRelated,
+                    'Related To',
+                    { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                    { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    0.9,
+                    'Approved',
+                    'e0000000-0000-4000-8000-0000000000b1',
+                ),
+                Description: 'Connected to Linus confidentially',
+                Attributes: JSON.stringify({ EntityName: 'Linus Secret Entity', StepName: 'Linus Step', CustomNote: 'Linus' }),
+            };
+            const secondHopRow: FakeRow = {
+                ...StoredEdge(
+                    IDS.GraphNetwork,
+                    IDS.EdgeTypeRelated,
+                    'Related To',
+                    { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-1' },
+                    0.9,
+                    'Approved',
+                    'e0000000-0000-4000-8000-0000000000b2',
+                ),
+                Description: 'Linus reports to Ada',
+                Attributes: JSON.stringify({ TagName: 'LinusTag' }),
+            };
+            const canonRedactedEdge: FakeRow = {
+                ...StoredEdge(
+                    IDS.GraphCanon,
+                    IDS.EdgeTypeRelated,
+                    'Related To',
+                    { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                    { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                    0.9,
+                    'Approved',
+                    'e0000000-0000-4000-8000-0000000000b3',
+                ),
+                Description: 'Canon link mentioning Linus',
+            };
+            rows['MJ: Graph Edges'] = [secretEdgeRow, secondHopRow, canonRedactedEdge];
+            const { engine, provider } = await engineWith(rows);
             contactDecisions.set('ct-3', 'Redacted');
 
+            // 1. GetEdges & GetEdgesForNodes
             const edges = await engine.GetEdges(
                 'Member Network',
                 { EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
@@ -584,6 +736,87 @@ describe('Graph access policies', () => {
             );
             expect(edges).toHaveLength(1);
             expect(edges[0].Description).toBeNull();
+            expect(edges[0].Attributes).toBeNull();
+
+            // 2. Subgraph
+            const sub = await engine.Subgraph(
+                'Member Network',
+                [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }],
+                { Depth: 2 },
+                analyst,
+            );
+            expect(JSON.stringify(sub)).not.toContain('Linus');
+            expect(sub.Edges.every((e) => e.Description === null && e.Attributes === null)).toBe(true);
+
+            // 3. FindPath (HopFirst)
+            const hopPath = await engine.FindPath(
+                'Member Network',
+                { EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                { EntityName: 'Contacts', RecordID: 'ct-1' },
+                { Depth: 3, Strategy: 'HopFirst' },
+                analyst,
+            );
+            expect(hopPath.Found).toBe(true);
+            expect(JSON.stringify(hopPath)).not.toContain('Linus');
+            expect(hopPath.Edges.every((e) => e.Description === null && e.Attributes === null)).toBe(true);
+
+            // 4. FindPath (Weighted) & FindPaths
+            const weightedPath = await engine.FindPath(
+                'Member Network',
+                { EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                { EntityName: 'Contacts', RecordID: 'ct-1' },
+                { Depth: 3, Strategy: 'Weighted' },
+                analyst,
+            );
+            expect(weightedPath.Found).toBe(true);
+            expect(JSON.stringify(weightedPath)).not.toContain('Linus');
+            expect(weightedPath.Edges.every((e) => e.Description === null && e.Attributes === null)).toBe(true);
+
+            const weightedPaths = await engine.FindPaths(
+                'Member Network',
+                { EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                { EntityName: 'Contacts', RecordID: 'ct-1' },
+                { Depth: 3, Strategy: 'Weighted', MaxPaths: 2 },
+                analyst,
+            );
+            expect(weightedPaths).toHaveLength(1);
+            expect(JSON.stringify(weightedPaths)).not.toContain('Linus');
+
+            // 5. FilterEdgesForUser (derived edge with name-bearing attributes + safe IDs)
+            const derivedEdgeWithNames: GraphEdgeView = {
+                ID: 'derived:test:Reads:1',
+                GraphName: 'Member Network',
+                TypeName: 'Reads',
+                Source: { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                Target: { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                IsDirected: true,
+                Weight: 0.8,
+                Description: 'Reads Linus record',
+                Attributes: {
+                    EntityID: IDS.Contacts,
+                    EntityName: 'Linus Entity',
+                    QueryName: 'Linus Query',
+                    TagName: 'Linus Tag',
+                    StepName: 'Linus Step',
+                    StepID: 'step-1',
+                },
+                Origin: 'Derived',
+                Status: 'Approved',
+                Confidence: null,
+            };
+            const filteredEdges = await engine.FilterEdgesForUser([derivedEdgeWithNames], analyst, undefined, { Provider: provider });
+            expect(filteredEdges).toHaveLength(1);
+            expect(filteredEdges[0].Description).toBeNull();
+            expect(filteredEdges[0].Attributes).toEqual({ EntityID: IDS.Contacts, StepID: 'step-1' });
+            expect(JSON.stringify(filteredEdges)).not.toContain('Linus');
+
+            // 6. CanonDocumentRenderer (full render + subgraph render)
+            const doc = await CanonGraphEngine.Instance.RenderCanonDocument(analyst, {
+                GraphName: 'MJ Canon',
+                Provider: provider,
+            });
+            expect(doc).not.toContain('Linus');
+            expect(doc).not.toContain('Canon link mentioning');
         });
     });
 });

@@ -1,3 +1,5 @@
+export * from './AIProviderHelpers';
+export * from './ComponentSpecParser';
 export * from './ComponentMetadataEdgeProvider';
 export * from './ActionMetadataEdgeProvider';
 export * from './AISkillMetadataEdgeProvider';

@@ -1685,6 +1685,12 @@ importers:
         specifier: ^13.0.0
         version: 13.0.0
     devDependencies:
+      '@memberjunction/ai-gemini':
+        specifier: 6.3.0-edge.2
+        version: link:../Providers/Gemini
+      '@memberjunction/ai-vertex':
+        specifier: 6.3.0-edge.2
+        version: link:../Providers/Vertex
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.2
         version: link:../../UnitTesting

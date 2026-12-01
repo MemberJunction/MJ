@@ -95,8 +95,8 @@ import { MJGlobal } from '@memberjunction/global';
 import { BaseLLM, type ChatMessage, type ChatParams, type ChatResult, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from './__fixtures__/ai-metadata.fixtures';
-import { GeminiLLM } from '../../../Providers/Gemini/src/index';
-import { VertexLLM } from '../../../Providers/Vertex/src/models/vertexLLM';
+import { GeminiLLM } from '@memberjunction/ai-gemini';
+import { VertexLLM } from '@memberjunction/ai-vertex';
 
 class FakePromptRun {
   public ID = 'pr-media-1';

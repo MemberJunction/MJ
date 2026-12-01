@@ -14,13 +14,13 @@ import {
     MatchesEdgeTypeFilter,
     ResolveMaxRowsPerStep,
     type AdmittedActionRow,
-    type AdmittedAgentRow,
     type GraphEdgeRequest,
     type GraphEdgeView,
     type GraphNodeRef,
     type GraphProviderContext,
 } from '../BaseGraphEdgeProvider';
 import { GraphEngine } from '../GraphEngine';
+import { LoadAndAdmitAgents, type AdmittedAgentRow } from './AIProviderHelpers';
 
 /** Configuration for {@link FlowAgentEdgeProvider}. */
 export interface FlowAgentEdgeProviderConfig {
@@ -176,10 +176,10 @@ export class FlowAgentEdgeProvider extends BaseGraphEdgeProvider<FlowAgentEdgePr
         }
         await Promise.all([
             needFlowAgents.Size > 0
-                ? this.LoadAndAdmitAgents(needFlowAgents, flowTypeIds, includeProposed, maxRows, flowAgentCache, ctx, PROVIDER_NAME)
+                ? LoadAndAdmitAgents(needFlowAgents, flowTypeIds, includeProposed, maxRows, flowAgentCache, ctx, PROVIDER_NAME)
                 : Promise.resolve(),
             needSubAgents.Size > 0
-                ? this.LoadAndAdmitAgents(needSubAgents, null, includeProposed, maxRows, anyAgentCache, ctx, PROVIDER_NAME)
+                ? LoadAndAdmitAgents(needSubAgents, null, includeProposed, maxRows, anyAgentCache, ctx, PROVIDER_NAME)
                 : Promise.resolve(),
             needActions.Size > 0
                 ? this.LoadAndAdmitActions(needActions, actionAdapter, includeProposed, maxRows, actionCache, ctx, PROVIDER_NAME)
@@ -307,7 +307,7 @@ export class FlowAgentEdgeProvider extends BaseGraphEdgeProvider<FlowAgentEdgePr
         }
         await Promise.all([
             needAgents.Size > 0
-                ? this.LoadAndAdmitAgents(needAgents, flowTypeIds, includeProposed, maxRows, flowAgentCache, ctx, PROVIDER_NAME)
+                ? LoadAndAdmitAgents(needAgents, flowTypeIds, includeProposed, maxRows, flowAgentCache, ctx, PROVIDER_NAME)
                 : Promise.resolve(),
             needActions.Size > 0
                 ? this.LoadAndAdmitActions(needActions, actionAdapter, includeProposed, maxRows, actionCache, ctx, PROVIDER_NAME)

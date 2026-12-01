@@ -54,6 +54,19 @@ export async function ExecDialectSQL<T = Record<string, unknown>>(
     return p.ExecuteSQL!<T>(sql);
 }
 
+interface DeletableEntity {
+    Delete(): Promise<boolean>;
+    LatestResult?: { CompleteMessage?: string } | null;
+}
+
+/** Delete an entity record and throw loudly if `Delete()` returns `false` (Finding 309). */
+async function deleteOrThrow(entity: DeletableEntity, label: string): Promise<void> {
+    const deleted = await entity.Delete();
+    if (!deleted) {
+        throw new Error(`Cleanup failed deleting ${label}: ${entity.LatestResult?.CompleteMessage ?? 'Delete() returned false'}`);
+    }
+}
+
 export async function DeleteRecordChangesForUser(
     ctx: IntegrationCheckContext,
     userId: string,
@@ -120,7 +133,7 @@ export async function CreateRestrictedRoleAndUser(
     Assert(await role.Save(), `Failed creating restricted role '${role.Name}': ${role.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Roles', role.ID);
-        await role.Delete();
+        await deleteOrThrow(role, `MJ: Roles '${role.Name}' (${role.ID})`);
     });
 
     const rlsFilterIdsByEntity = new Map<string, string>();
@@ -138,7 +151,7 @@ export async function CreateRestrictedRoleAndUser(
             rlsFilterIdsByEntity.set(entityName.toLowerCase(), rls.ID);
             cleanups.push(async () => {
                 await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Row Level Security Filters', rls.ID);
-                await rls.Delete();
+                await deleteOrThrow(rls, `MJ: Row Level Security Filters '${rls.Name}' (${rls.ID})`);
             });
         }
     }
@@ -164,7 +177,7 @@ export async function CreateRestrictedRoleAndUser(
         );
         cleanups.push(async () => {
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', perm.ID);
-            await perm.Delete();
+            await deleteOrThrow(perm, `MJ: Entity Permissions '${entityName}' (${perm.ID})`);
         });
     }
 
@@ -180,7 +193,7 @@ export async function CreateRestrictedRoleAndUser(
     cleanups.push(async () => {
         await DeleteRecordChangesForUser(ctx, userRec.ID);
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userRec.ID);
-        await userRec.Delete();
+        await deleteOrThrow(userRec, `MJ: Users '${userRec.Name}' (${userRec.ID})`);
     });
 
     const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
@@ -190,7 +203,7 @@ export async function CreateRestrictedRoleAndUser(
     Assert(await userRole.Save(), `Failed assigning restricted role: ${userRole.LatestResult?.CompleteMessage}`);
     cleanups.push(async () => {
         await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
-        await userRole.Delete();
+        await deleteOrThrow(userRole, `MJ: User Roles (${userRole.ID})`);
     });
 
     for (const graphId of options.GraphGrantIDs ?? []) {
@@ -203,7 +216,7 @@ export async function CreateRestrictedRoleAndUser(
         Assert(await gp.Save(), `Failed granting Graph Read to '${role.Name}': ${gp.LatestResult?.CompleteMessage}`);
         cleanups.push(async () => {
             await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Permissions', gp.ID);
-            await gp.Delete();
+            await deleteOrThrow(gp, `MJ: Graph Permissions (${gp.ID})`);
         });
     }
 
@@ -250,25 +263,63 @@ export async function EnableTemporaryFieldDenials(
     const boolTrue = IsPostgresProvider(ctx) ? 'TRUE' : '1';
     const boolFalse = IsPostgresProvider(ctx) ? 'FALSE' : '0';
 
+    // Finding 309: track exact fixture-created EntityFieldPermission IDs and any modified pre-existing
+    // rows so teardown deletes ONLY fixture-created rows by ID and restores pre-existing rows — NEVER
+    // issuing a blanket DELETE across the entity's pre-existing EntityFieldPermission rows.
+    const createdPermissionIds: string[] = [];
+    const modifiedPreExisting: Array<{
+        readonly ID: string;
+        readonly ReadAccess: MJEntityFieldPermissionEntity['ReadAccess'];
+        readonly UpdateAccess: MJEntityFieldPermissionEntity['UpdateAccess'];
+        readonly CreateAccess: MJEntityFieldPermissionEntity['CreateAccess'];
+    }> = [];
+
     cleanups.push(async () => {
-        const efpTable = QuoteTable(ctx, 'EntityFieldPermission');
-        const efTable = QuoteTable(ctx, 'EntityField');
+        for (const prior of modifiedPreExisting) {
+            const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
+                'MJ: Entity Field Permissions',
+                ctx.User,
+            );
+            const loaded = await efp.InnerLoad(CompositeKey.FromID(prior.ID));
+            if (!loaded) {
+                throw new Error(`Cleanup failed loading pre-existing EntityFieldPermission '${prior.ID}' for restore`);
+            }
+            efp.ReadAccess = prior.ReadAccess;
+            efp.UpdateAccess = prior.UpdateAccess;
+            efp.CreateAccess = prior.CreateAccess;
+            const restored = await efp.Save();
+            if (!restored) {
+                throw new Error(
+                    `Cleanup failed restoring pre-existing EntityFieldPermission '${prior.ID}': ${efp.LatestResult?.CompleteMessage ?? 'Save() returned false'}`,
+                );
+            }
+        }
+        for (let i = createdPermissionIds.length - 1; i >= 0; i--) {
+            const id = createdPermissionIds[i];
+            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Field Permissions', id);
+            const efp = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>(
+                'MJ: Entity Field Permissions',
+                ctx.User,
+            );
+            const loaded = await efp.InnerLoad(CompositeKey.FromID(id));
+            if (!loaded) {
+                throw new Error(`Cleanup failed loading fixture-created EntityFieldPermission '${id}' for deletion`);
+            }
+            await deleteOrThrow(efp, `MJ: Entity Field Permissions (${id})`);
+        }
         if (!wasAlreadyEnabled) {
             await ExecDialectSQL(
                 ctx,
                 `UPDATE ${entityTable} SET ${flsCol} = ${boolFalse} WHERE ${idCol} = '${EscapeSQLString(entityId)}'`,
             );
-            await ExecDialectSQL(
-                ctx,
-                `DELETE FROM ${efpTable} WHERE ${QuoteIdent(ctx, 'EntityFieldID')} IN (SELECT ${idCol} FROM ${efTable} WHERE ${QuoteIdent(ctx, 'EntityID')} = '${EscapeSQLString(entityId)}')`,
-            );
-        } else {
-            await ExecDialectSQL(
-                ctx,
-                `DELETE FROM ${efpTable} WHERE ${QuoteIdent(ctx, 'RoleID')} = '${EscapeSQLString(options.RoleID)}' AND ${QuoteIdent(ctx, 'EntityFieldID')} IN (SELECT ${idCol} FROM ${efTable} WHERE ${QuoteIdent(ctx, 'EntityID')} = '${EscapeSQLString(entityId)}')`,
-            );
         }
         await ctx.Provider.Refresh();
+        if (!wasAlreadyEnabled) {
+            const postCleanup = ctx.Provider.EntityByName(options.EntityName);
+            if (postCleanup && postCleanup.EnableFieldLevelSecurity) {
+                postCleanup.EnableFieldLevelSecurity = false;
+            }
+        }
     });
 
     if (!wasAlreadyEnabled) {
@@ -314,11 +365,18 @@ export async function EnableTemporaryFieldDenials(
             'MJ: Entity Field Permissions',
             ctx.User,
         );
-        if (existingRes.Results.length > 0) {
+        const isPreExisting = existingRes.Results.length > 0;
+        if (isPreExisting) {
             Assert(
                 await efp.InnerLoad(CompositeKey.FromID(existingRes.Results[0].ID)),
                 `Failed loading EntityFieldPermission for ${options.EntityName}.${fieldInfo.Name}`,
             );
+            modifiedPreExisting.push({
+                ID: efp.ID,
+                ReadAccess: efp.ReadAccess,
+                UpdateAccess: efp.UpdateAccess,
+                CreateAccess: efp.CreateAccess,
+            });
         } else {
             efp.NewRecord();
             efp.EntityFieldID = fieldInfo.ID;
@@ -331,12 +389,16 @@ export async function EnableTemporaryFieldDenials(
             await efp.Save(),
             `Failed setting FLS read (${efp.ReadAccess}) on ${options.EntityName}.${fieldInfo.Name}: ${efp.LatestResult?.CompleteMessage}`,
         );
+        if (!isPreExisting) {
+            createdPermissionIds.push(efp.ID);
+        }
     }
 
     await ctx.Provider.Refresh();
     const postRefresh = ctx.Provider.EntityByName(options.EntityName);
     if (postRefresh && !postRefresh.EnableFieldLevelSecurity) {
-        // Pre-existing PG view gap: V202611091235__v6.3.x__Store_Entity_Programmatic_Names.pg.sql
+        // Finding 310 (tracked with sponsor — do NOT edit migrations/views here):
+        // Pre-existing PG view gap in V202611091235__v6.3.x__Store_Entity_Programmatic_Names.pg.sql:182
         // recreated __mj."vwEntities" with an explicit column list that omitted EnableFieldLevelSecurity,
         // so Refresh() loads real EntityFieldPermission rows from PG but leaves EnableFieldLevelSecurity=false.
         // Mirror the already-updated Entity.EnableFieldLevelSecurity = TRUE DB flag on the loaded EntityInfo.

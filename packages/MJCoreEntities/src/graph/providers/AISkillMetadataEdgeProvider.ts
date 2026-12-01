@@ -21,12 +21,12 @@ import {
     MatchesEdgeTypeFilter,
     ResolveMaxRowsPerStep,
     type AdmittedActionRow,
-    type AdmittedAgentRow,
     type GraphEdgeRequest,
     type GraphEdgeView,
     type GraphNodeRef,
     type GraphProviderContext,
 } from '../BaseGraphEdgeProvider';
+import { LoadAndAdmitAgents, type AdmittedAgentRow } from './AIProviderHelpers';
 
 /** Configuration for {@link AISkillMetadataEdgeProvider}. */
 export interface AISkillMetadataEdgeProviderConfig {
@@ -272,7 +272,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         }
         await Promise.all([
             needSkills.Size > 0 ? this.loadSkills(needSkills, skillAdapter, includeProposed, maxRows, skillCache, ctx) : Promise.resolve(),
-            needAgents.Size > 0 ? this.LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
+            needAgents.Size > 0 ? LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
         ]);
 
         for (const r of res.Results) {
@@ -351,7 +351,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             if (r.SkillID && !skillCache.Has(r.SkillID)) needSkills.Add(r.SkillID);
         }
         await Promise.all([
-            needAgents.Size > 0 ? this.LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
+            needAgents.Size > 0 ? LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
             needSkills.Size > 0 ? this.loadSkills(needSkills, skillAdapter, includeProposed, maxRows, skillCache, ctx) : Promise.resolve(),
         ]);
 

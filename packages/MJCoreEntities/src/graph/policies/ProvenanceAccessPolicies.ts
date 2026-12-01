@@ -26,7 +26,7 @@ import type {
     MJGraphConceptEntityType,
     MJGraphEdgeEntityType,
 } from '../../generated/entities/__mj';
-import type { GraphNodeRef } from '../BaseGraphEdgeProvider';
+import { BuildSqlInClause, type GraphNodeRef } from '../BaseGraphEdgeProvider';
 import {
     BaseGraphNodeAccessPolicy,
     type GraphAccessPolicyContext,
@@ -75,7 +75,7 @@ export class ContentItemProvenancePolicy extends BaseGraphNodeAccessPolicy {
         nodes: readonly GraphPolicyNode[],
         ctx: GraphAccessPolicyContext,
     ): Promise<Map<string, GraphNodeAccessDecision>> {
-        const items = await readRows<ItemRow>(ctx, CONTENT_ITEMS_ENTITY, ['ID', 'EntityRecordDocumentID'], idFilter(nodes.map((n) => n.Ref.RecordID)));
+        const items = await readRows<ItemRow>(ctx, CONTENT_ITEMS_ENTITY, ['ID', 'EntityRecordDocumentID'], BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)));
         if (!items) {
             return new Map();
         }
@@ -108,7 +108,7 @@ export class ContentItemProvenancePolicy extends BaseGraphNodeAccessPolicy {
         if (docIds.length === 0) {
             return sources;
         }
-        const docs = await readRows<RecordDocRow>(ctx, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], idFilter(docIds));
+        const docs = await readRows<RecordDocRow>(ctx, 'MJ: Entity Record Documents', ['ID', 'EntityID', 'RecordID'], BuildSqlInClause('ID', docIds));
         if (!docs) {
             return null;
         }
@@ -129,7 +129,7 @@ export class ContentChunkProvenancePolicy extends BaseGraphNodeAccessPolicy {
         nodes: readonly GraphPolicyNode[],
         ctx: GraphAccessPolicyContext,
     ): Promise<Map<string, GraphNodeAccessDecision>> {
-        const chunks = await readRows<ChunkRow>(ctx, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], idFilter(nodes.map((n) => n.Ref.RecordID)));
+        const chunks = await readRows<ChunkRow>(ctx, CONTENT_CHUNKS_ENTITY, ['ID', 'ContentItemID'], BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)));
         if (!chunks) {
             return new Map();
         }
@@ -168,7 +168,7 @@ export class GraphConceptProvenancePolicy extends BaseGraphNodeAccessPolicy {
     ): Promise<Map<string, GraphNodeAccessDecision>> {
         const ids = nodes.map((n) => n.Ref.RecordID);
         const [concepts, sources] = await Promise.all([
-            readRows<ConceptRow>(ctx, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin'], idFilter(ids)),
+            readRows<ConceptRow>(ctx, GRAPH_CONCEPTS_ENTITY, ['ID', 'GraphID', 'Status', 'Origin'], BuildSqlInClause('ID', ids)),
             this.readSourceChunks(ids, ctx),
         ]);
         if (!concepts || !sources) {
@@ -219,7 +219,7 @@ export class GraphConceptProvenancePolicy extends BaseGraphNodeAccessPolicy {
         }
         const filter =
             `[SourceEntityID] = '${EscapeSQLString(conceptsEntity.ID)}' AND [EdgeType] = '${SOURCED_FROM_EDGE_TYPE}' AND ` +
-            idFilter(conceptIds, 'SourceRecordID');
+            BuildSqlInClause('SourceRecordID', conceptIds);
         const rows = await readRows<SourcedFromRow>(ctx, 'MJ: Graph Edges', ['ID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'], filter);
         if (!rows) {
             return null;
@@ -254,7 +254,7 @@ export class AIAgentAccessPolicy extends BaseGraphNodeAccessPolicy {
             ctx,
             AI_AGENTS_ENTITY,
             ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
-            idFilter(nodes.map((n) => n.Ref.RecordID)),
+            BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)),
         );
         if (!agents) {
             return new Map();
@@ -290,7 +290,7 @@ export class AISkillAccessPolicy extends BaseGraphNodeAccessPolicy {
             ctx,
             AI_SKILLS_ENTITY,
             ['ID', 'CreatedByUserID'],
-            idFilter(nodes.map((n) => n.Ref.RecordID)),
+            BuildSqlInClause('ID', nodes.map((n) => n.Ref.RecordID)),
         );
         if (!skills) {
             return new Map();
@@ -310,15 +310,6 @@ export class AISkillAccessPolicy extends BaseGraphNodeAccessPolicy {
         }
         return decisions;
     }
-}
-
-/** `[field] IN ('a', 'b', ...)` over escaped IDs, in the same form the engine's own reads use; matches nothing when empty. */
-function idFilter(ids: readonly string[], field = 'ID'): string {
-    if (ids.length === 0) {
-        return '1 = 0';
-    }
-    const unique = Array.from(new Set(ids)).sort();
-    return `[${field}] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
 }
 
 /**

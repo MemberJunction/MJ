@@ -6,6 +6,8 @@
  * The engine and resolvers answer as of today (`new Date()`) unless given an explicit `AsOfDate`.
  */
 
+import { LogError } from '@memberjunction/core';
+
 /** Accepted input shape for an effective-date bound or `AsOfDate` query timestamp. */
 export type EffectiveDateInput = Date | string | null | undefined;
 
@@ -35,6 +37,9 @@ interface ParsedDateInternal {
 
 /**
  * Validate that `(year, month, day)` is a real Gregorian calendar date (e.g. rejects `'2024-02-30'`).
+ *
+ * Note (Finding 313): `Date.UTC(year, ...)` maps numeric years `0..99` to `1900..1999`, so the
+ * `candidate.getUTCFullYear() !== year` check intentionally rejects years `0000–0099`.
  */
 function buildUtcCalendarDate(year: number, month: number, day: number, endOfDay: boolean): Date | null {
     if (month < 1 || month > 12 || day < 1 || day > 31) {
@@ -197,6 +202,9 @@ export function IsConceptEffectiveAsOf(
     if (effectiveFrom != null) {
         const parsedFrom = parseDateValue(effectiveFrom);
         if (!parsedFrom.Valid) {
+            LogError(
+                `EffectiveDateFilter: stored EffectiveFrom value '${String(effectiveFrom)}' failed strict ISO-8601 parsing; failing closed.`,
+            );
             return false;
         }
         fromMs = parsedFrom.Date.getTime();
@@ -206,6 +214,9 @@ export function IsConceptEffectiveAsOf(
     if (effectiveTo != null) {
         const parsedTo = parseDateValue(effectiveTo);
         if (!parsedTo.Valid) {
+            LogError(
+                `EffectiveDateFilter: stored EffectiveTo value '${String(effectiveTo)}' failed strict ISO-8601 parsing; failing closed.`,
+            );
             return false;
         }
         toMs = parsedTo.Date.getTime();

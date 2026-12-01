@@ -14,8 +14,8 @@ import {
     GraphEngine,
     IsFieldReadableByAll,
     IsGraphConceptStatusVisible,
-    NeutralGraphNodeLabel,
 } from './GraphEngine';
+import { NeutralGraphNodeLabel, SanitizeEdgeForVisibleNodes } from './GraphEdgeSanitizer';
 import { FormatEffectiveWindow, ResolveEffectiveAsOfDate } from './EffectiveDateFilter';
 import {
     FormatStaleMemberWarning,
@@ -413,22 +413,21 @@ async function resolveStoredEdgesForPrincipals(
         });
     }
 
-    const [visibleNodes, policyAllowedEdges] = await Promise.all([
-        engine.FilterNodesForUser(refs, user, audienceReaders, {
-            Graph: graph,
-            IncludeProposed: includeProposed,
-            StaleMemberPolicy: stalePolicy,
-            Provider: provider,
-            ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
-        }),
-        engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
-            Graph: graph,
-            IncludeProposed: includeProposed,
-            StaleMemberPolicy: stalePolicy,
-            Provider: provider,
-            ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
-        }),
-    ]);
+    const visibleNodes = await engine.FilterNodesForUser(refs, user, audienceReaders, {
+        Graph: graph,
+        IncludeProposed: includeProposed,
+        StaleMemberPolicy: stalePolicy,
+        Provider: provider,
+        ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
+    });
+    const policyAllowedEdges = await engine.FilterEdgesForUser(edgeViews, user, audienceReaders, {
+        Graph: graph,
+        IncludeProposed: includeProposed,
+        StaleMemberPolicy: stalePolicy,
+        Provider: provider,
+        VisibleNodes: visibleNodes,
+        ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
+    });
 
     const resolved: ResolvedEdge[] = [];
     for (const edge of policyAllowedEdges) {
@@ -451,12 +450,13 @@ function resolveEdgesFromSubgraph(subgraph: GraphSubgraph): ResolvedEdge[] {
     const engine = GraphEngine.Instance;
     const nodeByKey = new Map<string, GraphNodeView>(subgraph.Nodes.map((n) => [n.Key, n]));
     const resolved: ResolvedEdge[] = [];
-    for (const edge of subgraph.Edges) {
-        const src = nodeByKey.get(engine.GetNodeKey(edge.Source));
-        const tgt = nodeByKey.get(engine.GetNodeKey(edge.Target));
+    for (const rawEdge of subgraph.Edges) {
+        const src = nodeByKey.get(engine.GetNodeKey(rawEdge.Source));
+        const tgt = nodeByKey.get(engine.GetNodeKey(rawEdge.Target));
         if (!src || !tgt) {
             continue;
         }
+        const edge = SanitizeEdgeForVisibleNodes(rawEdge, nodeByKey, (ref) => engine.GetNodeKey(ref));
         resolved.push({
             TypeName: edge.TypeName,
             Source: src,

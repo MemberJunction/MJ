@@ -7,47 +7,185 @@ import {
     type RunViewResult,
     type UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentEntityType,
     MJAIAgentPermissionEntityType,
     MJAISkillEntityType,
     MJAISkillPermissionEntityType,
 } from '../../generated/entities/__mj';
+import { BuildSqlInClause } from '../BaseGraphEdgeProvider';
 
+const AI_AGENTS_ENTITY = 'MJ: AI Agents';
 const AI_AGENT_PERMISSIONS_ENTITY = 'MJ: AI Agent Permissions';
 const AI_SKILL_PERMISSIONS_ENTITY = 'MJ: AI Skill Permissions';
-/** Upper bound on ACL rows one policy/provider call reads; past it the call fails closed. */
-const MAX_ACL_ROWS = 5000;
+/** Chunk size for `[AgentID|SkillID] IN (...)` ACL batch reads so large candidate sets never exceed SQL parameter limits or hit a silent row cap (Finding 308). */
+const ACL_ID_BATCH_SIZE = 200;
 
 type WithID = { ID: string };
 
-/** Minimal `MJ: AI Agents` columns required to evaluate `IsRestricted` and 2x2 RBAC view access (Finding 231). */
-export type AIAgentAccessRow = WithID & Pick<MJAIAgentEntityType, 'OwnerUserID' | 'BaseAgentID' | 'IsRestricted'>;
-/** Minimal `MJ: AI Agent Permissions` columns required to evaluate view access. */
-export type AIAgentPermissionAccessRow = WithID &
-    Pick<
-        MJAIAgentPermissionEntityType,
-        'AgentID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
-    >;
-/** Minimal `MJ: AI Skills` columns required to evaluate view access (Finding 231). */
+/** Effective direct permission flags shared across `AIAgentPermissionHelper`, `AISkillPermissionHelper`, and graph access policies (Finding 308). */
+export interface EffectiveDirectAIPermissions {
+    canView: boolean;
+    canRun: boolean;
+    canEdit: boolean;
+    canDelete: boolean;
+    isOwner: boolean;
+}
+
+/** Minimal `MJ: AI Agents` columns required to evaluate 2x2 RBAC permissions (shared with `AIAgentPermissionHelper`). */
+export type AIAgentPermissionSubject = WithID &
+    Pick<MJAIAgentEntityType, 'OwnerUserID'> &
+    Partial<Pick<MJAIAgentEntityType, 'BaseAgentID'>>;
+
+/** Minimal `MJ: AI Agents` columns required to evaluate `IsRestricted` and 2x2 RBAC view access (Findings 231 & 308). */
+export type AIAgentAccessRow = WithID &
+    Pick<MJAIAgentEntityType, 'OwnerUserID' | 'BaseAgentID'> & {
+        /** Explicit `false` required; `true` or `undefined` (FLS-hidden) fails closed (Finding 308). */
+        IsRestricted?: MJAIAgentEntityType['IsRestricted'];
+    };
+
+/** Minimal `MJ: AI Agent Permissions` columns required to evaluate permissions. */
+export type AIAgentPermissionAccessRow = Pick<
+    MJAIAgentPermissionEntityType,
+    'AgentID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
+>;
+
+/** Minimal `MJ: AI Skills` columns required to evaluate permissions (shared with `AISkillPermissionHelper`). */
 export type AISkillAccessRow = WithID & Pick<MJAISkillEntityType, 'CreatedByUserID'>;
-/** Minimal `MJ: AI Skill Permissions` columns required to evaluate view access. */
-export type AISkillPermissionAccessRow = WithID &
-    Pick<
-        MJAISkillPermissionEntityType,
-        'SkillID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
-    >;
+
+/** Minimal `MJ: AI Skill Permissions` columns required to evaluate permissions. */
+export type AISkillPermissionAccessRow = Pick<
+    MJAISkillPermissionEntityType,
+    'SkillID' | 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'
+>;
 
 /**
- * Pure view-access evaluator for `MJ: AI Agents` matching `AIAgentPermissionHelper`'s 2x2 RBAC
- * matrix plus `IsRestricted` gating (Finding 231):
- * - `IsRestricted === true` -> ALWAYS hidden from graph/user discovery.
- * - `OwnerUserID === principal.ID` -> visible.
- * - 0 ACL rows: root catalog agents (`BaseAgentID == null`) are open (`CanView` for all);
+ * Single source of truth for direct `MJ: AI Agents` 2x2 RBAC permission evaluation, shared by
+ * `AIAgentPermissionHelper` (`@memberjunction/ai-engine-base`) and graph access policies (Finding 308):
+ * - `OwnerUserID === principal.ID` -> all permissions (`isOwner: true`).
+ * - 0 ACL rows for `agent.ID`: root catalog agents (`BaseAgentID == null`) are open (`canView + canRun`);
  *   derived agents (`BaseAgentID != null`) are private to `OwnerUserID`.
- * - >=1 ACL rows: visible only if a matching `UserID`/`RoleID` grant has any of
- *   `CanView | CanRun | CanEdit | CanDelete` (Delete -> Edit -> Run -> View hierarchy).
+ * - >=1 ACL rows for `agent.ID`: OR-aggregated across matching `UserID`/`RoleID` rows with hierarchy
+ *   `Delete -> Edit -> Run -> View`.
+ */
+export function ComputeDirectAIAgentPermissions(
+    agent: AIAgentPermissionSubject,
+    allPermissions: readonly AIAgentPermissionAccessRow[],
+    principal: UserInfo,
+    principalRoleIds?: UUIDSet,
+): EffectiveDirectAIPermissions {
+    const isOwner = Boolean(agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID));
+    if (isOwner) {
+        return {
+            canView: true,
+            canRun: true,
+            canEdit: true,
+            canDelete: true,
+            isOwner: true,
+        };
+    }
+
+    const agentPermissions = allPermissions.filter((p) => UUIDsEqual(p.AgentID, agent.ID));
+    if (agentPermissions.length === 0) {
+        const isDerived = agent.BaseAgentID != null && String(agent.BaseAgentID).trim().length > 0;
+        if (isDerived) {
+            return {
+                canView: false,
+                canRun: false,
+                canEdit: false,
+                canDelete: false,
+                isOwner: false,
+            };
+        }
+        return {
+            canView: true,
+            canRun: true,
+            canEdit: false,
+            canDelete: false,
+            isOwner: false,
+        };
+    }
+
+    const roleIds = principalRoleIds ?? collectPrincipalRoleIds(principal);
+    return aggregateHierarchyPermissions(agentPermissions, principal, roleIds);
+}
+
+/**
+ * Single source of truth for `MJ: AI Skills` permission evaluation, shared by
+ * `AISkillPermissionHelper` (`@memberjunction/ai-engine-base`) and graph access policies (Finding 308):
+ * - `CreatedByUserID === principal.ID` -> all permissions (`isOwner: true`).
+ * - 0 ACL rows for `skill.ID` -> open by default (`canView + canRun`, `canEdit/canDelete: false`).
+ * - >=1 ACL rows for `skill.ID` -> OR-aggregated across matching `UserID`/`RoleID` rows with hierarchy
+ *   `Delete -> Edit -> Run -> View`.
+ */
+export function ComputeDirectAISkillPermissions(
+    skill: AISkillAccessRow,
+    allPermissions: readonly AISkillPermissionAccessRow[],
+    principal: UserInfo,
+    principalRoleIds?: UUIDSet,
+): EffectiveDirectAIPermissions {
+    const isOwner = Boolean(skill.CreatedByUserID && UUIDsEqual(skill.CreatedByUserID, principal.ID));
+    if (isOwner) {
+        return {
+            canView: true,
+            canRun: true,
+            canEdit: true,
+            canDelete: true,
+            isOwner: true,
+        };
+    }
+
+    const skillPermissions = allPermissions.filter((p) => UUIDsEqual(p.SkillID, skill.ID));
+    if (skillPermissions.length === 0) {
+        return {
+            canView: true,
+            canRun: true,
+            canEdit: false,
+            canDelete: false,
+            isOwner: false,
+        };
+    }
+
+    const roleIds = principalRoleIds ?? collectPrincipalRoleIds(principal);
+    return aggregateHierarchyPermissions(skillPermissions, principal, roleIds);
+}
+
+function aggregateHierarchyPermissions(
+    rows: readonly Pick<AIAgentPermissionAccessRow, 'UserID' | 'RoleID' | 'CanView' | 'CanRun' | 'CanEdit' | 'CanDelete'>[],
+    principal: UserInfo,
+    roleIds: UUIDSet,
+): EffectiveDirectAIPermissions {
+    let hasDelete = false;
+    let hasEdit = false;
+    let hasRun = false;
+    let hasView = false;
+    for (const perm of rows) {
+        const matchesPrincipal =
+            (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
+            (perm.RoleID != null && roleIds.Has(perm.RoleID));
+        if (!matchesPrincipal) {
+            continue;
+        }
+        if (perm.CanDelete === true) hasDelete = true;
+        if (perm.CanEdit === true) hasEdit = true;
+        if (perm.CanRun === true) hasRun = true;
+        if (perm.CanView === true) hasView = true;
+    }
+    return {
+        canDelete: hasDelete,
+        canEdit: hasDelete || hasEdit,
+        canRun: hasDelete || hasEdit || hasRun,
+        canView: hasDelete || hasEdit || hasRun || hasView,
+        isOwner: false,
+    };
+}
+
+/**
+ * Pure view-access evaluator for `MJ: AI Agents` (Findings 231 & 308):
+ * - Fails closed unless `agent.IsRestricted === false` (so `true`, `null`, or FLS-hidden `undefined`
+ *   all hide the agent from graph/user discovery).
+ * - Delegates RBAC evaluation to {@link ComputeDirectAIAgentPermissions}.
  */
 export function EvaluateAIAgentViewAccess(
     agent: AIAgentAccessRow,
@@ -55,33 +193,15 @@ export function EvaluateAIAgentViewAccess(
     principal: UserInfo,
     principalRoleIds: UUIDSet,
 ): boolean {
-    if (agent.IsRestricted === true) {
+    if (agent.IsRestricted !== false) {
         return false;
     }
-    if (agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID)) {
-        return true;
-    }
-    if (agentPermissions.length === 0) {
-        const isDerived = agent.BaseAgentID != null && String(agent.BaseAgentID).trim().length > 0;
-        return !isDerived;
-    }
-    for (const perm of agentPermissions) {
-        const matchesPrincipal =
-            (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
-            (perm.RoleID != null && principalRoleIds.Has(perm.RoleID));
-        if (matchesPrincipal && (perm.CanView || perm.CanRun || perm.CanEdit || perm.CanDelete)) {
-            return true;
-        }
-    }
-    return false;
+    return ComputeDirectAIAgentPermissions(agent, agentPermissions, principal, principalRoleIds).canView;
 }
 
 /**
- * Pure view-access evaluator for `MJ: AI Skills` matching `AISkillPermissionHelper` (Finding 231):
- * - `CreatedByUserID === principal.ID` -> visible.
- * - 0 ACL rows -> open by default (`CanView` for all).
- * - >=1 ACL rows -> visible only if a matching `UserID`/`RoleID` grant has any of
- *   `CanView | CanRun | CanEdit | CanDelete` (Delete -> Edit -> Run -> View hierarchy).
+ * Pure view-access evaluator for `MJ: AI Skills` (Findings 231 & 308):
+ * delegates to {@link ComputeDirectAISkillPermissions}.
  */
 export function EvaluateAISkillViewAccess(
     skill: AISkillAccessRow,
@@ -89,26 +209,17 @@ export function EvaluateAISkillViewAccess(
     principal: UserInfo,
     principalRoleIds: UUIDSet,
 ): boolean {
-    if (skill.CreatedByUserID && UUIDsEqual(skill.CreatedByUserID, principal.ID)) {
-        return true;
-    }
-    if (skillPermissions.length === 0) {
-        return true;
-    }
-    for (const perm of skillPermissions) {
-        const matchesPrincipal =
-            (perm.UserID != null && UUIDsEqual(perm.UserID, principal.ID)) ||
-            (perm.RoleID != null && principalRoleIds.Has(perm.RoleID));
-        if (matchesPrincipal && (perm.CanView || perm.CanRun || perm.CanEdit || perm.CanDelete)) {
-            return true;
-        }
-    }
-    return false;
+    return ComputeDirectAISkillPermissions(skill, skillPermissions, principal, principalRoleIds).canView;
 }
 
 /**
  * Batch-evaluate `IsRestricted` + `MJ: AI Agent Permissions` (`CanView`) for a set of agents.
- * Returns `null` when the ACL read fails or hits the safety cap (caller fails closed).
+ *
+ * Fail-closed guarantees (Finding 308):
+ * - If FLS hides `IsRestricted` from `principal` (or `agent.IsRestricted !== false`), hides the agent.
+ * - Reads `MJ: AI Agent Permissions` strictly as the MJ system user in `IN (...)` batches with no
+ *   silent row cap. When no system user is available (e.g. browser) or any batch read fails, returns
+ *   `null` so callers fail closed and hide all affected agents.
  */
 export async function FilterViewableAIAgentIds(
     agents: readonly AIAgentAccessRow[],
@@ -119,9 +230,18 @@ export async function FilterViewableAIAgentIds(
     if (agents.length === 0) {
         return viewable;
     }
+    const agentEntity = provider.EntityByName(AI_AGENTS_ENTITY);
+    if (
+        agentEntity &&
+        typeof agentEntity.IsFieldReadableByUser === 'function' &&
+        !agentEntity.IsFieldReadableByUser('IsRestricted', principal)
+    ) {
+        return viewable;
+    }
+
     const needAclIds: string[] = [];
     for (const agent of agents) {
-        if (agent.IsRestricted === true) {
+        if (agent.IsRestricted !== false) {
             continue;
         }
         if (agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, principal.ID)) {
@@ -133,12 +253,12 @@ export async function FilterViewableAIAgentIds(
     if (needAclIds.length === 0) {
         return viewable;
     }
-    const aclRows = await readAclRows<AIAgentPermissionAccessRow>(
+    const aclRows = await readAclRowsInBatches<AIAgentPermissionAccessRow>(
         provider,
-        principal,
         AI_AGENT_PERMISSIONS_ENTITY,
         ['ID', 'AgentID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
-        buildIdInFilter(needAclIds, 'AgentID'),
+        'AgentID',
+        needAclIds,
     );
     if (!aclRows) {
         return null;
@@ -151,7 +271,7 @@ export async function FilterViewableAIAgentIds(
     }
     const principalRoleIds = collectPrincipalRoleIds(principal);
     for (const agent of agents) {
-        if (viewable.Has(agent.ID) || agent.IsRestricted === true) {
+        if (viewable.Has(agent.ID) || agent.IsRestricted !== false) {
             continue;
         }
         const perms = permsByAgent.Get(agent.ID) ?? [];
@@ -164,7 +284,10 @@ export async function FilterViewableAIAgentIds(
 
 /**
  * Batch-evaluate `MJ: AI Skill Permissions` (`CanView`) for a set of skills.
- * Returns `null` when the ACL read fails or hits the safety cap (caller fails closed).
+ *
+ * Fail-closed guarantee (Finding 308): reads `MJ: AI Skill Permissions` strictly as the MJ system
+ * user in `IN (...)` batches with no silent row cap. When no system user is available (e.g. browser)
+ * or any batch read fails, returns `null` so callers fail closed and hide all affected skills.
  */
 export async function FilterViewableAISkillIds(
     skills: readonly AISkillAccessRow[],
@@ -186,12 +309,12 @@ export async function FilterViewableAISkillIds(
     if (needAclIds.length === 0) {
         return viewable;
     }
-    const aclRows = await readAclRows<AISkillPermissionAccessRow>(
+    const aclRows = await readAclRowsInBatches<AISkillPermissionAccessRow>(
         provider,
-        principal,
         AI_SKILL_PERMISSIONS_ENTITY,
         ['ID', 'SkillID', 'UserID', 'RoleID', 'CanView', 'CanRun', 'CanEdit', 'CanDelete'],
-        buildIdInFilter(needAclIds, 'SkillID'),
+        'SkillID',
+        needAclIds,
     );
     if (!aclRows) {
         return null;
@@ -223,45 +346,59 @@ function collectPrincipalRoleIds(principal: UserInfo): UUIDSet {
     );
 }
 
-async function resolveAclReadUser(provider: IMetadataProvider, fallback: UserInfo): Promise<UserInfo> {
+/**
+ * Resolve the MJ system user for reading ACL grant tables.
+ * NEVER falls back to the caller or `provider.CurrentUser` (Finding 308): if RLS hides another
+ * user's grant rows from a caller, reading as the caller would see 0 rows and misclassify a
+ * restricted agent/skill as open. Returns `null` when unavailable so the caller fails closed.
+ */
+async function resolveSystemUserForAclRead(provider: IMetadataProvider): Promise<UserInfo | null> {
     try {
-        const source = MJGlobal.Instance.ClassFactory.CreateInstance<WellKnownUserSource>(WellKnownUserSource);
-        const systemUser = await source?.GetSystemUser(provider);
-        return systemUser ?? provider.CurrentUser ?? fallback;
-    } catch {
-        return provider.CurrentUser ?? fallback;
+        return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`Graph access policy: failed resolving MJ system user for ACL read: ${msg}`);
+        return null;
     }
 }
 
-async function readAclRows<T>(
+async function readAclRowsInBatches<T>(
     provider: IMetadataProvider & IRunViewProvider,
-    principal: UserInfo,
     entityName: string,
     fields: string[],
-    filter: string,
+    idColumn: string,
+    candidateIds: readonly string[],
 ): Promise<T[] | null> {
-    const readUser = await resolveAclReadUser(provider, principal);
+    const systemUser = await resolveSystemUserForAclRead(provider);
+    if (!systemUser) {
+        LogError(
+            `Graph access policy: MJ system user unavailable for reading ${entityName}; failing closed and hiding affected nodes.`,
+        );
+        return null;
+    }
+    const uniqueIds = Array.from(new Set(candidateIds)).sort();
     const rv = RunView.FromMetadataProvider(provider);
-    const result: RunViewResult<T> = await rv.RunView<T>(
-        { EntityName: entityName, Fields: fields, ExtraFilter: filter, MaxRows: MAX_ACL_ROWS + 1, ResultType: 'simple' },
-        readUser,
-    );
-    if (!result.Success) {
-        LogError(`Graph access policy: reading ${entityName} failed: ${result.ErrorMessage}`);
-        return null;
+    const allRows: T[] = [];
+    for (let offset = 0; offset < uniqueIds.length; offset += ACL_ID_BATCH_SIZE) {
+        const chunk = uniqueIds.slice(offset, offset + ACL_ID_BATCH_SIZE);
+        const result: RunViewResult<T> = await rv.RunView<T>(
+            {
+                EntityName: entityName,
+                Fields: fields,
+                ExtraFilter: BuildSqlInClause(idColumn, chunk),
+                OrderBy: '[ID]',
+                IgnoreMaxRows: true,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        if (!result.Success) {
+            LogError(`Graph access policy: reading ${entityName} failed: ${result.ErrorMessage}`);
+            return null;
+        }
+        if (Array.isArray(result.Results)) {
+            allRows.push(...result.Results);
+        }
     }
-    const rows = result.Results ?? [];
-    if (rows.length > MAX_ACL_ROWS) {
-        LogError(`Graph access policy: ${entityName} returned more than ${MAX_ACL_ROWS} rows; hiding the affected nodes.`);
-        return null;
-    }
-    return rows;
-}
-
-function buildIdInFilter(ids: readonly string[], field = 'ID'): string {
-    if (ids.length === 0) {
-        return '1 = 0';
-    }
-    const unique = Array.from(new Set(ids)).sort();
-    return `[${field}] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+    return allRows;
 }

@@ -271,6 +271,19 @@ describe('EffectiveDateFilter — pure helpers', () => {
             expect(IsConceptEffectiveAsOf('2020-01-01', null)).toBe(true);
             expect(IsConceptEffectiveAsOf('2099-01-01', null)).toBe(false);
         });
+
+        it('Finding 313: logs via LogError when stored EffectiveFrom/EffectiveTo fails strict parsing and rejects years 0000-0099', () => {
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            expect(IsConceptEffectiveAsOf('bad-stored-from', null, '2025-06-01')).toBe(false);
+            expect(errSpy).toHaveBeenCalledTimes(1);
+            expect(IsConceptEffectiveAsOf(null, '2024-06-15T12:00:00', '2025-06-01')).toBe(false);
+            expect(errSpy).toHaveBeenCalledTimes(2);
+            // Years 0000-0099 are rejected because Date.UTC maps 0..99 to 1900..1999
+            expect(ParseAsOfDate('0050-01-01').Valid).toBe(false);
+            expect(IsConceptEffectiveAsOf('0050-01-01', null, '2025-06-01')).toBe(false);
+            expect(errSpy).toHaveBeenCalledTimes(3);
+            errSpy.mockRestore();
+        });
     });
 
     describe('FormatEffectiveWindow & CoerceEffectiveDate', () => {
@@ -538,6 +551,39 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
         expect(top1.Status).toBe('Matched');
         expect(top1.Matches).toHaveLength(1);
         expect(top1.Matches[0].Node.RecordID).toBe(CONCEPT_CURRENT_ID);
+
+        // Finding 314: >200 expired concepts in scope trigger progressive widening so TopK in-effect concepts are never silently truncated at 200
+        const expiredBulk: FakeRow[] = [];
+        for (let i = 1; i <= 210; i++) {
+            expiredBulk.push({
+                ID: `77777777-7777-4777-8777-10000000${String(i).padStart(4, '0')}`,
+                GraphID: IDS.GraphCanon,
+                Name: `Expired Bulk ${i}`,
+                ConceptType: 'Term',
+                Description: 'Expired bulk concept',
+                Status: 'Approved',
+                EffectiveFrom: new Date('2020-01-01T00:00:00Z'),
+                EffectiveTo: new Date('2020-12-31T23:59:59Z'),
+            });
+        }
+        await setup({ 'MJ: Graph Concepts': [...makeEffectiveConcepts(), ...expiredBulk] });
+        const allHits = [
+            ...expiredBulk.map((c) => ({ ConceptID: String(c['ID']), GraphID: IDS.GraphCanon, Score: 0.99 })),
+            { ConceptID: CONCEPT_CURRENT_ID, GraphID: IDS.GraphCanon, Score: 0.9 },
+        ];
+        const progressiveSpy = vi.fn().mockImplementation(async (params: { TopK: number }) => ({
+            Ok: true,
+            Hits: allHits.slice(0, params.TopK),
+        }));
+        CanonGraphEngine.RegisterSemanticSearchProvider({ SearchConcepts: progressiveSpy });
+        const widened = await CanonGraphEngine.Instance.ResolveConceptsSemantic('active membership', analyst, provider, {
+            TopK: 1,
+        });
+        expect(progressiveSpy.mock.calls.length).toBe(2);
+        expect(progressiveSpy.mock.calls[0][0].TopK).toBe(200);
+        expect(progressiveSpy.mock.calls[1][0].TopK).toBeGreaterThan(210);
+        expect(widened.Status).toBe('Matched');
+        expect(widened.Matches[0].Node.RecordID).toBe(CONCEPT_CURRENT_ID);
     });
 
     it('filters concepts and renders effective window in RenderCanonDocument for readable principals', async () => {

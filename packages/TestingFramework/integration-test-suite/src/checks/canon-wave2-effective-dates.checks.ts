@@ -23,12 +23,15 @@ import {
     MJGraphEntity,
     type GraphSubgraph,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
     CreateRestrictedRoleAndUser,
     EnableTemporaryFieldDenials,
+    ExecDialectSQL,
+    QuoteIdent,
+    QuoteTable,
 } from './canon-wave2-security.fixtures';
 
 const BUNDLE = 'canon-wave2-effective-dates';
@@ -279,6 +282,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             let failed = false;
             try {
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const seedCtx = await loadSeedContext(ctx);
                 const graph = await createTempCanonGraph(ctx, seedCtx, `W2E1_EffectiveDates_${suffix}`, cleanups);
                 const sharedSynonym = `W2E1ActiveMember_${suffix}`;
@@ -337,9 +341,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     cleanups,
                 );
 
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-
-                // D16: expired concept remains Status = 'Approved' in DB
+                // D16: expired concept remains Status = 'Approved' in DB (updated in place via BaseEntityEvent; Finding 316)
                 const reloadedLegacy = GraphEngine.Instance.Concepts.find((c) => UUIDsEqual(c.ID, legacy.ID));
                 AssertEqual(reloadedLegacy?.Status, 'Approved', 'Expired concept must stay Status=Approved (D16)');
 
@@ -437,7 +439,6 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                 throw err;
             } finally {
                 await runCleanups(cleanups, failed);
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             }
         },
     },
@@ -449,6 +450,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             let failed = false;
             try {
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const seedCtx = await loadSeedContext(ctx);
                 const graph = await createTempCanonGraph(ctx, seedCtx, `W2E2_TraversalDates_${suffix}`, cleanups);
 
@@ -497,8 +499,6 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     current.ID,
                     cleanups,
                 );
-
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const entityToday = await CanonGraphEngine.Instance.ExplainEntity('MJ: Users', ctx.User, {
                     GraphName: graph.Name,
@@ -562,6 +562,36 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     'DescribeForPrompt must include UTC-formatted Effective window',
                 );
 
+                // Findings 250 & 316: insert an uncached concept via raw SQL (absent from
+                // GraphEngine.ConceptsByID) and verify the control check BEFORE enabling FLS
+                // (since FLS is default-deny across roles that lack explicit Allow rows), then
+                // assert that an FLS date-denied reader fails closed on the uncached concept.
+                const uncachedId = randomUUID();
+                const conceptTable = QuoteTable(ctx, 'GraphConcept');
+                await ExecDialectSQL(
+                    ctx,
+                    `INSERT INTO ${conceptTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'GraphID')}, ${QuoteIdent(ctx, 'ConceptTypeID')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Description')}, ${QuoteIdent(ctx, 'Status')}, ${QuoteIdent(ctx, 'Origin')}, ${QuoteIdent(ctx, 'EffectiveFrom')}, ${QuoteIdent(ctx, 'EffectiveTo')}) VALUES ('${EscapeSQLString(uncachedId)}', '${EscapeSQLString(graph.ID)}', '${EscapeSQLString(seedCtx.TermConceptTypeID)}', 'W2E2_UncachedExpired_${suffix}', 'Raw SQL uncached expired concept', 'Approved', 'Declared', '2024-01-01T00:00:00Z', '2024-12-31T23:59:59Z')`,
+                );
+                cleanups.push(async () => {
+                    await ExecDialectSQL(
+                        ctx,
+                        `DELETE FROM ${conceptTable} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(uncachedId)}'`,
+                    );
+                });
+                AssertEqual(
+                    GraphEngine.Instance.ConceptsByID.Get(uncachedId),
+                    undefined,
+                    'Raw-SQL concept must not be in GraphEngine.ConceptsByID cache (Finding 316)',
+                );
+                // Control check (before FLS): reader with date access sees the uncached concept for 2024-06-15
+                const ownerUncachedPast = await GraphEngine.Instance.FilterNodesForUser(
+                    [{ EntityName: 'MJ: Graph Concepts', RecordID: uncachedId }],
+                    ctx.User,
+                    undefined,
+                    { Provider: ctx.Provider, AsOfDate: '2024-06-15' },
+                );
+                AssertEqual(ownerUncachedPast.size, 1, 'Control check: owner must see uncached concept for 2024-06-15');
+
                 // Finding 250: Restricted user denied EffectiveFrom & EffectiveTo via real DB FLS
                 const flsDateReader = await CreateRestrictedRoleAndUser(ctx, cleanups, {
                     Tag: `W2E2_${suffix}`,
@@ -594,12 +624,35 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     !flsPrompt.includes('Effective from 2025-01-01'),
                     'DescribeForPrompt must not leak FLS-denied effective dates',
                 );
+
+                // FLS date-denied reader MUST fail closed on uncached concept (both today and historical)
+                const flsUncachedToday = await GraphEngine.Instance.FilterNodesForUser(
+                    [{ EntityName: 'MJ: Graph Concepts', RecordID: uncachedId }],
+                    flsDateReader.User,
+                    undefined,
+                    { Provider: ctx.Provider },
+                );
+                AssertEqual(
+                    flsUncachedToday.size,
+                    0,
+                    'FLS date-denied reader must fail closed (hide) an uncached concept (Findings 250 & 316)',
+                );
+                const flsUncachedPast = await GraphEngine.Instance.FilterNodesForUser(
+                    [{ EntityName: 'MJ: Graph Concepts', RecordID: uncachedId }],
+                    flsDateReader.User,
+                    undefined,
+                    { Provider: ctx.Provider, AsOfDate: '2024-06-15' },
+                );
+                AssertEqual(
+                    flsUncachedPast.size,
+                    0,
+                    'FLS date-denied reader must fail closed on uncached concept even for historical AsOfDate (Finding 250)',
+                );
             } catch (err) {
                 failed = true;
                 throw err;
             } finally {
                 await runCleanups(cleanups, failed);
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             }
         },
     },
@@ -613,6 +666,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
             let failed = false;
             try {
                 await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const seedCtx = await loadSeedContext(ctx);
                 const graph = await createTempCanonGraph(ctx, seedCtx, `W2E3_ActionDates_${suffix}`, cleanups);
                 const sharedSynonym = `W2E3RevenueRule_${suffix}`;
@@ -644,7 +698,20 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     cleanups,
                 );
 
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                // Findings 247 & 316: off-UTC-midnight stored bounds tested end-to-end through Get Graph Context action
+                const intradayName = `W2E3IntradayRule_${suffix}`;
+                const intraday = await createEffectiveConcept(
+                    ctx,
+                    seedCtx,
+                    graph.ID,
+                    {
+                        Name: intradayName,
+                        Description: 'Off-UTC-midnight effective rule',
+                        EffectiveFrom: new Date('2024-06-15T14:00:00.000Z'),
+                        EffectiveTo: new Date('2024-06-20T09:30:00.000Z'),
+                    },
+                    cleanups,
+                );
 
                 // Today (no AsOfDate): returns current concept cleanly
                 const todayAction = await runGetGraphContextAction(
@@ -733,13 +800,48 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                         `Get Graph Context(invalid AsOfDate='${badDate}') must return INVALID_PARAMETER (Finding 252)`,
                     );
                 }
+
+                // Findings 247 & 316: verify Get Graph Context action preserves date-only overlap vs exact-instant bounds
+                for (const [asOf, expectedCode] of [
+                    ['2024-06-14', 'NO_MATCH'],
+                    ['2024-06-15', 'SUCCESS'],
+                    ['2024-06-15T13:59:59Z', 'NO_MATCH'],
+                    ['2024-06-15T14:00:00Z', 'SUCCESS'],
+                    ['2024-06-20T09:30:00Z', 'SUCCESS'],
+                    ['2024-06-20T09:30:01Z', 'NO_MATCH'],
+                ] as const) {
+                    const intradayAction = await runGetGraphContextAction(
+                        [
+                            { Name: 'GraphName', Value: graph.Name },
+                            { Name: 'Question', Value: intradayName },
+                            { Name: 'AsOfDate', Value: asOf },
+                        ],
+                        ctx.User,
+                        ctx.Provider,
+                        trackedExecutionLogIds,
+                    );
+                    AssertEqual(
+                        intradayAction.Result?.ResultCode,
+                        expectedCode,
+                        `Get Graph Context(intraday AsOfDate='${asOf}') expected ${expectedCode} (Findings 247 & 316)`,
+                    );
+                    if (expectedCode === 'SUCCESS') {
+                        const sub = intradayAction.Params?.find((p) => p.Name === 'Subgraph' && p.Type === 'Output')?.Value as
+                            | GraphSubgraph
+                            | undefined;
+                        const subNodeIds = new UUIDSet((sub?.Nodes ?? []).map((n) => n.RecordID));
+                        Assert(
+                            subNodeIds.Has(intraday.ID),
+                            `Get Graph Context(intraday AsOfDate='${asOf}') must include intraday concept`,
+                        );
+                    }
+                }
             } catch (err) {
                 failed = true;
                 throw err;
             } finally {
                 await deleteTrackedActionExecutionLogs(ctx, trackedExecutionLogIds);
                 await runCleanups(cleanups, failed);
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             }
         },
     },

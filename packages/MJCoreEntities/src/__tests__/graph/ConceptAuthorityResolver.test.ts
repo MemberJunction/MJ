@@ -966,7 +966,8 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         expect(rankings).toHaveLength(2);
         expect(rankings[0].AncestorDepthClamped).toBe(true);
         expect(rankings[0].EffectiveMaxAncestorDepth).toBe(MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH);
-        expect(batchSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+        // Finding 311: exact batch call count = hops + 1 (3 ancestor-frontier hops + 1 AuthoritativeFor read)
+        expect(batchSpy).toHaveBeenCalledTimes(4);
         expect(singleSpy).not.toHaveBeenCalled();
 
         // Finding 243: unknown graph logs via LogError and returns unranked
@@ -1073,5 +1074,90 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         expect(pastAuth.AuthorityTier).toBe('Bylaws');
         expect(pastAuth.Rank).toBe(100);
         expect(pastAuth.ResolutionSource).toBe('InheritedContentSourceEdge');
+    });
+
+    it('Finding 311: pushes EdgeTypeID into SQL WHERE and paginates OnDemand stored edges past 1,000 rows without dropping authority edges', async () => {
+        // Put MJ Canon into OnDemand mode so readStoredEdgesAsPrincipals is exercised directly.
+        const onDemandRows = makeAuthorityRows();
+        onDemandRows['MJ: Graphs'] = onDemandRows['MJ: Graphs'].map((g) =>
+            g.ID === IDS.GraphCanon ? { ...g, LoadMode: 'OnDemand' } : g,
+        );
+
+        const bulkEdges: FakeRow[] = [];
+        // 1. Add 1,050 unrelated Describes edges on the frontier (must be filtered out in SQL via EdgeTypeID IN (...))
+        for (let i = 1; i <= 1050; i++) {
+            const hex = String(i).padStart(12, '0');
+            bulkEdges.push(
+                StoredEdge(
+                    IDS.GraphCanon,
+                    IDS.EdgeTypeDescribes,
+                    'Describes',
+                    NODE.Entity(IDS.Accounts),
+                    NODE.Concept(EXTRA_IDS.ConceptCompetitionScoring),
+                    0.5,
+                    'Approved',
+                    `00000001-0000-4000-8000-${hex}`,
+                ),
+            );
+        }
+        // 2. Add 1,050 filler AuthoritativeFor edges from another source sorting BEFORE our target edge,
+        //    plus our target edge at row 1,051 (past the 1,000-row page size — requires pagination!).
+        for (let i = 1; i <= 1050; i++) {
+            const hex = String(i).padStart(12, '0');
+            bulkEdges.push({
+                ...StoredEdge(
+                    IDS.GraphCanon,
+                    EXTRA_IDS.EdgeTypeAuthoritativeFor,
+                    AUTHORITATIVE_FOR_EDGE_TYPE,
+                    NODE_SOURCE(EXTRA_IDS.SourceCharter),
+                    NODE.Concept(EXTRA_IDS.ConceptCompetitionScoring),
+                    1.0,
+                    'Approved',
+                    `00000002-0000-4000-8000-${hex}`,
+                ),
+                AuthorityTierID: TIER.Reference.ID,
+            });
+        }
+        bulkEdges.push({
+            ...StoredEdge(
+                IDS.GraphCanon,
+                EXTRA_IDS.EdgeTypeAuthoritativeFor,
+                AUTHORITATIVE_FOR_EDGE_TYPE,
+                NODE_SOURCE(EXTRA_IDS.SourceHandbook),
+                NODE.Concept(EXTRA_IDS.ConceptCompetitionScoring),
+                1.0,
+                'Approved',
+                'ffffffff-ffff-4fff-8fff-ffffffffffff',
+            ),
+            AuthorityTierID: TIER.Bylaws.ID,
+        });
+
+        onDemandRows['MJ: Graph Edges'] = bulkEdges;
+        sharedProvider.Reset(onDemandRows, specsWithContentEntities());
+        await GraphEngine.Instance.Config(true, analyst, sharedProvider);
+        sharedProvider.ReadLog = [];
+
+        const resolved = await ResolveSourceAuthorityForConcept(
+            {
+                ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                GraphNameOrID: 'MJ Canon',
+                MaxAncestorDepth: 0,
+                Provider: sharedProvider,
+            },
+            analyst,
+            sharedProvider,
+        );
+
+        // Edge at row 1,051 MUST be found via pagination (never silently dropped past 1,000 rows)
+        expect(resolved.ResolutionSource).toBe('ContentSourceEdge');
+        expect(resolved.AuthorityTier).toBe('Bylaws');
+        expect(resolved.Rank).toBe(100);
+
+        // Verify EdgeTypeID pushdown in SQL WHERE AND 2 paginated reads (page 1 = 1000 rows, page 2 = 51 rows)
+        const edgeReads = sharedProvider.ReadsOf('MJ: Graph Edges');
+        expect(edgeReads).toHaveLength(2);
+        expect(edgeReads.every((r) => r.Filter.includes('[EdgeTypeID] IN'))).toBe(true);
+        expect(edgeReads.every((r) => r.Filter.includes(EXTRA_IDS.EdgeTypeAuthoritativeFor))).toBe(true);
     });
 });

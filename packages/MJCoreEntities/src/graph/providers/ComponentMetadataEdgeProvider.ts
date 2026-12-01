@@ -26,7 +26,8 @@ import {
     type GraphProviderContext,
     type GraphSnapshotRecord,
 } from '../BaseGraphEdgeProvider';
-import { GraphEngine, ParseComponentSpecificationRefs, type ParsedComponentSpecRefs } from '../GraphEngine';
+import { GraphEngine } from '../GraphEngine';
+import { ParseComponentSpecificationRefs } from './ComponentSpecParser';
 
 /** Configuration for {@link ComponentMetadataEdgeProvider}. */
 export interface ComponentMetadataEdgeProviderConfig {
@@ -220,12 +221,13 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
                     candidateIds.Add(id);
                 }
             }
-            let cachedRefsByCompId: UUIDMap<ParsedComponentSpecRefs> | null = null;
             if (needReadsIn) {
-                // Finding 230: O(1) lookup from the engine-cached inverted component index (no whole-table scan, no 200-cap).
+                // Findings 230 & 305: O(1) lookup from the engine-cached inverted component index
+                // ONLY to choose candidate component IDs (zero per-hop spec scan, zero 200-row cap).
+                // Specification is ALWAYS parsed from the row loaded as ctx.User below so FLS on
+                // Specification never leaks cached entity/query refs.
                 const readIndex = await GraphEngine.Instance.GetComponentReadIndex(ctx.Provider, ctx.User);
                 if (readIndex) {
-                    cachedRefsByCompId = readIndex.ByComponentId;
                     const entitiesById = GraphEngine.Instance.GetEntitiesByID(ctx.Provider);
                     for (const entId of entityIds) {
                         const ent = entitiesById.Get(entId);
@@ -249,6 +251,11 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
             }
 
             if (candidateIds.Size > 0) {
+                const compEntityMeta = ctx.Provider.EntityByName(COMPONENTS_ENTITY);
+                const canReadSpec =
+                    !compEntityMeta ||
+                    typeof compEntityMeta.IsFieldReadableByUser !== 'function' ||
+                    compEntityMeta.IsFieldReadableByUser('Specification', ctx.User);
                 const candidateComponents = await this.loadComponentsByIds(candidateIds, includeProposed, ctx);
                 const admittedList = await this.admitComponents(
                     candidateComponents,
@@ -283,9 +290,10 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
                 };
 
                 for (const item of admittedList) {
-                    const refs =
-                        cachedRefsByCompId?.Get(item.Row.ID) ??
-                        ParseComponentSpecificationRefs(item.Row.Specification, item.Row.ID);
+                    // Finding 305: always parse Specification from the reader's own loaded row (never cached index specs).
+                    const refs = canReadSpec
+                        ? ParseComponentSpecificationRefs(item.Row.Specification, item.Row.ID)
+                        : { EntityNames: [], QueryRefs: [] };
                     const compInFrontier = componentIds.Has(item.Row.ID);
                     const compNode: GraphNodeRef = {
                         EntityName: COMPONENTS_ENTITY,
