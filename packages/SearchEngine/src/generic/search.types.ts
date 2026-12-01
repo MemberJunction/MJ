@@ -452,6 +452,13 @@ export interface ScopeConstraints {
      * {@link ExternalIndexes}: `undefined` is unscoped (every searchable account), `[]` is no account.
      */
     StorageAccounts?: ScopeStorageConstraint[];
+    /**
+     * For `GraphSearchProvider`: only search these semantic graphs (ordered by `Priority` asc),
+     * sourced from `MJ: Search Scope Graphs` (D8 / U4) with `ScopeConfig.graphNames` as legacy fallback.
+     * Same contract as {@link ExternalIndexes}: `undefined` is unscoped (no scope or global scope);
+     * `[]` means NO graph at all — never fall back to a default graph or `MJ Canon`.
+     */
+    Graphs?: ScopeGraphConstraint[];
     /** Multi-tenant runtime context — filters results to a specific tenant/dimension. */
     Context?: SearchContext;
     /**
@@ -519,6 +526,24 @@ export interface ScopeStorageConstraint {
     FolderPath?: string;
     /** ID of the originating `MJ: Search Scope Storage Accounts` row (for observability). */
     SearchScopeStorageAccountID?: string;
+}
+
+/**
+ * One scoped semantic graph row (`MJ: Search Scope Graphs`, D8 / U4).
+ */
+export interface ScopeGraphConstraint {
+    /** `MJ: Graphs.ID` (empty string when synthesized from legacy `ScopeConfig.graphNames` fallback). */
+    GraphID: string;
+    /** Optional resolved graph name (used for display and graph-name resolution). */
+    GraphName?: string;
+    /** Relative retrieval priority across graphs in the same scope; lower values are queried first. */
+    Priority: number;
+    /** Optional per-graph result cap within the SearchScope retrieval lane. */
+    MaxResults?: number;
+    /** ID of the originating `MJ: Search Scope Graphs` row (for observability). */
+    SearchScopeGraphID?: string;
+    /** True when synthesized from legacy `ScopeConfig.graphNames` fallback rather than a governed row. */
+    IsLegacyFallback?: boolean;
 }
 
 /**

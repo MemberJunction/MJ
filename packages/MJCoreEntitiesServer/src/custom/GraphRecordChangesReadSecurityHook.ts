@@ -1,6 +1,4 @@
 import {
-    BaseEntity,
-    CompositeKey,
     EntityInfo,
     FormatVisibilityNodeKey,
     GetDataHooks,
@@ -21,10 +19,11 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    EvaluateAuthorizationChecks,
+    GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GraphEngine,
     GraphPermissionProvider,
     LoadCoreVisibilityRules,
-    MJRecordChangeEntity,
 } from '@memberjunction/core-entities';
 import {
     EntityNamesMatch,
@@ -33,6 +32,23 @@ import {
     StripSyntheticFieldsFromRow,
 } from './ArtifactSecurityHookHelpers';
 import { IsGraphOwnerUser } from './graphPermissionGuard';
+import {
+    ExtractConceptEndpointsFromEdgeChangePayloads,
+    ExtractGraphIdsFromRecordChangePayloads,
+    ExtractParentIdsFromConceptChangePayloads,
+    ExtractSingleRecordIdFromChange,
+    ReadRecordChangeRowField,
+    RECORD_CHANGE_SECURITY_FIELDS,
+    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
+    RedactRecordChangeRowByAllowList,
+    StripParentNameFromRecordChangePayload,
+} from './GraphRecordChangePayloadHelpers';
+
+export {
+    ExtractGraphIdsFromRecordChangePayloads,
+    ExtractSingleRecordIdFromChange,
+    REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
+};
 
 const RECORD_CHANGES_ENTITY_NAME = 'MJ: Record Changes';
 
@@ -48,7 +64,7 @@ export const GRAPH_SCOPED_RECORD_CHANGE_ENTITIES = [
     'MJ: Graph Links',
 ] as const;
 
-const REQUIRED_SECURITY_FIELDS = ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON'] as const;
+const REQUIRED_SECURITY_FIELDS = RECORD_CHANGE_SECURITY_FIELDS;
 
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_GRAPH_RC_SECURITY_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_GRAPH_RC_FIELDS_BY_PARAMS__';
@@ -97,118 +113,10 @@ function isExemptUser(user: UserInfo | undefined): boolean {
     return WellKnownUserSource.Instance.IsSystemUser(user) || IsGraphOwnerUser(user);
 }
 
-type RecordChangeSecurityField = (typeof REQUIRED_SECURITY_FIELDS)[number];
-
-function readRowField(row: unknown, fieldName: RecordChangeSecurityField): unknown {
-    if (!row || typeof row !== 'object') {
-        return undefined;
-    }
-    if (row instanceof MJRecordChangeEntity) {
-        switch (fieldName) {
-            case 'ID':
-                return row.ID;
-            case 'EntityID':
-                return row.EntityID;
-            case 'RecordID':
-                return row.RecordID;
-            case 'FullRecordJSON':
-                return row.FullRecordJSON;
-            case 'ChangesJSON':
-                return row.ChangesJSON;
-        }
-    }
-    if (row instanceof BaseEntity) {
-        return row.GetFieldByName(fieldName)?.Value;
-    }
-    return (row as Record<string, unknown>)[fieldName];
-}
-
-function readJsonFieldCaseInsensitive(obj: Record<string, unknown>, targetLower: string): unknown {
-    for (const [k, v] of Object.entries(obj)) {
-        if (k.trim().toLowerCase() === targetLower) {
-            return v;
-        }
-    }
-    return undefined;
-}
-
-/**
- * Extracts all `GraphID` UUIDs referenced by a `MJ: Record Changes` row's `FullRecordJSON` and/or
- * `ChangesJSON` payloads (including both `OldValue` and `NewValue` on a graph reparent).
- */
-export function ExtractGraphIdsFromRecordChangePayloads(
-    fullRecordJson: string | null | undefined,
-    changesJson: string | null | undefined,
-): string[] {
-    const seen = new UUIDSet();
-    const ids: string[] = [];
-    const add = (candidate: unknown): void => {
-        if (typeof candidate !== 'string') {
-            return;
-        }
-        const trimmed = candidate.trim();
-        if (trimmed.length > 0 && !seen.Has(trimmed)) {
-            seen.Add(trimmed);
-            ids.push(trimmed);
-        }
-    };
-
-    if (typeof fullRecordJson === 'string' && fullRecordJson.trim().length > 0) {
-        try {
-            const parsed: unknown = JSON.parse(fullRecordJson);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                add(readJsonFieldCaseInsensitive(parsed as Record<string, unknown>, 'graphid'));
-            }
-        } catch {
-            // Malformed JSON — fail closed via empty extraction unless live lookup resolves it.
-        }
-    }
-
-    if (typeof changesJson === 'string' && changesJson.trim().length > 0) {
-        try {
-            const parsed: unknown = JSON.parse(changesJson);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                const entry = readJsonFieldCaseInsensitive(parsed as Record<string, unknown>, 'graphid');
-                if (typeof entry === 'string') {
-                    add(entry);
-                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const changeObj = entry as Record<string, unknown>;
-                    add(readJsonFieldCaseInsensitive(changeObj, 'oldvalue'));
-                    add(readJsonFieldCaseInsensitive(changeObj, 'newvalue'));
-                }
-            }
-        } catch {
-            // Malformed JSON — handled fail-closed downstream.
-        }
-    }
-
-    return ids;
-}
-
-/**
- * Extracts the bare primary-key UUID from a `MJ: Record Changes.RecordID` value (handling both
- * `'ID|<uuid>'` concatenated keys and bare `'<uuid>'` strings).
- */
-export function ExtractSingleRecordIdFromChange(entity: EntityInfo, rawRecordId: string | null | undefined): string | null {
-    const trimmed = typeof rawRecordId === 'string' ? rawRecordId.trim() : '';
-    if (trimmed.length === 0) {
-        return null;
-    }
-    try {
-        const key = CompositeKey.FromRecordID(entity, trimmed);
-        const firstVal = key.KeyValuePairs[0]?.Value;
-        const normalized = firstVal != null ? String(firstVal).trim() : '';
-        return normalized.length > 0 ? normalized : null;
-    } catch {
-        const pipeIdx = trimmed.indexOf('|');
-        const fallback = pipeIdx >= 0 ? trimmed.slice(pipeIdx + 1).trim() : trimmed;
-        return fallback.length > 0 ? fallback : null;
-    }
-}
-
 interface GraphScopedEntityIndex {
     readonly GraphsEntityID: string | null;
     readonly ConceptsEntityID: string | null;
+    readonly EdgesEntityID: string | null;
     readonly ByEntityId: UUIDMap<EntityInfo>;
 }
 
@@ -216,6 +124,7 @@ function buildGraphScopedEntityIndex(provider: IMetadataProvider): GraphScopedEn
     const byId = new UUIDMap<EntityInfo>();
     let graphsEntityId: string | null = null;
     let conceptsEntityId: string | null = null;
+    let edgesEntityId: string | null = null;
     for (const name of GRAPH_SCOPED_RECORD_CHANGE_ENTITIES) {
         const ent = provider.EntityByName(name);
         if (ent) {
@@ -224,31 +133,32 @@ function buildGraphScopedEntityIndex(provider: IMetadataProvider): GraphScopedEn
                 graphsEntityId = ent.ID;
             } else if (name === 'MJ: Graph Concepts') {
                 conceptsEntityId = ent.ID;
+            } else if (name === 'MJ: Graph Edges') {
+                edgesEntityId = ent.ID;
             }
         }
     }
-    return { GraphsEntityID: graphsEntityId, ConceptsEntityID: conceptsEntityId, ByEntityId: byId };
+    return { GraphsEntityID: graphsEntityId, ConceptsEntityID: conceptsEntityId, EdgesEntityID: edgesEntityId, ByEntityId: byId };
 }
 
-async function loadReadableGraphIdsForUser(
+async function loadUserGraphPermissions(
     user: UserInfo,
     provider: IMetadataProvider,
-): Promise<UUIDSet> {
+): Promise<{ Readable: UUIDSet; Approvable: UUIDSet }> {
     if (!provider.EntityByName('MJ: Graph Permissions')) {
-        return new UUIDSet();
+        return { Readable: new UUIDSet(), Approvable: new UUIDSet() };
     }
     try {
         const permProvider = new GraphPermissionProvider();
         const resources = await permProvider.GetUserResources(user, 'Graphs', provider);
-        return new UUIDSet(
-            resources
-                .filter((r) => r.Actions.includes('Read'))
-                .map((r) => r.ResourceID),
-        );
+        return {
+            Readable: new UUIDSet(resources.filter((r) => r.Actions.includes('Read')).map((r) => r.ResourceID)),
+            Approvable: new UUIDSet(resources.filter((r) => r.Actions.includes('Admin')).map((r) => r.ResourceID)),
+        };
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        LogError(`GraphRecordChangesReadSecurityHook: failed loading readable graphs for user '${user.ID}': ${msg}`);
-        return new UUIDSet();
+        LogError(`GraphRecordChangesReadSecurityHook: failed loading graph permissions for user '${user.ID}': ${msg}`);
+        return { Readable: new UUIDSet(), Approvable: new UUIDSet() };
     }
 }
 
@@ -300,169 +210,6 @@ interface RecordChangeVisibilityEvaluation {
 }
 
 /**
- * Explicit allow-list of non-sensitive structural columns preserved on a Redacted concept's
- * `MJ: Record Changes` row (Finding 394). Every other column (including `FullRecordJSON`,
- * `ChangesJSON`, `ChangesDescription`, `ErrorLog`, `Comments`, `RestoreReason`, `ChangeContext`,
- * and any future text column) is nulled so hidden concept text cannot leak.
- */
-export const REDACTED_RECORD_CHANGE_ALLOWED_FIELDS = new Set<string>([
-    'id',
-    'entityid',
-    'recordid',
-    'userid',
-    'type',
-    'source',
-    'changedat',
-    'status',
-    '__mj_createdat',
-    '__mj_updatedat',
-]);
-
-function redactRecordChangeRowByAllowList(row: unknown): unknown {
-    if (!row || typeof row !== 'object') {
-        return row;
-    }
-    if (row instanceof BaseEntity) {
-        for (const field of row.Fields) {
-            if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(field.Name.trim().toLowerCase()) && field.Value != null) {
-                field.Value = null;
-                field.ResetOldValue();
-            }
-        }
-        return row;
-    }
-    const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) };
-    for (const key of Object.keys(copy)) {
-        if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(key.trim().toLowerCase())) {
-            copy[key] = null;
-        }
-    }
-    return copy;
-}
-
-/**
- * Extracts `ParentID` values referenced inside `FullRecordJSON` (`ParentID`) and `ChangesJSON`
- * (`ParentID.OldValue` / `ParentID.NewValue`) for an `MJ: Graph Concepts` change row (Finding 394).
- */
-function extractParentIdsFromConceptChangePayloads(
-    fullRecordJson: string | null | undefined,
-    changesJson: string | null | undefined,
-): { ParentIds: string[]; ParseError: boolean } {
-    const ids: string[] = [];
-    const seen = new Set<string>();
-    let parseError = false;
-    const add = (val: unknown): void => {
-        if (typeof val === 'string' && val.trim().length > 0) {
-            const trimmed = val.trim();
-            const lower = trimmed.toLowerCase();
-            if (!seen.has(lower)) {
-                seen.add(lower);
-                ids.push(trimmed);
-            }
-        }
-    };
-    if (typeof fullRecordJson === 'string' && fullRecordJson.trim().length > 0) {
-        try {
-            const parsed = JSON.parse(fullRecordJson) as Record<string, unknown>;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                add(parsed['ParentID'] ?? parsed['parentId'] ?? parsed['parentid']);
-            }
-        } catch {
-            parseError = true;
-        }
-    }
-    if (typeof changesJson === 'string' && changesJson.trim().length > 0) {
-        try {
-            const parsed = JSON.parse(changesJson) as Record<string, unknown>;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                const entry = parsed['ParentID'] ?? parsed['parentId'] ?? parsed['parentid'];
-                if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const delta = entry as Record<string, unknown>;
-                    add(delta['OldValue'] ?? delta['oldValue']);
-                    add(delta['NewValue'] ?? delta['newValue']);
-                }
-            }
-        } catch {
-            parseError = true;
-        }
-    }
-    return { ParentIds: ids, ParseError: parseError };
-}
-
-function stripParentKeyFromJsonString(raw: unknown): { Value: string | null; HadParentKey: boolean; Failed: boolean } {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return { Value: typeof raw === 'string' ? raw : null, HadParentKey: false, Failed: false };
-    }
-    try {
-        const parsed = JSON.parse(raw) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return { Value: null, HadParentKey: false, Failed: true };
-        }
-        const obj = { ...(parsed as Record<string, unknown>) };
-        let hadParentKey = false;
-        for (const key of Object.keys(obj)) {
-            if (key.trim().toLowerCase() === 'parent') {
-                delete obj[key];
-                hadParentKey = true;
-            }
-        }
-        return { Value: hadParentKey ? JSON.stringify(obj) : raw, HadParentKey: hadParentKey, Failed: false };
-    } catch {
-        return { Value: null, HadParentKey: false, Failed: true };
-    }
-}
-
-/**
- * Strips the virtual `Parent` key from `FullRecordJSON` and `ChangesJSON` on an Allowed concept
- * change row whose parent concept did not resolve `'Allowed'` (Finding 394). If either JSON blob
- * cannot be safely parsed, nulls both columns (fail closed). Never mutates frozen cache rows.
- */
-function stripParentNameFromRecordChangePayload(row: unknown): unknown {
-    if (!row || typeof row !== 'object') {
-        return row;
-    }
-    const fullRes = stripParentKeyFromJsonString(readRowField(row, 'FullRecordJSON'));
-    const changesRes = stripParentKeyFromJsonString(readRowField(row, 'ChangesJSON'));
-    const nullBoth = fullRes.Failed || changesRes.Failed;
-    const nextFull = nullBoth ? null : fullRes.Value;
-    const nextChanges = nullBoth ? null : changesRes.Value;
-    const clearDesc = nullBoth || changesRes.HadParentKey;
-
-    if (row instanceof BaseEntity) {
-        const fullField = row.GetFieldByName('FullRecordJSON');
-        if (fullField && fullField.Value !== nextFull) {
-            fullField.Value = nextFull;
-            fullField.ResetOldValue();
-        }
-        const changesField = row.GetFieldByName('ChangesJSON');
-        if (changesField && changesField.Value !== nextChanges) {
-            changesField.Value = nextChanges;
-            changesField.ResetOldValue();
-        }
-        if (clearDesc) {
-            const descField = row.GetFieldByName('ChangesDescription');
-            if (descField && descField.Value != null) {
-                descField.Value = null;
-                descField.ResetOldValue();
-            }
-        }
-        return row;
-    }
-    const copy: Record<string, unknown> = { ...(row as Record<string, unknown>) };
-    for (const key of Object.keys(copy)) {
-        const lower = key.trim().toLowerCase();
-        if (lower === 'fullrecordjson') {
-            copy[key] = nextFull;
-        } else if (lower === 'changesjson') {
-            copy[key] = nextChanges;
-        } else if (clearDesc && lower === 'changesdescription') {
-            copy[key] = null;
-        }
-    }
-    return copy;
-}
-
-/**
  * Evaluates which rows in `rows` (`MJ: Record Changes` rows) belong to a graph-scoped entity
  * and fail either the caller's per-graph `Read` check (Finding 298) OR — for `MJ: Graph Concepts`
  * rows — core `ResolveVisibility` (Finding 375: drop when `Hidden`, strip `FullRecordJSON` /
@@ -483,7 +230,7 @@ async function evaluateGraphRecordChangeRows(
 
     for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
-        const entityId = String(readRowField(row, 'EntityID') ?? '').trim();
+        const entityId = String(ReadRecordChangeRowField(row, 'EntityID') ?? '').trim();
         if (!entityId) {
             continue;
         }
@@ -491,7 +238,7 @@ async function evaluateGraphRecordChangeRows(
         if (!entity) {
             continue;
         }
-        const rawRecordId = readRowField(row, 'RecordID');
+        const rawRecordId = ReadRecordChangeRowField(row, 'RecordID');
         const recordId = ExtractSingleRecordIdFromChange(entity, typeof rawRecordId === 'string' ? rawRecordId : null);
         let graphIds: string[] = [];
         if (index.GraphsEntityID && UUIDsEqual(entity.ID, index.GraphsEntityID)) {
@@ -499,8 +246,8 @@ async function evaluateGraphRecordChangeRows(
                 graphIds = [recordId];
             }
         } else {
-            const fullJson = readRowField(row, 'FullRecordJSON');
-            const changesJson = readRowField(row, 'ChangesJSON');
+            const fullJson = ReadRecordChangeRowField(row, 'FullRecordJSON');
+            const changesJson = ReadRecordChangeRowField(row, 'ChangesJSON');
             graphIds = ExtractGraphIdsFromRecordChangePayloads(
                 typeof fullJson === 'string' ? fullJson : null,
                 typeof changesJson === 'string' ? changesJson : null,
@@ -534,28 +281,64 @@ async function evaluateGraphRecordChangeRows(
         );
     }
 
-    // Check graph read permission via GraphEngine.CanUserReadGraph for non-Owner admin roles
-    // (respecting explicit user-direct 'None' denies per A26 / Finding 362), or batch via
-    // GraphPermissionProvider.GetUserResources for standard users.
+    // Finding 385: resolve all distinct graph IDs in ONE batched permission read per request.
+    const allDistinctGraphIds = new UUIDSet();
+    for (const item of graphRows) {
+        for (const gid of item.GraphIds) {
+            allDistinctGraphIds.Add(gid);
+        }
+        if (item.GraphIds.length === 0 && item.RecordId) {
+            const liveGraphId = liveGraphByEntityAndRecord.Get(item.Entity.ID)?.Get(item.RecordId);
+            if (liveGraphId) {
+                allDistinctGraphIds.Add(liveGraphId);
+            }
+        }
+    }
     const isAdminRole = GraphEngine.Instance.IsGraphAdminUser(user);
-    const readableGraphIds = isAdminRole ? null : await loadReadableGraphIdsForUser(user, provider);
-    const adminReadCache = new UUIDMap<boolean>();
-    const canReadGraph = async (graphId: string): Promise<boolean> => {
-        if (readableGraphIds !== null) {
-            return readableGraphIds.Has(graphId);
+    let providerAuths: IMetadataProvider['Authorizations'] = [];
+    try {
+        providerAuths = provider.Authorizations ?? [];
+    } catch {
+        providerAuths = [];
+    }
+    const hasGlobalApprove =
+        providerAuths.length > 0 &&
+        EvaluateAuthorizationChecks([GRAPH_APPROVE_EDGES_AUTHORIZATION], user, providerAuths)[0]?.Allowed === true;
+    const userPerms = isAdminRole ? null : await loadUserGraphPermissions(user, provider);
+    let adminDeniedGraphs: UUIDSet | null = null;
+    if (isAdminRole && allDistinctGraphIds.Size > 0) {
+        if (!provider.EntityByName('MJ: Graph Permissions')) {
+            adminDeniedGraphs = new UUIDSet();
+        } else {
+            try {
+                const permProvider = new GraphPermissionProvider();
+                adminDeniedGraphs = await permProvider.GetDirectUserDeniedGraphIds(user, Array.from(allDistinctGraphIds), provider);
+            } catch (err: unknown) {
+                LogError(`GraphRecordChangesReadSecurityHook: failed checking admin graph denies for '${user.ID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+                adminDeniedGraphs = new UUIDSet(Array.from(allDistinctGraphIds));
+            }
         }
-        const cached = adminReadCache.Get(graphId);
-        if (cached !== undefined) {
-            return cached;
+    }
+    const canReadGraph = (graphId: string): boolean => {
+        if (userPerms !== null) {
+            return userPerms.Readable.Has(graphId);
         }
-        const allowed = await GraphEngine.Instance.CanUserReadGraph(user, graphId, provider);
-        adminReadCache.Set(graphId, allowed);
-        return allowed;
+        return adminDeniedGraphs ? !adminDeniedGraphs.Has(graphId) : true;
+    };
+    const canApproveGraph = (graphId: string): boolean => {
+        if (adminDeniedGraphs?.Has(graphId)) {
+            return false;
+        }
+        if (hasGlobalApprove) {
+            return true;
+        }
+        return userPerms !== null ? userPerms.Approvable.Has(graphId) : false;
     };
 
     const denied = new Set<number>();
     const redacted = new Set<number>();
     const survivingConceptRows: Array<{ RowIndex: number; RecordId: string }> = [];
+    const survivingEdgeRows: Array<{ RowIndex: number; ConceptIds: string[]; ParseError: boolean }> = [];
 
     for (const item of graphRows) {
         let effectiveGraphIds = item.GraphIds;
@@ -566,19 +349,13 @@ async function evaluateGraphRecordChangeRows(
             }
         }
         // Fail closed: if GraphID cannot be established OR any referenced graph is unreadable, drop row.
-        if (effectiveGraphIds.length === 0) {
+        if (effectiveGraphIds.length === 0 || !effectiveGraphIds.every((gid) => canReadGraph(gid))) {
             denied.add(item.RowIndex);
             continue;
         }
-        let allReadable = true;
-        for (const gid of effectiveGraphIds) {
-            if (!(await canReadGraph(gid))) {
-                allReadable = false;
-                break;
-            }
-        }
-        if (!allReadable) {
-            denied.add(item.RowIndex);
+        // Graph Approvers (who are not directly denied) see full concept/edge history including deleted
+        // concepts whose live row no longer exists (Review 3 non-blocking).
+        if (effectiveGraphIds.every((gid) => canApproveGraph(gid))) {
             continue;
         }
         if (index.ConceptsEntityID && UUIDsEqual(item.Entity.ID, index.ConceptsEntityID)) {
@@ -587,15 +364,32 @@ async function evaluateGraphRecordChangeRows(
             } else {
                 survivingConceptRows.push({ RowIndex: item.RowIndex, RecordId: item.RecordId });
             }
+        } else if (index.EdgesEntityID && index.ConceptsEntityID && UUIDsEqual(item.Entity.ID, index.EdgesEntityID)) {
+            // Finding 397: check concept endpoint visibility for MJ: Graph Edges change rows so
+            // edge Descriptions/Attributes never quote a Hidden or Redacted concept's name.
+            const rawRow = rows[item.RowIndex];
+            const fullJson = ReadRecordChangeRowField(rawRow, 'FullRecordJSON');
+            const changesJson = ReadRecordChangeRowField(rawRow, 'ChangesJSON');
+            const epInfo = ExtractConceptEndpointsFromEdgeChangePayloads(
+                typeof fullJson === 'string' ? fullJson : null,
+                typeof changesJson === 'string' ? changesJson : null,
+                index.ConceptsEntityID,
+            );
+            if (epInfo.ParseError || epInfo.ConceptIds.length > 0) {
+                survivingEdgeRows.push({
+                    RowIndex: item.RowIndex,
+                    ConceptIds: epInfo.ConceptIds,
+                    ParseError: epInfo.ParseError,
+                });
+            }
         }
     }
 
-    // Finding 375 & 394: resolve provenance/source visibility for surviving MJ: Graph Concepts change rows
-    // AND any ParentID referenced in Allowed concept change payloads in ONE batched ResolveVisibility call.
-    // Hidden concepts drop their Record Changes rows; Redacted concepts redact via allow-list; Allowed
-    // concepts whose parent is not Allowed strip the virtual `Parent` key from FullRecordJSON/ChangesJSON.
+    // Findings 375, 394 & 397: resolve provenance/source visibility for surviving concept change rows,
+    // ParentIDs referenced in Allowed concept payloads, AND concept endpoints referenced in surviving
+    // edge change rows in ONE batched ResolveVisibility call.
     const stripParentFromPayload = new Set<number>();
-    if (survivingConceptRows.length > 0 && index.ConceptsEntityID) {
+    if ((survivingConceptRows.length > 0 || survivingEdgeRows.length > 0) && index.ConceptsEntityID) {
         LoadCoreVisibilityRules();
         const refs: VisibilityNodeRef[] = [];
         const seenConceptIds = new Set<string>();
@@ -614,9 +408,9 @@ async function evaluateGraphRecordChangeRows(
         for (const entry of survivingConceptRows) {
             addRef(entry.RecordId);
             const rawRow = rows[entry.RowIndex];
-            const fullJson = readRowField(rawRow, 'FullRecordJSON');
-            const changesJson = readRowField(rawRow, 'ChangesJSON');
-            const pInfo = extractParentIdsFromConceptChangePayloads(
+            const fullJson = ReadRecordChangeRowField(rawRow, 'FullRecordJSON');
+            const changesJson = ReadRecordChangeRowField(rawRow, 'ChangesJSON');
+            const pInfo = ExtractParentIdsFromConceptChangePayloads(
                 typeof fullJson === 'string' ? fullJson : null,
                 typeof changesJson === 'string' ? changesJson : null,
             );
@@ -625,42 +419,60 @@ async function evaluateGraphRecordChangeRows(
                 addRef(pid);
             }
         }
-        const decisions = await ResolveVisibility(refs, user, {
-            Provider: provider,
-            Caller: 'GraphRecordChangesReadSecurityHook',
-        });
+        for (const edgeEntry of survivingEdgeRows) {
+            for (const cid of edgeEntry.ConceptIds) {
+                addRef(cid);
+            }
+        }
+        const decisions =
+            refs.length > 0
+                ? await ResolveVisibility(refs, user, {
+                      Provider: provider,
+                      Caller: 'GraphRecordChangesReadSecurityHook',
+                  })
+                : new Map();
+        const outcomeOf = (id: string) =>
+            decisions.get(
+                FormatVisibilityNodeKey(
+                    { EntityName: 'MJ: Graph Concepts', EntityID: index.ConceptsEntityID!, RecordID: id },
+                    provider,
+                ),
+            )?.Outcome;
+
         for (const entry of survivingConceptRows) {
-            const key = FormatVisibilityNodeKey(
-                {
-                    EntityName: 'MJ: Graph Concepts',
-                    EntityID: index.ConceptsEntityID,
-                    RecordID: entry.RecordId,
-                },
-                provider,
-            );
-            const decision = decisions.get(key);
-            if (!decision || decision.Outcome === 'Hidden') {
+            const outcome = outcomeOf(entry.RecordId);
+            if (!outcome || outcome === 'Hidden') {
                 denied.add(entry.RowIndex);
-            } else if (decision.Outcome === 'Redacted') {
+            } else if (outcome === 'Redacted') {
                 redacted.add(entry.RowIndex);
             } else {
                 const pInfo = parentInfoByRowIndex.get(entry.RowIndex);
-                if (pInfo) {
-                    if (pInfo.ParseError) {
-                        stripParentFromPayload.add(entry.RowIndex);
-                    } else if (pInfo.ParentIds.length > 0) {
-                        const anyParentNotAllowed = pInfo.ParentIds.some((pid) => {
-                            const pKey = FormatVisibilityNodeKey(
-                                { EntityName: 'MJ: Graph Concepts', EntityID: index.ConceptsEntityID!, RecordID: pid },
-                                provider,
-                            );
-                            return decisions.get(pKey)?.Outcome !== 'Allowed';
-                        });
-                        if (anyParentNotAllowed) {
-                            stripParentFromPayload.add(entry.RowIndex);
-                        }
-                    }
+                if (pInfo && (pInfo.ParseError || pInfo.ParentIds.some((pid) => outcomeOf(pid) !== 'Allowed'))) {
+                    stripParentFromPayload.add(entry.RowIndex);
                 }
+            }
+        }
+        for (const edgeEntry of survivingEdgeRows) {
+            if (edgeEntry.ParseError) {
+                denied.add(edgeEntry.RowIndex);
+                continue;
+            }
+            let hasRedacted = false;
+            let hasHidden = false;
+            for (const cid of edgeEntry.ConceptIds) {
+                const outcome = outcomeOf(cid);
+                if (!outcome || outcome === 'Hidden') {
+                    hasHidden = true;
+                    break;
+                }
+                if (outcome === 'Redacted') {
+                    hasRedacted = true;
+                }
+            }
+            if (hasHidden) {
+                denied.add(edgeEntry.RowIndex);
+            } else if (hasRedacted) {
+                redacted.add(edgeEntry.RowIndex);
             }
         }
     }
@@ -778,9 +590,9 @@ export const GraphRecordChangesPostRunViewHook: PostRunViewHook = async (
             }
             let row = rows[idx];
             if (redacted.has(idx)) {
-                row = redactRecordChangeRowByAllowList(row);
+                row = RedactRecordChangeRowByAllowList(row);
             } else if (stripParent.has(idx)) {
-                row = stripParentNameFromRecordChangePayload(row);
+                row = StripParentNameFromRecordChangePayload(row);
             }
             filteredRows.push(originalFields ? stripRowSyntheticFields(row, originalFields) : row);
         }

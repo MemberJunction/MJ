@@ -49,7 +49,8 @@ const DEFAULT_MIN_WEIGHT = 0.25;
 @RegisterClass(BaseSearchProvider, 'GraphSearchProvider')
 export class GraphSearchProvider extends BaseSearchProvider {
     public readonly SourceType: SearchSource = 'SemanticGraph';
-    public override readonly ConsumesLaneKinds: readonly LaneKind[] = ['Entity', 'ExternalIndex'];
+    /** Reads the scope's `Graph` lane (`MJ: Search Scope Graphs`, D8 / U4). */
+    public override readonly ConsumesLaneKinds: readonly LaneKind[] = ['Graph'];
 
     private expansionServiceOverride: IGraphExpansionService | null = null;
     private defaultGraphNames: readonly string[] | undefined;
@@ -115,7 +116,11 @@ export class GraphSearchProvider extends BaseSearchProvider {
         }
 
         const graphNames = this.resolveGraphNames(scopeConstraints);
+        if (graphNames !== undefined && graphNames.length === 0) {
+            return [];
+        }
         const minWeight = Math.min(1, this.resolveNumericOption(scopeConstraints, 'minWeight', this.minWeight));
+        const effectiveTopK = this.resolveEffectiveTopK(topK, scopeConstraints);
         try {
             const seeds = await service.ResolveSeeds(effectiveQuery, graphNames, contextUser, this.Provider, scopeConstraints?.AudienceReaders);
             if (seeds.length === 0) {
@@ -126,7 +131,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
                     Seeds: seeds,
                     GraphNames: graphNames,
                     MaxDepth: ClampGraphDepth(this.resolveNumericOption(scopeConstraints, 'maxDepth', this.maxDepth)),
-                    MaxNodes: ClampGraphMaxNodes(this.resolveNumericOption(scopeConstraints, 'maxNodes', Math.max(this.maxNodes, topK))),
+                    MaxNodes: ClampGraphMaxNodes(this.resolveNumericOption(scopeConstraints, 'maxNodes', Math.max(this.maxNodes, effectiveTopK))),
                     MinWeight: minWeight,
                     EdgeTypeFilter: this.edgeTypeFilter,
                     AudienceReaders: scopeConstraints?.AudienceReaders,
@@ -134,7 +139,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
                 contextUser,
                 this.Provider,
             );
-            return this.buildRankedResults(expansion.Nodes, topK, minWeight, filters, scopeConstraints);
+            return this.buildRankedResults(expansion.Nodes, effectiveTopK, minWeight, filters, scopeConstraints);
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`GraphSearchProvider.Search failed: ${msg}`);
@@ -151,12 +156,25 @@ export class GraphSearchProvider extends BaseSearchProvider {
         if (!scopeConstraints) {
             return false;
         }
-        const entitiesEmpty = scopeConstraints.Entities !== undefined && scopeConstraints.Entities.length === 0;
-        const indexesEmpty = scopeConstraints.ExternalIndexes !== undefined && scopeConstraints.ExternalIndexes.length === 0;
-        return entitiesEmpty && (scopeConstraints.ExternalIndexes === undefined || indexesEmpty);
+        // D8 / U4: an explicit empty `Graphs: []` lane means the scope reaches NO graph at all.
+        if (scopeConstraints.Graphs !== undefined) {
+            return scopeConstraints.Graphs.length === 0;
+        }
+        return false;
     }
 
     private resolveGraphNames(scopeConstraints: ScopeConstraints | undefined): readonly string[] | undefined {
+        // D8 / U4: governed `MJ: Search Scope Graphs` rows take precedence; an empty array means
+        // "no graph" and MUST NOT fall back to `ScopeConfig.graphNames` or `defaultGraphNames`.
+        if (scopeConstraints?.Graphs !== undefined) {
+            const ordered = [...scopeConstraints.Graphs].sort(
+                (a, b) => (a.Priority - b.Priority) || (a.GraphID < b.GraphID ? -1 : a.GraphID > b.GraphID ? 1 : 0),
+            );
+            return ordered
+                .map((g) => (g.GraphName && g.GraphName.trim().length > 0 ? g.GraphName.trim() : g.GraphID.trim()))
+                .filter((idOrName) => idOrName.length > 0);
+        }
+        // Legacy fallback when a caller supplies `ScopeConfig.graphNames` directly without `Graphs`.
         const scopedGraphs = scopeConstraints?.ScopeConfig?.['graphNames'];
         if (Array.isArray(scopedGraphs)) {
             const names = scopedGraphs.filter((g): g is string => typeof g === 'string' && g.trim().length > 0);
@@ -165,6 +183,20 @@ export class GraphSearchProvider extends BaseSearchProvider {
             }
         }
         return this.defaultGraphNames;
+    }
+
+    private resolveEffectiveTopK(topK: number, scopeConstraints: ScopeConstraints | undefined): number {
+        const graphs = scopeConstraints?.Graphs;
+        if (!graphs || graphs.length === 0) {
+            return topK;
+        }
+        // When every bound graph specifies a positive per-graph MaxResults, never exceed their sum.
+        const allCapped = graphs.every((g) => typeof g.MaxResults === 'number' && Number.isFinite(g.MaxResults) && g.MaxResults > 0);
+        if (!allCapped) {
+            return topK;
+        }
+        const sumCap = graphs.reduce((acc, g) => acc + Math.floor(g.MaxResults ?? 0), 0);
+        return Math.min(topK, sumCap);
     }
 
     private resolveNumericOption(scopeConstraints: ScopeConstraints | undefined, key: string, fallback: number): number {

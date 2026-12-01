@@ -483,9 +483,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                     loadUser = systemUser;
                 }
             } catch (err: unknown) {
-                LogError(
-                    `GraphEngine.Config: failed resolving system user for shared cache load: ${err instanceof Error ? err.message : String(err)}`,
-                );
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine.Config: failed resolving system user for shared cache load; refusing fallback to caller: ${msg}`);
+                throw err;
             }
         }
         const configs: Partial<BaseEnginePropertyConfig>[] = [
@@ -3051,15 +3051,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 distinctIds.Add(raw.trim());
             }
         }
-        const allowed = new UUIDSet();
-        await Promise.all(
-            Array.from(distinctIds).map(async (graphId) => {
-                if (await this.CheckGraphPermission(principal, graphId, 'Read', provider)) {
-                    allowed.Add(graphId);
-                }
-            }),
-        );
-        return allowed;
+        const ids = Array.from(distinctIds);
+        if (ids.length === 0) {
+            return new UUIDSet();
+        }
+        if (!provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+            return new UUIDSet(ids);
+        }
+        try {
+            // Finding 385: single batched RunView for explicit user-direct 'None' denies across all
+            // distinct graph IDs instead of N per-graph CheckGraphPermission round-trips.
+            const permProvider = new GraphPermissionProvider();
+            const denied = await permProvider.GetDirectUserDeniedGraphIds(principal, ids, provider);
+            return new UUIDSet(ids.filter((gid) => !denied.Has(gid)));
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEngine.resolveAdminAllowedGraphIds: failed checking graph denies for '${principal.ID}'; failing closed: ${msg}`);
+            return new UUIDSet();
+        }
     }
 
     private async loadReadableGraphIdsForPrincipal(
@@ -3403,10 +3412,20 @@ function sharedNodeText(view: GraphNodeView, other: GraphNodeView): GraphNodeVie
     const description = view.Description === other.Description ? view.Description : null;
     const sameFrom = sameOptionalDate(view.EffectiveFrom, other.EffectiveFrom);
     const sameTo = sameOptionalDate(view.EffectiveTo, other.EffectiveTo);
-    if (label === view.Label && description === view.Description && sameFrom && sameTo) {
+    const isRedacted = Boolean(view.IsRedacted || other.IsRedacted);
+    if (
+        label === view.Label &&
+        description === view.Description &&
+        sameFrom &&
+        sameTo &&
+        isRedacted === Boolean(view.IsRedacted)
+    ) {
         return view;
     }
     const next: GraphNodeView = { ...view, Label: label, Description: description };
+    if (isRedacted) {
+        next.IsRedacted = true;
+    }
     if (!sameFrom) {
         delete next.EffectiveFrom;
     }

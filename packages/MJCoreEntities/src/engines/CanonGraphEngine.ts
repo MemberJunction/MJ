@@ -814,7 +814,10 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         return this.filterReadableGraphs(activeCanon, user, options);
     }
 
-    /** Names of the active graphs a request covers: `graphNames` in order, or every active Canon graph when omitted. */
+    /**
+     * @deprecated Unauthenticated helper (Finding 388). Use {@link ResolveReadableActiveGraphs} with
+     * an explicit `UserInfo` so per-graph `Read` permissions and RLS are always enforced.
+     */
     public ResolveActiveGraphNames(graphNames?: readonly string[]): string[] {
         return this.resolveSearchGraphs(graphNames).map((g) => g.Name);
     }
@@ -1011,9 +1014,24 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
         const md = provider ?? GraphEngine.Instance.ProviderToUse;
         const readable = md.Entities.filter((e) => CanUserReadEntity(e, user));
-        const existing = new Set(
-            GraphEngine.Instance.Concepts.filter((c) => UUIDsEqual(c.GraphID, graph.ID)).map((c) => c.Name.trim().toLowerCase()),
-        );
+        const graphConcepts = GraphEngine.Instance.Concepts.filter((c) => UUIDsEqual(c.GraphID, graph.ID));
+        // Review 3 non-blocking: only exclude names of concepts the caller can actually see so a
+        // hidden concept's name never suppresses a domain proposal and reveals its existence.
+        const existing = new Set<string>();
+        if (graphConcepts.length > 0) {
+            const conceptProvider = md.EntityByName('MJ: Graph Concepts') ? md : GraphEngine.Instance.ProviderToUse;
+            const visibleConcepts = await GraphEngine.Instance.FilterNodesForUser(
+                graphConcepts.map((c) => ({ EntityName: 'MJ: Graph Concepts', RecordID: c.ID })),
+                user,
+                undefined,
+                { Provider: conceptProvider, IncludeProposed: true },
+            );
+            for (const view of visibleConcepts.values()) {
+                if (!view.IsRedacted && view.Label.trim().length > 0) {
+                    existing.add(view.Label.trim().toLowerCase());
+                }
+            }
+        }
         return ProposeEntityDomains(readable, options).filter((p) => !existing.has(p.Name.trim().toLowerCase()));
     }
 
@@ -1358,7 +1376,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             : (readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase()) ?? readableGraphs[0]);
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf, AuditCollector: auditCollector };
-        return RenderCanonDocumentMarkdown(
+        const rendered = await RenderCanonDocumentMarkdown(
             graph.Name,
             user,
             effectiveOptions,
@@ -1395,6 +1413,14 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 );
             },
         );
+        if (!options.AuditCollector) {
+            const effectiveProvider = options.Provider ?? GraphEngine.Instance.ProviderToUse;
+            if (effectiveProvider) {
+                const principals = [user, ...(options.AudienceReaders ?? [])];
+                EmitConsolidatedVisibilityAuditEvent('CanonDocumentRenderer', principals, auditCollector, effectiveProvider);
+            }
+        }
+        return rendered;
     }
 
     /**

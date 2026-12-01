@@ -233,35 +233,45 @@ export function RedactConceptEntityInPlace(entity: BaseEntity, conceptId: string
 }
 
 /**
- * Blanks the virtual `Parent` name column on an otherwise `'Allowed'` row when the parent concept
- * itself did not resolve `'Allowed'` (Finding 377). Never mutates frozen cache rows.
+ * Blanks the virtual `Parent` name column (and `ParentID` too when `blankParentId === true`, i.e.
+ * when the parent concept resolved `'Hidden'`) on an otherwise `'Allowed'` row (Finding 377 +
+ * Review 3 non-blocking). Never mutates frozen cache rows.
  */
-function blankParentNameOnRow(row: unknown): unknown {
+function blankParentColumnsOnRow(row: unknown, blankParentId: boolean): unknown {
     if (!row || typeof row !== 'object') {
         return row;
     }
     if (row instanceof BaseEntity) {
-        const field = row.GetFieldByName('Parent');
-        if (field && field.Value != null) {
-            field.Value = null;
-            field.ResetOldValue();
+        const parentField = row.GetFieldByName('Parent');
+        if (parentField && parentField.Value != null) {
+            parentField.Value = null;
+            parentField.ResetOldValue();
+        }
+        if (blankParentId) {
+            const parentIdField = row.GetFieldByName('ParentID');
+            if (parentIdField && parentIdField.Value != null) {
+                parentIdField.Value = null;
+                parentIdField.ResetOldValue();
+            }
         }
         return row;
     }
     const record = row as Record<string, unknown>;
-    let hasNonNullParent = false;
+    let needsChange = false;
     for (const [k, v] of Object.entries(record)) {
-        if (k.trim().toLowerCase() === 'parent' && v != null) {
-            hasNonNullParent = true;
+        const lower = k.trim().toLowerCase();
+        if ((lower === 'parent' || (blankParentId && lower === 'parentid')) && v != null) {
+            needsChange = true;
             break;
         }
     }
-    if (!hasNonNullParent) {
+    if (!needsChange) {
         return row;
     }
     const copy: Record<string, unknown> = { ...record };
     for (const key of Object.keys(copy)) {
-        if (key.trim().toLowerCase() === 'parent') {
+        const lower = key.trim().toLowerCase();
+        if (lower === 'parent' || (blankParentId && lower === 'parentid')) {
             copy[key] = null;
         }
     }
@@ -491,12 +501,14 @@ export const GraphConceptPostRunViewHook: PostRunViewHook = async (
                 nextRows.push(stripSyntheticFields(redacted, originalFields));
                 continue;
             }
-            // Outcome === 'Allowed': blank Parent name if parent concept is NOT Allowed (Finding 377).
+            // Outcome === 'Allowed': blank Parent name if parent concept is Redacted, and blank
+            // BOTH Parent and ParentID if parent concept is Hidden (Finding 377 + Review 3 non-blocking).
             let outputRow = entry.Row;
             if (entry.ParentId) {
                 const parentDecision = decisionForId(entry.ParentId);
                 if (!parentDecision || parentDecision.Outcome !== 'Allowed') {
-                    const blanked = blankParentNameOnRow(outputRow);
+                    const parentIsHidden = !parentDecision || parentDecision.Outcome === 'Hidden';
+                    const blanked = blankParentColumnsOnRow(outputRow, parentIsHidden);
                     if (blanked !== outputRow) {
                         changed = true;
                     }
@@ -550,6 +562,9 @@ async function computeVisibleConceptCount(
         RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
             {
                 EntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                ViewID: params.ViewID,
+                ViewName: params.ViewName,
+                ViewEntity: params.ViewEntity,
                 ExtraFilter: params.ExtraFilter,
                 UserSearchString: params.UserSearchString,
                 Fields: ['ID'],
@@ -667,7 +682,8 @@ export async function EnforceGraphConceptDirectLoadVisibility(
                 ),
             );
             if (!parentDecision || parentDecision.Outcome !== 'Allowed') {
-                blankParentNameOnRow(concept);
+                const parentIsHidden = !parentDecision || parentDecision.Outcome === 'Hidden';
+                blankParentColumnsOnRow(concept, parentIsHidden);
             }
         }
         return true;

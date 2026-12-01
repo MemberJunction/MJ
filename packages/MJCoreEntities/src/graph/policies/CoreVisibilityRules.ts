@@ -40,7 +40,9 @@ const AI_AGENTS_ENTITY = 'MJ: AI Agents';
 const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
-const MAX_VISIBILITY_PROVENANCE_ROWS = 5000; // Fail-closed upper bound on provenance rows per batch
+const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
+const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Finding 386)
+const GRAPH_CANON_FLAGS_REQUEST_CACHE = new WeakMap<VisibilityRuleContext, UUIDMap<GraphCanonFlags>>();
 
 type WithID = { ID: string };
 type ConceptVisibilityRow = WithID &
@@ -521,6 +523,27 @@ async function loadGraphCanonFlags(
     ctx: VisibilityRuleContext,
 ): Promise<UUIDMap<GraphCanonFlags>> {
     const out = new UUIDMap<GraphCanonFlags>();
+    if (graphIds.length === 0) {
+        return out;
+    }
+    // Finding 385: reuse request-scoped cache across repeated concept visibility checks in one call.
+    let requestCache = GRAPH_CANON_FLAGS_REQUEST_CACHE.get(ctx);
+    if (!requestCache) {
+        requestCache = new UUIDMap<GraphCanonFlags>();
+        GRAPH_CANON_FLAGS_REQUEST_CACHE.set(ctx, requestCache);
+    }
+    const missingIds: string[] = [];
+    for (const gid of graphIds) {
+        const cached = requestCache.Get(gid);
+        if (cached) {
+            out.Set(gid, cached);
+        } else {
+            missingIds.push(gid);
+        }
+    }
+    if (missingIds.length === 0) {
+        return out;
+    }
     if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types')) {
         return out;
     }
@@ -540,7 +563,7 @@ async function loadGraphCanonFlags(
             readUser,
             'MJ: Graphs',
             ['ID', 'Status', 'GraphTypeID', 'PublishNonHumanApprovals'],
-            BuildSqlInClause('ID', graphIds),
+            BuildSqlInClause('ID', missingIds),
         ),
         readRuleRows<GraphTypeFlagRow>(ctx, readUser, 'MJ: Graph Types', ['ID', 'IsCanon'], ''),
     ]);
@@ -552,10 +575,12 @@ async function loadGraphCanonFlags(
         if (!row.ID) {
             continue;
         }
-        out.Set(row.ID, {
+        const flags: GraphCanonFlags = {
             IsActiveCanon: row.Status === 'Active' && row.GraphTypeID != null && canonTypeIds.Has(row.GraphTypeID),
             PublishNonHumanApprovals: Boolean(row.PublishNonHumanApprovals),
-        });
+        };
+        requestCache.Set(row.ID, flags);
+        out.Set(row.ID, flags);
     }
     return out;
 }
@@ -607,27 +632,44 @@ async function readRuleRows<T>(
     filter: string,
 ): Promise<T[] | null> {
     const rv = ctx.CreateRunView();
-    const res: RunViewResult<T> = await rv.RunView<T>(
-        {
-            EntityName: entityName,
-            Fields: fields,
-            ExtraFilter: filter,
-            MaxRows: MAX_VISIBILITY_PROVENANCE_ROWS + 1,
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        },
-        principal,
-    );
-    if (!res.Success) {
-        LogError(`CoreVisibilityRules: reading "${entityName}" failed for principal ${principal.ID}: ${res.ErrorMessage ?? 'unknown error'}`);
-        return null;
+    const collected: T[] = [];
+    const hasIdField = fields.some((f) => f.trim().toLowerCase() === 'id');
+    const orderBy = hasIdField ? '[ID] ASC' : undefined;
+    let startRow = 0;
+
+    // Finding 386: page cleanly past 5,000 rows so large concept/edge visibility reads never
+    // silently return empty, failing closed with a clear log only if the 100k safety cap is exceeded.
+    while (true) {
+        const res: RunViewResult<T> = await rv.RunView<T>(
+            {
+                EntityName: entityName,
+                Fields: fields,
+                ExtraFilter: filter,
+                OrderBy: orderBy,
+                StartRow: startRow > 0 ? startRow : undefined,
+                MaxRows: VISIBILITY_PROVENANCE_PAGE_SIZE,
+                SkipTotalRowCount: true,
+                ResultType: 'simple',
+            },
+            principal,
+        );
+        if (!res.Success) {
+            LogError(`CoreVisibilityRules: reading "${entityName}" failed for principal ${principal.ID}: ${res.ErrorMessage ?? 'unknown error'}`);
+            return null;
+        }
+        const page = res.Results ?? [];
+        collected.push(...page);
+        if (collected.length > MAX_VISIBILITY_PROVENANCE_ROWS) {
+            LogError(
+                `CoreVisibilityRules: "${entityName}" exceeded safety ceiling of ${MAX_VISIBILITY_PROVENANCE_ROWS} rows (read ${collected.length}); failing closed.`,
+            );
+            return null;
+        }
+        if (page.length < VISIBILITY_PROVENANCE_PAGE_SIZE) {
+            return collected;
+        }
+        startRow += page.length;
     }
-    const rows = res.Results ?? [];
-    if (rows.length > MAX_VISIBILITY_PROVENANCE_ROWS) {
-        LogError(`CoreVisibilityRules: "${entityName}" returned more than ${MAX_VISIBILITY_PROVENANCE_ROWS} rows; failing closed.`);
-        return null;
-    }
-    return rows;
 }
 
 /** Tree-shaking anchor registering all core {@link BaseVisibilityRule} classes. */

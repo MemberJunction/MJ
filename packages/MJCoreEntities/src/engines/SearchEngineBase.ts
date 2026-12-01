@@ -7,6 +7,7 @@ import {
     MJSearchScopeExternalIndexEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeStorageAccountEntity,
+    MJSearchScopeGraphEntity,
     MJAIAgentSearchScopeEntity,
 } from "../generated/entity_subclasses";
 import type { MJAIAgentSearchScopeEntityType } from "../generated/entities/__mj";
@@ -70,6 +71,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private _scopeExternalIndexes: MJSearchScopeExternalIndexEntity[] = [];
     private _scopeEntities: MJSearchScopeEntityEntity[] = [];
     private _scopeStorageAccounts: MJSearchScopeStorageAccountEntity[] = [];
+    private _scopeGraphs: MJSearchScopeGraphEntity[] = [];
     private _agentScopes: MJAIAgentSearchScopeEntity[] = [];
     private agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
     private agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Promise<AgentSearchScopeSummary[] | null>>();
@@ -222,6 +224,12 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
             },
             {
                 Type: 'entity',
+                EntityName: 'MJ: Search Scope Graphs',
+                PropertyName: '_scopeGraphs',
+                CacheLocal: true,
+            },
+            {
+                Type: 'entity',
                 EntityName: 'MJ: AI Agent Search Scopes',
                 PropertyName: '_agentScopes',
                 CacheLocal: true,
@@ -287,6 +295,11 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     /** All scope-storage-account rows. */
     public get ScopeStorageAccounts(): MJSearchScopeStorageAccountEntity[] {
         return this.GetConfigData<MJSearchScopeStorageAccountEntity>('_scopeStorageAccounts');
+    }
+
+    /** All scope-graph rows (`MJ: Search Scope Graphs`, D8 / U4). */
+    public get ScopeGraphs(): MJSearchScopeGraphEntity[] {
+        return this.GetConfigData<MJSearchScopeGraphEntity>('_scopeGraphs');
     }
 
     /** All agent-scope assignment rows. */
@@ -414,9 +427,17 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
         return this.ScopeStorageAccounts.filter(r => UUIDsEqual(r.SearchScopeID, scopeID));
     }
 
+    /** Graph rows (`MJ: Search Scope Graphs`) for a scope, sorted by `Priority` ascending then `ID`. */
+    public GetGraphsForScope(scopeID: string): MJSearchScopeGraphEntity[] {
+        if (!scopeID) return [];
+        return this.ScopeGraphs
+            .filter(r => UUIDsEqual(r.SearchScopeID, scopeID))
+            .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0));
+    }
+
     /**
      * Resolve a single scope plus every child collection in one call. Convenience
-     * for SearchEngine so it does one lookup per scope instead of five.
+     * for SearchEngine so it does one lookup per scope instead of six.
      */
     public GetScopeBundle(scopeID: string): ScopeBundle | undefined {
         const scope = this.GetScopeByID(scopeID);
@@ -427,6 +448,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
             ExternalIndexes: this.GetExternalIndexesForScope(scopeID),
             Entities: this.GetEntitiesForScope(scopeID),
             StorageAccounts: this.GetStorageAccountsForScope(scopeID),
+            Graphs: this.GetGraphsForScope(scopeID),
         };
     }
 
@@ -500,4 +522,5 @@ export interface ScopeBundle {
     ExternalIndexes: MJSearchScopeExternalIndexEntity[];
     Entities: MJSearchScopeEntityEntity[];
     StorageAccounts: MJSearchScopeStorageAccountEntity[];
+    Graphs?: MJSearchScopeGraphEntity[];
 }

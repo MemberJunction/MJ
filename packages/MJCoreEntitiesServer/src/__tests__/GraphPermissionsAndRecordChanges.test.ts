@@ -1143,8 +1143,148 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             expect(approveVal.Success).toBe(true);
             expect(await gApprove.Delete()).toBe(true);
             expect(superDeleteSpy).toHaveBeenCalledTimes(1);
+
+            // 5. Finding 398: non-Owner user WITHOUT Approve CAN create a brand-new graph (IsSaved = false)
+            const gNew = new MJGraphEntityServer(graphEntityInfo);
+            gNew.ContextCurrentUser = readOnlyUser;
+            Object.defineProperty(gNew, 'ProviderToUse', { get: () => graphProvider, configurable: true });
+            gNew.NewRecord();
+            gNew.Name = 'Brand New User Graph';
+            gNew.GraphTypeID = '11111111-1111-4000-8000-0000000000aa';
+            gNew.Status = 'Active';
+            const createVal = await gNew.ValidateAsync();
+            expect(createVal.Success).toBe(true);
         } finally {
             superDeleteSpy.mockRestore();
+        }
+    });
+
+    it('Finding 397 & 398: MJ: Graph Edges change rows drop Hidden concept endpoints, allow-list redact Redacted concept endpoints, and log JSON parse errors', async () => {
+        const C_HIDDEN = '55555555-5555-4000-8000-0000000000e1';
+        const C_REDACTED = '55555555-5555-4000-8000-0000000000e2';
+        const C_ALLOWED = '55555555-5555-4000-8000-0000000000e3';
+        const CHUNK_SECRET = '66666666-6666-4000-8000-0000000000e1';
+        const CHUNK_PUB = '66666666-6666-4000-8000-0000000000e2';
+        const ITEM_PUB = '77777777-7777-4000-8000-0000000000e2';
+        const ENT_CHUNKS = '10000000-0000-4000-8000-0000000000e1';
+        const ENT_ITEMS = '10000000-0000-4000-8000-0000000000e2';
+        const GT_KNOW = '22222222-2222-4000-8000-0000000000e1';
+        const edgeReader = makeUser('88888888-8888-4000-8000-0000000000e9', [{ id: ROLE_UI, name: 'UI' }]);
+
+        const makeEnt = (id: string, name: string) =>
+            ({
+                ID: id,
+                Name: name,
+                FirstPrimaryKey: { Name: 'ID' },
+                PrimaryKeys: [{ Name: 'ID' }],
+                Fields: [],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+                UserExemptFromRowLevelSecurity: () => true,
+            }) as unknown as EntityInfo;
+        const extraEntities = [
+            makeEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEnt(ENT_LINKS, 'MJ: Graph Links'),
+            makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEnt(ENT_ITEMS, 'MJ: Content Items'),
+            makeEnt('10000000-0000-4000-8000-0000000000e3', 'MJ: Graph Types'),
+        ];
+        const edgeProv = {
+            ProviderType: 'Database',
+            Entities: extraEntities,
+            Authorizations: [],
+            EntityByID: (id: string) => extraEntities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => extraEntities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams) => {
+                const f = (params.ExtraFilter ?? '').toLowerCase();
+                let rows: Record<string, unknown>[] = [];
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    rows = [{ ID: 'gp-er', GraphID: GRAPH_A, UserID: edgeReader.ID, RoleID: null, PermissionLevel: 'Read' }];
+                } else if (params.EntityName === 'MJ: Graphs') {
+                    rows = [{ ID: GRAPH_A, Status: 'Active', GraphTypeID: GT_KNOW, PublishNonHumanApprovals: false }];
+                } else if (params.EntityName === 'MJ: Graph Types') {
+                    rows = [{ ID: GT_KNOW, IsCanon: false }];
+                } else if (params.EntityName === 'MJ: Graph Concepts') {
+                    rows = [
+                        { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_REDACTED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_ALLOWED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                    ].filter((c) => !f.includes(' in ') || f.includes(c.ID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Graph Edges') {
+                    rows = [
+                        { ID: 'e1', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e2', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e3', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                        { ID: 'e4', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                    ].filter((e) => !f.includes(' in ') || f.includes(e.SourceRecordID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Content Item Chunks') {
+                    rows = f.includes(CHUNK_PUB.toLowerCase()) ? [{ ID: CHUNK_PUB, ContentItemID: ITEM_PUB }] : [];
+                } else if (params.EntityName === 'MJ: Content Items') {
+                    rows = f.includes(ITEM_PUB.toLowerCase()) ? [{ ID: ITEM_PUB, ParentID: null, RootParentID: ITEM_PUB, EntityRecordDocumentID: null }] : [];
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => edgeProv.RunView(p))),
+        } as unknown as IMetadataProvider;
+
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const inputRows = [
+                {
+                    ID: 'rc-edge-hidden',
+                    EntityID: ENT_EDGES,
+                    RecordID: 'ID|edge-1',
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, Description: 'HIDDEN_EDGE_SECRET' }),
+                    ChangesJSON: null,
+                    Comments: 'HIDDEN_EDGE_SECRET',
+                },
+                {
+                    ID: 'rc-edge-redacted',
+                    EntityID: ENT_EDGES,
+                    RecordID: 'ID|edge-2',
+                    Type: 'Create',
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, TargetEntityID: ENT_CONCEPTS, TargetRecordID: C_REDACTED, Description: 'REDACTED_EDGE_SECRET' }),
+                    ChangesJSON: null,
+                    Comments: 'REDACTED_EDGE_SECRET',
+                    ErrorLog: 'REDACTED_EDGE_ERR',
+                },
+                {
+                    ID: 'rc-edge-allowed',
+                    EntityID: ENT_EDGES,
+                    RecordID: 'ID|edge-3',
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, Description: 'PUBLIC_EDGE_OK' }),
+                    ChangesJSON: null,
+                },
+                {
+                    ID: 'rc-concept-malformed',
+                    EntityID: ENT_CONCEPTS,
+                    RecordID: `ID|${C_ALLOWED}`,
+                    FullRecordJSON: '{not-valid-json',
+                    ChangesJSON: JSON.stringify({ GraphID: GRAPH_A }),
+                },
+            ];
+            const out = await GraphRecordChangesPostRunViewHook(
+                { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
+                { Success: true, Results: inputRows, RowCount: 4, TotalRowCount: 4, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                edgeReader,
+                edgeProv,
+            );
+            const rows = out.Results as Array<Record<string, unknown>>;
+            // rc-edge-hidden dropped; rc-edge-redacted allow-list redacted; rc-edge-allowed intact; rc-concept-malformed nulled & logged!
+            expect(rows.map((r) => r['ID'])).toEqual(['rc-edge-redacted', 'rc-edge-allowed', 'rc-concept-malformed']);
+            expect(rows[0]['FullRecordJSON']).toBeNull();
+            expect(rows[0]['Comments']).toBeNull();
+            expect(rows[0]['ErrorLog']).toBeNull();
+            expect(rows[1]['FullRecordJSON']).toContain('PUBLIC_EDGE_OK');
+            expect(rows[2]['FullRecordJSON']).toBeNull();
+            expect(JSON.stringify(rows)).not.toContain('HIDDEN_EDGE_SECRET');
+            expect(JSON.stringify(rows)).not.toContain('REDACTED_EDGE_SECRET');
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
         }
     });
 });

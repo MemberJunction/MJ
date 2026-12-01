@@ -26,6 +26,7 @@ import {
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
+    GraphEngine,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
     MJSearchExecutionLogEntity,
@@ -50,6 +51,7 @@ import {
     ScopeExternalIndexConstraint,
     ScopeEntityConstraint,
     ScopeStorageConstraint,
+    ScopeGraphConstraint,
     FusionWeightsByProvider,
     DimensionExplanation,
     ScopePrincipals,
@@ -73,6 +75,7 @@ import {
     ScopeExplanation,
     ExplainScopeInput,
     LaneExplanation,
+    IndexBackedGraphExplanation,
     EntitlementExplanation,
     EntitlementSource,
 } from './ScopeExplanation';
@@ -1168,7 +1171,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 if (!dec || dec.Outcome === 'Hidden') {
                     dropIndices.add(entry.Index);
                 } else if (dec.Outcome === 'Redacted') {
-                    replacements.set(entry.Index, this.redactSearchResultItem(entry.Entity, entry.Item));
+                    if (this.shouldDropRedactedConceptHit(entry.Entity, entry.Item)) {
+                        dropIndices.add(entry.Index);
+                    } else {
+                        replacements.set(entry.Index, this.redactSearchResultItem(entry.Entity, entry.Item));
+                    }
                 }
             }
             if (dropIndices.size === 0 && replacements.size === 0) {
@@ -1451,6 +1458,10 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // lane makes the scope unreachable rather than "reachable through the others".
         const bound = this.judgeScopeBound(bundle, lanes, false);
         diagnostics.push(...bound.Diagnostics);
+        if (this.usesLegacyGraphNamesFallback(bundle)) {
+            diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
+        }
+        const indexBackedGraphs = await this.resolveIndexBackedGraphs(bundle, contextUser);
 
         return {
             ScopeID: scope.ID,
@@ -1462,6 +1473,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             Reachable: entitlement.Allowed && bound.CanRetrieve && !dimensionFailure,
             Unbounded: bound.Unbounded,
             ResolvedContext: effectiveContext,
+            ...(indexBackedGraphs.length > 0 ? { IndexBackedGraphs: indexBackedGraphs } : {}),
         };
     }
 
@@ -1690,6 +1702,32 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             });
         }
 
+        const graphRows = bundle.Graphs ?? [];
+        if (graphRows.length > 0) {
+            for (const row of graphRows) {
+                const graphLabel = this.lookupGraphName(row.GraphID, row.Graph);
+                lanes.push({
+                    Kind: 'Graph',
+                    Target: graphLabel || row.GraphID,
+                    LaneID: row.ID,
+                    Status: problems.has(row.ID) ? 'Skipped' : 'Active',
+                    RenderedFilter: null,
+                    Reason: problems.get(row.ID),
+                });
+            }
+        } else if (constraints.Graphs && constraints.Graphs.length > 0) {
+            for (let i = 0; i < constraints.Graphs.length; i++) {
+                const legacy = constraints.Graphs[i];
+                lanes.push({
+                    Kind: 'Graph',
+                    Target: legacy.GraphName || legacy.GraphID,
+                    LaneID: legacy.SearchScopeGraphID ?? `legacy-scope-config-graph-${i}`,
+                    Status: 'Active',
+                    RenderedFilter: null,
+                });
+            }
+        }
+
         return lanes;
     }
 
@@ -1731,6 +1769,14 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             ...bundle.StorageAccounts.map((row): LaneExplanation => ({
                 Kind: 'StorageAccount',
                 Target: row.FileStorageAccountID,
+                LaneID: row.ID,
+                Status: 'Skipped',
+                RenderedFilter: null,
+                Reason: reason,
+            })),
+            ...(bundle.Graphs ?? []).map((row): LaneExplanation => ({
+                Kind: 'Graph',
+                Target: this.lookupGraphName(row.GraphID, row.Graph) || row.GraphID,
                 LaneID: row.ID,
                 Status: 'Skipped',
                 RenderedFilter: null,
@@ -2323,15 +2369,224 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // A NON-global scope hands every provider a defined list, even an empty one: an empty list means
         // "nothing for you", and `undefined` would read as "unscoped" — every entity, every index, no
         // filter. Only a global scope keeps the old collapse (it runs unconstrained anyway).
+        const graphs = this.buildGraphConstraints(bundle, scopeConfig);
         const lanesOrUnscoped = <T>(rows: T[]): T[] | undefined => (rows.length || !bundle.Scope.IsGlobal ? rows : undefined);
         return {
             ExternalIndexes: lanesOrUnscoped(externalIndexes),
             Entities: lanesOrUnscoped(entities),
             StorageAccounts: lanesOrUnscoped(storage),
+            Graphs: lanesOrUnscoped(graphs),
             Context: searchContext,
             QueryTransforms: queryTransforms,
             ScopeConfig: scopeConfig ?? undefined
         };
+    }
+
+    /**
+     * Build `ScopeGraphConstraint[]` from governed `MJ: Search Scope Graphs` rows (D8 / U4),
+     * falling back to legacy `ScopeConfig.graphNames` ONLY when no governed rows exist.
+     */
+    private buildGraphConstraints(
+        bundle: ScopeBundle,
+        scopeConfig: Record<string, unknown> | null,
+    ): ScopeGraphConstraint[] {
+        const governedRows = bundle.Graphs ?? [];
+        if (governedRows.length > 0) {
+            return [...governedRows]
+                .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0))
+                .map((row) => ({
+                    SearchScopeGraphID: row.ID,
+                    GraphID: row.GraphID,
+                    GraphName: this.lookupGraphName(row.GraphID, row.Graph) || undefined,
+                    Priority: row.Priority,
+                    MaxResults: typeof row.MaxResults === 'number' && row.MaxResults > 0 ? row.MaxResults : undefined,
+                }));
+        }
+        const legacyNames = scopeConfig?.['graphNames'];
+        if (Array.isArray(legacyNames)) {
+            return legacyNames
+                .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+                .map((name, idx) => ({
+                    GraphID: '',
+                    GraphName: name.trim(),
+                    Priority: 100 + idx,
+                    IsLegacyFallback: true,
+                }));
+        }
+        return [];
+    }
+
+    private usesLegacyGraphNamesFallback(bundle: ScopeBundle): boolean {
+        if ((bundle.Graphs ?? []).length > 0) {
+            return false;
+        }
+        const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
+        const legacyNames = scopeConfig?.['graphNames'];
+        return Array.isArray(legacyNames) && legacyNames.some((g): g is string => typeof g === 'string' && g.trim().length > 0);
+    }
+
+    private lookupGraphName(graphID: string, rowGraphName?: string | null): string {
+        if (typeof rowGraphName === 'string' && rowGraphName.trim().length > 0) {
+            return rowGraphName.trim();
+        }
+        if (!graphID) {
+            return '';
+        }
+        const cached = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
+        return cached?.Name ?? '';
+    }
+
+    /**
+     * Discovers semantic graphs fed by `MJ: Content Sources` that populate this scope's vector
+     * indexes (U4 / F10), filtered strictly to graphs `contextUser` has `Read` permission on so
+     * `ExplainScope` never discloses unreadable graphs.
+     */
+    protected async resolveIndexBackedGraphs(
+        bundle: ScopeBundle,
+        contextUser: UserInfo,
+    ): Promise<IndexBackedGraphExplanation[]> {
+        const vectorIndexIds = Array.from(
+            new UUIDSet(
+                bundle.ExternalIndexes
+                    .map((idx) => idx.VectorIndexID)
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+            ),
+        );
+        if (vectorIndexIds.length === 0) {
+            return [];
+        }
+        const provider = this.ProviderToUse;
+        if (!provider.EntityByName('MJ: Content Sources')) {
+            return [];
+        }
+        try {
+            const inList = vectorIndexIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{
+                ID: string;
+                Name: string | null;
+                VectorIndexID: string | null;
+                VectorIndex?: string | null;
+                GraphID: string | null;
+                Configuration?: string | null;
+            }>(
+                {
+                    EntityName: 'MJ: Content Sources',
+                    ExtraFilter: `[VectorIndexID] IN (${inList})`,
+                    Fields: ['ID', 'Name', 'VectorIndexID', 'VectorIndex', 'GraphID', 'Configuration'],
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return [];
+            }
+            const boundGraphIds = new UUIDSet((bundle.Graphs ?? []).map((g) => g.GraphID));
+            const indexNameById = new Map<string, string | null>();
+            for (const idx of bundle.ExternalIndexes) {
+                if (idx.VectorIndexID) {
+                    indexNameById.set(NormalizeUUID(idx.VectorIndexID), idx.ExternalIndexName ?? null);
+                }
+            }
+            const candidateGraphIds = new UUIDSet();
+            const sourceGraphPairs: Array<{
+                VectorIndexID: string;
+                VectorIndexName: string | null;
+                ContentSourceID: string;
+                ContentSourceName: string;
+                GraphID: string;
+            }> = [];
+            for (const src of res.Results) {
+                if (!src.VectorIndexID) continue;
+                const targets = this.extractContentSourceGraphIds(src.GraphID, src.Configuration);
+                for (const gid of targets) {
+                    candidateGraphIds.Add(gid);
+                    sourceGraphPairs.push({
+                        VectorIndexID: src.VectorIndexID,
+                        VectorIndexName: src.VectorIndex ?? indexNameById.get(NormalizeUUID(src.VectorIndexID)) ?? null,
+                        ContentSourceID: src.ID,
+                        ContentSourceName: src.Name ?? src.ID,
+                        GraphID: gid,
+                    });
+                }
+            }
+            if (sourceGraphPairs.length === 0) {
+                return [];
+            }
+            const graphNamesById = new Map<string, string>();
+            const readableGraphIds = new UUIDSet();
+            for (const gid of candidateGraphIds) {
+                const canRead = await GraphEngine.Instance.CanUserReadGraph(contextUser, gid, provider);
+                if (!canRead) {
+                    continue;
+                }
+                readableGraphIds.Add(gid);
+                const cachedName = this.lookupGraphName(gid, null);
+                if (cachedName) {
+                    graphNamesById.set(NormalizeUUID(gid), cachedName);
+                }
+            }
+            const missingNames = Array.from(readableGraphIds).filter((gid) => !graphNamesById.has(NormalizeUUID(gid)));
+            if (missingNames.length > 0 && provider.EntityByName('MJ: Graphs')) {
+                const gRes = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Graphs',
+                        ExtraFilter: `[ID] IN (${missingNames.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                        Fields: ['ID', 'Name'],
+                        ResultType: 'simple',
+                    },
+                    contextUser,
+                );
+                if (gRes.Success && Array.isArray(gRes.Results)) {
+                    for (const row of gRes.Results) {
+                        if (row.ID && row.Name) {
+                            graphNamesById.set(NormalizeUUID(row.ID), row.Name);
+                        }
+                    }
+                }
+            }
+            const out: IndexBackedGraphExplanation[] = [];
+            const seen = new Set<string>();
+            for (const pair of sourceGraphPairs) {
+                if (!readableGraphIds.Has(pair.GraphID)) continue;
+                const dedupKey = `${NormalizeUUID(pair.VectorIndexID)}|${NormalizeUUID(pair.ContentSourceID)}|${NormalizeUUID(pair.GraphID)}`;
+                if (seen.has(dedupKey)) continue;
+                seen.add(dedupKey);
+                out.push({
+                    ...pair,
+                    GraphName: graphNamesById.get(NormalizeUUID(pair.GraphID)) ?? pair.GraphID,
+                    AlreadyBoundInScope: boundGraphIds.Has(pair.GraphID),
+                });
+            }
+            return out;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine.resolveIndexBackedGraphs failed for scope "${bundle.Scope.Name}": ${msg}`);
+            return [];
+        }
+    }
+
+    private extractContentSourceGraphIds(graphID: string | null | undefined, configuration: string | null | undefined): string[] {
+        const ids = new UUIDSet();
+        if (typeof graphID === 'string' && graphID.trim().length > 0) {
+            ids.Add(graphID.trim());
+        }
+        const parsed = this.parseJson(configuration);
+        const overlay = parsed?.['GraphOverlay'];
+        if (overlay && typeof overlay === 'object' && !Array.isArray(overlay)) {
+            const targets = (overlay as Record<string, unknown>)['TargetGraphs'];
+            if (Array.isArray(targets)) {
+                for (const t of targets) {
+                    if (t && typeof t === 'object' && !Array.isArray(t)) {
+                        const gid = (t as Record<string, unknown>)['GraphID'];
+                        if (typeof gid === 'string' && gid.trim().length > 0) {
+                            ids.Add(gid.trim());
+                        }
+                    }
+                }
+            }
+        }
+        return Array.from(ids);
     }
 
     /** One external-index lane's constraint, with its restricting fields guarded. */
@@ -3385,7 +3640,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 if (!decision || decision.Outcome === 'Hidden') {
                     verifiedByIndex.set(verifyIndices[j], null);
                 } else if (decision.Outcome === 'Redacted') {
-                    verifiedByIndex.set(verifyIndices[j], this.redactSearchResultItem(entity, item));
+                    if (this.shouldDropRedactedConceptHit(entity, item)) {
+                        verifiedByIndex.set(verifyIndices[j], null);
+                    } else {
+                        verifiedByIndex.set(verifyIndices[j], this.redactSearchResultItem(entity, item));
+                    }
                 } else {
                     verifiedByIndex.set(verifyIndices[j], item);
                 }
@@ -3416,6 +3675,29 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             return true;
         }
         return HasRegisteredVisibilityRule(entity, this.ProviderToUse);
+    }
+
+    /**
+     * Finding 396: returns `true` when a `'Redacted'` `MJ: Graph Concepts` hit arrived from the
+     * vector or external-index lanes (or any non-self-evident non-`SemanticGraph` lane). Returning
+     * such a hit redacted would confirm that the search query matched hidden concept text/meaning,
+     * so both `VerifyOriginRecords` and `verifyAudienceUnifiedVisibility` drop it instead.
+     */
+    private shouldDropRedactedConceptHit(entity: EntityInfo, item: SearchResultItem): boolean {
+        if (entity.Name.trim().toLowerCase() !== 'mj: graph concepts') {
+            return false;
+        }
+        if (item.SourceType === 'SemanticGraph') {
+            return false;
+        }
+        if (item.SourceType === 'vector') {
+            return true;
+        }
+        const provider = this.ProviderForResult(item);
+        if (provider && provider.ConsumesLaneKinds.includes('ExternalIndex')) {
+            return true;
+        }
+        return !this.isSelfEvidentRow(item);
     }
 
     /**

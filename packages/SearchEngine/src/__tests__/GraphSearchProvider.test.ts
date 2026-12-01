@@ -162,6 +162,33 @@ describe('GraphSearchProvider', () => {
         const fused = new SearchFusion().Fuse([{ Source: 'fulltext', Results: lexical }, { Source: 'SemanticGraph', Results: graph }], 10);
         expect(fused[0].RecordID).toBe('view-001');
     });
+
+    it('Slice 4.1 (U4 / D8): declares ConsumesLaneKinds=["Graph"], returns [] when Graphs=[], and honors Priority + MaxResults over legacy ScopeConfig.graphNames', async () => {
+        const { Service, Calls } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+        expect(provider.ConsumesLaneKinds).toEqual(['Graph']);
+
+        // 1. Empty `Graphs: []` returns [] immediately even if ScopeConfig.graphNames is populated
+        const emptyRes = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphNames: ['MJ Canon'] },
+        });
+        expect(emptyRes).toEqual([]);
+        expect(Calls).toHaveLength(0);
+
+        // 2. Governed `Graphs` rows win over ScopeConfig.graphNames, ordered by Priority ascending, and respect MaxResults
+        const governedRes = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [
+                { GraphID: 'g-2', GraphName: 'Secondary Graph', Priority: 200, MaxResults: 1 },
+                { GraphID: 'g-1', GraphName: 'Primary Graph', Priority: 10, MaxResults: 1 },
+            ],
+            ScopeConfig: { graphNames: ['Legacy Ignored'] },
+        });
+        expect(Calls).toHaveLength(1);
+        expect(Calls[0].GraphNames).toEqual(['Primary Graph', 'Secondary Graph']);
+        // Sum of per-graph MaxResults is 2 (1 + 1), capping the 3 surviving nodes to 2
+        expect(governedRes).toHaveLength(2);
+    });
 });
 
 /**
