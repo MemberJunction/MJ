@@ -10,6 +10,7 @@ import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { registerMeetingRecordingFile, correlateRecordingStart } from './meetingRecordingRegistration.js';
+import { AuthorizeRoomAccess } from './roomAccess.js';
 
 /**
  * Binds the agent realtime-session factory onto the LiveKit room coordinator's model-session creation seam.
@@ -231,6 +232,10 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!user) {
         return failure('Unable to determine current user.');
       }
+      const access = await AuthorizeRoomAccess(input.RoomName, user, GetReadWriteProvider(context.providers) as unknown as IMetadataProvider);
+      if (!access.Authorized) {
+        return failure(access.Reason ?? 'Room access denied.');
+      }
       const tokenService = new LiveKitTokenService();
       const minted = await tokenService.MintClientToken(input.RoomName, this.participantIdentity(user), input.DisplayName ?? user.Name ?? user.Email);
       return { Success: true, ...minted };
@@ -266,6 +271,12 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
       const roomName = input.RoomName?.trim() || `mj-${randomUUID()}`;
+      if (input.RoomName?.trim()) {
+        const access = await AuthorizeRoomAccess(roomName, user, provider);
+        if (!access.Authorized) {
+          return failure(access.Reason ?? 'Room access denied.', roomName);
+        }
+      }
 
       // Resolve the AIAgentSession the bridge will reference. The bridge row FK-references
       // AIAgentSession(ID), so we must use an EXISTING session — either one the caller supplied, or a
@@ -412,6 +423,11 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const access = await AuthorizeRoomAccess(roomName, user, provider);
+      if (!access.Authorized) {
+        LogError(`InviteUsersToLiveKitRoom refused for user ${user.ID}: ${access.Reason ?? 'room access denied'}`);
+        return false;
+      }
       await NotificationEngine.Instance.Config(false, user, provider);
 
       const inviter = user.Name?.trim() || user.Email || 'Someone';
