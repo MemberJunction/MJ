@@ -1,14 +1,44 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
 import { PostgreSQLDataProvider } from '../PostgreSQLDataProvider.js';
+import { PostgreSQLProviderConfigData } from '../types.js';
 
-// Mock pg so we can instantiate the provider without a real DB
-vi.mock('pg', () => {
-    const mockPool = {
-        connect: vi.fn().mockResolvedValue({ query: vi.fn(), release: vi.fn() }),
+const testHooks = vi.hoisted(() => {
+    const logErrorSpy = vi.fn();
+    const createDefaultPool = () => ({
+        on: vi.fn(),
+        connect: vi.fn().mockResolvedValue({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
         query: vi.fn().mockResolvedValue({ rows: [] }),
         end: vi.fn().mockResolvedValue(undefined),
+    });
+    let nextPoolFactory: () => ReturnType<typeof createDefaultPool> = createDefaultPool;
+    return {
+        logErrorSpy,
+        createDefaultPool,
+        setPoolFactory: (fn: () => ReturnType<typeof createDefaultPool>) => {
+            nextPoolFactory = fn;
+        },
+        makePool: () => nextPoolFactory(),
     };
-    return { default: { Pool: vi.fn(() => mockPool) } };
+});
+
+// Mock pg so we can instantiate the provider without a real DB
+vi.mock('pg', () => ({
+    default: {
+        Pool: vi.fn(function () {
+            return testHooks.makePool();
+        }),
+    },
+}));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: (...args: Parameters<typeof actual.LogError>) => {
+            testHooks.logErrorSpy(...args);
+        },
+    };
 });
 
 /**
@@ -122,22 +152,23 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             );
         });
 
-        it('translates single-level and nested JSON_VALUE to plain ::jsonb #>> ARRAY[...] without altering semantics for other callers', () => {
+        it('translates single-level and nested JSON_VALUE with scalar-only jsonb_typeof guard matching SQL Server', () => {
             expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN ("Configuration") IS NOT NULL THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`,
+                `(CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['Enabled']) END) = 'true'`,
             );
             expect(t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN ("Configuration") IS NOT NULL THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
+                `(CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) END) = 'true'`,
             );
         });
 
-        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid and zero regex', () => {
+        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid, jsonb_typeof, and zero regex', () => {
             const out = t(
                 `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
             );
             expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
             expect(out).not.toContain('regexp_match');
             expect(out).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
+            expect(out).toContain(`jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null')`);
             expect(out).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
         });
 
@@ -206,7 +237,133 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             expect(autoQuoted).not.toContain('"CAST"');
             expect(autoQuoted).not.toContain('"to_char"');
             expect(autoQuoted).not.toContain('"pg_input_is_valid"');
+            expect(autoQuoted).not.toContain('"jsonb_typeof"');
             expect(autoQuoted).toContain(`ARRAY['GraphOverlay', 'Enabled']`);
+        });
+    });
+
+    describe('detectServerVersion memoization (Finding 180)', () => {
+        beforeEach(() => {
+            testHooks.logErrorSpy.mockClear();
+            testHooks.setPoolFactory(testHooks.createDefaultPool);
+            vi.spyOn(GenericDatabaseProvider.prototype, 'Config').mockResolvedValue(true);
+        });
+
+        it('attempts and logs a failed SHOW server_version_num probe at most once across repeated Config(), ConfigWithSharedPool(), and per-target providers', async () => {
+            const poolQuery = vi.fn(async (sql: string) => {
+                if (sql === 'SHOW server_version_num') {
+                    throw new Error('permission denied for SHOW server_version_num');
+                }
+                return { rows: [] };
+            });
+            testHooks.setPoolFactory(() => ({
+                on: vi.fn(),
+                connect: vi.fn().mockResolvedValue({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
+                query: poolQuery,
+                end: vi.fn().mockResolvedValue(undefined),
+            }));
+
+            const cfg = new PostgreSQLProviderConfigData(
+                { Host: 'pg-probe-fail-host', Port: 5432, Database: 'probe_fail_db', User: 'u', Password: 'p' },
+                '__mj',
+                0,
+                undefined,
+                undefined,
+                false,
+            );
+
+            const primary = new PostgreSQLDataProvider();
+            expect(await primary.Config(cfg)).toBe(true);
+            expect(primary.ServerVersionNum).toBeNull();
+            expect(primary.ServerMajorVersion).toBeNull();
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+
+            // Repeated Config() refresh on the same provider must NOT re-probe or spam LogError
+            expect(await primary.Config(cfg)).toBe(true);
+            expect(primary.ServerVersionNum).toBeNull();
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+
+            // Per-request provider sharing the same pool must NOT re-probe or spam LogError
+            const perRequest = new PostgreSQLDataProvider();
+            expect(await perRequest.ConfigWithSharedPool(cfg, primary.DatabaseConnection)).toBe(true);
+            expect(perRequest.ServerVersionNum).toBeNull();
+            expect(perRequest.ServerMajorVersion).toBeNull();
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+
+            // Independent provider connecting to the same host:port:database must NOT re-probe or spam LogError
+            const secondProvider = new PostgreSQLDataProvider();
+            expect(await secondProvider.Config(cfg)).toBe(true);
+            expect(secondProvider.ServerVersionNum).toBeNull();
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('memoizes unexpected non-numeric server_version_num responses without spamming LogError', async () => {
+            const poolQuery = vi.fn().mockResolvedValue({ rows: [{ server_version_num: 'not-a-number' }] });
+            testHooks.setPoolFactory(() => ({
+                on: vi.fn(),
+                connect: vi.fn().mockResolvedValue({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
+                query: poolQuery,
+                end: vi.fn().mockResolvedValue(undefined),
+            }));
+
+            const cfg = new PostgreSQLProviderConfigData(
+                { Host: 'pg-probe-bad-val-host', Port: 5432, Database: 'probe_bad_val_db', User: 'u', Password: 'p' },
+                '__mj',
+                0,
+                undefined,
+                undefined,
+                false,
+            );
+
+            const p1 = new PostgreSQLDataProvider();
+            expect(await p1.Config(cfg)).toBe(true);
+            expect(p1.ServerVersionNum).toBeNull();
+            expect(p1.ServerMajorVersion).toBeNull();
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+
+            expect(await p1.Config(cfg)).toBe(true);
+            const p2 = new PostgreSQLDataProvider();
+            expect(await p2.ConfigWithSharedPool(cfg, p1.DatabaseConnection)).toBe(true);
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('memoizes a successful SHOW server_version_num across Config() and ConfigWithSharedPool()', async () => {
+            const poolQuery = vi.fn().mockResolvedValue({ rows: [{ server_version_num: '160004' }] });
+            testHooks.setPoolFactory(() => ({
+                on: vi.fn(),
+                connect: vi.fn().mockResolvedValue({ query: vi.fn().mockResolvedValue({ rows: [] }), release: vi.fn() }),
+                query: poolQuery,
+                end: vi.fn().mockResolvedValue(undefined),
+            }));
+
+            const cfg = new PostgreSQLProviderConfigData(
+                { Host: 'pg-probe-ok-host', Port: 5432, Database: 'probe_ok_db', User: 'u', Password: 'p' },
+                '__mj',
+                0,
+                undefined,
+                undefined,
+                false,
+            );
+
+            const p1 = new PostgreSQLDataProvider();
+            expect(await p1.Config(cfg)).toBe(true);
+            expect(p1.ServerVersionNum).toBe(160004);
+            expect(p1.ServerMajorVersion).toBe(16);
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).not.toHaveBeenCalled();
+
+            const p2 = new PostgreSQLDataProvider();
+            expect(await p2.ConfigWithSharedPool(cfg, p1.DatabaseConnection)).toBe(true);
+            expect(p2.ServerVersionNum).toBe(160004);
+            expect(p2.ServerMajorVersion).toBe(16);
+            expect(poolQuery).toHaveBeenCalledTimes(1);
+            expect(testHooks.logErrorSpy).not.toHaveBeenCalled();
         });
     });
 });

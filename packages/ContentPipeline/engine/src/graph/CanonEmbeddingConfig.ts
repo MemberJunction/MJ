@@ -30,7 +30,7 @@ import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure, ParseProviderConfig } from '@memberjunction/content-autotagging';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ExistingGraphConceptSeed, StageContext } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
 
@@ -537,12 +537,27 @@ export async function LoadRejectedConceptIDs(
     contextUser: UserInfo,
     concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
 ): Promise<UUIDSet> {
+    const trimmedGraphID = graphID?.trim() ?? '';
+    if (!trimmedGraphID || !IsValidUUID(trimmedGraphID)) {
+        const msg = `LoadRejectedConceptIDs: invalid GraphID '${graphID}' (expected UUID)`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+
     const rejected = new UUIDSet();
     const requestedIDs: string[] = [];
     const requestedSet = new UUIDSet();
     for (const id of conceptIDs) {
         const trimmed = id?.trim();
-        if (!trimmed || requestedSet.Has(trimmed)) {
+        if (!trimmed) {
+            continue;
+        }
+        if (!IsValidUUID(trimmed)) {
+            const msg = `LoadRejectedConceptIDs: invalid concept ID '${id}' (expected UUID)`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        if (requestedSet.Has(trimmed)) {
             continue;
         }
         requestedSet.Add(trimmed);
@@ -564,20 +579,10 @@ export async function LoadRejectedConceptIDs(
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const trimmedGraphID = graphID?.trim();
-    if (trimmedGraphID && !UUID_LITERAL_RE.test(trimmedGraphID)) {
-        return rejected;
-    }
-    const validUUIDs = requestedIDs.filter((id) => UUID_LITERAL_RE.test(id));
-    if (validUUIDs.length === 0) {
-        return rejected;
-    }
-    const baseFilter = trimmedGraphID
-        ? WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' })
-        : WhereEqual({ Status: 'Rejected' });
+    const baseFilter = WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' });
 
-    for (let i = 0; i < validUUIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
-        const batch = validUUIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
+    for (let i = 0; i < requestedIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
+        const batch = requestedIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
         const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
             {
                 EntityName: 'MJ: Graph Concepts',
@@ -615,26 +620,34 @@ export interface RejectedConceptNameMatch {
 /**
  * Targeted batched lookup of `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any entry
  * in its `Synonyms` JSON array matches any entry in `candidateTerms` case-insensitively (D68, D38,
- * Finding 171). Never scans the full graph and never applies an arbitrary row cap that could drop
- * matches; verifies exact case-insensitive equality in JS so SQL `LIKE` cannot over-block.
- * Throws on DB read failure (fail closed).
+ * Findings 171, 178, 180). Never scans the full graph and never applies an arbitrary row cap that
+ * could drop matches; verifies exact case-insensitive equality in JS so SQL `LIKE` cannot over-block.
+ * Throws on invalid `graphID`, missing `RunView`, or DB read failure (fail closed).
  */
-const UUID_LITERAL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export async function LookupRejectedConceptsByNameOrSynonym(
     graphID: string,
     candidateTerms: readonly string[],
     provider: IMetadataProvider,
     contextUser: UserInfo,
 ): Promise<RejectedConceptNameMatch[]> {
-    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
     const trimmedGraphID = graphID?.trim() ?? '';
-    if (wanted.size === 0 || !UUID_LITERAL_RE.test(trimmedGraphID) || !hasRunViewProvider(provider)) {
+    if (!trimmedGraphID || !IsValidUUID(trimmedGraphID)) {
+        const msg = `LookupRejectedConceptsByNameOrSynonym: invalid GraphID '${graphID}' (expected UUID)`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    if (wanted.size === 0) {
         return [];
+    }
+    if (!hasRunViewProvider(provider)) {
+        const msg = `LookupRejectedConceptsByNameOrSynonym: provider has no RunView for GraphID '${graphID}'`;
+        LogError(msg);
+        throw new Error(msg);
     }
     const rv = RunView.FromMetadataProvider(provider);
     const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
-    const nameCol = isPostgres ? 'LOWER("Name")' : 'LOWER([Name])';
+    const nameCol = isPostgres ? 'LOWER(BTRIM("Name"))' : 'LOWER(LTRIM(RTRIM([Name])))';
     const synonymsCol = isPostgres ? 'LOWER("Synonyms")' : 'LOWER([Synonyms])';
     const baseFilter = WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' });
     const uniqueTerms = [...wanted];

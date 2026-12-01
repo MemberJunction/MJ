@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as MJCore from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import {
     BasePipelineStage,
     ClassifiedTag,
@@ -133,6 +135,18 @@ class InMemoryGraphOverlayStore implements IGraphOverlayStore {
                 AuthorityTier: authorityTier,
             },
         ];
+    }
+
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return this.ExistingConcepts.filter(
+            (c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))),
+        );
     }
 
     public async UpsertConcept(
@@ -769,5 +783,21 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(summary.OverlayConfig.ConceptTaxonomyMode).toBe('propose-only');
         expect(summary.OverlayConfig.AuthorityTier).toBe('Executive SOP');
         expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
+    });
+
+    it('Finding 180: logs via LogError and returns Fatal when reading ContentSource.Configuration fails', async () => {
+        const logErrSpy = vi.spyOn(MJCore, 'LogError').mockImplementation(() => {});
+        const stage = new GraphStage();
+        const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/f180.pdf', 'ITEM-180'));
+        record.SetExtension('Pipeline', 'contentSourceID', '00000000-0000-4000-8000-000000000180');
+        const ctx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-180' }, GraphOverlayStore: store });
+        ctx.Provider = {
+            RunView: async () => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable' }),
+        } as never;
+        const outcome = await stage.Run(record, ctx);
+        expect(outcome.Status).toBe('Failed');
+        expect(outcome.Message).toContain('content source table unavailable');
+        expect(logErrSpy).toHaveBeenCalledWith(expect.stringContaining('content source table unavailable'));
+        logErrSpy.mockRestore();
     });
 });

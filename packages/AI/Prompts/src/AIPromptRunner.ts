@@ -2909,16 +2909,11 @@ export class AIPromptRunner extends BaseModelRunner {
           DriverResolved: true,
         };
       }
-      let caps: ReturnType<BaseLLM['GetFileCapabilities']>;
-      try {
-        caps = proto.GetFileCapabilities.call(Object.create(proto) as BaseLLM);
-      } catch {
-        const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, key, 'capability-probe');
-        if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
-          return empty;
-        }
-        caps = resolved.Instance.GetFileCapabilities();
+      const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, key, 'capability-probe');
+      if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+        return empty;
       }
+      const caps = resolved.Instance.GetFileCapabilities();
       if (!caps) {
         return {
           ...empty,

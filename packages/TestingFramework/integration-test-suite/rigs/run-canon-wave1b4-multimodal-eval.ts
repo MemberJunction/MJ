@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import {
@@ -175,6 +175,14 @@ class MultimodalEvalStore implements IGraphOverlayStore {
         hashes: Readonly<Record<string, string>>,
     ): Promise<void> {
         this.SectionHashes = { ...hashes };
+    }
+
+    public async LoadRejectedConceptIDs(): Promise<UUIDSet> {
+        return new UUIDSet();
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(): Promise<ExistingGraphConceptSeed[]> {
+        return [];
     }
 
     public async UpsertConcept(

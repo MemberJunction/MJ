@@ -117,7 +117,12 @@ export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
     readonly AllowedRemoteMediaHosts?: readonly string[];
 }
 
-/** Resolves effective per-block, per-section, and per-call media limits (`overrides` -> `driverCaps` -> `settingFallbacks` -> code constants; Finding 139). */
+/**
+ * Resolves effective per-block, per-section, and per-call media limits (Finding 139):
+ * explicit `overrides` win when provided; otherwise takes `Math.min(driverCap, adminSetting)` when
+ * both are positive so an admin `canon.media.*` setting can ALWAYS lower a driver's limit while the
+ * driver's hard cap still clamps higher settings; falls back to code constants only when neither is set.
+ */
 export function ResolveMediaLoaderLimitsDetailed(
     driverCaps?: DriverFileCapabilitiesLike | null,
     overrides?: MediaLoaderLimits | null,
@@ -131,13 +136,16 @@ export function ResolveMediaLoaderLimitsDetailed(
     const settingMaxBytes = positiveFinite(settingFallbacks?.MaxBytesPerBlock);
     const settingMaxBlocks = positiveFinite(settingFallbacks?.MaxBlocksPerSection);
     const settingMaxTotal = positiveFinite(settingFallbacks?.MaxTotalBytesPerCall);
+    const lowerOf = (driverLimit: number | null, adminLimit: number | null): number | null =>
+        driverLimit !== null && adminLimit !== null ? Math.min(driverLimit, adminLimit) : (driverLimit ?? adminLimit);
 
     const fallbackFields: Array<'MaxBytesPerBlock' | 'MaxBlocksPerSection' | 'MaxTotalBytesPerCall'> = [];
-    const maxBytesPerBlock = overrideMaxBytes ?? driverMaxBytes ?? settingMaxBytes ?? (fallbackFields.push('MaxBytesPerBlock'), MAX_INLINE_MEDIA_BYTES);
-    const maxBlocksPerSection = overrideMaxBlocks ?? driverMaxBlocks ?? settingMaxBlocks ?? (fallbackFields.push('MaxBlocksPerSection'), DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION);
+    const maxBytesPerBlock =
+        overrideMaxBytes ?? lowerOf(driverMaxBytes, settingMaxBytes) ?? (fallbackFields.push('MaxBytesPerBlock'), MAX_INLINE_MEDIA_BYTES);
+    const maxBlocksPerSection =
+        overrideMaxBlocks ?? lowerOf(driverMaxBlocks, settingMaxBlocks) ?? (fallbackFields.push('MaxBlocksPerSection'), DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION);
     const maxTotalBytesPerCall =
-        overrideMaxTotal ??
-        (driverMaxBytes !== null ? maxBytesPerBlock : (settingMaxTotal ?? (fallbackFields.push('MaxTotalBytesPerCall'), DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL)));
+        overrideMaxTotal ?? lowerOf(driverMaxBytes, settingMaxTotal) ?? (fallbackFields.push('MaxTotalBytesPerCall'), DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL);
 
     return {
         Limits: { MaxBytesPerBlock: maxBytesPerBlock, MaxBlocksPerSection: maxBlocksPerSection, MaxTotalBytesPerCall: maxTotalBytesPerCall },
@@ -146,9 +154,13 @@ export function ResolveMediaLoaderLimitsDetailed(
     };
 }
 
-/** Resolves effective per-block, per-section, and per-call media limits from driver capabilities and overrides. */
-export function ResolveMediaLoaderLimits(driverCaps?: DriverFileCapabilitiesLike | null, overrides?: MediaLoaderLimits | null): ResolvedMediaLoaderLimits {
-    return ResolveMediaLoaderLimitsDetailed(driverCaps, overrides).Limits;
+/** Resolves effective per-block, per-section, and per-call media limits from driver capabilities, overrides, and admin `canon.media.*` settings. */
+export function ResolveMediaLoaderLimits(
+    driverCaps?: DriverFileCapabilitiesLike | null,
+    overrides?: MediaLoaderLimits | null,
+    settingFallbacks?: MediaLoaderLimits | null,
+): ResolvedMediaLoaderLimits {
+    return ResolveMediaLoaderLimitsDetailed(driverCaps, overrides, settingFallbacks).Limits;
 }
 
 /** Structured diagnostic metadata carried on {@link ContentMediaLoadError} for over-limit skip recording (Finding 139). */
@@ -352,7 +364,6 @@ export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMe
  */
 export class ContentMediaLoader {
     private static testNetworkHooks: ContentMediaLoaderTestNetworkHooks | null = null;
-    private static loggedFallbackLimitsNotice = false;
 
     /** Installs explicit test-only DNS / pinned-HTTP hooks (NEVER read from production `StageContext.Configuration`; Finding 152). */
     public static SetTestNetworkHooks(hooks: ContentMediaLoaderTestNetworkHooks): void { ContentMediaLoader.testNetworkHooks = hooks; }
@@ -375,6 +386,7 @@ export class ContentMediaLoader {
     private readonly remoteUrlCache = new Map<string, Promise<ResolvedGraphExtractionMediaBlock>>();
     private readonly configuredLimits: MediaLoaderLimits;
     private readonly allowedRemoteMediaHosts: readonly string[];
+    private loggedFallbackLimitsNotice = false;
     private loggedRemoteFetchDisabledNotice = false;
 
     public constructor(options?: ContentMediaLoaderOptions) {
@@ -499,8 +511,8 @@ export class ContentMediaLoader {
             MaxBlocksPerSection: options.MaxBlocksPerSection ?? this.configuredLimits.MaxBlocksPerSection,
             MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.configuredLimits.MaxTotalBytesPerCall,
         });
-        if (detailed.UsedFallbackDefaults && !ContentMediaLoader.loggedFallbackLimitsNotice) {
-            ContentMediaLoader.loggedFallbackLimitsNotice = true;
+        if (detailed.UsedFallbackDefaults && !this.loggedFallbackLimitsNotice) {
+            this.loggedFallbackLimitsNotice = true;
             LogStatus(
                 `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
                     `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,

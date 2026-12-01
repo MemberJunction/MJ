@@ -31,6 +31,7 @@ import {
     AssertDistinctExtractionJudgeVendor,
     CANON_JUDGE_AI_CONFIGURATION_NAME,
     EPHEMERAL_CONCEPT_ID_PREFIX,
+    JUDGED_PRECISION_SCHEMA_VERSION,
     type ExtractionModelTier,
     type JudgedItemVerdict,
     type JudgedPrecisionSnapshot,
@@ -120,199 +121,223 @@ const FNV1A_OFFSET_BASIS = 0x811c9dc5; // Standard 32-bit FNV-1a offset basis fo
 const FNV1A_PRIME = 0x01000193; // Standard 32-bit FNV-1a prime multiplier
 const MULBERRY32_STEP = 0x6d2b79f5; // Standard Mulberry32 Weyl-sequence state increment
 const UINT32_MODULUS = 4_294_967_296; // 2^32 divisor converting unsigned 32-bit PRNG output to [0, 1)
-/** Maximum character budget for a selected document section shown to the D49 judge and stored in `SourcePassage`. */
-export const MAX_JUDGE_SECTION_CHARS = 12_000; // Fits full section cleanly in judge prompt and D69 human audit review
-const MIN_SECTION_TERM_CHARS = 3; // Ignores 1–2 letter connectors during section verbatim and token-overlap matching
+/** Maximum character budget for a verified bounded passage stored in `SourcePassage` for D69 human audit. */
+export const MAX_JUDGE_SECTION_CHARS = 12_000; // Fits bounded single- or dual-section passage cleanly for D69 review
+/** Explicit divider joining distinct source and target sections for cross-section edges (Finding 177). */
+export const MULTI_SECTION_PASSAGE_SEPARATOR = '\n\n---\n\n';
 const MAX_MARKDOWN_HEADING_LEVEL = 6; // CommonMark ATX headings use 1 to 6 leading '#' characters
 
-function isAsciiAlphaNumeric(code: number): boolean {
-    return (code >= 48 && code <= 57) || (code >= 97 && code <= 122) || (code >= 65 && code <= 90);
+/** Result of locating a bounded, verified source passage for D69 blind human spot-audit (Finding 177). */
+export interface VerifiedSourcePassageResult {
+    readonly Found: boolean;
+    readonly Passage: string;
+    readonly MissingParts: readonly string[];
 }
+
+/** Structured item specification for {@link ExtractVerifiedSourcePassage} (zero label parsing). */
+export type VerifiedSourcePassageQuery =
+    | {
+          readonly ItemKind: 'concept';
+          readonly Name: string;
+          readonly Synonyms?: readonly string[];
+      }
+    | {
+          readonly ItemKind: 'edge';
+          readonly EdgeSourceName: string;
+          readonly EdgeTargetName: string;
+          readonly EdgeSourceSynonyms?: readonly string[];
+          readonly EdgeTargetSynonyms?: readonly string[];
+      };
 
 function isMarkdownHeadingLine(line: string): boolean {
     let idx = 0;
-    while (idx < line.length && line.charCodeAt(idx) === 32) {
-        idx++;
-    }
+    while (idx < line.length && line.charCodeAt(idx) === 32) idx++;
     let hashes = 0;
     while (idx < line.length && line.charCodeAt(idx) === 35 && hashes <= MAX_MARKDOWN_HEADING_LEVEL) {
         hashes++;
         idx++;
     }
-    if (hashes < 1 || hashes > MAX_MARKDOWN_HEADING_LEVEL) {
-        return false;
-    }
-    return idx === line.length || line.charCodeAt(idx) === 32 || line.charCodeAt(idx) === 9;
+    return hashes >= 1 && hashes <= MAX_MARKDOWN_HEADING_LEVEL && (idx === line.length || line.charCodeAt(idx) === 32 || line.charCodeAt(idx) === 9);
 }
 
 function splitMarkdownSections(documentText: string): string[] {
-    const lines = documentText.split('\n');
     const sections: string[] = [];
     let currentLines: string[] = [];
     let inCodeFence = false;
     let fenceChar = '';
 
-    for (const line of lines) {
+    for (const line of documentText.split('\n')) {
         const trimmedStart = line.trimStart();
         if (trimmedStart.startsWith('```') || trimmedStart.startsWith('~~~')) {
             const ch = trimmedStart[0];
-            if (!inCodeFence) {
-                inCodeFence = true;
-                fenceChar = ch;
-            } else if (ch === fenceChar) {
-                inCodeFence = false;
-                fenceChar = '';
-            }
+            if (!inCodeFence) { inCodeFence = true; fenceChar = ch; }
+            else if (ch === fenceChar) { inCodeFence = false; fenceChar = ''; }
         } else if (!inCodeFence && isMarkdownHeadingLine(line) && currentLines.length > 0) {
             const sectionText = currentLines.join('\n').trim();
-            if (sectionText.length > 0) {
-                sections.push(sectionText);
-            }
+            if (sectionText.length > 0) sections.push(sectionText);
             currentLines = [];
         }
         currentLines.push(line);
     }
-
     if (currentLines.length > 0) {
         const tail = currentLines.join('\n').trim();
-        if (tail.length > 0) {
-            sections.push(tail);
-        }
+        if (tail.length > 0) sections.push(tail);
     }
     return sections;
 }
 
-function extractDistinctLowerTokens(texts: readonly string[]): Set<string> {
-    const tokens = new Set<string>();
-    for (const text of texts) {
-        let tokenStart = -1;
-        for (let i = 0; i <= text.length; i++) {
-            const isWord = i < text.length && isAsciiAlphaNumeric(text.charCodeAt(i));
-            if (isWord && tokenStart < 0) {
-                tokenStart = i;
-            } else if (!isWord && tokenStart >= 0) {
-                if (i - tokenStart >= MIN_SECTION_TERM_CHARS) {
-                    tokens.add(text.slice(tokenStart, i).toLowerCase());
-                }
-                tokenStart = -1;
-            }
-        }
+function normalizeDistinctCandidates(rawTerms: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of rawTerms) {
+        const trimmed = raw.trim().toLowerCase();
+        if (trimmed.length > 0 && !seen.has(trimmed)) { seen.add(trimmed); out.push(trimmed); }
     }
-    return tokens;
+    return out;
 }
 
-function clampOversizedSectionAroundMatch(
-    section: string,
-    normalizedNeedles: readonly string[],
-    maxSectionChars: number,
-): string {
-    if (section.length <= maxSectionChars) {
-        return section;
-    }
+/** Clamps `section` strictly to `<= maxChars` centered around `[matchStart, matchEnd]` with ellipsis markers. */
+function clampSectionAroundSpan(section: string, matchStart: number, matchEnd: number, maxChars: number): string {
+    if (section.length <= maxChars) return section;
+    if (maxChars <= 0) return '';
+    if (maxChars === 1) return '…';
+    const center = matchStart + Math.floor(Math.max(1, matchEnd - matchStart) / 2);
+    // Reserve up to 2 chars for leading/trailing '…' so returned string NEVER exceeds maxChars.
+    const innerBudget = Math.max(1, maxChars - 2);
+    let start = Math.max(0, center - Math.floor(innerBudget / 2));
+    const end = Math.min(section.length, start + innerBudget);
+    if (end - start < innerBudget) start = Math.max(0, end - innerBudget);
+    return `${start > 0 ? '…' : ''}${section.slice(start, end)}${end < section.length ? '…' : ''}`;
+}
+
+function clampSectionAroundNeedle(section: string, lowerNeedle: string, maxChars: number): string {
+    if (section.length <= maxChars) return section;
+    const idx = section.toLowerCase().indexOf(lowerNeedle);
+    return idx >= 0
+        ? clampSectionAroundSpan(section, idx, idx + lowerNeedle.length, maxChars)
+        : clampSectionAroundSpan(section, 0, Math.min(section.length, maxChars), maxChars);
+}
+
+function clampSingleSectionForTwoNeedles(section: string, needleA: string, needleB: string, maxChars: number): string {
+    if (section.length <= maxChars) return section;
     const lowerSection = section.toLowerCase();
-    for (const needle of normalizedNeedles) {
-        const idx = lowerSection.indexOf(needle);
-        if (idx >= 0) {
-            const half = Math.floor(maxSectionChars / 2);
-            const start = Math.max(0, idx - half);
-            const end = Math.min(section.length, start + maxSectionChars);
-            return `${start > 0 ? '…' : ''}${section.slice(start, end)}${end < section.length ? '…' : ''}`;
-        }
+    const idxA = lowerSection.indexOf(needleA);
+    const idxB = lowerSection.indexOf(needleB);
+    if (idxA < 0 || idxB < 0) return clampSectionAroundNeedle(section, idxA >= 0 ? needleA : needleB, maxChars);
+    const minPos = Math.min(idxA, idxB);
+    const maxEnd = Math.max(idxA + needleA.length, idxB + needleB.length);
+    if (maxEnd - minPos <= Math.max(1, maxChars - 2)) return clampSectionAroundSpan(section, minPos, maxEnd, maxChars);
+    const perPartMax = Math.max(1, Math.floor((maxChars - MULTI_SECTION_PASSAGE_SEPARATOR.length) / 2));
+    const [firstNeedle, secondNeedle] = idxA <= idxB ? [needleA, needleB] : [needleB, needleA];
+    return `${clampSectionAroundNeedle(section, firstNeedle, perPartMax)}${MULTI_SECTION_PASSAGE_SEPARATOR}${clampSectionAroundNeedle(section, secondNeedle, perPartMax)}`;
+}
+
+function findBestNeedleInLowerSection(lowerSection: string, candidates: readonly string[]): string | null {
+    let best: string | null = null;
+    for (const candidate of candidates) {
+        if (lowerSection.indexOf(candidate) >= 0 && (best === null || candidate.length > best.length)) best = candidate;
     }
-    return section;
+    return best;
+}
+
+function findMatchingSectionForPart(
+    lowerSections: readonly string[],
+    candidates: readonly string[],
+): { readonly SectionIndex: number; readonly MatchedNeedle: string } | null {
+    let bestIndex = -1;
+    let bestNeedle = '';
+    for (let i = 0; i < lowerSections.length; i++) {
+        const hit = findBestNeedleInLowerSection(lowerSections[i], candidates);
+        if (hit !== null && (bestIndex < 0 || hit.length > bestNeedle.length)) { bestIndex = i; bestNeedle = hit; }
+    }
+    return bestIndex >= 0 ? { SectionIndex: bestIndex, MatchedNeedle: bestNeedle } : null;
 }
 
 /**
- * Selects the exact markdown section of `documentText` to show to the D49 AI judge (and persist in
- * `JudgedItemVerdict.SourcePassage` so D69 blind human spot-audit presents the identical section).
- *
- * Uses strictly linear O(N) scans with zero regexes (Finding 173):
- *   1. If `documentText` is `<= maxSectionChars` or has no markdown headings, returns the full text.
- *   2. Otherwise splits by markdown heading lines (`#`) and picks the section matching the most
- *      distinct structured `searchTerms` verbatim (tie-broken by matched character span).
- *   3. If no section matches verbatim, picks the section with the highest distinct lowercase word
- *      overlap (`>= 3` chars) across `searchTerms` + optional `additionalContextTerms`.
- *   4. Never returns an empty string or an arbitrary unrelated prefix: falls back to full document
- *      text if zero terms or tokens match any heading section.
+ * Extracts a verified, strictly bounded source passage (`<= maxSectionChars`) for D69 blind human
+ * spot-audit using linear O(N) scans with zero regexes (Finding 177):
+ *   - For a **concept**: locates the markdown section containing `Name` or one of its `Synonyms`,
+ *     bounded strictly to `maxSectionChars` (never returning an unbounded whole document).
+ *   - For an **edge**: locates BOTH `EdgeSourceName` and `EdgeTargetName` (or their synonyms);
+ *     if both appear in the same section, returns that bounded section; if they appear in different
+ *     sections, returns BOTH sections joined by `\n\n---\n\n` (each bounded so total `<= maxSectionChars`).
+ *   - When ANY required part cannot be found in `documentText`, NEVER silently substitutes another
+ *     section or returns the whole document: returns `{ Found: false, Passage: '', MissingParts }`.
+ */
+export function ExtractVerifiedSourcePassage(
+    documentText: string,
+    query: VerifiedSourcePassageQuery,
+    maxSectionChars: number = MAX_JUDGE_SECTION_CHARS,
+): VerifiedSourcePassageResult {
+    const trimmed = documentText.trim();
+    const sections = trimmed.length > 0 ? splitMarkdownSections(trimmed) : [];
+    const lowerSections = sections.map((s) => s.toLowerCase());
+
+    if (query.ItemKind === 'concept') {
+        const missingName = query.Name.trim() || query.Name;
+        const candidates = normalizeDistinctCandidates([query.Name, ...(query.Synonyms ?? [])]);
+        const hit = sections.length > 0 && candidates.length > 0 ? findMatchingSectionForPart(lowerSections, candidates) : null;
+        if (!hit) return { Found: false, Passage: '', MissingParts: [missingName] };
+        return { Found: true, Passage: clampSectionAroundNeedle(sections[hit.SectionIndex], hit.MatchedNeedle, maxSectionChars), MissingParts: [] };
+    }
+
+    const sourceLabel = query.EdgeSourceName.trim() || query.EdgeSourceName;
+    const targetLabel = query.EdgeTargetName.trim() || query.EdgeTargetName;
+    const sourceCandidates = normalizeDistinctCandidates([query.EdgeSourceName, ...(query.EdgeSourceSynonyms ?? [])]);
+    const targetCandidates = normalizeDistinctCandidates([query.EdgeTargetName, ...(query.EdgeTargetSynonyms ?? [])]);
+    if (sections.length === 0) return { Found: false, Passage: '', MissingParts: [sourceLabel, targetLabel] };
+
+    // Prefer a single section containing BOTH endpoints when one exists.
+    let bestSharedIdx = -1;
+    let bestSharedScore = 0;
+    let bestSharedSource = '';
+    let bestSharedTarget = '';
+    if (sourceCandidates.length > 0 && targetCandidates.length > 0) {
+        for (let i = 0; i < lowerSections.length; i++) {
+            const sHit = findBestNeedleInLowerSection(lowerSections[i], sourceCandidates);
+            if (sHit === null) continue;
+            const tHit = findBestNeedleInLowerSection(lowerSections[i], targetCandidates);
+            if (tHit === null) continue;
+            const score = sHit.length + tHit.length;
+            if (bestSharedIdx < 0 || score > bestSharedScore) {
+                bestSharedIdx = i; bestSharedScore = score; bestSharedSource = sHit; bestSharedTarget = tHit;
+            }
+        }
+    }
+    if (bestSharedIdx >= 0) {
+        return {
+            Found: true,
+            Passage: clampSingleSectionForTwoNeedles(sections[bestSharedIdx], bestSharedSource, bestSharedTarget, maxSectionChars),
+            MissingParts: [],
+        };
+    }
+
+    // Otherwise locate each endpoint independently; NEVER silently substitute when either is missing.
+    const sourceHit = sourceCandidates.length > 0 ? findMatchingSectionForPart(lowerSections, sourceCandidates) : null;
+    const targetHit = targetCandidates.length > 0 ? findMatchingSectionForPart(lowerSections, targetCandidates) : null;
+    const missingParts: string[] = [];
+    if (!sourceHit) missingParts.push(sourceLabel);
+    if (!targetHit) missingParts.push(targetLabel);
+    if (missingParts.length > 0) return { Found: false, Passage: '', MissingParts: missingParts };
+
+    const perSectionMax = Math.max(1, Math.floor((maxSectionChars - MULTI_SECTION_PASSAGE_SEPARATOR.length) / 2));
+    const [firstHit, secondHit] = sourceHit!.SectionIndex <= targetHit!.SectionIndex ? [sourceHit!, targetHit!] : [targetHit!, sourceHit!];
+    const firstPassage = clampSectionAroundNeedle(sections[firstHit.SectionIndex], firstHit.MatchedNeedle, perSectionMax);
+    const secondPassage = clampSectionAroundNeedle(sections[secondHit.SectionIndex], secondHit.MatchedNeedle, perSectionMax);
+    return { Found: true, Passage: `${firstPassage}${MULTI_SECTION_PASSAGE_SEPARATOR}${secondPassage}`, MissingParts: [] };
+}
+
+/**
+ * Alias for {@link ExtractVerifiedSourcePassage} (Finding 177): selects bounded markdown section(s)
+ * covering all required parts of a concept or edge without ever silently substituting another section
+ * or returning an unbounded whole document.
  */
 export function SelectSectionForJudgedItem(
     documentText: string,
-    searchTerms: readonly string[],
+    query: VerifiedSourcePassageQuery,
     maxSectionChars: number = MAX_JUDGE_SECTION_CHARS,
-    additionalContextTerms: readonly string[] = [],
-): string {
-    const trimmed = documentText.trim();
-    if (trimmed.length === 0 || trimmed.length <= maxSectionChars) {
-        return trimmed;
-    }
-
-    const sections = splitMarkdownSections(trimmed);
-    if (sections.length <= 1) {
-        return trimmed;
-    }
-
-    const normalizedNeedles: string[] = [];
-    const seenNeedles = new Set<string>();
-    for (const raw of searchTerms) {
-        const needle = raw.trim().toLowerCase();
-        if (needle.length >= MIN_SECTION_TERM_CHARS && !seenNeedles.has(needle)) {
-            seenNeedles.add(needle);
-            normalizedNeedles.push(needle);
-        }
-    }
-
-    let bestVerbatimIndex = -1;
-    let bestVerbatimHits = 0;
-    let bestVerbatimChars = 0;
-
-    if (normalizedNeedles.length > 0) {
-        for (let i = 0; i < sections.length; i++) {
-            const lowerSection = sections[i].toLowerCase();
-            let hits = 0;
-            let matchedChars = 0;
-            for (const needle of normalizedNeedles) {
-                if (lowerSection.indexOf(needle) >= 0) {
-                    hits++;
-                    matchedChars += needle.length;
-                }
-            }
-            if (hits > bestVerbatimHits || (hits === bestVerbatimHits && hits > 0 && matchedChars > bestVerbatimChars)) {
-                bestVerbatimHits = hits;
-                bestVerbatimChars = matchedChars;
-                bestVerbatimIndex = i;
-            }
-        }
-    }
-
-    if (bestVerbatimIndex >= 0) {
-        return clampOversizedSectionAroundMatch(sections[bestVerbatimIndex], normalizedNeedles, maxSectionChars);
-    }
-
-    const queryTokens = extractDistinctLowerTokens([...searchTerms, ...additionalContextTerms]);
-    let bestTokenIndex = -1;
-    let bestTokenHits = 0;
-
-    if (queryTokens.size > 0) {
-        for (let i = 0; i < sections.length; i++) {
-            const sectionTokens = extractDistinctLowerTokens([sections[i]]);
-            let overlap = 0;
-            for (const token of queryTokens) {
-                if (sectionTokens.has(token)) {
-                    overlap++;
-                }
-            }
-            if (overlap > bestTokenHits) {
-                bestTokenHits = overlap;
-                bestTokenIndex = i;
-            }
-        }
-    }
-
-    if (bestTokenIndex >= 0) {
-        return clampOversizedSectionAroundMatch(sections[bestTokenIndex], [...queryTokens], maxSectionChars);
-    }
-
-    return trimmed;
+): VerifiedSourcePassageResult {
+    return ExtractVerifiedSourcePassage(documentText, query, maxSectionChars);
 }
 
 /** Hashes an arbitrary seed string into an unsigned 32-bit integer using FNV-1a. */
@@ -638,12 +663,11 @@ export async function EvaluateExtractionPrecisionWithJudge(
         readonly Doc: RealPipelineGoldDocument;
         readonly Concepts: readonly ExtractedConcept[];
         readonly Edges: readonly ExtractedEdge[];
+        readonly SynonymsByConceptName: ReadonlyMap<string, readonly string[]>;
     }> = [];
     for (const doc of corpus.Documents) {
         const candidate = candidateByDocID.get(doc.DocumentID);
-        if (!candidate) {
-            continue;
-        }
+        if (!candidate) continue;
         const conceptsToJudge = SelectSeededRandomSample(
             candidate.Concepts,
             options.MaxConceptsPerDocument,
@@ -658,7 +682,13 @@ export async function EvaluateExtractionPrecisionWithJudge(
             `${sampleSeed}::${doc.DocumentID}::edges`,
         );
         assertCleanSampledItems(doc.DocumentID, conceptsToJudge, edgesToJudge);
-        plannedDocs.push({ Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge });
+        const synonymsByConceptName = new Map<string, readonly string[]>();
+        for (const c of candidate.Concepts) {
+            if (c.Synonyms && c.Synonyms.length > 0) {
+                synonymsByConceptName.set(c.Name.trim().toLowerCase(), c.Synonyms);
+            }
+        }
+        plannedDocs.push({ Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge, SynonymsByConceptName: synonymsByConceptName });
     }
 
     const verdicts: JudgedItemVerdict[] = [];
@@ -666,42 +696,31 @@ export async function EvaluateExtractionPrecisionWithJudge(
     let totalCostUSD = 0;
     let costUnknown = false;
 
-    for (const { Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge } of plannedDocs) {
-        if (conceptsToJudge.length === 0 && edgesToJudge.length === 0) {
-            continue;
-        }
+    for (const { Doc: doc, Concepts: conceptsToJudge, Edges: edgesToJudge, SynonymsByConceptName } of plannedDocs) {
+        if (conceptsToJudge.length === 0 && edgesToJudge.length === 0) continue;
         const docText = loadCorpusDocumentText(doc, options.RepoRoot);
+        if (docText.trim().length === 0) {
+            throw new Error(`D49 judge refused document '${doc.DocumentID}': source document text is empty.`);
+        }
 
         for (const concept of conceptsToJudge) {
             const detailsJson = formatConceptDetailsJson(concept);
             const conceptDetailsSummary = `${concept.Name} (${concept.ConceptType})`;
-            const conceptSearchTerms = [concept.Name, ...(concept.Synonyms ?? [])];
-            const sourcePassage = SelectSectionForJudgedItem(
+            const passageResult = ExtractVerifiedSourcePassage(
                 docText,
-                conceptSearchTerms,
+                { ItemKind: 'concept', Name: concept.Name, Synonyms: concept.Synonyms },
                 MAX_JUDGE_SECTION_CHARS,
-                [conceptDetailsSummary],
             );
-            if (sourcePassage.trim().length === 0) {
-                throw new Error(
-                    `D49 judge refused concept '${concept.Name}' in document '${doc.DocumentID}': source document text is empty.`,
-                );
-            }
             const result = await judgeRunner.JudgeItem({
                 DocumentID: doc.DocumentID,
                 DocumentTitle: doc.Title,
-                DocumentText: sourcePassage,
+                DocumentText: docText,
                 ItemKind: 'concept',
                 CandidateDetailsJson: detailsJson,
             });
-            if (result.PromptRunID) {
-                seenPromptRunIDs.add(result.PromptRunID);
-            }
-            if (typeof result.CostUSD === 'number' && Number.isFinite(result.CostUSD)) {
-                totalCostUSD += result.CostUSD;
-            } else {
-                costUnknown = true;
-            }
+            if (result.PromptRunID) seenPromptRunIDs.add(result.PromptRunID);
+            if (typeof result.CostUSD === 'number' && Number.isFinite(result.CostUSD)) totalCostUSD += result.CostUSD;
+            else costUnknown = true;
             const actualJudgeModelName = result.JudgeModelName?.trim() || judgeRunner.JudgeModelName;
             const actualJudgeVendorName = result.JudgeVendorName?.trim() || judgeRunner.JudgeVendorName;
             AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, actualJudgeVendorName);
@@ -710,7 +729,9 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 ItemKind: 'concept',
                 Label: concept.Name,
                 ConceptName: concept.Name,
-                SourcePassage: sourcePassage,
+                SourcePassage: passageResult.Passage,
+                SourcePassageFound: passageResult.Found,
+                ...(passageResult.MissingParts.length > 0 ? { SourcePassageMissingParts: passageResult.MissingParts } : {}),
                 DetailsSummary: conceptDetailsSummary,
                 Supported: result.Verdict.Supported,
                 Confidence: result.Verdict.Confidence,
@@ -726,28 +747,27 @@ export async function EvaluateExtractionPrecisionWithJudge(
         for (const edge of edgesToJudge) {
             const detailsJson = formatEdgeDetailsJson(edge);
             const label = `${edge.SourceName} --[${edge.EdgeTypeName}]--> ${edge.TargetName}`;
-            const edgeSearchTerms = [edge.SourceName, edge.TargetName, edge.EdgeTypeName];
-            const sourcePassage = SelectSectionForJudgedItem(docText, edgeSearchTerms, MAX_JUDGE_SECTION_CHARS);
-            if (sourcePassage.trim().length === 0) {
-                throw new Error(
-                    `D49 judge refused edge '${label}' in document '${doc.DocumentID}': source document text is empty.`,
-                );
-            }
+            const passageResult = ExtractVerifiedSourcePassage(
+                docText,
+                {
+                    ItemKind: 'edge',
+                    EdgeSourceName: edge.SourceName,
+                    EdgeTargetName: edge.TargetName,
+                    EdgeSourceSynonyms: SynonymsByConceptName.get(edge.SourceName.trim().toLowerCase()),
+                    EdgeTargetSynonyms: SynonymsByConceptName.get(edge.TargetName.trim().toLowerCase()),
+                },
+                MAX_JUDGE_SECTION_CHARS,
+            );
             const result = await judgeRunner.JudgeItem({
                 DocumentID: doc.DocumentID,
                 DocumentTitle: doc.Title,
-                DocumentText: sourcePassage,
+                DocumentText: docText,
                 ItemKind: 'edge',
                 CandidateDetailsJson: detailsJson,
             });
-            if (result.PromptRunID) {
-                seenPromptRunIDs.add(result.PromptRunID);
-            }
-            if (typeof result.CostUSD === 'number' && Number.isFinite(result.CostUSD)) {
-                totalCostUSD += result.CostUSD;
-            } else {
-                costUnknown = true;
-            }
+            if (result.PromptRunID) seenPromptRunIDs.add(result.PromptRunID);
+            if (typeof result.CostUSD === 'number' && Number.isFinite(result.CostUSD)) totalCostUSD += result.CostUSD;
+            else costUnknown = true;
             const actualJudgeModelName = result.JudgeModelName?.trim() || judgeRunner.JudgeModelName;
             const actualJudgeVendorName = result.JudgeVendorName?.trim() || judgeRunner.JudgeVendorName;
             AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, actualJudgeVendorName);
@@ -758,7 +778,9 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EdgeSourceName: edge.SourceName,
                 EdgeTypeName: edge.EdgeTypeName,
                 EdgeTargetName: edge.TargetName,
-                SourcePassage: sourcePassage,
+                SourcePassage: passageResult.Passage,
+                SourcePassageFound: passageResult.Found,
+                ...(passageResult.MissingParts.length > 0 ? { SourcePassageMissingParts: passageResult.MissingParts } : {}),
                 DetailsSummary: label,
                 Supported: result.Verdict.Supported,
                 Confidence: result.Verdict.Confidence,
@@ -778,6 +800,7 @@ export async function EvaluateExtractionPrecisionWithJudge(
     }
 
     const supportedCount = verdicts.filter((v) => v.Supported).length;
+    const missingPassageCount = verdicts.filter((v) => !v.SourcePassageFound).length;
     const conceptVerdicts = verdicts.filter((v) => v.ItemKind === 'concept');
     const edgeVerdicts = verdicts.filter((v) => v.ItemKind === 'edge');
     const conceptSupportedCount = conceptVerdicts.filter((v) => v.Supported).length;
@@ -796,7 +819,7 @@ export async function EvaluateExtractionPrecisionWithJudge(
     ).sort((a, b) => a - b);
 
     return {
-        SchemaVersion: 'canon-wave1b-judged-precision/v1',
+        SchemaVersion: JUDGED_PRECISION_SCHEMA_VERSION,
         EvaluatedAtIso: new Date().toISOString(),
         JudgeConfigurationName: judgeRunner.ConfigurationName,
         JudgeConfigurationID: judgeRunner.ConfigurationID,
@@ -823,6 +846,7 @@ export async function EvaluateExtractionPrecisionWithJudge(
         EdgeJudgedCount: edgeVerdicts.length,
         EdgeSupportedCount: edgeSupportedCount,
         EdgeJudgedPrecision: edgeJudgedPrecision,
+        MissingPassageCount: missingPassageCount,
         TotalJudgeCostUSD: Math.round(totalCostUSD * COST_ROUNDING_SCALE) / COST_ROUNDING_SCALE,
         JudgeCostUnknown: costUnknown,
         PromptRunIDs: [...seenPromptRunIDs],
@@ -832,109 +856,92 @@ export async function EvaluateExtractionPrecisionWithJudge(
 
 /** Deterministic verifier for a persisted D49 {@link JudgedPrecisionSnapshot} artifact. */
 export function VerifyJudgedPrecisionSnapshot(snapshot: JudgedPrecisionSnapshot): void {
-    if (snapshot.SchemaVersion !== 'canon-wave1b-judged-precision/v1') {
-        throw new Error(`Unsupported judge snapshot SchemaVersion '${String(snapshot.SchemaVersion)}'`);
+    if (snapshot.SchemaVersion !== JUDGED_PRECISION_SCHEMA_VERSION) {
+        throw new Error(
+            `Unsupported judge snapshot SchemaVersion '${String(snapshot.SchemaVersion)}' (expected '${JUDGED_PRECISION_SCHEMA_VERSION}')`,
+        );
     }
-    if (
-        snapshot.HumanAuditStatus !== undefined &&
-        snapshot.HumanAuditStatus !== 'pending' &&
-        snapshot.HumanAuditStatus !== 'completed'
-    ) {
+    if (snapshot.HumanAuditStatus !== undefined && snapshot.HumanAuditStatus !== 'pending' && snapshot.HumanAuditStatus !== 'completed') {
         throw new Error(`Judge snapshot HumanAuditStatus must be 'pending' or 'completed', got '${String(snapshot.HumanAuditStatus)}'`);
     }
     const extractorVendors = snapshot.ExtractorVendorName.split(',').map((v) => v.trim()).filter(Boolean);
     AssertDistinctExtractionJudgeVendor(extractorVendors, snapshot.JudgeVendorName);
 
     if (snapshot.TotalEvaluatedCount <= 0 || snapshot.Verdicts.length !== snapshot.TotalEvaluatedCount) {
-        throw new Error(
-            `Judge snapshot Verdicts length (${snapshot.Verdicts.length}) must be positive and equal TotalEvaluatedCount (${snapshot.TotalEvaluatedCount})`,
-        );
+        throw new Error(`Judge snapshot Verdicts length (${snapshot.Verdicts.length}) must be positive and equal TotalEvaluatedCount (${snapshot.TotalEvaluatedCount})`);
     }
     for (const verdict of snapshot.Verdicts) {
-        if (
-            verdict.Label.includes(EPHEMERAL_CONCEPT_ID_PREFIX) ||
-            verdict.DetailsSummary.includes(EPHEMERAL_CONCEPT_ID_PREFIX)
-        ) {
-            throw new Error(
-                `Judge snapshot contains unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' in verdict '${verdict.Label}' for document '${verdict.DocumentID}' (Finding 129).`,
-            );
+        if (verdict.Label.includes(EPHEMERAL_CONCEPT_ID_PREFIX) || verdict.DetailsSummary.includes(EPHEMERAL_CONCEPT_ID_PREFIX)) {
+            throw new Error(`Judge snapshot contains unresolved '${EPHEMERAL_CONCEPT_ID_PREFIX}' in verdict '${verdict.Label}' for document '${verdict.DocumentID}' (Finding 129).`);
         }
         if (!verdict.JudgeModelName || !verdict.JudgeVendorName) {
-            throw new Error(
-                `Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' is missing JudgeModelName or JudgeVendorName (Finding 132).`,
-            );
+            throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' is missing JudgeModelName or JudgeVendorName (Finding 132).`);
         }
-        if (verdict.SourcePassage !== undefined && verdict.SourcePassage.trim().length === 0) {
-            throw new Error(
-                `Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' has an empty SourcePassage (Finding 173).`,
-            );
+        if (typeof verdict.SourcePassageFound !== 'boolean' || typeof verdict.SourcePassage !== 'string') {
+            throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' is missing required SourcePassageFound/SourcePassage fields (Finding 177).`);
+        }
+        if (verdict.SourcePassageFound) {
+            if (verdict.SourcePassage.trim().length === 0) {
+                throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' has SourcePassageFound=true with empty SourcePassage (Finding 177).`);
+            }
+            if (verdict.SourcePassage.length > MAX_JUDGE_SECTION_CHARS) {
+                throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' exceeds MAX_JUDGE_SECTION_CHARS (${verdict.SourcePassage.length} > ${MAX_JUDGE_SECTION_CHARS}).`);
+            }
+        } else {
+            if (verdict.SourcePassage !== '') {
+                throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' has SourcePassageFound=false with non-empty SourcePassage (Finding 177).`);
+            }
+            if (!Array.isArray(verdict.SourcePassageMissingParts) || verdict.SourcePassageMissingParts.length === 0) {
+                throw new Error(`Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' has SourcePassageFound=false without SourcePassageMissingParts (Finding 177).`);
+            }
         }
         AssertDistinctExtractionJudgeVendor(extractorVendors, verdict.JudgeVendorName);
     }
 
     const supportedCount = snapshot.Verdicts.filter((v) => v.Supported).length;
     if (supportedCount !== snapshot.SupportedCount) {
-        throw new Error(
-            `Judge snapshot SupportedCount (${snapshot.SupportedCount}) does not match verdicts (${supportedCount})`,
-        );
+        throw new Error(`Judge snapshot SupportedCount (${snapshot.SupportedCount}) does not match verdicts (${supportedCount})`);
+    }
+    const missingPassageCount = snapshot.Verdicts.filter((v) => !v.SourcePassageFound).length;
+    if (snapshot.MissingPassageCount !== missingPassageCount) {
+        throw new Error(`Judge snapshot MissingPassageCount (${String(snapshot.MissingPassageCount)}) does not match verdicts (${missingPassageCount})`);
     }
     const expectedPrecision = RoundEvaluationMetric(supportedCount / snapshot.TotalEvaluatedCount);
     if (snapshot.JudgedPrecision !== expectedPrecision) {
-        throw new Error(
-            `Judge snapshot JudgedPrecision (${snapshot.JudgedPrecision}) does not match recomputed (${expectedPrecision})`,
-        );
+        throw new Error(`Judge snapshot JudgedPrecision (${snapshot.JudgedPrecision}) does not match recomputed (${expectedPrecision})`);
     }
 
     const conceptVerdicts = snapshot.Verdicts.filter((v) => v.ItemKind === 'concept');
     const edgeVerdicts = snapshot.Verdicts.filter((v) => v.ItemKind === 'edge');
     const conceptSupportedCount = conceptVerdicts.filter((v) => v.Supported).length;
     const edgeSupportedCount = edgeVerdicts.filter((v) => v.Supported).length;
-    const expectedConceptPrecision =
-        conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
-    const expectedEdgePrecision =
-        edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
+    const expectedConceptPrecision = conceptVerdicts.length > 0 ? RoundEvaluationMetric(conceptSupportedCount / conceptVerdicts.length) : null;
+    const expectedEdgePrecision = edgeVerdicts.length > 0 ? RoundEvaluationMetric(edgeSupportedCount / edgeVerdicts.length) : null;
 
     if (snapshot.ConceptEvaluatedCount !== conceptVerdicts.length) {
-        throw new Error(
-            `Judge snapshot ConceptEvaluatedCount (${snapshot.ConceptEvaluatedCount}) does not match concept verdicts (${conceptVerdicts.length})`,
-        );
+        throw new Error(`Judge snapshot ConceptEvaluatedCount (${snapshot.ConceptEvaluatedCount}) does not match concept verdicts (${conceptVerdicts.length})`);
     }
     if (snapshot.ConceptJudgedCount !== undefined && snapshot.ConceptJudgedCount !== conceptVerdicts.length) {
-        throw new Error(
-            `Judge snapshot ConceptJudgedCount (${snapshot.ConceptJudgedCount}) does not match concept verdicts (${conceptVerdicts.length})`,
-        );
+        throw new Error(`Judge snapshot ConceptJudgedCount (${snapshot.ConceptJudgedCount}) does not match concept verdicts (${conceptVerdicts.length})`);
     }
     if (snapshot.ConceptSupportedCount !== conceptSupportedCount) {
-        throw new Error(
-            `Judge snapshot ConceptSupportedCount (${snapshot.ConceptSupportedCount}) does not match concept verdicts (${conceptSupportedCount})`,
-        );
+        throw new Error(`Judge snapshot ConceptSupportedCount (${snapshot.ConceptSupportedCount}) does not match concept verdicts (${conceptSupportedCount})`);
     }
     if (snapshot.ConceptJudgedPrecision !== undefined && snapshot.ConceptJudgedPrecision !== expectedConceptPrecision) {
-        throw new Error(
-            `Judge snapshot ConceptJudgedPrecision (${String(snapshot.ConceptJudgedPrecision)}) does not match recomputed (${String(expectedConceptPrecision)})`,
-        );
+        throw new Error(`Judge snapshot ConceptJudgedPrecision (${String(snapshot.ConceptJudgedPrecision)}) does not match recomputed (${String(expectedConceptPrecision)})`);
     }
     if (snapshot.EdgeEvaluatedCount !== edgeVerdicts.length) {
-        throw new Error(
-            `Judge snapshot EdgeEvaluatedCount (${snapshot.EdgeEvaluatedCount}) does not match edge verdicts (${edgeVerdicts.length})`,
-        );
+        throw new Error(`Judge snapshot EdgeEvaluatedCount (${snapshot.EdgeEvaluatedCount}) does not match edge verdicts (${edgeVerdicts.length})`);
     }
     if (snapshot.EdgeJudgedCount !== undefined && snapshot.EdgeJudgedCount !== edgeVerdicts.length) {
-        throw new Error(
-            `Judge snapshot EdgeJudgedCount (${snapshot.EdgeJudgedCount}) does not match edge verdicts (${edgeVerdicts.length})`,
-        );
+        throw new Error(`Judge snapshot EdgeJudgedCount (${snapshot.EdgeJudgedCount}) does not match edge verdicts (${edgeVerdicts.length})`);
     }
     if (snapshot.EdgeSupportedCount !== edgeSupportedCount) {
-        throw new Error(
-            `Judge snapshot EdgeSupportedCount (${snapshot.EdgeSupportedCount}) does not match edge verdicts (${edgeSupportedCount})`,
-        );
+        throw new Error(`Judge snapshot EdgeSupportedCount (${snapshot.EdgeSupportedCount}) does not match edge verdicts (${edgeSupportedCount})`);
     }
     if (snapshot.EdgeJudgedPrecision !== undefined && snapshot.EdgeJudgedPrecision !== expectedEdgePrecision) {
-        throw new Error(
-            `Judge snapshot EdgeJudgedPrecision (${String(snapshot.EdgeJudgedPrecision)}) does not match recomputed (${String(expectedEdgePrecision)})`,
-        );
+        throw new Error(`Judge snapshot EdgeJudgedPrecision (${String(snapshot.EdgeJudgedPrecision)}) does not match recomputed (${String(expectedEdgePrecision)})`);
     }
-
     if (snapshot.PromptRunIDs.length === 0) {
         throw new Error('Judge snapshot must reference at least one real MJ: AI Prompt Runs ID');
     }

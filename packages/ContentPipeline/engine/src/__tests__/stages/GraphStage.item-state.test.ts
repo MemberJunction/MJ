@@ -11,10 +11,12 @@ import {
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import type { MJContentItemAttributeEntity } from '@memberjunction/core-entities';
+import { ApplicationSettingEngine, type MJContentItemAttributeEntity } from '@memberjunction/core-entities';
 import {
     BasePipelineStage,
+    FinalizeGraphOverlayConfig,
     GraphModelExtractionError,
     StageContext,
     StageOutcome,
@@ -23,6 +25,10 @@ import {
     WorkingRecordEntity,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { BuildMediaBlockFromBytes, ResolveMediaLoaderLimitsDetailed } from '../../ContentMediaLoader.js';
+import { LoadChunksForGraphRecord } from '../../graph/GraphStageSectionLoader.js';
+import { KNOWN_GRAPH_EDGE_TYPES, ManagedPromptConceptSynthesizer } from '../../ManagedPromptConceptSynthesizer.js';
+import { UUIDSet } from '@memberjunction/global';
 import { PipelineProcessor } from '../../PipelineProcessor.js';
 import type { WorkingRecordCommitter } from '../../WorkingRecordCommitter.js';
 import type { WorkingRecordHydrator } from '../../WorkingRecordHydrator.js';
@@ -77,6 +83,16 @@ class StatefulFindingsStore extends FindingsStore {
 
     public async CanUserWriteGraph(graphID: string): Promise<boolean> {
         return !this.DenyWriteForGraphs.has(graphID);
+    }
+
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]) {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
+        return this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))));
     }
 
     public async LoadGraphItemState(contentItemID: string): Promise<GraphItemState> {
@@ -191,86 +207,24 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         const provider = { Entities: [], Applications: [], CurrentUser: user, RunView: async () => ok([]) } as unknown as IMetadataProvider;
         const rsContext = { ContextUser: user, Provider: provider } as never;
         const ref = { EntityID: 'E-1', RecordID: 'item-proc-1' } as never;
-
-        const withChunkLoader = (s: StatefulFindingsStore): StatefulFindingsStore => {
+        const withChunkLoader = (s: StatefulFindingsStore): StatefulFindingsStore =>
             Object.assign(s, {
-                LoadItemChunks: async () => [
-                    {
-                        ChunkID: 'item-proc-1-c0',
-                        ContentItemID: 'item-proc-1',
-                        ContentSourceID: 'source-findings',
-                        ContentItemTitle: 'Doc item-proc-1',
-                        Text: 'Grace Period is 60 days.',
-                        Sequence: 0,
-                        Tags: [],
-                    },
-                ],
+                LoadItemChunks: async () => [{ ChunkID: 'item-proc-1-c0', ContentItemID: 'item-proc-1', ContentSourceID: 'source-findings', ContentItemTitle: 'Doc item-proc-1', Text: 'Grace Period is 60 days.', Sequence: 0, Tags: [] }],
             });
-            return s;
-        };
 
-        // 1. Complete
         const store = withChunkLoader(new StatefulFindingsStore());
-        const completeExtractor = extractorReturning(() => ({
-            Concepts: [concept('Grace Period')],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.001,
-        }));
-        const procComplete = new PipelineProcessor(
-            {
-                Stages: [GRAPH_STAGE],
-                IsTest: false,
-                Configuration: {
-                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
-                    GraphOverlayStore: store,
-                    AllowLegacyInMemoryWithoutVectors: true,
-                    ModelExtractor: completeExtractor,
-                },
-            },
-            storage,
-        );
-        const resComplete = await procComplete.ProcessRecord(ref, rsContext);
-        expect(resComplete.Status).toBe('Succeeded');
+        const completeExtractor = extractorReturning(() => ({ Concepts: [concept('Grace Period')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
+        const procComplete = new PipelineProcessor({ Stages: [GRAPH_STAGE], IsTest: false, Configuration: { GraphOverlay: { Enabled: true, GraphID: GRAPH_ID }, GraphOverlayStore: store, AllowLegacyInMemoryWithoutVectors: true, ModelExtractor: completeExtractor } }, storage);
+        expect((await procComplete.ProcessRecord(ref, rsContext)).Status).toBe('Succeeded');
         expect(commit).not.toHaveBeenCalled();
 
-        // 2. Retry (failed section extraction)
-        const retryExtractor = extractorReturning(() => ({
-            Concepts: [],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.001,
-            ExtractionFailed: true,
-            RejectionReasons: ['malformed'],
-        }));
-        const procRetry = new PipelineProcessor(
-            {
-                Stages: [GRAPH_STAGE],
-                IsTest: false,
-                Configuration: {
-                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID },
-                    GraphOverlayStore: withChunkLoader(new StatefulFindingsStore()),
-                    AllowLegacyInMemoryWithoutVectors: true,
-                    ModelExtractor: retryExtractor,
-                },
-            },
-            storage,
-        );
-        const resRetry = await procRetry.ProcessRecord(ref, rsContext);
-        expect(resRetry.Status).toBe('Failed');
+        const retryExtractor = extractorReturning(() => ({ Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0.001, ExtractionFailed: true, RejectionReasons: ['malformed'] }));
+        const procRetry = new PipelineProcessor({ Stages: [GRAPH_STAGE], IsTest: false, Configuration: { GraphOverlay: { Enabled: true, GraphID: GRAPH_ID }, GraphOverlayStore: withChunkLoader(new StatefulFindingsStore()), AllowLegacyInMemoryWithoutVectors: true, ModelExtractor: retryExtractor } }, storage);
+        expect((await procRetry.ProcessRecord(ref, rsContext)).Status).toBe('Failed');
         expect(commit).not.toHaveBeenCalled();
 
-        // 3. Skipped (graph building disabled)
-        const procSkip = new PipelineProcessor(
-            {
-                Stages: [GRAPH_STAGE],
-                IsTest: false,
-                Configuration: { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID }, GraphOverlayStore: store },
-            },
-            storage,
-        );
-        const resSkip = await procSkip.ProcessRecord(ref, rsContext);
-        expect(resSkip.Status).toBe('Skipped');
+        const procSkip = new PipelineProcessor({ Stages: [GRAPH_STAGE], IsTest: false, Configuration: { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID }, GraphOverlayStore: store } }, storage);
+        expect((await procSkip.ProcessRecord(ref, rsContext)).Status).toBe('Skipped');
         expect(commit).not.toHaveBeenCalled();
     });
 
@@ -518,26 +472,14 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
 
     it('Finding 154: cost-cap stops with 0 progress NEVER increment RetryCount or transition to Fatal', async () => {
         const store = new StatefulFindingsStore();
-        const extractor = extractorReturning(() => ({
-            Concepts: [concept('Never Called')],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.05,
-        }));
+        const extractor = extractorReturning(() => ({ Concepts: [concept('Never Called')], Edges: [], ModelResolved: true, CostUSD: 0.05 }));
         const stage = new GraphStage();
-
-        // Simulate 7 consecutive runs where the source spend cap was already exhausted before reaching this item.
         for (let runIdx = 0; runIdx < 7; runIdx++) {
             const tracker = CreateGraphExtractionCostTracker();
             tracker.AddSpend('source-findings', 0.10);
             const run = await stage.Run(
                 makeRecord('item-capped-zero', ['Section 1 text.']),
-                makeContext(store, {
-                    ModelExtractor: extractor,
-                    GraphMaxRetries: 3,
-                    GraphCostTracker: tracker,
-                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
-                }),
+                makeContext(store, { ModelExtractor: extractor, GraphMaxRetries: 3, GraphCostTracker: tracker, GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 } }),
             );
             expect(run.Status).toBe('Retry');
             expect(store.ItemAttributes.get('item-capped-zero')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
@@ -548,40 +490,16 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
 
     it('Finding 154: a long document making partial progress across >5 capped runs resets RetryCount to 0 and NEVER goes Fatal', async () => {
         const store = new StatefulFindingsStore();
-        const extractor = extractorReturning((req) => ({
-            Concepts: [concept(`Concept ${req.Section.Sequence}`)],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.05,
-        }));
+        const extractor = extractorReturning((req) => ({ Concepts: [concept(`Concept ${req.Section.Sequence}`)], Edges: [], ModelResolved: true, CostUSD: 0.05 }));
         const stage = new GraphStage();
         const sections = Array.from({ length: 7 }, (_, i) => `Section ${i + 1} policy text.`);
-
-        // Each run extracts 1 section ($0.05) and hits the $0.05 cap; maxRetries = 3 must NEVER trigger Fatal.
+        const mkCfg = () => makeContext(store, { ModelExtractor: extractor, GraphMaxRetries: 3, GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 } });
         for (let runIdx = 0; runIdx < 6; runIdx++) {
-            const run = await stage.Run(
-                makeRecord('item-long-doc', sections),
-                makeContext(store, {
-                    ModelExtractor: extractor,
-                    GraphMaxRetries: 3,
-                    GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
-                }),
-            );
-            expect(run.Status).toBe('Retry');
+            expect((await stage.Run(makeRecord('item-long-doc', sections), mkCfg())).Status).toBe('Retry');
             expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
             expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
         }
-
-        // 7th run extracts the final section and completes!
-        const finalRun = await stage.Run(
-            makeRecord('item-long-doc', sections),
-            makeContext(store, {
-                ModelExtractor: extractor,
-                GraphMaxRetries: 3,
-                GraphOverlay: { Enabled: true, GraphID: GRAPH_ID, MaxCostPerRunUSD: 0.05 },
-            }),
-        );
-        expect(finalRun.Status).toBe('Complete');
+        expect((await stage.Run(makeRecord('item-long-doc', sections), mkCfg())).Status).toBe('Complete');
         expect(store.ItemAttributes.get('item-long-doc')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
         expect(extractor.Requests).toHaveLength(7);
     });
@@ -591,22 +509,10 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         let seq = 0;
         const makeAttrObj = (row?: (typeof rows)[number]) => {
             const obj = {
-                ID: row?.ID ?? '',
-                ContentItemID: row?.ContentItemID ?? '',
-                Name: row?.Name ?? '',
-                Value: row?.Value ?? '',
-                LatestResult: { CompleteMessage: '' },
-                NewRecord: () => true,
-                Save: async () => {
-                    if (row) row.Value = obj.Value;
-                    else rows.push({ ID: `a-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value });
-                    return true;
-                },
-                Delete: async () => {
-                    const idx = rows.findIndex((r) => r.ID === obj.ID);
-                    if (idx >= 0) rows.splice(idx, 1);
-                    return true;
-                },
+                ID: row?.ID ?? '', ContentItemID: row?.ContentItemID ?? '', Name: row?.Name ?? '', Value: row?.Value ?? '',
+                LatestResult: { CompleteMessage: '' }, NewRecord: () => true,
+                Save: async () => { if (row) row.Value = obj.Value; else rows.push({ ID: `a-${++seq}`, ContentItemID: obj.ContentItemID, Name: obj.Name, Value: obj.Value }); return true; },
+                Delete: async () => { const idx = rows.findIndex((r) => r.ID === obj.ID); if (idx >= 0) rows.splice(idx, 1); return true; },
             };
             return obj as unknown as MJContentItemAttributeEntity;
         };
@@ -616,33 +522,18 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
                 if (params.EntityName !== 'MJ: Content Item Attributes') return ok([]);
                 const filter = params.ExtraFilter ?? '';
-                const matched = rows.filter((r) => {
-                    if (!filter.includes(r.ContentItemID)) return false;
-                    const nameMatch = filter.match(/Name\s*=\s*'([^']+)'/);
-                    return nameMatch ? r.Name === nameMatch[1] : true;
-                });
+                const matched = rows.filter((r) => filter.includes(r.ContentItemID) && ((filter.match(/Name\s*=\s*'([^']+)'/)?.[1] ?? r.Name) === r.Name));
                 return ok(params.ResultType === 'entity_object' ? matched.map((r) => makeAttrObj(r)) : matched);
             },
             GetEntityObject: async () => makeAttrObj(),
         } as unknown as IMetadataProvider;
 
         const realStore = new EntityGraphOverlayStore();
-        const rec = makeRecord('item-real-fatal', ['Text']);
-        const ctx = {
-            ...makeContext(realStore, { GraphMaxRetries: 2 }),
-            ContextUser: user,
-            Provider: provider,
-        } as unknown as StageContext;
-
+        const ctx = { ...makeContext(realStore, { GraphMaxRetries: 2 }), ContextUser: user, Provider: provider } as unknown as StageContext;
         const res = await PersistGraphItemOutcome({
-            Record: rec,
-            Store: realStore,
-            Context: ctx,
-            ItemState: { State: 'Retry', RetryCount: 2, FatalHashes: new Map() },
-            NewFatalSectionHashes: new Map(),
-            Outcome: { Status: 'Retry', Message: 'provider 503' } as StageOutcome,
-            FirstError: null,
-            HasRemainingWork: true,
+            Record: makeRecord('item-real-fatal', ['Text']), Store: realStore, Context: ctx,
+            ItemState: { State: 'Retry', RetryCount: 2, FatalHashes: new Map() }, NewFatalSectionHashes: new Map(),
+            Outcome: { Status: 'Retry', Message: 'provider 503' } as StageOutcome, FirstError: null, HasRemainingWork: true,
         });
         expect(res.TransitionedToFatal).toBe(true);
         expect(rows.find((r) => r.Name === GRAPH_STATE_ATTRIBUTE)?.Value).toBe('Fatal');
@@ -843,57 +734,162 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, (b) => b)).not.toBe(fp2);
     });
 
+    it('Finding 137: ResolveLiveExtractionPromptFingerprint caches active MJ: AI Models / Vendors and fingerprint once per run (same AbortSignal) and refreshes on a new run', async () => {
+        let modelPowerRank = 10;
+        const counts = new Map<string, number>();
+        const user = new UserInfo(undefined, { ID: 'u-run-cache', Name: 'RunCache', Email: 'rc@test.mj' });
+        const provider = {
+            Entities: [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                counts.set(params.EntityName, (counts.get(params.EntityName) ?? 0) + 1);
+                if (params.EntityName === 'MJ: AI Prompts') {
+                    const isCustom = (params.ExtraFilter ?? '').includes('Custom Prompt');
+                    return ok([{ ID: isCustom ? 'p-custom' : 'p-main', Name: isCustom ? 'Custom Prompt' : 'Graph Concept Extraction', TemplateID: 't-1', SelectionStrategy: 'Default', AIModelTypeID: 'type-llm', Status: 'Active', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                }
+                if (params.EntityName === 'MJ: Template Contents') return ok([{ ID: 'tc-1', TemplateText: 'Extract.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: AI Prompt Models') return ok([]);
+                if (params.EntityName === 'MJ: AI Models') return ok([{ ID: 'm-1', AIModelTypeID: 'type-llm', DriverClass: 'StubDriver', IsActive: true, PowerRank: modelPowerRank, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: AI Model Vendors') return ok([{ ID: 'mv-1', ModelID: 'm-1', VendorID: 'v-1', TypeID: 't-inf', DriverClass: 'StubDriver', Priority: 1, Status: 'Active', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                return ok([]);
+            },
+        } as unknown as IMetadataProvider;
+
+        const run1Signal = new AbortController().signal;
+        const run1Ctx = { ContextUser: user, Provider: provider, Signal: run1Signal, Configuration: {} } as unknown as StageContext;
+        const fp1 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, run1Ctx, (b) => b);
+        const fp2 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, run1Ctx, (b) => b);
+        const fp3 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, run1Ctx, (b) => b);
+        const fpCustom = await ResolveLiveExtractionPromptFingerprint('base', 'Custom Prompt', null, run1Ctx, (b) => b);
+        expect(fp2).toBe(fp1);
+        expect(fp3).toBe(fp1);
+        expect(fpCustom).not.toBe(fp1);
+        expect(counts.get('MJ: AI Models')).toBe(1);
+        expect(counts.get('MJ: AI Model Vendors')).toBe(1);
+        expect(counts.get('MJ: AI Prompts')).toBe(2);
+
+        modelPowerRank = 99;
+        // Same run still serves cached fingerprint with zero extra queries
+        expect(await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, run1Ctx, (b) => b)).toBe(fp1);
+        expect(counts.get('MJ: AI Models')).toBe(1);
+
+        // New run (new AbortSignal) refreshes cleanly and reflects the updated model row
+        const run2Ctx = { ContextUser: user, Provider: provider, Signal: new AbortController().signal, Configuration: {} } as unknown as StageContext;
+        const fpRun2 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, run2Ctx, (b) => b);
+        expect(fpRun2).not.toBe(fp1);
+        expect(counts.get('MJ: AI Models')).toBe(2);
+        expect(counts.get('MJ: AI Model Vendors')).toBe(2);
+    });
+
+    it('Finding 139: ResolveMediaLoaderLimitsDetailed lets admin canon.media.* LOWER driver caps while driver caps still clamp higher admin settings', () => {
+        const MB = 1024 * 1024;
+        const lowered = ResolveMediaLoaderLimitsDetailed(
+            { MaxFileSize: 20 * MB, MaxFilesPerRequest: 10 },
+            undefined,
+            { MaxBytesPerBlock: 5 * MB, MaxBlocksPerSection: 2, MaxTotalBytesPerCall: 8 * MB },
+        );
+        expect(lowered.Limits).toEqual({ MaxBytesPerBlock: 5 * MB, MaxBlocksPerSection: 2, MaxTotalBytesPerCall: 8 * MB });
+        expect(lowered.UsedFallbackDefaults).toBe(false);
+
+        const clamped = ResolveMediaLoaderLimitsDetailed(
+            { MaxFileSize: 20 * MB, MaxFilesPerRequest: 10 },
+            undefined,
+            { MaxBytesPerBlock: 50 * MB, MaxBlocksPerSection: 25, MaxTotalBytesPerCall: 50 * MB },
+        );
+        expect(clamped.Limits).toEqual({ MaxBytesPerBlock: 20 * MB, MaxBlocksPerSection: 10, MaxTotalBytesPerCall: 20 * MB });
+        expect(clamped.UsedFallbackDefaults).toBe(false);
+
+        const fallback = ResolveMediaLoaderLimitsDetailed(null, undefined, null);
+        expect(fallback.UsedFallbackDefaults).toBe(true);
+        expect(fallback.FallbackFields).toEqual(['MaxBytesPerBlock', 'MaxBlocksPerSection', 'MaxTotalBytesPerCall']);
+    });
+
+    it('Finding 139: fallback media-limit notice logs ONCE per run (same AbortSignal) and again on a new run in both GraphStageSectionLoader and ManagedPromptConceptSynthesizer', async () => {
+        const imgBlock = BuildMediaBlockFromBytes(Uint8Array.from([1, 2, 3, 4]), 'image/png', { FileName: 'a.png' });
+        const makeMediaRec = (id: string) => {
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://test.mj/${id}`, id));
+            rec.Propose('Title', id); rec.Propose('Modality', 'image');
+            const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `https://test.mj/${id}#0`, `${id}-c0`));
+            chunk.Propose('Text', ''); chunk.Propose('Modality', 'image');
+            chunk.SetExtension('Pipeline', 'columns', { Sequence: 0 }); chunk.SetExtension('Pipeline', 'mediaBlocks', [imgBlock]);
+            rec.AddChild(chunk);
+            return rec;
+        };
+        const aiLoadedSpy = vi.spyOn(AIEngine.Instance, 'Loaded', 'get').mockReturnValue(false);
+        const appLoadedSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+        const appGetSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+        const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+            const warnSpy = vi.fn();
+            const run1Signal = new AbortController().signal;
+            const makeLoaderCtx = (signal: AbortSignal): StageContext => ({
+                ...makeContext(new StatefulFindingsStore()),
+                Signal: signal,
+                Log: { Info: () => {}, Warning: warnSpy, Error: () => {} },
+            });
+            await LoadChunksForGraphRecord(makeMediaRec('fb-1a'), 'src-1', [], { Name: null, ID: null }, null, makeLoaderCtx(run1Signal));
+            await LoadChunksForGraphRecord(makeMediaRec('fb-1b'), 'src-1', [], { Name: null, ID: null }, null, makeLoaderCtx(run1Signal));
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+
+            await LoadChunksForGraphRecord(makeMediaRec('fb-2a'), 'src-1', [], { Name: null, ID: null }, null, makeLoaderCtx(new AbortController().signal));
+            expect(warnSpy).toHaveBeenCalledTimes(2);
+
+            // Also verify ManagedPromptConceptSynthesizer logs driver fallback once per run (not once per process or section)
+            aiLoadedSpy.mockReturnValue(true);
+            const prompt = { ID: 'p-fb-139', Name: 'Graph Concept Extraction', Status: 'Active', TemplateID: null, SelectionStrategy: 'Specific' };
+            vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([prompt as never]);
+            vi.spyOn(AIEngine.Instance, 'ModelTypes', 'get').mockReturnValue([]);
+            vi.spyOn(AIEngine.Instance, 'Models', 'get').mockReturnValue([{ ID: 'm-fb', Name: 'FallbackModel', DriverClass: 'FallbackLimitsDriver139', ModelVendors: [] } as never]);
+            vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([]);
+            vi.spyOn(AIEngine.Instance, 'Configurations', 'get').mockReturnValue([]);
+            vi.spyOn(AIEngine.Instance, 'PromptModelsByPromptID', 'get').mockReturnValue(new Map([['p-fb-139', [{ ID: 'pm-fb', PromptID: 'p-fb-139', ModelID: 'm-fb', Status: 'Active', Priority: 1, ConfigurationID: null, VendorID: null } as never]]]));
+            vi.spyOn(AIPromptRunner, 'InspectDriverFileCapabilities').mockReturnValue({ DriverResolved: true, SupportsFiles: true, SupportedMimeTypes: ['image/png'], MaxFileSize: 0, MaxFilesPerRequest: 0, HasFileAPI: false });
+
+            class ExposedSynth extends ManagedPromptConceptSynthesizer {
+                public EvalSupport(req: Parameters<ManagedPromptConceptSynthesizer['ExtractSection']>[0]) {
+                    return this.EvaluateMultimodalModelSupport(AIEngine.Instance, prompt as never, req);
+                }
+            }
+            const synth = new ExposedSynth();
+            const mkReq = (signal: AbortSignal, secId: string) => ({
+                GraphID: GRAPH_ID,
+                OverlayConfig: FinalizeGraphOverlayConfig({ Enabled: true, GraphID: GRAPH_ID, GroundingMode: 'none' }, { GraphType: null, AuthorityTiers: [] }),
+                Section: { SectionID: secId, ContentItemID: 'item-fb', ContentSourceID: 'src-fb', Text: '', Hints: { Title: 'T', HeadingPath: null, Tags: [], URL: null, FileType: 'png', AuthorityTier: null }, ContentHash: 'h', Sequence: 0, Modality: 'image' as const, MediaBlocks: [imgBlock] },
+                ExistingConcepts: [], ConceptTypes: [], GroundingTargets: [], EdgeTypeRules: KNOWN_GRAPH_EDGE_TYPES, AuthorityTiers: [],
+                ContextUser: new UserInfo(), Provider: {} as IMetadataProvider, Signal: signal, ReportProgress: () => {},
+            });
+            const countSynthLogs = () => consoleSpy.mock.calls.filter((args) => args.some((a) => typeof a === 'string' && a.includes('FallbackLimitsDriver139'))).length;
+            const synthRun1 = new AbortController().signal;
+            synth.EvalSupport(mkReq(synthRun1, 'sec-a'));
+            synth.EvalSupport(mkReq(synthRun1, 'sec-b'));
+            expect(countSynthLogs()).toBe(1);
+            synth.EvalSupport(mkReq(new AbortController().signal, 'sec-c'));
+            expect(countSynthLogs()).toBe(2);
+        } finally {
+            aiLoadedSpy.mockRestore(); appLoadedSpy.mockRestore(); appGetSpy.mockRestore(); consoleSpy.mockRestore();
+            vi.restoreAllMocks();
+        }
+    });
+
     it('Finding 139 & 147: permanently skips MediaSkippedOverLimit sections with GraphSkipped:* and State=Skipped (0 model calls, 0 retries)', async () => {
         const store = new StatefulFindingsStore();
         Object.assign(store, {
-            LoadItemChunks: async () => [
-                {
-                    ChunkID: 'chunk-oversize-1',
-                    ContentItemID: 'item-oversize',
-                    ContentSourceID: 'source-findings',
-                    ContentItemTitle: 'Huge Video',
-                    Text: '',
-                    Sequence: 0,
-                    Tags: [],
-                    Modality: 'video' as const,
-                    MediaSkippedOverLimit: true,
-                    SkipReason: 'File size 50 MiB exceeds limit 20 MiB',
-                    MediaSizeBytes: 52428800,
-                    MediaContentTag: 'tag-huge-v1',
-                    MediaLoadError: 'File size 50 MiB exceeds limit 20 MiB',
-                },
-            ],
+            LoadItemChunks: async () => [{ ChunkID: 'chunk-oversize-1', ContentItemID: 'item-oversize', ContentSourceID: 'source-findings', ContentItemTitle: 'Huge Video', Text: '', Sequence: 0, Tags: [], Modality: 'video' as const, MediaSkippedOverLimit: true, SkipReason: 'File size 50 MiB exceeds limit 20 MiB', MediaSizeBytes: 52428800, MediaContentTag: 'tag-huge-v1', MediaLoadError: 'File size 50 MiB exceeds limit 20 MiB' }],
         });
-        const extractor = extractorReturning(() => ({
-            Concepts: [concept('Never Called')],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.01,
-        }));
-
+        const extractor = extractorReturning(() => ({ Concepts: [concept('Never Called')], Edges: [], ModelResolved: true, CostUSD: 0.01 }));
         const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/item-oversize', 'item-oversize'));
-        rec.Propose('Title', 'Huge Video');
-        rec.SetExtension('Pipeline', 'contentSourceID', 'source-findings');
-
-        const outcome = await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor }));
-        expect(outcome.Status).toBe('Skipped');
+        rec.Propose('Title', 'Huge Video'); rec.SetExtension('Pipeline', 'contentSourceID', 'source-findings');
+        expect((await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor }))).Status).toBe('Skipped');
         expect(extractor.Requests).toHaveLength(0);
         expect(store.ItemAttributes.get('item-oversize')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
-        const skipAttr = BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('chunk-oversize-1'));
-        expect(store.ItemAttributes.get('item-oversize')?.get(skipAttr)).toMatch(/^[0-9a-f]{64}$/);
+        expect(store.ItemAttributes.get('item-oversize')?.get(BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('chunk-oversize-1')))).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('Finding 147: refuses extraction when user lacks write permission on the single target graph', async () => {
         const store = new StatefulFindingsStore();
         store.DenyWriteForGraphs.add(GRAPH_ID);
-        const extractor = extractorReturning(() => ({
-            Concepts: [concept('Blocked Concept')],
-            Edges: [],
-            ModelResolved: true,
-            CostUSD: 0.001,
-        }));
-        const outcome = await new GraphStage().Run(makeRecord('item-denied', ['Sensitive text.']), makeContext(store, { ModelExtractor: extractor }));
-        expect(outcome.Status).toBe('Failed');
+        const extractor = extractorReturning(() => ({ Concepts: [concept('Blocked Concept')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
+        expect((await new GraphStage().Run(makeRecord('item-denied', ['Sensitive text.']), makeContext(store, { ModelExtractor: extractor }))).Status).toBe('Failed');
         expect(extractor.Requests).toHaveLength(0);
         expect(store.SavedConcepts).toHaveLength(0);
         expect(store.ItemAttributes.get('item-denied')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');

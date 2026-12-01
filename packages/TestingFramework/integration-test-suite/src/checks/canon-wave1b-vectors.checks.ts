@@ -26,125 +26,81 @@
 
 import { randomUUID } from 'node:crypto';
 import { BaseEntity, IMetadataProvider, IRunViewProvider, LogStatus, RunView, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type SummarizeResult } from '@memberjunction/ai';
+import type { AIPromptParams, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
-    CanonGraphEngine,
-    GraphEngine,
-    MJAIModelEntity,
-    MJAIModelTypeEntity,
-    MJAIModelVendorEntity,
-    MJAIPromptEntity,
-    MJAIPromptModelEntity,
-    MJEntityRecordDocumentEntity,
-    MJGraphConceptTypeEntity,
-    MJRoleEntity,
-    MJUserEntity,
-    MJUserNotificationEntity,
-    MJUserRoleEntity,
-    MJVectorDatabaseEntity,
-    MJVectorIndexEntity,
-    type ISemanticConceptSearchProvider,
+    CanonGraphEngine, GraphEngine, MJAIModelEntity, MJAIModelTypeEntity, MJAIModelVendorEntity,
+    MJAIPromptEntity, MJAIPromptModelEntity, MJAIPromptRunEntity, MJEntityRecordDocumentEntity,
+    MJGraphConceptTypeEntity, MJRoleEntity, MJUserEntity, MJUserNotificationEntity, MJUserRoleEntity,
+    MJVectorDatabaseEntity, MJVectorIndexEntity, type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
+import { BasePipelineStage, ExtractSectionConceptsRequest, ExtractSectionConceptsResult, IGraphModelExtractor, type ResolvedGraphOverlayConfig } from '@memberjunction/content-pipeline-base';
 import {
-    BasePipelineStage,
-    ExtractSectionConceptsRequest,
-    ExtractSectionConceptsResult,
-    IGraphModelExtractor,
-} from '@memberjunction/content-pipeline-base';
-import {
-    BuildEntityDocumentVectorID,
-    CANON_EMBEDDING_NOTIFICATION_TYPE_NAME,
-    CANON_VECTOR_SETTING_KEYS,
-    CanonEmbeddingConfigResolver,
-    ContentReaderRoleIDs,
-    DeleteCanonConceptVector,
-    EMBED_FAILED_VECTOR_ID_PREFIX,
-    EnsureCanonConceptsIndexedForGraph,
-    EnsureCanonGroundingTargetsIndexed,
-    EntityGraphOverlayStore,
-    FetchStoredVectors,
-    GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY,
-    GRAPH_STAGE,
-    GraphStage,
-    InvalidateCanonVectorSyncCache,
-    IsCanonEmbeddingConfigResolved,
-    LoadRejectedConceptIDs,
-    PROPOSED_SYNONYM_ATTRIBUTE_KEY,
-    QueryGroundingCandidatesByVector,
-    RegisterCanonGraphConceptVectorSyncHook,
-    ResetCanonAdminNoticeThrottleForTests,
-    ResetCanonConceptEmbedFailureCooldownForTests,
-    ResolveCanonConceptsEntityDocument,
-    ResolveCanonGroundingEntityDocuments,
-    type IConceptResolutionModel,
+    BuildEntityDocumentVectorID, CANON_EMBEDDING_NOTIFICATION_TYPE_NAME, CANON_VECTOR_SETTING_KEYS,
+    CanonEmbeddingConfigResolver, ContentReaderRoleIDs, CreateGraphExtractionCostTracker, DeleteCanonConceptVector,
+    EMBED_FAILED_VECTOR_ID_PREFIX, EnsureCanonConceptsIndexedForGraph, EnsureCanonGroundingTargetsIndexed,
+    EntityGraphOverlayStore, FetchStoredVectors, GRAPH_CONCEPT_VECTOR_DELETE_HOOK_KEY, GRAPH_STAGE, GraphStage,
+    InvalidateCanonVectorSyncCache, IsCanonEmbeddingConfigResolved, LoadRejectedConceptIDs,
+    ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY,
+    QueryGroundingCandidatesByVector, RegisterCanonGraphConceptVectorSyncHook, ResetCanonAdminNoticeThrottleForTests,
+    ResetCanonConceptEmbedFailureCooldownForTests, ResolveCanonConceptsEntityDocument, ResolveCanonGroundingEntityDocuments,
+    type ConceptResolutionModelRequest, type IConceptResolutionModel, type MatchSectionConceptsParams,
 } from '@memberjunction/content-pipeline';
-import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
-    BuildLiveStageContext,
-    BuildWorkingRecord,
-    CANON_WAVE1B_BUNDLE,
-    type CleanupFn,
-    CreateDbFixture,
-    CreateFixtureGraph,
-    CreateThrowawayUser,
-    DeleteEntitiesByFilter,
-    DeleteRecordChangesForRecord,
-    FIXTURE_TAG,
-    GrantGraphPermission,
-    ModelConcept,
-    ModelSourcedFromSection,
-    ReadGraphConcepts,
-    ReadGraphEdges,
-    RunCleanups,
-    SeedConcept,
-    SeedSourcedFrom,
-    SnapshotConcept,
+    BuildLiveStageContext, BuildWorkingRecord, CANON_WAVE1B_BUNDLE, type CleanupFn, CreateDbFixture,
+    CreateFixtureGraph, CreateThrowawayUser, DeleteEntitiesByFilter, DeleteRecordChangesForRecord, FIXTURE_TAG,
+    GrantGraphPermission, ModelConcept, ModelSourcedFromSection, ReadGraphConcepts, ReadGraphEdges,
+    RunCleanups, SeedConcept, SeedSourcedFrom, SnapshotConcept,
 } from './canon-wave1b-extraction.fixtures';
+import { BuildDeterministicDbVectorAdapter, DEFAULT_TEST_EMBEDDING_DIMENSIONS, DeterministicHashEmbedding } from './canon-wave1b-extraction-vector-adapter';
 import {
-    BuildDeterministicDbVectorAdapter,
-    DEFAULT_TEST_EMBEDDING_DIMENSIONS,
-    DeterministicHashEmbedding,
-} from './canon-wave1b-extraction-vector-adapter';
-import {
-    CanonW1BV7DeterministicEmbeddings,
-    CanonW1BV7WritableVectorDB,
-    CreateW1BV7DeterministicEmbedder,
-    ProbeColocatedVectorSupport,
-    SharedNormalizedTokens,
-    W1B_V7_EMBEDDING_DRIVER,
-    W1B_V7_VECTOR_DB_CLASS,
+    CanonW1BV7DeterministicEmbeddings, CanonW1BV7WritableVectorDB, CreateW1BV7DeterministicEmbedder,
+    ProbeColocatedVectorSupport, SharedNormalizedTokens, W1B_V7_EMBEDDING_DRIVER, W1B_V7_VECTOR_DB_CLASS,
 } from './canon-wave1b-vector-db.helper';
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
+const W1B_V4_ISOLATED_LLM_DRIVER = 'CanonW1BV4IsolatedMatcherLLM';
+let w1bV4IsolatedResponseFn: ((promptText: string) => string) | null = null;
+@RegisterClass(BaseLLM, W1B_V4_ISOLATED_LLM_DRIVER)
+class CanonW1BV4IsolatedMatcherLLM extends BaseLLM {
+    protected override async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
+        const promptText = params.messages.map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+        const content = w1bV4IsolatedResponseFn ? w1bV4IsolatedResponseFn(promptText) : JSON.stringify({ decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' });
+        const now = new Date();
+        const result = new ChatResult(true, now, now);
+        result.statusText = 'OK';
+        const usage = new ModelUsage(20, 10);
+        usage.cost = 0.001;
+        result.data = { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop', index: 0 }], usage };
+        return result;
+    }
+    public override async ClassifyText(): Promise<ClassifyResult> { throw new Error('Not used'); }
+    public override async SummarizeText(): Promise<SummarizeResult> { throw new Error('Not used'); }
+    protected override async createStreamingRequest(): Promise<never> { throw new Error('Not used'); }
+    protected override processStreamingChunk(): { content: string } { return { content: '' }; }
+    protected override finalizeStreamingResponse(): ChatResult { return new ChatResult(false, new Date(), new Date()); }
+}
+void CanonW1BV4IsolatedMatcherLLM;
 void CanonW1BV7DeterministicEmbeddings;
 void CanonW1BV7WritableVectorDB;
 
 async function saveThrowawayEntity<T extends BaseEntity & { ID: string }>(
-    ctx: IntegrationCheckContext,
-    cleanups: CleanupFn[],
-    entityName: string,
-    populate: (entity: T) => void,
-    extraCleanup?: (entity: T) => Promise<void>,
+    ctx: IntegrationCheckContext, cleanups: CleanupFn[], entityName: string, populate: (entity: T) => void, extraCleanup?: (entity: T) => Promise<void>,
 ): Promise<T> {
     const entity = await ctx.Provider.GetEntityObject<T>(entityName, ctx.User);
     entity.NewRecord();
     populate(entity);
     Assert(await entity.Save(), `Failed saving throwaway ${entityName}: ${entity.LatestResult?.CompleteMessage}`);
-    cleanups.push(async () => {
-        if (extraCleanup) await extraCleanup(entity);
-        await DeleteRecordChangesForRecord(ctx, entityName, entity.ID);
-        await entity.Delete();
-    });
+    cleanups.push(async () => { if (extraCleanup) await extraCleanup(entity); await DeleteRecordChangesForRecord(ctx, entityName, entity.ID); await entity.Delete(); });
     return entity;
 }
 
 async function policyConceptTypeID(ctx: IntegrationCheckContext): Promise<string> {
-    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID'>>(
-        { EntityName: 'MJ: Graph Concept Types', Fields: ['ID'], ExtraFilter: `Name = 'Policy'`, ResultType: 'simple', MaxRows: 1 },
-        ctx.User,
-    );
+    const res = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID'>>({ EntityName: 'MJ: Graph Concept Types', Fields: ['ID'], ExtraFilter: `Name = 'Policy'`, ResultType: 'simple', MaxRows: 1 }, ctx.User);
     Assert(res.Success && res.Results.length === 1, 'Seeded Policy concept type must exist');
     return res.Results[0].ID;
 }
@@ -203,14 +159,8 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 Assert(notifRes.Results.length >= 1, `Expected at least one '${CANON_EMBEDDING_NOTIFICATION_TYPE_NAME}' notification row, got ${notifRes.Results.length}`);
 
                 const [ownerUsersRes, adminRolesRes] = await Promise.all([
-                    rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>(
-                        { EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: `Type = 'Owner' AND IsActive = 1`, ResultType: 'simple' },
-                        ctx.User,
-                    ),
-                    rv.RunView<Pick<MJRoleEntity, 'ID'>>(
-                        { EntityName: 'MJ: Roles', Fields: ['ID'], ExtraFilter: `Name IN ('Administrator', 'Developer')`, ResultType: 'simple' },
-                        ctx.User,
-                    ),
+                    rv.RunView<Pick<MJUserEntity, 'ID' | 'IsActive'>>({ EntityName: 'MJ: Users', Fields: ['ID', 'IsActive'], ExtraFilter: `Type = 'Owner' AND IsActive = 1`, ResultType: 'simple' }, ctx.User),
+                    rv.RunView<Pick<MJRoleEntity, 'ID'>>({ EntityName: 'MJ: Roles', Fields: ['ID'], ExtraFilter: `Name IN ('Administrator', 'Developer')`, ResultType: 'simple' }, ctx.User),
                 ]);
                 Assert(ownerUsersRes.Success, `RunView Owner MJ: Users failed: ${ownerUsersRes.ErrorMessage}`);
                 Assert(adminRolesRes.Success, `RunView admin MJ: Roles failed: ${adminRolesRes.ErrorMessage}`);
@@ -411,8 +361,9 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const restrictedFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-rej-hidden`, graph: fixture.Graph, chunkTexts: [`Hidden restricted anchor ${s}.`] });
                 const hiddenRejectedName = `Hidden Secret Rejected ${s}`;
                 const hiddenRejectedDesc = `SECRET-REJECTED-TEXT-${s}`;
+                const hiddenRejectedSyn = `SECRET-REJECTED-SYN-${s}`;
                 const hiddenRejectedConcept = await SeedConcept(ctx, fixture.Graph, {
-                    Name: hiddenRejectedName, Status: 'Rejected', Origin: 'Inferred', Description: hiddenRejectedDesc, ConceptTypeID: policyType,
+                    Name: hiddenRejectedName, Status: 'Rejected', Origin: 'Inferred', Description: hiddenRejectedDesc, Synonyms: [hiddenRejectedSyn], ConceptTypeID: policyType,
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, hiddenRejectedConcept.ID, restrictedFixture.Chunks[0].ID);
                 const hiddenActiveName = `Hidden Active Collision ${s}`;
@@ -489,23 +440,13 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                                 Concepts: [
                                     ModelConcept(upperRejectedName, { Description: 'Case-varied rejected name.' }),
                                     ModelConcept(mixedCaseSynonym, { Description: 'Case-varied rejected synonym.' }),
-                                    // Finding 171: candidate whose OWN Synonyms contains rejectedConcept.Name!
                                     ModelConcept(candCarryingRejSyn, { Description: 'Carries rejected name in Synonyms.', Synonyms: [rejectedName.toLowerCase()] }),
-                                    // Finding 172: hidden active collision + unreadable rejected (same -> drop) + unreadable rejected (distinct -> allow!)
                                     ModelConcept(hiddenActiveName, { Description: 'Exact collision with unreadable active concept.' }),
                                     ModelConcept(hiddenRejectedSameCand, { Description: 'Unreadable rejected isolated same.' }),
                                     ModelConcept(hiddenRejectedDistinctCand, { Description: 'Unreadable rejected isolated distinct (D63 allow).' }),
                                 ],
-                                Edges: [
-                                    ModelSourcedFromSection(upperRejectedName),
-                                    ModelSourcedFromSection(mixedCaseSynonym),
-                                    ModelSourcedFromSection(candCarryingRejSyn),
-                                    ModelSourcedFromSection(hiddenActiveName),
-                                    ModelSourcedFromSection(hiddenRejectedSameCand),
-                                    ModelSourcedFromSection(hiddenRejectedDistinctCand),
-                                ],
-                                ModelResolved: true,
-                                CostUSD: 0.001,
+                                Edges: [upperRejectedName, mixedCaseSynonym, candCarryingRejSyn, hiddenActiveName, hiddenRejectedSameCand, hiddenRejectedDistinctCand].map((n) => ModelSourcedFromSection(n)),
+                                ModelResolved: true, CostUSD: 0.001,
                             };
                         }
                         return {
@@ -516,15 +457,8 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                                 ModelConcept(rejectedNarrowerName, { Description: 'Narrower policy under rejected penalty.' }),
                                 ModelConcept(rejectedConflictsName, { Description: 'Conflicting rule against rejected penalty.' }),
                             ],
-                            Edges: [
-                                ModelSourcedFromSection(paraphraseName),
-                                ModelSourcedFromSection(rejectedSameName),
-                                ModelSourcedFromSection(rejectedBroaderName),
-                                ModelSourcedFromSection(rejectedNarrowerName),
-                                ModelSourcedFromSection(rejectedConflictsName),
-                            ],
-                            ModelResolved: true,
-                            CostUSD: 0.002,
+                            Edges: [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName].map((n) => ModelSourcedFromSection(n)),
+                            ModelResolved: true, CostUSD: 0.002,
                         };
                     },
                 };
@@ -600,10 +534,88 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const conceptsAfterRun2 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
                 AssertEqual(JSON.stringify(conceptsAfterRun2.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID))), snapshotConceptsRun1, 'Two runs must leave identical concept rows');
                 AssertEqual((await ReadGraphEdges(ctx, fixture.Graph.ID)).length, edgeCountRun1, 'Two runs must not duplicate edges');
+
+                // Finding 179 (D50): real UI-role author running real ManagedPromptConceptResolutionModel + persisting MJ: AI Prompt Runs
+                // must have ZERO isolated prompt runs readable by or attributed to the author, and an invalid verdict must fail closed uniformly.
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const [uiRoleRes, llmTypeRes, mvRes] = await Promise.all([
+                    rv.RunView<Pick<MJRoleEntity, 'ID' | 'Name'>>({ EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: `Name = 'UI'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                    rv.RunView<Pick<MJAIModelTypeEntity, 'ID'>>({ EntityName: 'MJ: AI Model Types', Fields: ['ID'], ExtraFilter: `Name = 'LLM'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                    rv.RunView<Pick<MJAIModelVendorEntity, 'VendorID' | 'TypeID'>>({ EntityName: 'MJ: AI Model Vendors', Fields: ['VendorID', 'TypeID'], ExtraFilter: `Type = 'Inference Provider'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                ]);
+                Assert(uiRoleRes.Success && uiRoleRes.Results.length === 1 && llmTypeRes.Success && llmTypeRes.Results.length === 1 && mvRes.Success && mvRes.Results.length === 1, 'UI role, LLM model type, and inference vendor must exist');
+                const uiBaseUser = await CreateThrowawayUser(ctx, `${s}-ui-author`, cleanups);
+                await saveThrowawayEntity<MJUserRoleEntity>(ctx, cleanups, 'MJ: User Roles', (e) => { e.UserID = uiBaseUser.ID; e.RoleID = uiRoleRes.Results[0].ID; });
+                const uiAuthorUser = new UserInfo(ctx.Provider, { ID: uiBaseUser.ID, Name: uiBaseUser.Name, Email: uiBaseUser.Email, FirstName: uiBaseUser.FirstName, LastName: uiBaseUser.LastName, Type: 'User', IsActive: true, UserRoles: [{ UserID: uiBaseUser.ID, RoleID: uiRoleRes.Results[0].ID, Role: 'UI' }] });
+                const isoLlmModel = await saveThrowawayEntity<MJAIModelEntity>(ctx, cleanups, 'MJ: AI Models', (e) => { e.Name = `W1B V4 Iso LLM ${s}`; e.AIModelTypeID = llmTypeRes.Results[0].ID; e.IsActive = true; });
+                cleanups.push(async () => { await DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Runs', `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`); });
+                await saveThrowawayEntity<MJAIModelVendorEntity>(ctx, cleanups, 'MJ: AI Model Vendors', (e) => { e.ModelID = isoLlmModel.ID; e.VendorID = mvRes.Results[0].VendorID; e.TypeID = mvRes.Results[0].TypeID; e.Priority = 1; e.Status = 'Active'; e.APIName = 'w1b-v4-iso'; e.DriverClass = W1B_V4_ISOLATED_LLM_DRIVER; });
+                const isoEnvKey = `AI_VENDOR_API_KEY__${W1B_V4_ISOLATED_LLM_DRIVER}`;
+                const prevIsoKey = process.env[isoEnvKey];
+                process.env[isoEnvKey] = 'w1b-v4-local-no-network';
+                cleanups.push(async () => { if (prevIsoKey === undefined) delete process.env[isoEnvKey]; else process.env[isoEnvKey] = prevIsoKey; await AIEngine.Instance.Config(true, ctx.User, ctx.Provider); });
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const uiIsoSameCand = `UI Author Iso Same ${s}`;
+                const uiIsoInvalidCand = `UI Author Iso Invalid Verdict ${s}`;
+                w1bV4IsolatedResponseFn = (promptText) =>
+                    promptText.includes(uiIsoInvalidCand)
+                        ? JSON.stringify({ decision: 'bogus-verdict', matchedConceptId: '00000000-0000-0000-0000-000000000000', confidence: 0.5, reason: 'invalid' })
+                        : JSON.stringify({ decision: 'same', matchedConceptId: hiddenRejectedConcept.ID, confidence: 0.94, reason: 'isolated match' });
+                class W1BV4RealResolutionModel extends ManagedPromptConceptResolutionModel {
+                    public override BuildPromptParams(p: MJAIPromptEntityExtended, r: ConceptResolutionModelRequest, sys?: UserInfo | null): AIPromptParams {
+                        const out = super.BuildPromptParams(p, r, sys);
+                        out.override = { modelId: isoLlmModel.ID, vendorId: mvRes.Results[0].VendorID };
+                        return out;
+                    }
+                }
+                const uiStageCtx = { ...BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store }), ContextUser: uiAuthorUser };
+                const isoRunState: MatchSectionConceptsParams['Run'] = {
+                    SynthesizedResults: [], PersistedConceptIDs: new UUIDSet(), CreatedConceptIDs: new UUIDSet(), InRunConceptVectors: new Map(),
+                    PersistedConceptCount: 0, PersistedEdgeCount: 0, CachedSectionCount: 0, FatalSkippedSectionCount: 0, ModelCallCount: 0,
+                    RejectedEntryCount: 0, RejectionReasons: [], FailedSections: [], NewFatalSectionHashes: new Map(), StoppedAtCostCap: false,
+                    CostUnknown: false, SectionsLeft: false, UnavailableReason: null, NextHashes: {}, HashesChanged: false, ReadableByConceptID: new UUIDMap(), ReadabilityMemo: {},
+                };
+                const isoMatchRes = await MatchSectionConcepts({
+                    Section: { SectionID: fixture.Chunks[1].ID, ContentItemID: fixture.Item.ID, ContentSourceID: fixture.Source.ID, Sequence: 1, Text: fixture.Chunks[1].Text ?? '', ContentHash: 'w1b-v4-iso', Hints: { Title: fixture.Item.Name ?? '', HeadingPath: null, Tags: [], AuthorityTier: null, URL: null, FileType: null } },
+                    Concepts: [ModelConcept(uiIsoSameCand, { Description: 'Triggers real isolated prompt run.' }), ModelConcept(uiIsoInvalidCand, { Description: 'Triggers invalid verdict uniformity.' })],
+                    Edges: [ModelSourcedFromSection(uiIsoSameCand), ModelSourcedFromSection(uiIsoInvalidCand)],
+                    OfferedExistingConcepts: [],
+                    OverlayConfig: { GraphID: fixture.Graph.ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
+                    Run: isoRunState, Store: store, Context: uiStageCtx, CostTracker: CreateGraphExtractionCostTracker(), SpendKey: fixture.Graph.ID,
+                    ConceptMatchTopK: 5, ConceptMatchMinScore: 0.5, ConceptMatchOverfetchFactor: 2,
+                    EmbedConceptText: async () => sharedHiddenVec, RenderConceptText: async (c) => c.Name,
+                    QueryNearestConcepts: async () => [{ Seed: { ConceptID: hiddenRejectedConcept.ID, Name: hiddenRejectedName, ConceptType: 'Policy', Synonyms: [hiddenRejectedSyn], Description: hiddenRejectedDesc, Status: 'Rejected' }, Score: 0.94, FromInRun: false }],
+                    ResolutionModel: new W1BV4RealResolutionModel(),
+                });
+                AssertEqual(isoMatchRes.Failed, false, `Finding 179: invalid verdict in isolated check must NOT fail section, got ${JSON.stringify(isoMatchRes.FailureReasons)}`);
+                AssertEqual(isoMatchRes.Concepts.length, 0, 'Finding 179: both isolated-blocked candidates must yield 0 concepts');
+                AssertEqual(isoMatchRes.Edges.length, 0, 'Finding 179: both isolated-blocked candidates must drop all edges');
+                Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoSameCand}': not written`), 'Finding 179: isolated match must yield uniform not-written reason');
+                Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoInvalidCand}': not written`), 'Finding 179: invalid isolated verdict must yield identical not-written reason');
+
+                const secretTokens = [hiddenRejectedName, hiddenRejectedConcept.ID.toLowerCase(), hiddenRejectedDesc, hiddenRejectedSyn];
+                const [adminPromptRuns, uiReadableRuns, authorAttributedRuns] = await Promise.all([
+                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple', BypassCache: true }, ctx.User),
+                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple', BypassCache: true }, uiAuthorUser),
+                    rv.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result'>>({ EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result'], ExtraFilter: `UserID = '${EscapeSQLString(uiAuthorUser.ID)}'`, ResultType: 'simple', BypassCache: true }, ctx.User),
+                ]);
+                Assert(adminPromptRuns.Success && adminPromptRuns.Results.length >= 2, `Expected >=2 real persisted isolated MJ: AI Prompt Runs rows, got ${adminPromptRuns.Results.length} (${adminPromptRuns.ErrorMessage})`);
+                Assert(adminPromptRuns.Results.every((r) => !UUIDsEqual(r.UserID ?? '', uiAuthorUser.ID)), 'Finding 179: isolated MJ: AI Prompt Runs rows must NEVER be attributed to UI author');
+                Assert(adminPromptRuns.Results.some((r) => String(r.Messages ?? '').includes(hiddenRejectedName)), 'Control: persisted isolated prompt run must contain hidden concept in server-side Messages');
+                Assert(uiReadableRuns.Success, `RunView MJ: AI Prompt Runs as UI author failed: ${uiReadableRuns.ErrorMessage}`);
+                Assert(authorAttributedRuns.Success, `RunView MJ: AI Prompt Runs by UserID=author failed: ${authorAttributedRuns.ErrorMessage}`);
+                for (const row of [...uiReadableRuns.Results, ...authorAttributedRuns.Results]) {
+                    const serialized = `${row.Messages ?? ''} ${row.Result ?? ''}`.toLowerCase();
+                    for (const token of secretTokens) {
+                        Assert(!serialized.includes(token.toLowerCase()), `Finding 179 (D50): UI-author readable/attributed prompt run '${row.ID}' leaked hidden rejected token '${token}'`);
+                    }
+                }
             } catch (err) {
                 failed = true;
                 throw err;
             } finally {
+                w1bV4IsolatedResponseFn = null;
                 await RunCleanups(cleanups, failed);
             }
         },
@@ -667,11 +679,16 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
 
-                const targetedConceptFilterRe = /("?\[?id\]?"?\s*(=|in\b)|"?\[?name\]?"?\s*\)?\s*(=|in\b)|"?\[?synonyms\]?"?\s*\)?\s*like\b)/i;
+                // Finding 171: require identifier boundary before id/name/synonyms so whole-graph GraphID = '...' NEVER passes!
+                const targetedConceptFilterRe = /(?:(?:^|[\s(])(?:"id"|\[id\]|\bid\b)\s*(?:=|in\b)|(?:^|[\s(])(?:lower\((?:ltrim\(rtrim\(|btrim\(|trim\()?)?(?:"name"|\[name\]|\bname\b)\){0,3}\s*(?:=|in\b)|(?:^|[\s(])(?:lower\()?(?:"synonyms"|\[synonyms\]|\bsynonyms\b)\)?\s*like\b)/i;
+                Assert(!targetedConceptFilterRe.test("GraphID = '00000000-0000-0000-0000-000000000001'"), 'W1B_V5 self-test: whole-graph GraphID-only filter must FAIL targetedConceptFilterRe');
+                Assert(!targetedConceptFilterRe.test("[GraphID] = '00000000-0000-0000-0000-000000000001' AND Status = 'Approved'"), 'W1B_V5 self-test: bracketed whole-graph GraphID filter must FAIL targetedConceptFilterRe');
+                Assert(targetedConceptFilterRe.test("GraphID = '00000000-0000-0000-0000-000000000001' AND (LOWER(LTRIM(RTRIM([Name]))) IN ('policy'))"), 'W1B_V5 self-test: SQL Server trimmed Name filter must PASS targetedConceptFilterRe');
+                Assert(targetedConceptFilterRe.test(`GraphID = '00000000-0000-0000-0000-000000000001' AND (LOWER(BTRIM("Name")) IN ('policy'))`), 'W1B_V5 self-test: PostgreSQL trimmed Name filter must PASS targetedConceptFilterRe');
                 const badConceptQueries = observedQueries.filter((q) => q.EntityName === 'MJ: Graph Concepts' && (q.IgnoreMaxRows || !targetedConceptFilterRe.test(q.ExtraFilter)));
                 AssertEqual(badConceptQueries.length, 0, `GraphStage must NEVER issue an unfiltered GraphID-only or IgnoreMaxRows query on MJ: Graph Concepts, saw: ${JSON.stringify(badConceptQueries)}`);
 
-                const targetedIdFilterRe = /\[?id\]?\s*(=|in\b)/i;
+                const targetedIdFilterRe = /(?:^|[\s(])(?:"id"|\[id\]|\bid\b)\s*(?:=|in\b)/i;
                 const badCatalogQueries = observedQueries.filter((q) => (q.EntityName === 'MJ: Queries' || q.EntityName === 'MJ: Actions') && (q.IgnoreMaxRows || !targetedIdFilterRe.test(q.ExtraFilter)));
                 AssertEqual(badCatalogQueries.length, 0, `GraphStage must NEVER issue an unfiltered full-catalog query on MJ: Queries or MJ: Actions, saw: ${JSON.stringify(badCatalogQueries)}`);
             } catch (err) {

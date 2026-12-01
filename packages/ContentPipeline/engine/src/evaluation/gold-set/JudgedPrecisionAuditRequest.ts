@@ -1,24 +1,10 @@
 /**
  * @fileoverview D69 Human Spot-Audit via `MJ: AI Agent Requests`.
- *
- * Per Sponsor Rulings D49 & D69:
- *   - Every D49 cross-vendor judged precision run selects a seeded 20% human spot-audit sample
- *     (`HumanAuditSampleIndices`).
- *   - Rather than tracking human audits outside the product, {@link RaiseJudgedPrecisionAuditRequest}
- *     creates one `MJ: AI Agent Requests` row owned by the `Canon Reviewer` agent under request
- *     type `Canon Judged Precision Audit`.
- *   - The request presents each sampled concept or edge alongside its source document passage
- *     and **STRICTLY OMITS** the AI judge's verdict (`Supported`, `Confidence`, `Rationale`,
- *     `EvidenceQuote`) so the person evaluates independently (blind spot-audit).
- *   - Every raised request embeds an {@link AuditSampleIdentity} (`SampleSeed`, `ExtractorTier`,
- *     `EvaluatedAtIso`, SHA-256 `ItemSignature`) in `ResponseSchema` and the request header so
- *     {@link ReadJudgedPrecisionAuditReport} / {@link EvaluateJudgedPrecisionAuditResponse} refuse
- *     cross-sample or wrong-agent/request-type mismatches, strictly validate `ResponseData` against
- *     the stored `ResponseSchema` (`'supported'` | `'unsupported'` only), report terminal statuses
- *     (`Rejected`, `Canceled`, `Expired`) explicitly, and until every sampled item is validly
- *     answered report judged precision as **"not yet checked by a person"** with
- *     `MeetsTargetEligible: false` (never claiming the D50 target is met before human audit).
- *
+ * Selects the seeded 20% blind human spot-audit sample (`HumanAuditSampleIndices`), raises an
+ * `MJ: AI Agent Requests` row owned by `Canon Reviewer` (`Canon Judged Precision Audit`) omitting all
+ * AI judge verdict fields, embeds {@link AuditSampleIdentity} in `ResponseSchema`, and validates
+ * responses strictly (`'supported'` | `'unsupported'`) — reporting "not yet checked by a person"
+ * (`MeetsTargetEligible: false`) until every sampled item is validly answered.
  * @module @memberjunction/content-pipeline
  */
 
@@ -32,6 +18,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
+    JUDGED_PRECISION_SCHEMA_VERSION,
     type JudgedItemVerdict,
     type JudgedPrecisionSnapshot,
     RoundEvaluationMetric,
@@ -48,9 +35,6 @@ export const AUDIT_SAMPLE_IDENTITY_SCHEMA_VERSION = 'canon-d69-audit-sample/v1' 
 
 /** Maximum characters of source document passage excerpt embedded per audit item in the form help text. */
 const MAX_PASSAGE_EXCERPT_CHARS = 1_200; // Keeps 20-item AgentResponseForm readable in MJ's inbox UI
-
-/** Maximum characters of source document passage included per item in the markdown request body. */
-const MAX_REQUEST_BODY_PASSAGE_CHARS = 2_400; // Provides full surrounding context without bloating the request row
 
 /** Default request priority for D69 human spot-audit tasks (1–100 scale, 50 = Normal). */
 const DEFAULT_AUDIT_REQUEST_PRIORITY = 50; // Standard normal priority matching MJ: AI Agent Requests default
@@ -114,6 +98,10 @@ export interface BlindAuditSampleItem {
     /** Explicit non-parsed item terms (`ConceptName` or `EdgeSourceName`/`EdgeTargetName`/`EdgeTypeName`). */
     readonly SearchTerms: readonly string[];
     readonly DetailsSummary: string;
+    /** True when the evaluator located every required part of this item in the source document. */
+    readonly SourcePassageFound: boolean;
+    /** Missing parts when `SourcePassageFound` is `false`. */
+    readonly SourcePassageMissingParts?: readonly string[];
     readonly DocumentPassage: string;
 }
 
@@ -197,6 +185,15 @@ export interface JudgedPrecisionHumanAuditReport {
     readonly Comparisons: readonly HumanJudgeItemComparison[];
 }
 
+/** Refuses any snapshot whose `SchemaVersion` does not match {@link JUDGED_PRECISION_SCHEMA_VERSION} (Finding 177). */
+export function AssertSupportedJudgedPrecisionSchemaVersion(snapshot: JudgedPrecisionSnapshot): void {
+    if (snapshot.SchemaVersion !== JUDGED_PRECISION_SCHEMA_VERSION) {
+        throw new Error(
+            `D69 audit refused unsupported snapshot SchemaVersion '${String(snapshot.SchemaVersion)}' (expected '${JUDGED_PRECISION_SCHEMA_VERSION}'; regenerate the snapshot before raising or reading an audit request).`,
+        );
+    }
+}
+
 /** Builds the deterministic `ResponseSchema` question ID for a 0-based `Verdicts` index. */
 export function BuildAuditQuestionID(verdictIndex: number): string {
     return `audit_item_${verdictIndex}`;
@@ -207,6 +204,7 @@ export function BuildAuditQuestionID(verdictIndex: number): string {
  * verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
  */
 export function BuildAuditSampleIdentity(snapshot: JudgedPrecisionSnapshot): AuditSampleIdentity {
+    AssertSupportedJudgedPrecisionSchemaVersion(snapshot);
     const signatureEntries: string[] = [];
     for (const index of snapshot.HumanAuditSampleIndices) {
         const verdict: JudgedItemVerdict | undefined = snapshot.Verdicts[index];
@@ -312,17 +310,18 @@ function formatHelpTextPassageExcerpt(
 }
 
 /**
- * Builds the blind audit sample items from a {@link JudgedPrecisionSnapshot}.
+ * Builds the blind audit sample items from a v2.0.0 {@link JudgedPrecisionSnapshot}.
  * Strictly strips all AI judge verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
- * Prefers `verdict.SourcePassage` (the exact section shown to the AI judge); falls back to
- * `documentTextsByID` ONLY when `verdict.SourcePassage` is absent (older snapshots). Throws and
- * refuses the audit request if ANY sampled item lacks a valid source passage (Finding 173).
+ * Refuses any snapshot whose `SchemaVersion !== JUDGED_PRECISION_SCHEMA_VERSION`, refuses corrupt
+ * verdicts (`SourcePassageFound` missing or `SourcePassageFound === true` with blank `SourcePassage`),
+ * and explicitly marks items with `SourcePassageFound === false` without silently substituting other text (Finding 177).
  */
 export function BuildBlindAuditSampleItems(
     snapshot: JudgedPrecisionSnapshot,
-    documentTextsByID: ReadonlyMap<string, string> = new Map<string, string>(),
+    _documentTextsByID: ReadonlyMap<string, string> = new Map<string, string>(),
     documentTitlesByID?: ReadonlyMap<string, string>,
 ): BlindAuditSampleItem[] {
+    AssertSupportedJudgedPrecisionSchemaVersion(snapshot);
     const items: BlindAuditSampleItem[] = [];
     for (const index of snapshot.HumanAuditSampleIndices) {
         const verdict: JudgedItemVerdict | undefined = snapshot.Verdicts[index];
@@ -331,36 +330,31 @@ export function BuildBlindAuditSampleItems(
                 `D69 audit sample index ${index} is out of bounds for snapshot with ${snapshot.Verdicts.length} verdict(s).`,
             );
         }
-        const searchTerms = BuildAuditSearchTerms(verdict);
-        let passage: string | null = null;
-        if (verdict.SourcePassage !== undefined) {
-            const trimmedRecorded = verdict.SourcePassage.trim();
-            if (trimmedRecorded.length === 0) {
-                throw new Error(
-                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (recorded verdict.SourcePassage is empty or whitespace-only).`,
-                );
-            }
-            passage = trimmedRecorded;
-        } else {
-            const rawDoc = documentTextsByID.get(verdict.DocumentID);
-            if (rawDoc === undefined) {
-                throw new Error(
-                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (verdict.SourcePassage is absent and source document '${verdict.DocumentID}' is missing from DocumentTextsByID).`,
-                );
-            }
-            if (rawDoc.trim().length === 0) {
-                throw new Error(
-                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (source document '${verdict.DocumentID}' is empty or whitespace-only).`,
-                );
-            }
-            passage = ExtractSourcePassageForAuditItem(rawDoc, searchTerms, MAX_REQUEST_BODY_PASSAGE_CHARS);
-            if (passage === null || passage.trim().length === 0) {
-                throw new Error(
-                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage matching its terms in ${rawDoc.trim().length}-character source document '${verdict.DocumentID}'.`,
-                );
-            }
+        if (typeof verdict.SourcePassageFound !== 'boolean') {
+            throw new Error(
+                `D69 audit request refused: sampled item ${index} ('${verdict.Label}') is missing boolean SourcePassageFound.`,
+            );
         }
+        const searchTerms = BuildAuditSearchTerms(verdict);
         const docTitle = documentTitlesByID?.get(verdict.DocumentID) ?? verdict.DocumentID;
+        let documentPassage: string;
+        if (verdict.SourcePassageFound) {
+            const trimmedPassage = typeof verdict.SourcePassage === 'string' ? verdict.SourcePassage.trim() : '';
+            if (trimmedPassage.length === 0) {
+                throw new Error(
+                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (verdict.SourcePassage is empty or whitespace-only).`,
+                );
+            }
+            documentPassage = trimmedPassage;
+        } else {
+            const missingParts =
+                verdict.SourcePassageMissingParts && verdict.SourcePassageMissingParts.length > 0
+                    ? verdict.SourcePassageMissingParts
+                    : [verdict.Label];
+            documentPassage =
+                `[Source passage not located in document '${verdict.DocumentID}' (${docTitle}) ` +
+                `for part(s): ${missingParts.join(', ')} — open full source document to verify.]`;
+        }
         items.push({
             VerdictIndex: index,
             QuestionID: BuildAuditQuestionID(index),
@@ -370,7 +364,11 @@ export function BuildBlindAuditSampleItems(
             Label: verdict.Label,
             SearchTerms: searchTerms,
             DetailsSummary: verdict.DetailsSummary,
-            DocumentPassage: passage,
+            SourcePassageFound: verdict.SourcePassageFound,
+            ...(verdict.SourcePassageMissingParts && verdict.SourcePassageMissingParts.length > 0
+                ? { SourcePassageMissingParts: [...verdict.SourcePassageMissingParts] }
+                : {}),
+            DocumentPassage: documentPassage,
         });
     }
     return items;
@@ -566,6 +564,7 @@ export function EvaluateJudgedPrecisionAuditResponse(
     request: AuditRequestRecordView | null,
     options?: EvaluateJudgedPrecisionAuditOptions,
 ): JudgedPrecisionHumanAuditReport {
+    AssertSupportedJudgedPrecisionSchemaVersion(snapshot);
     const requiredCount = snapshot.HumanAuditSampleIndices.length;
     if (!request) {
         return {
@@ -748,6 +747,7 @@ export async function ReadJudgedPrecisionAuditReport(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<JudgedPrecisionHumanAuditReport> {
+    AssertSupportedJudgedPrecisionSchemaVersion(snapshot);
     if (!requestID || requestID.trim().length === 0) {
         return EvaluateJudgedPrecisionAuditResponse(snapshot, null);
     }

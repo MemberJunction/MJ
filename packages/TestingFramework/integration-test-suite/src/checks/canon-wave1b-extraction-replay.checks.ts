@@ -68,6 +68,8 @@ import {
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
+    type IGraphOverlayStore,
+    JUDGED_PRECISION_SCHEMA_VERSION,
     KNOWN_GRAPH_EDGE_TYPES,
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
     ManagedPromptConceptSynthesizer,
@@ -86,6 +88,7 @@ import {
     type JudgedPrecisionSnapshot,
     type ModelTierBaselineSnapshot,
 } from '@memberjunction/content-pipeline';
+import { UUIDSet } from '@memberjunction/global';
 import {
     Assert,
     AssertEqual,
@@ -109,7 +112,7 @@ function locateRepoRoot(): string {
     throw new Error(`Could not locate MJ repository root from ${process.cwd()}`);
 }
 
-class ReplaySg5OverlayStore {
+class ReplaySg5OverlayStore implements IGraphOverlayStore {
     public ExistingConcepts: ExistingGraphConceptSeed[] = [];
     public GroundingTargets: SchemaGroundingTarget[] = [];
     public Chunks: ContentChunkSeedInput[] = [];
@@ -118,6 +121,27 @@ class ReplaySg5OverlayStore {
 
     public async LoadExistingConcepts(): Promise<ExistingGraphConceptSeed[]> {
         return this.ExistingConcepts;
+    }
+
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(
+            this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID),
+        );
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(
+        _graphID: string,
+        names: readonly string[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+        if (wanted.size === 0) return [];
+        return this.ExistingConcepts.filter(
+            (c) =>
+                c.Status === 'Rejected' &&
+                (wanted.has(c.Name.trim().toLowerCase()) ||
+                    (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))),
+        );
     }
 
     public async FilterConceptsReadableByItemReaders(
@@ -568,7 +592,7 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
     const expectedRequestTypeID = typeRes.Results![0].ID;
 
     const snapshot: JudgedPrecisionSnapshot = {
-        SchemaVersion: 'canon-wave1b-judged-precision/v1',
+        SchemaVersion: JUDGED_PRECISION_SCHEMA_VERSION,
         EvaluatedAtIso: '2026-11-30T23:45:00.000Z',
         JudgeConfigurationName: CANON_JUDGE_AI_CONFIGURATION_NAME,
         JudgeConfigurationID: '8AB014FB-C07A-4753-BB4B-17F8A1304D29',
@@ -591,6 +615,7 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
         ConceptSupportedCount: 1,
         EdgeEvaluatedCount: 1,
         EdgeSupportedCount: 1,
+        MissingPassageCount: 0,
         TotalJudgeCostUSD: 0.01,
         JudgeCostUnknown: false,
         PromptRunIDs: ['it203-d69-pr-1', 'it203-d69-pr-2'],
@@ -601,6 +626,7 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 Label: 'Dues Grace Period',
                 ConceptName: 'Dues Grace Period',
                 SourcePassage: 'Section 4.2: Members receive a 60-day Dues Grace Period after invoice issuance.',
+                SourcePassageFound: true,
                 DetailsSummary: 'Policy granting a 60-day dues grace period after invoice issuance.',
                 Supported: true,
                 Confidence: 0.97,
@@ -619,6 +645,7 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 EdgeTypeName: 'Describes',
                 EdgeTargetName: 'Dues Grace Period',
                 SourcePassage: 'The Billing Guide describes the Dues Grace Period and membership renewal rules.',
+                SourcePassageFound: true,
                 DetailsSummary: 'The Billing Guide describes the Dues Grace Period policy.',
                 Supported: true,
                 Confidence: 0.91,

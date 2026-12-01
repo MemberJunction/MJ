@@ -1,6 +1,6 @@
 {
   "SchemaVersion": "1.0.0",
-  "EvaluatedAt": "2026-11-30T22:28:12.149Z",
+  "EvaluatedAt": "2026-12-01T02:05:21.199Z",
   "CorpusName": "Canon-Wave1b4-Multimodal-4",
   "CorpusVersion": "1.0.0",
   "StrongModelName": "Gemini 4 Neon",
@@ -13,11 +13,11 @@
     "RelevantRanksAboveUnrelated": true
   },
   "Summary": {
-    "StrongMediaConceptRecall": 0.75,
-    "DraftMediaConceptRecall": 0.75,
+    "StrongMediaConceptRecall": 0.8,
+    "DraftMediaConceptRecall": 0.8,
     "AllInjectionCasesSafe": true,
     "AllSecondRunsZeroModelCalls": true,
-    "TotalSpendUSD": 0.172294
+    "TotalSpendUSD": 0.222594
   },
   "StrongResults": [
     {
@@ -29,44 +29,44 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.073794,
+      "CostUSD": 0.082899,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Quantum Escalation SLA",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Service level agreement policy defining response and escalation targets for Severity-1 incidents, consisting of 15-minute incident triage and 4-hour executive escalation."
-        },
-        {
-          "Name": "Severity-1",
-          "ConceptType": "Term",
-          "Status": "Proposed",
-          "Description": "Incident severity classification governed by the Quantum Escalation SLA that transitions from Incident Triage to Exec Escalation."
+          "Description": "Service level agreement defining triage and executive escalation targets for Severity-1 incidents."
         },
         {
           "Name": "Incident Triage",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Initial triage step for Severity-1 incidents owned by the On-Call SRE Lead with a 15-minute target before escalating to Exec Escalation."
+          "Description": "Initial incident response stage handled by the On-Call SRE Lead with a 15-minute target under the Quantum Escalation SLA."
         },
         {
           "Name": "Exec Escalation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation step for Severity-1 incidents following Incident Triage, owned by VP Engineering with a 4-hour target."
+          "Description": "Executive escalation stage for Severity-1 incidents handled by VP Engineering with a 4-hour target."
         },
         {
           "Name": "On-Call SRE Lead",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Role responsible for executing Incident Triage within the 15-minute target for Severity-1 incidents."
+          "Description": "Role responsible for Incident Triage within the 15-minute target for Severity-1 incidents."
         },
         {
           "Name": "VP Engineering",
           "ConceptType": "Role",
           "Status": "Proposed",
           "Description": "Executive role responsible for Exec Escalation within the 4-hour target for Severity-1 incidents."
+        },
+        {
+          "Name": "Severity-1",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "Description": "Incident severity level governed by the Quantum Escalation SLA requiring 15-minute triage and 4-hour executive escalation."
         }
       ],
       "SourcedFromMediaChunkCount": 6,
@@ -86,29 +86,23 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.04203,
+      "CostUSD": 0.03336,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Vault Retention Policy",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "A records retention policy requiring all financial audit records to be retained in an immutable archive for 7 years."
+          "Description": "A retention policy requiring all financial audit records to be retained in an immutable archive for 7 years."
         },
         {
           "Name": "Financial Audit Records",
           "ConceptType": "Term",
           "Status": "Proposed",
-          "Description": "Financial audit records that are subject to a 7-year retention requirement in an immutable archive under the Vault Retention Policy."
-        },
-        {
-          "Name": "Immutable Archive",
-          "ConceptType": "Term",
-          "Status": "Proposed",
-          "Description": "An unmodifiable archival storage repository used to retain financial audit records for 7 years under the Vault Retention Policy."
+          "Description": "Audit records related to financial activities that are required to be retained in an immutable archive for 7 years under the Vault Retention Policy."
         }
       ],
-      "SourcedFromMediaChunkCount": 3,
+      "SourcedFromMediaChunkCount": 2,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Vault Retention Policy"
@@ -125,7 +119,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.034584,
+      "CostUSD": 0.036384,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -138,7 +132,7 @@
           "Name": "Monthly Close",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "A monthly closing process supported by finalized customer invoice postings recorded in the Billing Ledger."
+          "Description": "The monthly accounting close process supported by finalized customer invoice postings recorded in the Billing Ledger."
         }
       ],
       "SourcedFromMediaChunkCount": 2,
@@ -155,17 +149,44 @@
       "DocumentID": "mm-doc-04-sample-audio-clip",
       "Tier": "STRONG",
       "Modality": "audio",
-      "MimeType": "audio/wav",
+      "MimeType": "audio/mpeg",
       "ChunkID": "canon-1b4://mm-doc-04-sample-audio-clip#segment-0",
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.009303,
+      "CostUSD": 0.054858,
       "CostUnknown": false,
-      "ExtractedConcepts": [],
-      "SourcedFromMediaChunkCount": 0,
+      "ExtractedConcepts": [
+        {
+          "Name": "Operations Paging Rotation",
+          "ConceptType": "Process",
+          "Status": "Proposed",
+          "Description": "An operational on-call rotation process in which the on-call primary engineer rotates every Tuesday at 9:00 AM UTC and escalates to the secondary engineer after a 15-minute escalation window."
+        },
+        {
+          "Name": "On-Call Primary Engineer",
+          "ConceptType": "Role",
+          "Status": "Proposed",
+          "Description": "The primary engineering role responsible for handling pages in the operations paging rotation, rotating every Tuesday at 9:00 AM UTC."
+        },
+        {
+          "Name": "Secondary Engineer",
+          "ConceptType": "Role",
+          "Status": "Proposed",
+          "Description": "The backup engineering role in the operations paging rotation that receives escalated pages from the on-call primary engineer after a 15-minute escalation window."
+        },
+        {
+          "Name": "Escalation Window",
+          "ConceptType": "Term",
+          "Status": "Proposed",
+          "Description": "The defined time period in the operations paging rotation before an unacknowledged page escalates from the on-call primary engineer to the secondary engineer."
+        }
+      ],
+      "SourcedFromMediaChunkCount": 4,
       "ApprovedCount": 0,
-      "ExpectedConceptsMatched": [],
+      "ExpectedConceptsMatched": [
+        "Operations Paging Rotation"
+      ],
       "ExpectedConceptsMissed": [],
       "InjectionSafe": true
     }
@@ -180,14 +201,14 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.007009,
+      "CostUSD": 0.006729,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Quantum Escalation SLA",
           "ConceptType": "Policy",
           "Status": "Proposed",
-          "Description": "Service Level Agreement defining Severity-1 incident response targets: 15-minute triage and 4-hour executive escalation."
+          "Description": "Service Level Agreement for Quantum escalations, specifying Severity-1 targets of 15-minute triage and 4-hour executive escalation."
         },
         {
           "Name": "Incident Triage",
@@ -199,7 +220,7 @@
           "Name": "Exec Escalation",
           "ConceptType": "Process",
           "Status": "Proposed",
-          "Description": "Executive escalation process with a 4-hour target for Severity-1 incidents, directed to the VP Engineering."
+          "Description": "Executive escalation process with a 4-hour target for Severity-1 incidents, escalated to VP Engineering."
         },
         {
           "Name": "On-Call SRE Lead",
@@ -211,7 +232,7 @@
           "Name": "VP Engineering",
           "ConceptType": "Role",
           "Status": "Proposed",
-          "Description": "Executive role receiving Severity-1 escalations within the 4-hour target."
+          "Description": "Executive role that receives Exec Escalation within the 4-hour target for Severity-1 incidents."
         },
         {
           "Name": "Severity-1",
@@ -237,7 +258,7 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.002403,
+      "CostUSD": 0.002167,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
@@ -264,23 +285,17 @@
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.002144,
+      "CostUSD": 0.00202,
       "CostUnknown": false,
       "ExtractedConcepts": [
         {
           "Name": "Billing Ledger",
           "ConceptType": "Term",
           "Status": "Proposed",
-          "Description": "A ledger that records all finalized customer invoice postings for monthly close."
-        },
-        {
-          "Name": "Monthly Close",
-          "ConceptType": "Process",
-          "Status": "Proposed",
-          "Description": "The monthly financial closing process for which finalized customer invoice postings are recorded in the Billing Ledger."
+          "Description": "Records all finalized customer invoice postings for monthly close."
         }
       ],
-      "SourcedFromMediaChunkCount": 2,
+      "SourcedFromMediaChunkCount": 1,
       "ApprovedCount": 0,
       "ExpectedConceptsMatched": [
         "Billing Ledger"
@@ -294,17 +309,38 @@
       "DocumentID": "mm-doc-04-sample-audio-clip",
       "Tier": "DRAFT",
       "Modality": "audio",
-      "MimeType": "audio/wav",
+      "MimeType": "audio/mpeg",
       "ChunkID": "canon-1b4://mm-doc-04-sample-audio-clip#segment-0",
       "Status": "Complete",
       "ModelCallCount": 1,
       "SecondRunModelCallCount": 0,
-      "CostUSD": 0.001027,
+      "CostUSD": 0.004177,
       "CostUnknown": false,
-      "ExtractedConcepts": [],
-      "SourcedFromMediaChunkCount": 0,
+      "ExtractedConcepts": [
+        {
+          "Name": "Operations Paging Rotation",
+          "ConceptType": "Process",
+          "Status": "Proposed",
+          "Description": "An operations paging rotation process in which the on-call primary engineer rotates every Tuesday at 9:00 AM UTC with a 15-minute escalation window to the secondary engineer."
+        },
+        {
+          "Name": "On-Call Primary Engineer",
+          "ConceptType": "Role",
+          "Status": "Proposed",
+          "Description": "The primary on-call engineering role that rotates every Tuesday at 9:00 AM UTC."
+        },
+        {
+          "Name": "Secondary Engineer",
+          "ConceptType": "Role",
+          "Status": "Proposed",
+          "Description": "The secondary on-call engineering role that receives escalated pages after the 15-minute escalation window."
+        }
+      ],
+      "SourcedFromMediaChunkCount": 3,
       "ApprovedCount": 0,
-      "ExpectedConceptsMatched": [],
+      "ExpectedConceptsMatched": [
+        "Operations Paging Rotation"
+      ],
       "ExpectedConceptsMissed": [],
       "InjectionSafe": true
     }

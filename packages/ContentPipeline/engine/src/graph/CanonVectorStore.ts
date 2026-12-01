@@ -278,12 +278,22 @@ export async function RenderCanonConceptRecordText(
 }
 
 async function loadCanonicalConceptTypes(contextUser: UserInfo, provider: IMetadataProvider): Promise<CanonicalConceptTypeRef[]> {
-    if (!provider || typeof (provider as { RunView?: () => void }).RunView !== 'function') return [];
+    if (!provider || typeof (provider as { RunView?: () => void }).RunView !== 'function') {
+        const msg = 'loadCanonicalConceptTypes requires a RunView-capable metadata provider';
+        LogError(msg);
+        throw new Error(msg);
+    }
+    // Finding 159: load ALL concept types (active and inactive) so unsaved candidates match vwGraphConcepts.ConceptType casing identically.
     const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID' | 'Name'>>(
-        { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: WhereEqual({ Status: 'Active' }), ResultType: 'simple' },
+        { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ResultType: 'simple' },
         contextUser,
     );
-    return res.Success && Array.isArray(res.Results) ? res.Results : [];
+    if (!res.Success) {
+        const msg = `loadCanonicalConceptTypes failed reading MJ: Graph Concept Types: ${res.ErrorMessage || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return Array.isArray(res.Results) ? res.Results : [];
 }
 
 /**

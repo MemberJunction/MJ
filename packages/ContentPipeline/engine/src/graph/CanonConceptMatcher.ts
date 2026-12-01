@@ -17,7 +17,8 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import type { MJUserEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -42,7 +43,6 @@ import type { GraphExtractionCostTracker } from '../stages/GraphExtractionCostTr
 import type { ExtractionRunState } from '../stages/GraphStageRunState.js';
 import { FilterReadableConcepts } from '../stages/GraphStageSectionPersister.js';
 import type { IGraphOverlayStore } from '../stages/GraphStage.js';
-import { LoadRejectedConceptIDs } from './CanonEmbeddingConfig.js';
 import {
     RenderCanonConceptRecordText,
     ResolveCanonicalConceptTypeName,
@@ -203,6 +203,65 @@ export function ValidateConceptMatchPayload(
     };
 }
 
+/** Per-provider cache of the active System/Owner `UserInfo` used to isolate unreadable rejected-concept prompt runs (D50, Finding 179). */
+const isolatedSystemUserCache = new WeakMap<IMetadataProvider, Promise<UserInfo | null>>();
+
+/**
+ * Resolves an active System or Owner `UserInfo` for server-side isolated rejected-concept checks so
+ * persisted `MJ: AI Prompt Runs` rows are NEVER attributed to or readable by a non-admin author (D50, Finding 179).
+ */
+async function resolveIsolatedSystemUser(provider: IMetadataProvider, authorUser: UserInfo): Promise<UserInfo | null> {
+    if (!provider || typeof (provider as { RunView?: unknown }).RunView !== 'function') {
+        return provider?.CurrentUser?.Type === 'Owner' ? provider.CurrentUser : null;
+    }
+    let pending = isolatedSystemUserCache.get(provider);
+    if (!pending) {
+        pending = (async (): Promise<UserInfo | null> => {
+            const queryUser = provider.CurrentUser ?? authorUser;
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email' | 'FirstName' | 'LastName' | 'Type' | 'IsActive'>>(
+                { EntityName: 'MJ: Users', Fields: ['ID', 'Name', 'Email', 'FirstName', 'LastName', 'Type', 'IsActive'], ExtraFilter: `(Name = 'System' OR Type = 'Owner') AND IsActive = 1`, ResultType: 'simple' },
+                queryUser,
+            );
+            if (!res.Success) {
+                LogError(`ManagedPromptConceptResolutionModel: failed resolving System/Owner user for isolated check: ${res.ErrorMessage}`);
+                isolatedSystemUserCache.delete(provider);
+                return null;
+            }
+            const activeRows = (res.Results ?? []).filter((u) => Boolean(u.ID) && u.IsActive !== false);
+            const candidates = [
+                ...activeRows.filter((u) => !UUIDsEqual(u.ID, authorUser.ID) && u.Name?.trim().toLowerCase() === 'system'),
+                ...activeRows.filter((u) => !UUIDsEqual(u.ID, authorUser.ID) && u.Type === 'Owner'),
+                ...activeRows.filter((u) => u.Name?.trim().toLowerCase() === 'system' || u.Type === 'Owner'),
+            ];
+            if (candidates.length === 0) { isolatedSystemUserCache.delete(provider); return null; }
+            const rolesRes = await rv.RunView<{ UserID: string; RoleID: string; Role: string }>(
+                { EntityName: 'MJ: User Roles', Fields: ['UserID', 'RoleID', 'Role'], ExtraFilter: candidates.map((u) => `UserID = '${u.ID.replace(/'/g, "''")}'`).join(' OR '), ResultType: 'simple' },
+                queryUser,
+            );
+            if (!rolesRes.Success) {
+                LogError(`ManagedPromptConceptResolutionModel: failed loading MJ: User Roles for isolated System/Owner user: ${rolesRes.ErrorMessage}`);
+                isolatedSystemUserCache.delete(provider);
+                return null;
+            }
+            const rolesByUser = new UUIDMap<Array<{ UserID: string; RoleID: string; Role: string }>>();
+            for (const ur of rolesRes.Results ?? []) {
+                const list = rolesByUser.Get(ur.UserID) ?? [];
+                list.push(ur);
+                rolesByUser.Set(ur.UserID, list);
+            }
+            const preferred = candidates.find((u) => (rolesByUser.Get(u.ID)?.length ?? 0) > 0) ?? candidates[0];
+            return new UserInfo(provider, { ID: preferred.ID, Name: preferred.Name, Email: preferred.Email, FirstName: preferred.FirstName, LastName: preferred.LastName, Type: preferred.Type, IsActive: true, UserRoles: rolesByUser.Get(preferred.ID) ?? [] });
+        })().catch((err) => {
+            isolatedSystemUserCache.delete(provider);
+            LogError(`ManagedPromptConceptResolutionModel: resolving System/Owner user threw: ${err instanceof Error ? err.message : String(err)}`);
+            return null;
+        });
+        isolatedSystemUserCache.set(provider, pending);
+    }
+    return pending;
+}
+
 /**
  * Production {@link IConceptResolutionModel} backed by MJ's managed prompt
  * `"Graph Concept Resolution"` via `AIPromptRunner`.
@@ -213,8 +272,18 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
     }
 
     public async ResolveConcept(request: ConceptResolutionModelRequest): Promise<ConceptResolutionModelResponse> {
+        let isolatedSystemUser: UserInfo | null = null;
+        if (request.IsIsolatedRejectedCheck) {
+            isolatedSystemUser = await resolveIsolatedSystemUser(request.Provider, request.ContextUser);
+            if (!isolatedSystemUser && request.ContextUser?.Type !== 'Owner') {
+                throw new GraphModelExtractionError(
+                    'Isolated rejected-concept check could not resolve an active System/Owner user for prompt-run isolation',
+                );
+            }
+        }
+        const effectiveUser = isolatedSystemUser ?? request.ContextUser;
         const engine = AIEngine.Instance;
-        await engine.Config(false, request.ContextUser, request.Provider);
+        await engine.Config(false, effectiveUser, request.Provider);
         const target = CONCEPT_RESOLUTION_PROMPT_NAME.toLowerCase();
         const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target && p.Status === 'Active');
         if (!prompt) {
@@ -223,7 +292,7 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
             );
         }
 
-        const params = this.BuildPromptParams(prompt, request);
+        const params = this.BuildPromptParams(prompt, request, isolatedSystemUser);
         const runner = this.CreatePromptRunner();
         let runResult: AIPromptRunResult<ExtractionRawRecord>;
         try {
@@ -256,15 +325,27 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
         };
     }
 
-    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88). */
+    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88, D50 Finding 179). */
     public BuildPromptParams(
         prompt: MJAIPromptEntityExtended,
         request: ConceptResolutionModelRequest,
+        isolatedSystemUser?: UserInfo | null,
     ): AIPromptParams {
         const params = new AIPromptParams();
         params.prompt = prompt;
-        params.contextUser = request.ContextUser;
         params.provider = request.Provider;
+        if (request.IsIsolatedRejectedCheck) {
+            // Finding 179 (D50): isolate prompt-run ownership to System/Owner and clear any agent/parent linkage
+            // so the author NEVER owns or reads a prompt run containing unreadable rejected concept details.
+            params.contextUser = isolatedSystemUser ?? request.ContextUser;
+            if (isolatedSystemUser?.ID) {
+                params.UserID = isolatedSystemUser.ID;
+            }
+            params.agentId = undefined;
+            params.parentPromptRunId = undefined;
+        } else {
+            params.contextUser = request.ContextUser;
+        }
         if (request.OverlayConfig.AIConfigurationID) {
             params.configurationId = request.OverlayConfig.AIConfigurationID;
         }
@@ -378,16 +459,12 @@ export async function MatchSectionConcepts(
     const graphID = overlayConfig.GraphID!;
     const loadRejected =
         params.LoadRejectedIDs ??
-        (store?.LoadRejectedConceptIDs
-            ? (gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]) =>
-                  store.LoadRejectedConceptIDs!(gid, ids, context.ContextUser, context.Provider, seeds)
-            : store !== null
-              ? async (_gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]): Promise<UUIDSet> => {
-                    const wanted = new UUIDSet(ids);
-                    return new UUIDSet((seeds ?? []).filter((s) => s.Status === 'Rejected' && wanted.Has(s.ConceptID)).map((s) => s.ConceptID));
-                }
-              : (gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]) =>
-                    LoadRejectedConceptIDs(gid, ids, context.Provider, context.ContextUser, seeds));
+        (store
+            ? (gid: string, ids: readonly string[]) =>
+                  store.LoadRejectedConceptIDs(gid, ids, context.ContextUser, context.Provider)
+            : () => {
+                  throw new Error('MatchSectionConcepts requires an IGraphOverlayStore or LoadRejectedIDs callback to check rejected concepts');
+              });
 
     const outConcepts: SynthesizedGraphConcept[] = [];
     let workingEdges: SynthesizedGraphEdge[] = [...inputEdges];
@@ -495,21 +572,53 @@ export async function MatchSectionConcepts(
         }
         if (unreadableRejectedScored.length > 0) {
             const offeredUnreadableRejected = toMatcherCandidates(unreadableRejectedScored, allRejectedNeighbors);
-            const isolatedRes = await invokeConceptResolutionModel({
-                Candidate: candidate,
-                OfferedNeighbors: offeredUnreadableRejected,
-                SectionContext: sectionContext,
-                OverlayConfig: overlayConfig,
-                Run: run,
-                Context: context,
-                CostTracker: costTracker,
-                SpendKey: spendKey,
-                ResolutionModel: resolutionModel,
-                SectionID: section.SectionID,
-                IsIsolatedRejectedCheck: true,
-            });
+            let isolatedRes: InvokeMatcherOutcome;
+            try {
+                isolatedRes = await invokeConceptResolutionModel({
+                    Candidate: candidate,
+                    OfferedNeighbors: offeredUnreadableRejected,
+                    SectionContext: sectionContext,
+                    OverlayConfig: overlayConfig,
+                    Run: run,
+                    Context: context,
+                    CostTracker: costTracker,
+                    SpendKey: spendKey,
+                    ResolutionModel: resolutionModel,
+                    SectionID: section.SectionID,
+                    IsIsolatedRejectedCheck: true,
+                });
+            } catch (err) {
+                if (context.Signal.aborted) {
+                    throw err;
+                }
+                if (run.CostUnknown || costTracker.IsCostUnknown?.(spendKey)) {
+                    run.CostUnknown = true;
+                    return failMatch(`Concept resolution for '${candidate.Name}' halted because a model call had unknown cost`);
+                }
+                if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
+                    run.StoppedAtCostCap = true;
+                    return failMatch(`Concept resolution for '${candidate.Name}' halted at cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD)`);
+                }
+                // Finding 179 (D50): isolated rejected-concept check failure MUST fail CLOSED uniformly as "not written"
+                // rather than failing the section (which would distinguish a hidden rejected concept from normal suppression).
+                workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
+                rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                LogStatus(
+                    `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated rejected-concept check threw: ${err instanceof Error ? err.message : String(err)}).`,
+                );
+                continue;
+            }
             if (!isolatedRes.Ok || !isolatedRes.Verdict) {
-                return failMatch(isolatedRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`);
+                if (isolatedRes.Halted || run.CostUnknown || costTracker.IsCostUnknown?.(spendKey) || run.StoppedAtCostCap) {
+                    return failMatch(isolatedRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`);
+                }
+                // Finding 179 (D50): invalid verdict in the isolated check fails CLOSED uniformly as "not written".
+                workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
+                rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                LogStatus(
+                    `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated rejected-concept check returned invalid verdict: ${isolatedRes.Reason ?? 'invalid matcher verdict'}).`,
+                );
+                continue;
             }
             if (isolatedRes.Verdict.Decision !== 'distinct' && isolatedRes.Verdict.MatchedConceptID) {
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, isolatedRes.Verdict.MatchedConceptID);
@@ -722,6 +831,7 @@ interface InvokeMatcherParams {
 
 interface InvokeMatcherOutcome {
     readonly Ok: boolean;
+    readonly Halted?: boolean;
     readonly Verdict?: ValidatedConceptMatchVerdict;
     readonly Reason?: string;
 }
@@ -730,11 +840,11 @@ async function invokeConceptResolutionModel(params: InvokeMatcherParams): Promis
     const { Candidate: candidate, OfferedNeighbors: offered, SectionContext: sectionContext, OverlayConfig: overlayConfig, Run: run, Context: context, CostTracker: costTracker, SpendKey: spendKey, ResolutionModel: resolutionModel, SectionID: sectionID, IsIsolatedRejectedCheck: isIsolated } = params;
     if (costTracker.IsCostUnknown?.(spendKey)) {
         run.CostUnknown = true;
-        return { Ok: false, Reason: `Concept resolution for '${candidate.Name}' halted because an earlier call had unknown cost` };
+        return { Ok: false, Halted: true, Reason: `Concept resolution for '${candidate.Name}' halted because an earlier call had unknown cost` };
     }
     if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
         run.StoppedAtCostCap = true;
-        return { Ok: false, Reason: `Concept resolution for '${candidate.Name}' halted at cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD)` };
+        return { Ok: false, Halted: true, Reason: `Concept resolution for '${candidate.Name}' halted at cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD)` };
     }
 
     let modelRes: ConceptResolutionModelResponse;
@@ -805,12 +915,7 @@ function parseRawMatcherObject(raw: ExtractionRawValue): Record<string, Extracti
     return null;
 }
 
-function recordMatcherSpend(
-    costUSD: number | null | undefined,
-    run: ExtractionRunState,
-    costTracker: GraphExtractionCostTracker,
-    spendKey: string,
-): void {
+function recordMatcherSpend(costUSD: number | null | undefined, run: ExtractionRunState, costTracker: GraphExtractionCostTracker, spendKey: string): void {
     // Finding 106: a resolved model call with null or undefined cost is unknown, never 0.
     if (costUSD === null || costUSD === undefined) {
         run.CostUnknown = true;
@@ -822,43 +927,25 @@ function recordMatcherSpend(
 
 function isNovelSurfaceName(candidateName: string, matched: ExistingGraphConceptSeed): boolean {
     const target = nameKey(candidateName);
-    if (nameKey(matched.Name) === target) {
-        return false;
-    }
+    if (nameKey(matched.Name) === target) return false;
     return !(matched.Synonyms ?? []).some((s) => nameKey(s) === target);
 }
 
 function matchesPlaceholder(endpointID: string, conceptName: string): boolean {
-    if (!endpointID.startsWith('concept:')) {
-        return false;
-    }
-    return nameKey(endpointID.slice('concept:'.length)) === nameKey(conceptName);
+    return endpointID.startsWith('concept:') && nameKey(endpointID.slice('concept:'.length)) === nameKey(conceptName);
 }
 
-function dropEdgesForConcept(
-    edges: readonly SynthesizedGraphEdge[],
-    conceptName: string,
-    conceptID?: string,
-): SynthesizedGraphEdge[] {
+function dropEdgesForConcept(edges: readonly SynthesizedGraphEdge[], conceptName: string, conceptID?: string): SynthesizedGraphEdge[] {
     return edges.filter((edge) => {
-        const srcMatches =
-            matchesPlaceholder(edge.SourceRecordID, conceptName) ||
-            (conceptID ? UUIDsEqual(edge.SourceRecordID, conceptID) : false);
-        const tgtMatches =
-            matchesPlaceholder(edge.TargetRecordID, conceptName) ||
-            (conceptID ? UUIDsEqual(edge.TargetRecordID, conceptID) : false);
+        const srcMatches = matchesPlaceholder(edge.SourceRecordID, conceptName) || (conceptID ? UUIDsEqual(edge.SourceRecordID, conceptID) : false);
+        const tgtMatches = matchesPlaceholder(edge.TargetRecordID, conceptName) || (conceptID ? UUIDsEqual(edge.TargetRecordID, conceptID) : false);
         return !srcMatches && !tgtMatches;
     });
 }
 
 function isSelfLoopEdge(edge: SynthesizedGraphEdge): boolean {
-    if (edge.SourceEntityName.trim().toLowerCase() !== edge.TargetEntityName.trim().toLowerCase()) {
-        return false;
-    }
-    return (
-        UUIDsEqual(edge.SourceRecordID, edge.TargetRecordID) ||
-        edge.SourceRecordID.trim().toLowerCase() === edge.TargetRecordID.trim().toLowerCase()
-    );
+    if (edge.SourceEntityName.trim().toLowerCase() !== edge.TargetEntityName.trim().toLowerCase()) return false;
+    return UUIDsEqual(edge.SourceRecordID, edge.TargetRecordID) || edge.SourceRecordID.trim().toLowerCase() === edge.TargetRecordID.trim().toLowerCase();
 }
 
 function rewriteEdgesForSameMatch(

@@ -40,6 +40,7 @@
     "jszip": "^3.10.1"
   },
   "devDependencies": {
+    "@memberjunction/ai": "6.3.0-edge.2",
     "@types/node": "24.10.11",
     "typescript": "^5.9.3",
     "vitest": "^3.1.1"

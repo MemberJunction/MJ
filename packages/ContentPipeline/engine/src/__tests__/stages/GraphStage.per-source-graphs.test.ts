@@ -117,6 +117,18 @@ class MultiGraphTestStore implements IGraphOverlayStore {
         this.Hashes.set(`${itemID}::${graphID.toLowerCase()}`, { ...hashes });
     }
 
+    public async LoadRejectedConceptIDs(graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet((this.ExistingByGraph.Get(graphID) ?? []).filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return (this.ExistingByGraph.Get(graphID) ?? []).filter(
+            (c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))),
+        );
+    }
+
     public async UpsertConcept(graphID: string, c: SynthesizedGraphConcept, status: string): Promise<string> {
         if (this.FailUpsertForGraphs.Has(graphID)) {
             throw new Error(`Write denied on graph '${graphID}'`);

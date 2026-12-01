@@ -28,10 +28,7 @@ import {
     ManagedPromptConceptResolutionModel,
     type IConceptResolutionModel,
 } from '../graph/CanonConceptMatcher.js';
-import {
-    LoadRejectedConceptIDs,
-    type CanonEmbeddingConfigResolved,
-} from '../graph/CanonEmbeddingConfig.js';
+import type { CanonEmbeddingConfigResolved } from '../graph/CanonEmbeddingConfig.js';
 import {
     BuildConceptTemplateData,
     EmbedSingleTextForCanon,
@@ -320,9 +317,15 @@ export async function SelectVectorPromptCandidates(
         return [];
     }
 
-    const rejectedIDs = vectorAdapter.LoadRejectedConceptIDs
-        ? await vectorAdapter.LoadRejectedConceptIDs(graphID, scored.map((s) => s.Seed.ConceptID), scored.map((s) => s.Seed))
-        : await LoadRejectedConceptIDs(graphID, scored.map((s) => s.Seed.ConceptID), context.Provider, context.ContextUser, scored.map((s) => s.Seed));
+    const scoredConceptIDs = scored.map((s) => s.Seed.ConceptID);
+    let rejectedIDs: UUIDSet;
+    if (vectorAdapter.LoadRejectedConceptIDs) {
+        rejectedIDs = await vectorAdapter.LoadRejectedConceptIDs(graphID, scoredConceptIDs, scored.map((s) => s.Seed));
+    } else if (store) {
+        rejectedIDs = await store.LoadRejectedConceptIDs(graphID, scoredConceptIDs, context.ContextUser, context.Provider);
+    } else {
+        throw new Error('SelectVectorPromptCandidates requires an IGraphOverlayStore or vectorAdapter.LoadRejectedConceptIDs');
+    }
 
     const activeScored = scored.filter(
         (s) => s.Seed.Status !== 'Deprecated' && !rejectedIDs.Has(s.Seed.ConceptID),
@@ -371,13 +374,15 @@ export async function SelectLegacyInMemoryCandidates(
     if (cap <= 0 || legacyConcepts.length === 0) {
         return [];
     }
-    // D68: Exclude Rejected concepts via the single isolated check so rejected concepts are never offered as candidates.
-    const rejectedIDs = await LoadRejectedConceptIDs(
+    // D68 + Finding 178: Exclude Rejected concepts strictly through the store (never bypass store to DB).
+    if (!store) {
+        throw new Error('SelectLegacyInMemoryCandidates requires an IGraphOverlayStore to check rejected concepts');
+    }
+    const rejectedIDs = await store.LoadRejectedConceptIDs(
         overlayConfig.GraphID ?? '',
         legacyConcepts.map((c) => c.ConceptID),
-        context.Provider,
         context.ContextUser,
-        legacyConcepts,
+        context.Provider,
     );
     const nonRejected = legacyConcepts.filter((c) => !rejectedIDs.Has(c.ConceptID));
     const isCreated = (c: ExistingGraphConceptSeed): boolean => run.CreatedConceptIDs.Has(c.ConceptID);

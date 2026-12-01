@@ -271,15 +271,14 @@ async function readConfiguredMediaLimitSettings(context: StageContext): Promise<
     };
 }
 
-/** Process-wide deduplication flag so fallback media-limit warnings log at most once per process (Finding 139). */
-let loggedFallbackMediaLimitsNotice = false;
+/** Run-scoped deduplication set keyed by `context.Signal` (or `context.Configuration`) so fallback media-limit notices log once per run, not once per process or section (Finding 139). */
+const loggedFallbackMediaLimitsRuns = new WeakSet<object>();
 
 /**
  * Resolves effective media limits with precedence:
- *   `context.Configuration['MediaLimits']` -> active primary model driver capabilities ->
- *   `ApplicationSettingEngine` (`canon.media.*`) -> code defaults (Finding 139).
+ *   `context.Configuration['MediaLimits']` -> `Math.min(primary driver cap, canon.media.* setting)` -> code defaults (Finding 139).
  * When BOTH driver capabilities and `canon.media.*` settings are absent, logs a SINGLE deduplicated
- * `LogStatus` + `context.Log.Warning` once per process (never `LogError` on every section).
+ * `LogStatus` + `context.Log.Warning` once per run (never once per process or per section).
  */
 async function resolveMediaLimitsForContext(context: StageContext): Promise<MediaLoaderLimits> {
     const rawLimits = context.Configuration['MediaLimits'];
@@ -320,8 +319,9 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
         }
     }
     const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, explicitLimits, appSettingLimits);
-    if (detailed.UsedFallbackDefaults && !loggedFallbackMediaLimitsNotice) {
-        loggedFallbackMediaLimitsNotice = true;
+    const runScopeKey: object = context.Signal ?? context.Configuration ?? context;
+    if (detailed.UsedFallbackDefaults && !loggedFallbackMediaLimitsRuns.has(runScopeKey)) {
+        loggedFallbackMediaLimitsRuns.add(runScopeKey);
         const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
         const notice =
             `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +

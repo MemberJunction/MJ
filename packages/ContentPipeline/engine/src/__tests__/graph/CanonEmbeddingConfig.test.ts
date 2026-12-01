@@ -21,6 +21,7 @@ import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { NotificationEngine } from '@memberjunction/notifications';
+import { UUIDSet } from '@memberjunction/global';
 import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { WorkingRecord, WorkingRecordIdentity, type StageContext } from '@memberjunction/content-pipeline-base';
 import {
@@ -476,7 +477,7 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(ssCalls[0].MaxRows).toBeUndefined();
         expect(ssCalls[0].IgnoreMaxRows).not.toBe(true);
         const ssFilter = String(ssCalls[0].ExtraFilter);
-        expect(ssFilter).toContain("LOWER([Name]) IN ('late fee ban', '100%_off [vip]')");
+        expect(ssFilter).toContain("LOWER(LTRIM(RTRIM([Name]))) IN ('late fee ban', '100%_off [vip]')");
         expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"late fee ban"%'`);
         expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"100[%][_]off [[]vip]"%'`);
 
@@ -497,9 +498,16 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(pgCalls[0].MaxRows).toBeUndefined();
         expect(pgCalls[0].IgnoreMaxRows).not.toBe(true);
         const pgFilter = String(pgCalls[0].ExtraFilter);
-        expect(pgFilter).toContain(`LOWER("Name") IN ('banned penalty rule', 'a\\b 50%_off')`);
+        expect(pgFilter).toContain(`LOWER(BTRIM("Name")) IN ('banned penalty rule', 'a\\b 50%_off')`);
         expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"banned penalty rule"%'`);
         expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"a\\\\\\\\b 50\\%\\_off"%'`);
+
+        // 3b. Finding 178 & 180: invalid/non-UUID IDs THROW explicitly (NEVER silently return empty set/array!)
+        await expect(LoadRejectedConceptIDs('not-a-uuid', [rejectedConceptID], dbProvider, USER)).rejects.toThrow(/invalid GraphID/i);
+        await expect(LoadRejectedConceptIDs('', [rejectedConceptID], dbProvider, USER)).rejects.toThrow(/invalid GraphID/i);
+        await expect(LoadRejectedConceptIDs(GRAPH_ID, ['CONCEPT-NON-UUID'], dbProvider, USER)).rejects.toThrow(/invalid concept ID/i);
+        await expect(LookupRejectedConceptsByNameOrSynonym('not-a-uuid', ['Late Fee Ban'], ssSynProvider, USER)).rejects.toThrow(/invalid GraphID/i);
+        await expect(LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['Late Fee Ban'], inMemoryProvider, USER)).rejects.toThrow(/RunView/i);
 
         // 4. Finding 127: unused CoverageAmbiguousWeight is removed; canon.search.* single source of truth remains intact
         expect('CoverageAmbiguousWeight' in CANON_VECTOR_SETTING_KEYS).toBe(false);
@@ -567,6 +575,8 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
 
     it('ShouldRequireCanonEmbeddingConfig enforces D64 even on custom IGraphOverlayStore unless CanonVectorAdapter is explicitly injected (finding 147)', () => {
         const customStore: IGraphOverlayStore = {
+            LoadRejectedConceptIDs: async () => new UUIDSet(),
+            LookupRejectedConceptsByNameOrSynonym: async () => [],
             UpsertConcept: async () => 'c1',
             UpsertEdges: async () => 0,
         };

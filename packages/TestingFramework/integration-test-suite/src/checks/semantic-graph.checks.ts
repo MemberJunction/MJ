@@ -16,7 +16,7 @@
  */
 
 import { RunView } from '@memberjunction/core';
-import { NormalizeUUID } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -575,6 +575,14 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
         return this.Chunks;
     }
 
+    public async LoadRejectedConceptIDs(_g: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_g: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))));
+    }
     public async UpsertConcept(
         _graphID: string,
         concept: SynthesizedGraphConcept,

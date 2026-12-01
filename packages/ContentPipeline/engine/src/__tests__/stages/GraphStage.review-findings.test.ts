@@ -99,6 +99,8 @@ describe('finding 82: only concepts every reader of the section may read reach t
         store.ExistingConcepts = [seed('grace', 'Grace Period')];
         const noFilterStore: IGraphOverlayStore = {
             LoadExistingConcepts: () => store.LoadExistingConcepts(),
+            LoadRejectedConceptIDs: (g, ids) => store.LoadRejectedConceptIDs(g, ids),
+            LookupRejectedConceptsByNameOrSynonym: (g, names) => store.LookupRejectedConceptsByNameOrSynonym(g, names),
             UpsertConcept: (g, c) => store.UpsertConcept(g, c),
             UpsertEdges: (g, id, e) => store.UpsertEdges(g, id, e),
         };

@@ -21,8 +21,8 @@ import { Readable } from 'node:stream';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { ApplicationSettingEngine } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { MJGlobal, RegisterClass } from '@memberjunction/global';
-import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '../../../../AI/Core/dist/index.js';
+import { MJGlobal, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner, type DriverFileCapabilitiesSnapshot } from '@memberjunction/ai-prompts';
@@ -73,6 +73,20 @@ class InMemoryMultimodalGraphStore implements IGraphOverlayStore {
     public async LoadItemTags(): Promise<string[]> { return []; }
     public async LoadExtractionSectionHashes(itemID: string, graphID: string): Promise<Record<string, string>> { return { ...(this.PersistedHashes.get(`${graphID}:${itemID}`) ?? {}) }; }
     public async SaveExtractionSectionHashes(itemID: string, graphID: string, hashes: Readonly<Record<string, string>>): Promise<void> { this.PersistedHashes.set(`${graphID}:${itemID}`, { ...hashes }); }
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const requested = new UUIDSet(conceptIDs);
+        const rejected = new UUIDSet();
+        for (const c of this.ExistingConcepts) {
+            if (c.Status === 'Rejected' && requested.Has(c.ConceptID)) rejected.Add(c.ConceptID);
+        }
+        return rejected;
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const normalized = new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+        return this.ExistingConcepts.filter(
+            (c) => c.Status === 'Rejected' && (normalized.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => normalized.has(s.trim().toLowerCase()))),
+        );
+    }
     public async UpsertConcept(graphID: string, concept: SynthesizedGraphConcept, status: 'Proposed' | 'Approved'): Promise<string> {
         const id = concept.ExistingConceptID ?? `concept-${this.SavedConcepts.length + 1}`;
         this.SavedConcepts.push({ ID: id, GraphID: graphID, Status: status, Concept: concept });
@@ -958,17 +972,22 @@ describe('GraphStage — multimodal cache, cost cap, injection defense & corpus 
         expect(store.SavedEdges.every((e) => e.Status === 'Proposed')).toBe(true);
     });
 
-    it('generates valid PNG, PCM WAV, and minimal ISO BMFF MP4 fixtures', () => {
+    it('generates valid PNG, real spoken MP3 (zero transcript prose), PCM WAV, and minimal ISO BMFF MP4 fixtures', () => {
         const corpus = BuildMultimodalEvalCorpus();
         expect(corpus.Documents).toHaveLength(4);
         for (const doc of corpus.Documents.filter((d) => d.MimeType === 'image/png')) {
             expect(Array.from(doc.Bytes.subarray(0, 8))).toEqual(Array.from(PNG_SIGNATURE));
             expect(Buffer.from(doc.Bytes.subarray(12, 16)).toString('ascii')).toBe('IHDR');
         }
-        const wavDoc = corpus.Documents.find((d) => d.MimeType === 'audio/wav')!;
-        expect(Buffer.from(wavDoc.Bytes.subarray(0, 4)).toString('ascii')).toBe('RIFF');
-        expect(wavDoc.ExpectedConcepts).toContain('Operations Paging Rotation');
-        expect(wavDoc.ProseText).toContain('Operations Paging Rotation');
+        const audioDoc = corpus.Documents.find((d) => d.MimeType === 'audio/mpeg')!;
+        expect(audioDoc).toBeDefined();
+        expect(audioDoc.FileName).toBe('sample-audio-clip.mp3');
+        const hasId3 = Buffer.from(audioDoc.Bytes.subarray(0, 3)).toString('ascii') === 'ID3';
+        const hasMpegSync = audioDoc.Bytes[0] === 0xff && (audioDoc.Bytes[1] & 0xe0) === 0xe0;
+        expect(hasId3 || hasMpegSync).toBe(true);
+        expect(audioDoc.ExpectedConcepts).toContain('Operations Paging Rotation');
+        expect(audioDoc.ProseText.toLowerCase()).not.toContain('operations paging rotation');
+        expect(Buffer.from(BuildMinimalPcmWav().subarray(0, 4)).toString('ascii')).toBe('RIFF');
         const mp4Bytes = BuildMinimalMp4();
         expect(Buffer.from(mp4Bytes.subarray(4, 8)).toString('ascii')).toBe('ftyp');
         expect(BuildMediaBlockFromBytes(mp4Bytes, 'video/mp4', { FileName: 'clip.mp4' }).Type).toBe('video_url');

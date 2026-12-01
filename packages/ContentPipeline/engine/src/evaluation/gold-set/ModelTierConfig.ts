@@ -203,6 +203,9 @@ export interface DraftTierVarianceReport {
     readonly Runs: readonly DraftTierRunEntry[];
 }
 
+/** Schema version for D49 cross-vendor judged precision snapshots (`wave1b-judged-precision.json`; Finding 177). */
+export const JUDGED_PRECISION_SCHEMA_VERSION = '2.0.0' as const;
+
 /** Single item verdict emitted by the D49 cross-vendor judge. */
 export interface JudgedItemVerdict {
     readonly DocumentID: string;
@@ -217,10 +220,15 @@ export interface JudgedItemVerdict {
     /** Structured edge target name for edge verdicts (Finding 169: avoids parsing `Label`). */
     readonly EdgeTargetName?: string;
     /**
-     * Exact source document section text shown to the AI judge when grading this item (Finding 173).
-     * Recorded verbatim so D69 blind human spot-audit presents the identical section to the reviewer.
+     * Bounded source passage extracted for D69 blind human spot-audit covering all required item parts
+     * (`Name`/synonyms for concepts; BOTH `EdgeSourceName` and `EdgeTargetName` sections for edges).
+     * Empty string `''` strictly when `SourcePassageFound === false` (Finding 177).
      */
-    readonly SourcePassage?: string;
+    readonly SourcePassage: string;
+    /** True iff every required part of this item was located in the source document (Finding 177). */
+    readonly SourcePassageFound: boolean;
+    /** Required concept name or edge endpoint(s) missing from the source document when `SourcePassageFound === false`. */
+    readonly SourcePassageMissingParts?: readonly string[];
     readonly DetailsSummary: string;
     readonly Supported: boolean;
     readonly Confidence: number;
@@ -234,9 +242,27 @@ export interface JudgedItemVerdict {
     readonly JudgeVendorName: string;
 }
 
+/** Aggregated counts and precision metrics for a D49 cross-vendor judged precision run (Finding 177). */
+export interface JudgedPrecisionSummary {
+    readonly TotalEvaluatedCount: number;
+    readonly SupportedCount: number;
+    readonly UnsupportedCount: number;
+    readonly JudgedPrecision: number;
+    readonly ConceptEvaluatedCount: number;
+    readonly ConceptJudgedCount?: number;
+    readonly ConceptSupportedCount: number;
+    readonly ConceptJudgedPrecision?: number | null;
+    readonly EdgeEvaluatedCount: number;
+    readonly EdgeJudgedCount?: number;
+    readonly EdgeSupportedCount: number;
+    readonly EdgeJudgedPrecision?: number | null;
+    /** Number of verdicts where one or more required parts could not be located (`SourcePassageFound === false`). */
+    readonly MissingPassageCount: number;
+}
+
 /** Persisted D49 cross-vendor judged precision artifact (`wave1b-judged-precision.json`). */
-export interface JudgedPrecisionSnapshot {
-    readonly SchemaVersion: 'canon-wave1b-judged-precision/v1';
+export interface JudgedPrecisionSnapshot extends JudgedPrecisionSummary {
+    readonly SchemaVersion: typeof JUDGED_PRECISION_SCHEMA_VERSION;
     readonly EvaluatedAtIso: string;
     readonly JudgeConfigurationName: string;
     readonly JudgeConfigurationID: string;
@@ -256,18 +282,6 @@ export interface JudgedPrecisionSnapshot {
     readonly HumanAuditSampleIndices: readonly number[];
     /** Human-readable D49 audit guidance recorded alongside the indices. */
     readonly HumanAuditNote: string;
-    readonly TotalEvaluatedCount: number;
-    readonly SupportedCount: number;
-    readonly UnsupportedCount: number;
-    readonly JudgedPrecision: number;
-    readonly ConceptEvaluatedCount: number;
-    readonly ConceptJudgedCount?: number;
-    readonly ConceptSupportedCount: number;
-    readonly ConceptJudgedPrecision?: number | null;
-    readonly EdgeEvaluatedCount: number;
-    readonly EdgeJudgedCount?: number;
-    readonly EdgeSupportedCount: number;
-    readonly EdgeJudgedPrecision?: number | null;
     readonly TotalJudgeCostUSD: number;
     readonly JudgeCostUnknown: boolean;
     readonly PromptRunIDs: readonly string[];

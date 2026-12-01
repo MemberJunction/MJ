@@ -193,6 +193,14 @@ class InMemoryVectorOverlayStore implements IGraphOverlayStore {
         const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
         return [...this.ConceptsByID.Values()].filter((r) => wanted.has(r.Seed.Name.trim().toLowerCase())).map((r) => r.Seed);
     }
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet([...this.ConceptsByID.Values()].filter((r) => r.Seed.Status === 'Rejected' && wanted.Has(r.Seed.ConceptID)).map((r) => r.Seed.ConceptID));
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return [...this.ConceptsByID.Values()].filter((r) => r.Seed.Status === 'Rejected' && (wanted.has(r.Seed.Name.trim().toLowerCase()) || (r.Seed.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase())))).map((r) => r.Seed);
+    }
     public async UpsertConcept(_graphID: string, concept: SynthesizedGraphConcept, status: GraphStageUpsertStatus): Promise<string> {
         if (concept.ExistingConceptID) return concept.ExistingConceptID;
         const normalizedName = concept.Name.trim().toLowerCase();

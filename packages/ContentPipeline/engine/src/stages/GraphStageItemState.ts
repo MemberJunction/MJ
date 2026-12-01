@@ -780,12 +780,94 @@ function augmentFallbackWithEngineModelSelection(baseFallback: string, promptNam
     return `${baseFallback}|sel:${digest}`;
 }
 
+type ActiveAIModelRow = Pick<MJAIModelEntity, 'ID' | 'AIModelTypeID' | 'DriverClass' | 'IsActive' | 'PowerRank' | '__mj_UpdatedAt'>;
+type ActiveAIModelVendorRow = Pick<MJAIModelVendorEntity, 'ID' | 'ModelID' | 'VendorID' | 'TypeID' | 'DriverClass' | 'Priority' | 'Status' | '__mj_UpdatedAt'>;
+
+interface ActiveModelCatalogSnapshot {
+    readonly Models: readonly ActiveAIModelRow[];
+    readonly Vendors: readonly ActiveAIModelVendorRow[];
+}
+
+interface RunFingerprintCache {
+    ModelsAndVendorsPromise: Promise<ActiveModelCatalogSnapshot> | null;
+    readonly FingerprintByKey: Map<string, Promise<string>>;
+}
+
+/**
+ * Per-run fingerprint & active model/vendor catalog cache keyed by `context.Signal` (falling back
+ * to `context.Configuration` when `Signal` is absent in synthetic tests) and `context.Provider`
+ * (Finding 137). Automatically garbage-collected when the pipeline run ends.
+ */
+const runFingerprintCacheByScope = new WeakMap<object, WeakMap<IMetadataProvider, RunFingerprintCache>>();
+
+function getOrCreateRunFingerprintCache(context: StageContext): RunFingerprintCache | null {
+    const scopeKey: object | null =
+        context.Signal ?? (context.Configuration && typeof context.Configuration === 'object' ? context.Configuration : null);
+    if (!scopeKey || !context.Provider) return null;
+    let byProvider = runFingerprintCacheByScope.get(scopeKey);
+    if (!byProvider) {
+        byProvider = new WeakMap<IMetadataProvider, RunFingerprintCache>();
+        runFingerprintCacheByScope.set(scopeKey, byProvider);
+    }
+    let entry = byProvider.get(context.Provider);
+    if (!entry) {
+        entry = { ModelsAndVendorsPromise: null, FingerprintByKey: new Map<string, Promise<string>>() };
+        byProvider.set(context.Provider, entry);
+    }
+    return entry;
+}
+
+async function loadActiveModelsAndVendorsForRun(
+    rv: RunView,
+    context: StageContext,
+    promptLabel: string,
+    runCache: RunFingerprintCache | null,
+): Promise<ActiveModelCatalogSnapshot> {
+    if (runCache?.ModelsAndVendorsPromise) {
+        return runCache.ModelsAndVendorsPromise;
+    }
+    const loadPromise = (async (): Promise<ActiveModelCatalogSnapshot> => {
+        const [aiModelsRes, aiModelVendorsRes] = await Promise.all([
+            rv.RunView<ActiveAIModelRow>(
+                { EntityName: 'MJ: AI Models', Fields: ['ID', 'AIModelTypeID', 'DriverClass', 'IsActive', 'PowerRank', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ IsActive: 1 }), ResultType: 'simple', IgnoreMaxRows: true },
+                context.ContextUser,
+            ),
+            rv.RunView<ActiveAIModelVendorRow>(
+                { EntityName: 'MJ: AI Model Vendors', Fields: ['ID', 'ModelID', 'VendorID', 'TypeID', 'DriverClass', 'Priority', 'Status', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ Status: 'Active' }), ResultType: 'simple', IgnoreMaxRows: true },
+                context.ContextUser,
+            ),
+        ]);
+        if (!aiModelsRes.Success) {
+            const message = `GraphStage could not read MJ: AI Models for prompt '${promptLabel}': ${aiModelsRes.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        if (!aiModelVendorsRes.Success) {
+            const message = `GraphStage could not read MJ: AI Model Vendors for prompt '${promptLabel}': ${aiModelVendorsRes.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
+        return { Models: aiModelsRes.Results ?? [], Vendors: aiModelVendorsRes.Results ?? [] };
+    })();
+    if (runCache) {
+        runCache.ModelsAndVendorsPromise = loadPromise.catch((err: unknown) => {
+            if (runCache.ModelsAndVendorsPromise === loadPromise) runCache.ModelsAndVendorsPromise = null;
+            throw err;
+        });
+        return runCache.ModelsAndVendorsPromise;
+    }
+    return loadPromise;
+}
+
 /**
  * Resolves a live fingerprint for the extraction prompt covering ALL model-selection inputs directly
  * from `context.Provider` via `RunView` (Findings 127, 137): `MJ: AI Prompts` (`SelectionStrategy`,
  * `AIModelTypeID`, `Status`, `__mj_UpdatedAt`), active `MJ: Template Contents`, `MJ: AI Prompt Models`,
  * `MJ: AI Configurations`, active `MJ: AI Models` & `MJ: AI Model Vendors`, and active driver
  * `FileInputCapabilities` (`AIPromptRunner.InspectDriverFileCapabilities`).
+ *
+ * Cached once per pipeline run (keyed by `context.Signal` / `context.Configuration` + `context.Provider`)
+ * so active models/vendors and resolved fingerprints are loaded once per run rather than once per item.
  */
 export async function ResolveLiveExtractionPromptFingerprint(
     baseFingerprint: string,
@@ -798,6 +880,36 @@ export async function ResolveLiveExtractionPromptFingerprint(
     if (!trimmedName || !context.Provider || !('RunView' in context.Provider) || typeof context.Provider.RunView !== 'function') {
         return augmentFallbackWithEngineModelSelection(fallbackAugment(baseFingerprint, promptName, aiConfigurationID), promptName, aiConfigurationID);
     }
+    const runCache = getOrCreateRunFingerprintCache(context);
+    const cacheKey = `${trimmedName.toLowerCase()}::${aiConfigurationID ? aiConfigurationID.trim().toLowerCase() : ''}`;
+    const existing = runCache?.FingerprintByKey.get(cacheKey);
+    if (existing) {
+        return existing;
+    }
+
+    const resolvePromise = resolveLiveExtractionPromptFingerprintUncached(
+        baseFingerprint, trimmedName, promptName, aiConfigurationID, context, fallbackAugment, runCache,
+    );
+    if (runCache) {
+        const guarded = resolvePromise.catch((err: unknown) => {
+            if (runCache.FingerprintByKey.get(cacheKey) === guarded) runCache.FingerprintByKey.delete(cacheKey);
+            throw err;
+        });
+        runCache.FingerprintByKey.set(cacheKey, guarded);
+        return guarded;
+    }
+    return resolvePromise;
+}
+
+async function resolveLiveExtractionPromptFingerprintUncached(
+    baseFingerprint: string,
+    trimmedName: string,
+    promptName: string,
+    aiConfigurationID: string | null,
+    context: StageContext,
+    fallbackAugment: (base: string, name: string, cfgId: string | null) => string,
+    runCache: RunFingerprintCache | null,
+): Promise<string> {
     const rv = RunView.FromMetadataProvider(context.Provider);
     const promptRes = await rv.RunView<
         Pick<MJAIPromptEntity, 'ID' | 'Name' | 'TemplateID' | 'SelectionStrategy' | 'AIModelTypeID' | 'Status' | '__mj_UpdatedAt'>
@@ -812,7 +924,7 @@ export async function ResolveLiveExtractionPromptFingerprint(
         return augmentFallbackWithEngineModelSelection(fallbackAugment(baseFingerprint, promptName, aiConfigurationID), promptName, aiConfigurationID);
     }
 
-    const [templateRes, modelRes, configRes, aiModelsRes, aiModelVendorsRes] = await Promise.all([
+    const [templateRes, modelRes, configRes, activeCatalog] = await Promise.all([
         prompt.TemplateID
             ? rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive' | '__mj_UpdatedAt'>>(
                   { EntityName: 'MJ: Template Contents', Fields: ['ID', 'TemplateText', 'Priority', 'IsActive', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ TemplateID: prompt.TemplateID }), ResultType: 'simple', IgnoreMaxRows: true },
@@ -829,22 +941,13 @@ export async function ResolveLiveExtractionPromptFingerprint(
                   context.ContextUser,
               )
             : Promise.resolve(null),
-        rv.RunView<Pick<MJAIModelEntity, 'ID' | 'AIModelTypeID' | 'DriverClass' | 'IsActive' | 'PowerRank' | '__mj_UpdatedAt'>>(
-            { EntityName: 'MJ: AI Models', Fields: ['ID', 'AIModelTypeID', 'DriverClass', 'IsActive', 'PowerRank', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ IsActive: 1 }), ResultType: 'simple', IgnoreMaxRows: true },
-            context.ContextUser,
-        ),
-        rv.RunView<Pick<MJAIModelVendorEntity, 'ID' | 'ModelID' | 'VendorID' | 'TypeID' | 'DriverClass' | 'Priority' | 'Status' | '__mj_UpdatedAt'>>(
-            { EntityName: 'MJ: AI Model Vendors', Fields: ['ID', 'ModelID', 'VendorID', 'TypeID', 'DriverClass', 'Priority', 'Status', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ Status: 'Active' }), ResultType: 'simple', IgnoreMaxRows: true },
-            context.ContextUser,
-        ),
+        loadActiveModelsAndVendorsForRun(rv, context, trimmedName, runCache),
     ]);
 
     for (const [label, res] of [
         [`MJ: Template Contents for prompt '${trimmedName}'`, templateRes],
         [`MJ: AI Prompt Models for prompt '${trimmedName}'`, modelRes],
         [`MJ: AI Configurations '${aiConfigurationID}'`, configRes],
-        [`MJ: AI Models for prompt '${trimmedName}'`, aiModelsRes],
-        [`MJ: AI Model Vendors for prompt '${trimmedName}'`, aiModelVendorsRes],
     ] as const) {
         if (res && !res.Success) {
             const message = `GraphStage could not read ${label}: ${res.ErrorMessage}`;
@@ -868,7 +971,7 @@ export async function ResolveLiveExtractionPromptFingerprint(
         }))
         .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 
-    const selection = buildModelSelectionSnapshot(prompt, new UUIDSet(modelRows.map((pm) => pm.modelID)), aiModelsRes.Results ?? [], aiModelVendorsRes.Results ?? []);
+    const selection = buildModelSelectionSnapshot(prompt, new UUIDSet(modelRows.map((pm) => pm.modelID)), activeCatalog.Models, activeCatalog.Vendors);
     const configRow = configRes?.Results?.[0];
     const digest = createHash('sha256')
         .update(JSON.stringify({

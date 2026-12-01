@@ -11712,6 +11712,9 @@ importers:
         specifier: '>=1.48.0'
         version: 1.58.1
     devDependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.2
+        version: link:../../AI/Core
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewResult } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import {
     BasePipelineStage,
     ClassifiedTag,
@@ -116,6 +117,16 @@ class TestGraphOverlayStore implements IGraphOverlayStore {
         hashes: Readonly<Record<string, string>>,
     ): Promise<void> {
         this.HashesByItemAndGraph.set(`${contentItemID}::${graphID}`, { ...hashes });
+    }
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return this.ExistingConcepts.filter(
+            (c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))),
+        );
     }
     public async UpsertConcept(
         _graphID: string,

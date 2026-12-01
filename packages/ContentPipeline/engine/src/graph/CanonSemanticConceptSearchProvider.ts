@@ -33,10 +33,22 @@ import {
     ResolveCanonConceptsEntityDocument,
 } from './CanonVectorStore.js';
 
+export type RejectedConceptIDsLoader = (
+    graphID: string,
+    conceptIDs: readonly string[],
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+) => Promise<UUIDSet>;
+
 /**
  * Production semantic concept search provider backed by Canon's shared vector index.
  */
 export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearchProvider {
+    private readonly loadRejectedConceptIDs: RejectedConceptIDsLoader;
+
+    public constructor(loadRejectedConceptIDs: RejectedConceptIDsLoader = LoadRejectedConceptIDs) {
+        this.loadRejectedConceptIDs = loadRejectedConceptIDs;
+    }
     public async SearchConcepts(params: {
         QueryText: string;
         GraphIDs: readonly string[];
@@ -159,7 +171,7 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
         const rejectedIDs = new UUIDSet();
         try {
             for (const [graphID, conceptIDs] of conceptIDsByGraph) {
-                const graphRejected = await LoadRejectedConceptIDs(graphID, conceptIDs, params.Provider, params.ContextUser);
+                const graphRejected = await this.loadRejectedConceptIDs(graphID, conceptIDs, params.Provider, params.ContextUser);
                 for (const id of graphRejected) {
                     rejectedIDs.Add(id);
                 }

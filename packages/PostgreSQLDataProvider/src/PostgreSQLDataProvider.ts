@@ -55,7 +55,7 @@ import {
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import { BytesToBase64, EscapeSQLString, IsByteArray, TryBase64ToBytes } from '@memberjunction/global';
 import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
-import { PGConnectionManager } from './pgConnectionManager.js';
+import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionManager.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
@@ -129,6 +129,21 @@ function changeContextSQL(
 
 export class PostgreSQLDataProvider extends GenericDatabaseProvider implements IColocatedVectorHost {
     private static readonly PG_VERSION_MAJOR_DIVISOR = 10000; // PostgreSQL encodes server_version_num as major * 10000 + minor
+    private static readonly DEFAULT_PG_PORT = 5432; // Standard PostgreSQL TCP port when PGConnectionConfig.Port is omitted
+
+    /**
+     * Per-pool memoized server version probe results (both succeeded version numbers and
+     * attempted-but-failed `null` entries) so per-request providers sharing a pool never
+     * re-probe or spam `LogError` on repeated `Config()` / `ConfigWithSharedPool()` calls (Finding 180).
+     */
+    private static readonly _serverVersionByPool = new WeakMap<pg.Pool, { VersionNum: number | null }>();
+    /**
+     * Per-target (`host:port:database`) memoized server version probe results so independent
+     * providers opening pools against the same target also probe and log at most once (Finding 180).
+     */
+    private static readonly _serverVersionByTarget = new Map<string, { VersionNum: number | null }>();
+    /** Deduplicates concurrent initial `SHOW server_version_num` probes on the same pool. */
+    private static readonly _inFlightServerVersionByPool = new WeakMap<pg.Pool, Promise<number | null>>();
 
     private _connectionManager: PGConnectionManager = new PGConnectionManager();
     private _configData: PostgreSQLProviderConfigData | null = null;
@@ -421,29 +436,82 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return this as unknown as IMetadataProvider;
     }
 
+    private static serverVersionTargetKey(config: PGConnectionConfig | null | undefined): string | null {
+        const host = config?.Host?.trim().toLowerCase();
+        const database = config?.Database?.trim();
+        if (!host || !database) {
+            return null;
+        }
+        const port = config?.Port ?? PostgreSQLDataProvider.DEFAULT_PG_PORT;
+        return `${host}:${port}:${database}`;
+    }
+
     /**
-     * Probes `SHOW server_version_num` on the active pool once so callers (e.g. Canon graph
-     * building) can detect PostgreSQL < 16 cleanly. Logs loudly on failure and leaves
-     * `_pgServerVersionNum = null` (unknown is never treated as 14; Finding 170).
+     * Probes `SHOW server_version_num` on the active pool at most once per pool/connection target
+     * so callers (e.g. Canon graph building) can detect PostgreSQL < 16 cleanly. Memoizes both
+     * successful versions and attempted-but-failed (`null`) results so repeated `Config()` refreshes
+     * and per-request providers never re-probe or spam `LogError` (Findings 170 & 180).
      */
     private async detectServerVersion(): Promise<void> {
-        try {
-            const res = await this._connectionManager.Pool.query<{ server_version_num?: string | number }>(
-                'SHOW server_version_num',
-            );
-            const raw = res?.rows?.[0]?.server_version_num;
-            const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
-            if (Number.isFinite(parsed) && parsed > 0) {
-                this._pgServerVersionNum = parsed;
-            } else {
+        const pool = this._connectionManager.Pool;
+        const targetKey = PostgreSQLDataProvider.serverVersionTargetKey(
+            this._configData?.ConnectionConfig ?? this._connectionManager.Config,
+        );
+
+        const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(pool);
+        if (cachedByPool !== undefined) {
+            this._pgServerVersionNum = cachedByPool.VersionNum;
+            return;
+        }
+        if (targetKey !== null) {
+            const cachedByTarget = PostgreSQLDataProvider._serverVersionByTarget.get(targetKey);
+            if (cachedByTarget !== undefined) {
+                this._pgServerVersionNum = cachedByTarget.VersionNum;
+                PostgreSQLDataProvider._serverVersionByPool.set(pool, cachedByTarget);
+                return;
+            }
+        }
+
+        const inFlight = PostgreSQLDataProvider._inFlightServerVersionByPool.get(pool);
+        if (inFlight) {
+            this._pgServerVersionNum = await inFlight;
+            return;
+        }
+
+        const probePromise = (async (): Promise<number | null> => {
+            let detectedVersionNum: number | null = null;
+            try {
+                const res = await pool.query<{ server_version_num?: string | number }>(
+                    'SHOW server_version_num',
+                );
+                const raw = res?.rows?.[0]?.server_version_num;
+                const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    detectedVersionNum = parsed;
+                } else {
+                    LogError(
+                        `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                    );
+                }
+            } catch (err) {
                 LogError(
-                    `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                    `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
                 );
             }
-        } catch (err) {
-            LogError(
-                `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
-            );
+
+            const entry = { VersionNum: detectedVersionNum };
+            PostgreSQLDataProvider._serverVersionByPool.set(pool, entry);
+            if (targetKey !== null) {
+                PostgreSQLDataProvider._serverVersionByTarget.set(targetKey, entry);
+            }
+            return detectedVersionNum;
+        })();
+
+        PostgreSQLDataProvider._inFlightServerVersionByPool.set(pool, probePromise);
+        try {
+            this._pgServerVersionNum = await probePromise;
+        } finally {
+            PostgreSQLDataProvider._inFlightServerVersionByPool.delete(pool);
         }
     }
 
@@ -522,6 +590,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones from global provider metadata without extra I/O
         if (globalProvider instanceof PostgreSQLDataProvider) {
             this._pgServerVersionNum = globalProvider._pgServerVersionNum;
+        } else {
+            const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(existingPool);
+            if (cachedByPool !== undefined) {
+                this._pgServerVersionNum = cachedByPool.VersionNum;
+            }
         }
         RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
         return true;
@@ -1306,7 +1379,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
      *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
      *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
-     *   - `JSON_VALUE(expr, '$.a.b')`         -> plain `((expr)::jsonb #>> ARRAY['a', 'b'])` (real PostgreSQL JSONB parse, unchanged across callers)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> `(CASE WHEN jsonb_typeof(((expr)::jsonb #> ARRAY['a', 'b'])) IN ('object', 'array', 'null') THEN NULL ELSE ((expr)::jsonb #>> ARRAY['a', 'b']) END)` (scalar-only JSONB extraction matching SQL Server `JSON_VALUE`)
      *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
      *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
      *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
@@ -1415,10 +1488,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a real PostgreSQL
-     * `::jsonb #>> ARRAY[...]` extraction (never regex-based, and never altering plain `JSON_VALUE`
-     * semantics for other callers; callers guarding against malformed strings use `CASE WHEN ISJSON(expr) = 1
-     * THEN JSON_VALUE(expr, ...) ELSE NULL END`; Finding 170).
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a scalar-only
+     * PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns text for
+     * JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON `null`,
+     * missing paths, or SQL `NULL` input (never regex-based; callers guarding against malformed
+     * strings use `CASE WHEN ISJSON(expr) = 1 THEN JSON_VALUE(expr, ...) ELSE NULL END`; Finding 170).
      *
      * Complex JSON paths outside simple dot-separated object keys are left verbatim.
      */
@@ -1446,7 +1520,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 continue;
             }
             const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
-            const replacement = `(CASE WHEN (${expr}) IS NOT NULL THEN ((${expr})::jsonb #>> ARRAY[${arrayElements}]) ELSE NULL END)`;
+            const replacement = `(CASE WHEN jsonb_typeof(((${expr})::jsonb #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE ((${expr})::jsonb #>> ARRAY[${arrayElements}]) END)`;
             result += sql.slice(cursor, m.index) + replacement;
             cursor = parsed.end + 1;
             re.lastIndex = parsed.end + 1;

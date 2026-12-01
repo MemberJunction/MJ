@@ -725,9 +725,13 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                     scopeFilter.includes('ISJSON') &&
                         scopeFilter.includes('JSON_VALUE') &&
                         scopeFilter.includes('AIPromptModel') &&
+                        scopeFilter.includes('AIModel') &&
+                        scopeFilter.includes('AIModelVendor') &&
+                        scopeFilter.includes('AIModelModality') &&
+                        scopeFilter.includes('canon.media.%') &&
                         scopeFilter.includes(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) &&
                         !scopeFilter.includes('TRY_CAST'),
-                    `Graph ScopeFilter must guard JSON_VALUE with ISJSON and use AIPromptModel + RetryNotBefore without TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
+                    `Graph ScopeFilter must guard JSON_VALUE with ISJSON and include AIPromptModel/AIModel/AIModelVendor/AIModelModality/canon.media.%/RetryNotBefore without TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
                 );
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -771,7 +775,7 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 const [tctRes, ptRes, modelRes, appRes] = await Promise.all([
                     rv.RunView<Pick<MJTemplateContentTypeEntity, 'ID'>>({ EntityName: 'MJ: Template Content Types', Fields: ['ID'], ExtraFilter: `Name = 'Text'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
                     rv.RunView<Pick<MJAIPromptTypeEntity, 'ID'>>({ EntityName: 'MJ: AI Prompt Types', Fields: ['ID'], ResultType: 'simple', MaxRows: 1 }, ctx.User),
-                    rv.RunView<Pick<MJAIModelEntity, 'ID'>>({ EntityName: 'MJ: AI Models', Fields: ['ID'], ExtraFilter: `IsActive = 1`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
+                    rv.RunView<Pick<MJAIModelEntity, 'ID' | 'AIModelTypeID'>>({ EntityName: 'MJ: AI Models', Fields: ['ID', 'AIModelTypeID'], ExtraFilter: `IsActive = 1`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
                     rv.RunView<Pick<MJApplicationEntity, 'ID'>>({ EntityName: 'MJ: Applications', Fields: ['ID'], ExtraFilter: `Name = 'Knowledge Hub'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
                 ]);
                 Assert(tctRes.Success && tctRes.Results.length === 1, 'Text Template Content Type must exist');
@@ -802,6 +806,11 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 promptModel.PromptID = customPrompt.ID; promptModel.ModelID = modelRes.Results[0].ID; promptModel.Priority = 1; promptModel.Status = 'Active';
                 Assert(await promptModel.Save(), `Failed saving throwaway prompt model: ${promptModel.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Models', `ID = '${EscapeSQLString(promptModel.ID)}'`));
+
+                const w1bModel = await ctx.Provider.GetEntityObject<MJAIModelEntity>('MJ: AI Models', ctx.User);
+                w1bModel.NewRecord(); w1bModel.Name = `W1B14 Model ${s}`; w1bModel.AIModelTypeID = modelRes.Results[0].AIModelTypeID; w1bModel.IsActive = true; w1bModel.Description = `v1 ${s}`;
+                Assert(await w1bModel.Save(), `Failed saving throwaway AIModel: ${w1bModel.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Models', `ID = '${EscapeSQLString(w1bModel.ID)}'`));
 
                 // 1. Findings 141 & 155: server entity validation rejects invalid/legacy shapes & Enabled:true without a graph;
                 //    ONLY canonical {"GraphOverlay":{"Enabled":true}} is selected through RecordProcessExecutor.
@@ -915,57 +924,46 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 Assert(await promptModel.Save(), `Failed updating throwaway AIPromptModel: ${promptModel.LatestResult?.CompleteMessage}`);
                 const afterModelEdit = await runRealGraphSelection([enabledFixture.Item.ID]);
                 AssertEqual(afterModelEdit.Processed, 1, `Finding 127c: source prompt AIPromptModel edit must re-select Complete item: ${JSON.stringify(afterModelEdit)}`);
-                Assert(
-                    calls.SectionIDs.length > callsBeforeModelEdit,
-                    `Finding 127c: AIPromptModel edit must invalidate section hash and trigger a real re-extraction (ModelCallCount > 0), calls remained ${calls.SectionIDs.length}`,
-                );
+                Assert(calls.SectionIDs.length > callsBeforeModelEdit, `Finding 127c: AIPromptModel edit must trigger re-extraction, calls remained ${calls.SectionIDs.length}`);
 
-                // 5. Finding 127d: non-extraction settings (canon.eval.*, canon.graph.maxRetries, adminNoticeCooldownMinutes)
-                //    must NOT invalidate Fatal, while extraction-affecting canon.vector.* MUST recover Fatal.
+                // 4b. Finding 137: updating an MJ: AI Models row or canon.media.* ApplicationSetting re-selects a Complete item on SS & PG.
+                await sleep(TIMESTAMP_TICK_MS);
+                w1bModel.Description = `v2 ${s}`;
+                Assert(await w1bModel.Save(), `Failed updating throwaway AIModel: ${w1bModel.LatestResult?.CompleteMessage}`);
+                AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 1, 'Finding 137: AIModel update must re-select Complete item');
+
+                await sleep(TIMESTAMP_TICK_MS);
+                const mediaSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+                mediaSetting.NewRecord(); mediaSetting.ApplicationID = appRes.Results[0].ID; mediaSetting.Name = `canon.media.w1b14Test_${s}`; mediaSetting.Value = '5242880';
+                Assert(await mediaSetting.Save(), `Failed creating throwaway canon.media.* setting: ${mediaSetting.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(mediaSetting.ID)}'`));
+                AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 1, 'Finding 137: canon.media.* setting edit must re-select Complete item');
+
+                // 5. Finding 127d: non-extraction settings (canon.eval.*) must NOT invalidate Fatal; canon.vector.* MUST recover Fatal.
                 await sleep(TIMESTAMP_TICK_MS);
                 await SaveGraphItemFatal(enabledFixture.Item.ID, ctx.Provider, ctx.User, `Test fatal ${s}`);
                 AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 0, 'Finding 127d: Fatal item must be excluded before setting edit');
 
                 await sleep(TIMESTAMP_TICK_MS);
                 const evalNoiseSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
-                evalNoiseSetting.NewRecord();
-                evalNoiseSetting.ApplicationID = appRes.Results[0].ID;
-                evalNoiseSetting.Name = `canon.eval.w1b14Noise_${s}`;
-                evalNoiseSetting.Value = '0.99';
+                evalNoiseSetting.NewRecord(); evalNoiseSetting.ApplicationID = appRes.Results[0].ID; evalNoiseSetting.Name = `canon.eval.w1b14Noise_${s}`; evalNoiseSetting.Value = '0.99';
                 Assert(await evalNoiseSetting.Save(), `Failed creating throwaway canon.eval.* setting: ${evalNoiseSetting.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(evalNoiseSetting.ID)}'`);
-                });
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(evalNoiseSetting.ID)}'`));
                 AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 0, 'Finding 127d: canon.eval.* change must NOT invalidate Fatal item');
 
                 await sleep(TIMESTAMP_TICK_MS);
                 const vectorSetting = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
-                vectorSetting.NewRecord();
-                vectorSetting.ApplicationID = appRes.Results[0].ID;
-                vectorSetting.Name = `canon.vector.w1b14Test_${s}`;
-                vectorSetting.Value = '0.85';
+                vectorSetting.NewRecord(); vectorSetting.ApplicationID = appRes.Results[0].ID; vectorSetting.Name = `canon.vector.w1b14Test_${s}`; vectorSetting.Value = '0.85';
                 Assert(await vectorSetting.Save(), `Failed creating throwaway canon.vector.* setting: ${vectorSetting.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(vectorSetting.ID)}'`);
-                });
-                const afterVectorSetting = await runRealGraphSelection([enabledFixture.Item.ID]);
-                AssertEqual(afterVectorSetting.Processed, 1, `Finding 127d: canon.vector.* change must recover Fatal item: ${JSON.stringify(afterVectorSetting)}`);
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Application Settings', `ID = '${EscapeSQLString(vectorSetting.ID)}'`));
+                AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 1, 'Finding 127d: canon.vector.* change must recover Fatal item');
 
                 // 6. Finding 127e & 144: corrupt non-ISO GraphOverlay:RetryNotBefore must NOT crash or block selection on SS or PG
-                await DeleteEntitiesByFilter(
-                    ctx,
-                    'MJ: Content Item Attributes',
-                    `ContentItemID = '${EscapeSQLString(enabledFixture.Item.ID)}' AND Name = '${EscapeSQLString(GRAPH_STATE_ATTRIBUTE)}'`,
-                );
+                await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Attributes', `ContentItemID = '${EscapeSQLString(enabledFixture.Item.ID)}' AND Name = '${EscapeSQLString(GRAPH_STATE_ATTRIBUTE)}'`);
                 const corruptNotBefore = await ctx.Provider.GetEntityObject<MJContentItemAttributeEntity>('MJ: Content Item Attributes', ctx.User);
-                corruptNotBefore.NewRecord();
-                corruptNotBefore.ContentItemID = enabledFixture.Item.ID;
-                corruptNotBefore.Name = GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE;
-                corruptNotBefore.Value = 'not-a-date';
+                corruptNotBefore.NewRecord(); corruptNotBefore.ContentItemID = enabledFixture.Item.ID; corruptNotBefore.Name = GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE; corruptNotBefore.Value = 'not-a-date';
                 Assert(await corruptNotBefore.Save(), `Failed saving corrupt RetryNotBefore attribute: ${corruptNotBefore.LatestResult?.CompleteMessage}`);
-
-                const withCorruptNotBefore = await runRealGraphSelection([enabledFixture.Item.ID]);
-                AssertEqual(withCorruptNotBefore.Processed, 1, `Finding 144: corrupt non-ISO RetryNotBefore must not crash or block selection: ${JSON.stringify(withCorruptNotBefore)}`);
+                AssertEqual((await runRealGraphSelection([enabledFixture.Item.ID])).Processed, 1, 'Finding 144: corrupt non-ISO RetryNotBefore must not crash or block selection');
             } catch (err) {
                 failed = true;
                 throw err;

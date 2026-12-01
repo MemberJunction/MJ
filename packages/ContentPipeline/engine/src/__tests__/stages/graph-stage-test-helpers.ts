@@ -2,6 +2,7 @@
  * Shared in-memory store, stub extractor and record builders for the GraphStage review-finding tests.
  */
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     ExtractSectionConceptsRequest,
@@ -71,6 +72,16 @@ export class FindingsStore implements IGraphOverlayStore {
             throw new Error(this.Fail.SaveHashes);
         }
         this.Hashes.set(`${itemID}::${graphID}`, { ...hashes });
+    }
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return this.ExistingConcepts.filter(
+            (c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))),
+        );
     }
     public async UpsertConcept(
         _graphID: string,

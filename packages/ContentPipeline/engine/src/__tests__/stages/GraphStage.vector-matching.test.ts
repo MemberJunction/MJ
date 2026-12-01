@@ -17,61 +17,20 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as MJCore from '@memberjunction/core';
 import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
-import {
-    ApplicationSettingEngine,
-    KnowledgeHubMetadataEngine,
-    type MJContentItemEntity,
-    type MJContentSourceEntity,
-    type MJGraphConceptEntity,
-    type MJVectorDatabaseEntity,
-    type MJVectorIndexEntity,
-} from '@memberjunction/core-entities';
+import { ApplicationSettingEngine, KnowledgeHubMetadataEngine, type MJContentItemEntity, type MJContentSourceEntity, type MJGraphConceptEntity, type MJVectorDatabaseEntity, type MJVectorIndexEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import {
-    GraphModelExtractionError,
-    type ExistingGraphConceptSeed,
-    type GraphConceptTypeDescriptor,
-    type ResolvedGraphOverlayConfig,
-    type SchemaGroundingTarget,
-    type StageContext,
-    type SynthesizedGraphConcept,
-    type SynthesizedGraphEdge,
-    WorkingRecord,
-    WorkingRecordIdentity,
-} from '@memberjunction/content-pipeline-base';
-import {
-    MatchSectionConcepts,
-    PROPOSED_SYNONYM_ATTRIBUTE_KEY,
-    type ConceptResolutionModelRequest,
-    type ConceptResolutionModelResponse,
-    type IConceptResolutionModel,
-} from '../../graph/CanonConceptMatcher.js';
-import {
-    CANON_VECTOR_SETTING_KEYS,
-    DEFAULT_CANON_VECTOR_SETTINGS,
-    type CanonVectorSettings,
-} from '../../graph/CanonEmbeddingConfig.js';
-import {
-    BuildConceptTemplateData,
-    CosineSimilarity,
-    FetchStoredVectors,
-    RenderCanonTemplateText,
-    type InRunConceptVectorEntry,
-    type ResolvedCanonTemplate,
-    type ScoredConceptCandidate,
-} from '../../graph/CanonVectorStore.js';
+import { GraphModelExtractionError, type ExistingGraphConceptSeed, type GraphConceptTypeDescriptor, type ResolvedGraphOverlayConfig, type SchemaGroundingTarget, type StageContext, type SynthesizedGraphConcept, type SynthesizedGraphEdge, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
+import { ManagedPromptConceptResolutionModel, MatchSectionConcepts, PROPOSED_SYNONYM_ATTRIBUTE_KEY, type ConceptResolutionModelRequest, type ConceptResolutionModelResponse, type IConceptResolutionModel } from '../../graph/CanonConceptMatcher.js';
+import { CANON_VECTOR_SETTING_KEYS, DEFAULT_CANON_VECTOR_SETTINGS, type CanonVectorSettings } from '../../graph/CanonEmbeddingConfig.js';
+import { BuildConceptTemplateData, CosineSimilarity, FetchStoredVectors, RenderCanonTemplateText, type InRunConceptVectorEntry, type ResolvedCanonTemplate, type ScoredConceptCandidate } from '../../graph/CanonVectorStore.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import { NewExtractionRunState } from '../../stages/GraphStageRunState.js';
 import { EntityGraphOverlayStore } from '../../stages/EntityGraphOverlayStore.js';
-import {
-    FilterGroundingTargetsReadableByEveryContentReader,
-    GroundingTargetReadError,
-    type GroundingCandidateRef,
-} from '../../stages/EntityGroundingTargetReader.js';
+import { FilterGroundingTargetsReadableByEveryContentReader, GroundingTargetReadError, type GroundingCandidateRef } from '../../stages/EntityGroundingTargetReader.js';
 import { GRAPH_STAGE, GraphStage, type GraphStageExecutionSummary, type IGraphOverlayStore } from '../../stages/GraphStage.js';
 import type { ICanonVectorPipelineAdapter } from '../../stages/GraphStageSectionPersister.js';
 import { DeterministicHashEmbedding } from '../graph/DeterministicHashEmbedding.js';
@@ -119,6 +78,13 @@ class VectorBackedTestStore implements IGraphOverlayStore {
     public async LookupConceptsByNames(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
         const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
         return Array.from(this.ConceptsByID.Values()).filter((c) => wanted.has(c.Name.trim().toLowerCase()));
+    }
+    public async LoadRejectedConceptIDs(_graphID: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const out = new UUIDSet();
+        for (const id of conceptIDs) {
+            if (this.RejectedIDs.Has(id) || this.ConceptsByID.Get(id)?.Status === 'Rejected') out.Add(id);
+        }
+        return out;
     }
     public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, candidateTerms: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
         const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()));
@@ -595,7 +561,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
             expect(call.ExtraFilter).toContain('AND');
         }
         expect(String(ssConceptCalls[1].ExtraFilter)).toContain("LOWER([Name]) IN ('grace period')");
-        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER([Name]) IN ('grace period', 'late alias')");
+        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER(LTRIM(RTRIM([Name]))) IN ('grace period', 'late alias')");
         expect(String(ssConceptCalls[2].ExtraFilter)).toContain(`LOWER([Synonyms]) LIKE '%"late alias"%'`);
         expect(ssConceptCalls[2].MaxRows).toBeUndefined();
 
@@ -694,38 +660,25 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
 
     it('drops candidates AND ALL edges when matched against a Rejected concept for same, broader, narrower, and conflicts verdicts (D68)', async () => {
         const store = new VectorBackedTestStore();
-        const rejectedSeed = seed('91111111-1111-4111-8111-000000000001', 'Rejected Penalty Rule', {
-            Status: 'Rejected',
-            Description: 'Rejected rule.',
-        });
+        const rejectedSeed = seed('91111111-1111-4111-8111-000000000001', 'Rejected Penalty Rule', { Status: 'Rejected', Description: 'Rejected rule.' });
         store.SeedConcept(rejectedSeed);
         store.RejectedIDs.Add(rejectedSeed.ConceptID);
 
         const verdictsByName = new Map<string, ConceptResolutionModelResponse>([
-            ['Penalty Same Alias', { RawPayload: { decision: 'same', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.92, reason: 'same' }, CostUSD: 0.001, PromptRunID: null }],
-            ['Penalty Umbrella', { RawPayload: { decision: 'broader', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'broader' }, CostUSD: 0.001, PromptRunID: null }],
-            ['Penalty Subtype', { RawPayload: { decision: 'narrower', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'narrower' }, CostUSD: 0.001, PromptRunID: null }],
-            ['Penalty Counter Rule', { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedSeed.ConceptID, confidence: 0.9, reason: 'conflicts' }, CostUSD: 0.001, PromptRunID: null }],
+            ['Penalty Same Alias', verdictRes('same', rejectedSeed.ConceptID, 'same')],
+            ['Penalty Umbrella', verdictRes('broader', rejectedSeed.ConceptID, 'broader')],
+            ['Penalty Subtype', verdictRes('narrower', rejectedSeed.ConceptID, 'narrower')],
+            ['Penalty Counter Rule', verdictRes('conflicts', rejectedSeed.ConceptID, 'conflicts')],
         ]);
-        const harness = buildTestVectorHarness(
-            store,
-            (req) => verdictsByName.get(req.Candidate.Name) ?? { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null },
-            { ConceptMatchMinScore: 0.01 },
-        );
+        const harness = buildTestVectorHarness(store, (req) => verdictsByName.get(req.Candidate.Name) ?? verdictRes('distinct'), { ConceptMatchMinScore: 0.01 });
         const vec = harness.embedder.EmbedTextSync('Penalty policy rules');
         harness.conceptIndex.set(NormalizeUUID(rejectedSeed.ConceptID), { ConceptID: rejectedSeed.ConceptID, Vector: vec });
         harness.chunkVectors.set('vec-rej-edges', vec);
 
         const extractor = extractorReturning((req) => ({
-            Concepts: [
-                concept('Penalty Same Alias', { Description: 'Penalty policy alias.' }),
-                concept('Penalty Umbrella', { Description: 'Penalty policy umbrella.' }),
-                concept('Penalty Subtype', { Description: 'Penalty policy subtype.' }),
-                concept('Penalty Counter Rule', { Description: 'Penalty policy counter rule.' }),
-            ],
+            Concepts: [concept('Penalty Same Alias', { Description: 'Penalty policy alias.' }), concept('Penalty Umbrella', { Description: 'Penalty policy umbrella.' }), concept('Penalty Subtype', { Description: 'Penalty policy subtype.' }), concept('Penalty Counter Rule', { Description: 'Penalty policy counter rule.' })],
             Edges: [sourcedFrom('concept:Penalty Umbrella', req.Section.SectionID), sourcedFrom('concept:Penalty Subtype', req.Section.SectionID)],
-            ModelResolved: true,
-            CostUSD: 0.002,
+            ModelResolved: true, CostUSD: 0.002,
         }));
 
         const rec = makeVectorRecord('item-rej-edges', [{ id: 'sec-rej', text: 'Penalty policy rules', vectorRecordID: 'vec-rej-edges' }]);
@@ -746,8 +699,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const extractor = extractorReturning((req) => ({
             Concepts: [concept('Rejected Exact Policy', { Description: 'Exact same name re-extracted.' })],
             Edges: [sourcedFrom('concept:Rejected Exact Policy', req.Section.SectionID)],
-            ModelResolved: true,
-            CostUSD: 0.002,
+            ModelResolved: true, CostUSD: 0.002,
         }));
 
         const rec = makeVectorRecord('item-rej-exact', [{ id: 'sec-rej-exact', text: 'Rejected Exact Policy text', vectorRecordID: 'vec-rej-exact' }]);
@@ -774,16 +726,9 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
             ],
             OfferedExistingConcepts: [existingActive],
             OverlayConfig: { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
-            Run: run,
-            Store: store,
-            Context: ctx,
-            CostTracker: costTracker,
-            SpendKey: 'spend-selfloop',
-            ConceptMatchTopK: 5,
-            ConceptMatchMinScore: 0.1,
-            ConceptMatchOverfetchFactor: 2,
-            EmbedConceptText: async () => [1, 0],
-            RenderConceptText: (c) => renderTestConceptText(c),
+            Run: run, Store: store, Context: ctx, CostTracker: costTracker, SpendKey: 'spend-selfloop',
+            ConceptMatchTopK: 5, ConceptMatchMinScore: 0.1, ConceptMatchOverfetchFactor: 2,
+            EmbedConceptText: async () => [1, 0], RenderConceptText: (c) => renderTestConceptText(c),
             QueryNearestConcepts: async () => [{ Seed: existingActive, Score: 0.95, FromInRun: false }],
             ResolutionModel: { ResolveConcept: async () => verdictRes('same', existingActive.ConceptID, 'same concept') },
         });
@@ -846,41 +791,27 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         vi.spyOn(MJCore, 'LogStatus').mockImplementation((m) => adminLogs.push(String(m)));
 
         const store = new VectorBackedTestStore();
-        const readableRejected = seed('94444444-4444-4444-8444-000000000001', 'Rejected Penalty Policy', {
-            Status: 'Rejected',
-            Synonyms: ['Banned Penalty Alias', 'Late Surcharge Rule'],
-            Description: 'Readable rejected penalty policy.',
-        });
-        const unreadableRejected = seed('94444444-4444-4444-8444-000000000002', 'SECRET_RESTRICTED_REJECTED_CONCEPT', {
-            Status: 'Rejected',
-            Description: 'CONFIDENTIAL_REJECTED_SOURCE_TEXT',
-        });
-        const hiddenActive = seed('94444444-4444-4444-8444-000000000003', 'Hidden Active Policy', {
-            Status: 'Approved',
-            Description: 'CONFIDENTIAL_ACTIVE_SOURCE_TEXT',
-        });
+        const readableRejected = seed('94444444-4444-4444-8444-000000000001', 'Rejected Penalty Policy', { Status: 'Rejected', Synonyms: ['Banned Penalty Alias', 'Late Surcharge Rule'], Description: 'Readable rejected penalty policy.' });
+        const unreadableRejected = seed('94444444-4444-4444-8444-000000000002', 'SECRET_RESTRICTED_REJECTED_CONCEPT', { Status: 'Rejected', Description: 'CONFIDENTIAL_REJECTED_SOURCE_TEXT' });
+        const hiddenActive = seed('94444444-4444-4444-8444-000000000003', 'Hidden Active Policy', { Status: 'Approved', Description: 'CONFIDENTIAL_ACTIVE_SOURCE_TEXT' });
         store.SeedConcept(readableRejected);
         store.SeedConcept(unreadableRejected);
         store.SeedConcept(hiddenActive);
         store.RejectedIDs.Add(readableRejected.ConceptID);
         store.RejectedIDs.Add(unreadableRejected.ConceptID);
-        // Only readableRejected is readable; unreadableRejected and hiddenActive are HIDDEN!
         store.ReadableIDs = new Set([readableRejected.ConceptID]);
 
         const harness = buildTestVectorHarness(
             store,
             (req) => {
                 if (req.IsIsolatedRejectedCheck) {
-                    // D63: return 'same' ONLY for 'Hidden Rejected Same Candidate', 'distinct' for 'Hidden Rejected Distinct Candidate'!
-                    if (req.Candidate.Name === 'Hidden Rejected Same Candidate') {
-                        return verdictRes('same', unreadableRejected.ConceptID, 'isolated match');
-                    }
-                    return verdictRes('distinct', null, 'distinct from hidden rejected');
+                    return req.Candidate.Name === 'Hidden Rejected Same Candidate'
+                        ? verdictRes('same', unreadableRejected.ConceptID, 'isolated match')
+                        : verdictRes('distinct', null, 'distinct from hidden rejected');
                 }
-                if (req.Candidate.Name === 'Readable Rejected Paraphrase') {
-                    return verdictRes('same', readableRejected.ConceptID, 'matches readable rejected');
-                }
-                return verdictRes('distinct');
+                return req.Candidate.Name === 'Readable Rejected Paraphrase'
+                    ? verdictRes('same', readableRejected.ConceptID, 'matches readable rejected')
+                    : verdictRes('distinct');
             },
             { ConceptMatchMinScore: 0.01 },
         );
@@ -970,5 +901,90 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(adminLogs.some((m) => m.includes('[CanonAdmin][D68]') && m.includes('Hidden Rejected Same Candidate'))).toBe(true);
         expect(adminLogs.some((m) => m.includes('[CanonAdmin][D68]') && m.includes('Readable Rejected Paraphrase'))).toBe(true);
         expect(adminLogs.some((m) => m.includes('[CanonAdmin][D68]') && m.includes('Novel Concept Carrying Rejected Synonym'))).toBe(true);
+    });
+
+    it('Findings 178 & 179: in-memory store with real RunView provider never offers rejected concepts; isolated check invalid verdict/error fails closed uniformly and attributes prompt runs to System/Owner', async () => {
+        // 1. Finding 178: in-memory store holding a rejected concept (non-UUID ID) with a RunView-capable provider NEVER offers it
+        const inMemStore = new VectorBackedTestStore();
+        const rejectedNonUuid = seed('CONCEPT-REJ-NON-UUID', 'Banned Legacy Term', { Status: 'Rejected', Description: 'Rejected.' });
+        const activeNonUuid = seed('CONCEPT-ACT-NON-UUID', 'Allowed Active Term', { Status: 'Approved', Description: 'Active.' });
+        inMemStore.SeedConcept(rejectedNonUuid);
+        inMemStore.SeedConcept(activeNonUuid);
+        inMemStore.LoadExistingConcepts = async () => [rejectedNonUuid, activeNonUuid];
+        let offeredToModel: string[] = [];
+        const legacyExtractor = extractorReturning((req) => {
+            offeredToModel = req.ExistingConcepts.map((c) => c.ConceptID);
+            return { Concepts: [concept('Banned Legacy Term')], Edges: [], ModelResolved: true, CostUSD: 0.001 };
+        });
+        const realRunViewProvider = { Entities: [], Applications: [], CurrentUser: USER, RunView: async () => ok([]) } as unknown as IMetadataProvider;
+        const legacyCtx: StageContext = {
+            ContextUser: USER, Provider: realRunViewProvider, IsTest: false, Signal: new AbortController().signal,
+            ReportProgress: () => {}, Log: { Info: () => {}, Warning: () => {}, Error: () => {} }, ResolveAccess: async () => null,
+            Configuration: { AllowLegacyInMemoryWithoutVectors: true, GraphOverlayStore: inMemStore, ModelExtractor: legacyExtractor, GraphOverlay: { Enabled: true, GraphID: 'GRAPH-NON-UUID', GroundingMode: 'none' } },
+        };
+        const legacyOut = await new GraphStage().Run(makeRecord('item-178', ['Banned Legacy Term text']), legacyCtx);
+        expect(legacyOut.Status).toBe('Complete');
+        expect(offeredToModel).toEqual(['CONCEPT-ACT-NON-UUID']);
+        expect(inMemStore.SavedConcepts).toHaveLength(0);
+
+        // 2. Finding 179: invalid verdict & model throw in isolated rejected check NEVER fail section — fail closed uniformly as "not written"
+        const isoStore = new VectorBackedTestStore();
+        const hiddenRej = seed('95555555-5555-4555-8555-000000000001', 'Hidden Secret Rej', { Status: 'Rejected', Description: 'Secret.' });
+        isoStore.SeedConcept(hiddenRej);
+        isoStore.RejectedIDs.Add(hiddenRej.ConceptID);
+        isoStore.ReadableIDs = new Set();
+        const isoHarness = buildTestVectorHarness(
+            isoStore,
+            (req) => {
+                if (req.Candidate.Name === 'Iso Invalid Verdict') return { RawPayload: { decision: 'bogus', matchedConceptId: 'bad', confidence: 9, reason: '' }, CostUSD: 0.001, PromptRunID: null };
+                if (req.Candidate.Name === 'Iso Throws Error') throw new GraphModelExtractionError('model error', { CostUSD: 0.001, PromptRunID: null });
+                return verdictRes('distinct');
+            },
+            { ConceptMatchMinScore: 0.01 },
+        );
+        const vec = isoHarness.embedder.EmbedTextSync('Isolated uniformity vector');
+        isoHarness.conceptIndex.set(NormalizeUUID(hiddenRej.ConceptID), { ConceptID: hiddenRej.ConceptID, Vector: vec });
+        isoHarness.chunkVectors.set('vec-179', vec);
+        const isoExt = extractorReturning((req) => ({
+            Concepts: [concept('Iso Invalid Verdict'), concept('Iso Throws Error')],
+            Edges: [sourcedFrom('concept:Iso Invalid Verdict', req.Section.SectionID), sourcedFrom('concept:Iso Throws Error', req.Section.SectionID)],
+            ModelResolved: true, CostUSD: 0.002,
+        }));
+        const isoRec = makeVectorRecord('item-179', [{ id: 'sec-179', text: 'Isolated uniformity vector', vectorRecordID: 'vec-179' }]);
+        const isoOut = await new GraphStage().Run(isoRec, makeVectorContext(isoStore, isoHarness.adapter, isoExt));
+        expect(isoOut.Status).toBe('Complete');
+        expect(isoStore.SavedConcepts).toHaveLength(0);
+        expect(isoStore.SavedEdges).toHaveLength(0);
+        expect(summaryOf(isoRec).FailedSections).toHaveLength(0);
+        expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Invalid Verdict': not written");
+        expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Throws Error': not written");
+
+        // 3. Finding 179: ManagedPromptConceptResolutionModel resolves System/Owner user & clears agent/parent links on isolated calls
+        const authorUser = new UserInfo(undefined, { ID: 'aaaa1111-1111-4111-8111-000000000001', Name: 'UIAuthor', Email: 'ui@test.mj', Type: 'User', IsActive: true });
+        const sysUserID = 'bbbb2222-2222-4222-8222-000000000001';
+        const sysProvider = {
+            Entities: [], Applications: [], CurrentUser: authorUser,
+            RunView: async <T,>(p: RunViewParams): Promise<RunViewResult<T>> =>
+                p.EntityName === 'MJ: Users' ? ok([{ ID: sysUserID, Name: 'System', Email: 'sys@test.mj', FirstName: 'System', LastName: '', Type: 'Owner', IsActive: true }] as unknown as T[]) : ok([] as T[]),
+        } as unknown as IMetadataProvider;
+        let capturedParams: { contextUserID?: string; UserID?: string; agentId?: string; parentPromptRunId?: string } | null = null;
+        class CapturingResolutionModel extends ManagedPromptConceptResolutionModel {
+            protected override CreatePromptRunner() {
+                return {
+                    ExecutePrompt: async (p: { contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string }) => {
+                        capturedParams = { contextUserID: p.contextUser?.ID, UserID: p.UserID, agentId: p.agentId, parentPromptRunId: p.parentPromptRunId };
+                        return { success: true, result: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, promptRun: { ID: 'pr-iso', Cost: 0.001 } };
+                    },
+                } as unknown as ReturnType<ManagedPromptConceptResolutionModel['CreatePromptRunner']>;
+            }
+        }
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([{ ID: 'p-res', Name: 'Graph Concept Resolution', Status: 'Active' } as never]);
+        await new CapturingResolutionModel().ResolveConcept({
+            Candidate: concept('Test Candidate'), OfferedNeighbors: [], SectionContext: 'ctx',
+            OverlayConfig: { GraphID: GRAPH_ID, IsCanon: true, EnableGraphOverlay: true, ConceptTaxonomyMode: 'propose-only', GroundingMode: 'none', MaxCostPerRunUSD: 5 } as ResolvedGraphOverlayConfig,
+            ContextUser: authorUser, Provider: sysProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: true,
+        });
+        expect(capturedParams).toEqual({ contextUserID: sysUserID, UserID: sysUserID, agentId: undefined, parentPromptRunId: undefined });
     });
 });

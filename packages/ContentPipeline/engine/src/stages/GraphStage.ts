@@ -10,7 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
     IsGraphBuildingEnabled,
     type MJContentSourceEntity,
@@ -208,8 +208,10 @@ export interface IGraphOverlayStore {
     SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer marking `GraphOverlay:State = 'Skipped'` with optional reason so permanently skipped items are not endlessly re-selected (findings 139, 147). */
     SaveGraphItemSkipped?(contentItemID: string, reason: string | null | undefined, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
-    LoadRejectedConceptIDs?(graphID: string, conceptIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider, concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]): Promise<UUIDSet>;
-    LookupRejectedConceptsByNameOrSynonym?(graphID: string, candidateTerms: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<ExistingGraphConceptSeed[]>;
+    /** Required isolated check returning the subset of `conceptIDs` in `graphID` whose status is `'Rejected'` (D68, Finding 178). */
+    LoadRejectedConceptIDs(graphID: string, conceptIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<UUIDSet>;
+    /** Required targeted lookup of `'Rejected'` concepts in `graphID` matching any name or synonym in `names` (D68, Findings 171 & 178). */
+    LookupRejectedConceptsByNameOrSynonym(graphID: string, names: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<ExistingGraphConceptSeed[]>;
     /** Optional writer recording `GraphFatal:<sectionKey> = <hash>` attributes (finding 116). */
     SaveFatalSectionHashes?(contentItemID: string, fatalHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
     /** Optional writer recording `GraphSkipped:<sectionKey> = <tag>` attributes for permanently skipped sections (finding 139). */
@@ -344,18 +346,18 @@ export class GraphStage extends BasePipelineStage {
                 { EntityName: 'MJ: Content Sources', Fields: ['ID', 'Configuration'], ExtraFilter: WhereEqual({ ID: sourceID }), ResultType: 'simple', MaxRows: 1 },
                 context.ContextUser,
             );
-            if (rawRes.Success && rawRes.Results?.[0]?.Configuration) {
-                rawSourceConfig = rawRes.Results[0].Configuration;
+            if (!rawRes.Success) {
+                const readErr = `GraphStage failed to read ContentSource '${sourceID}' Configuration: ${rawRes.ErrorMessage || 'unknown error'}`;
+                LogError(readErr); context.Log.Error(readErr); context.ReportProgress(readErr);
+                return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(readErr));
             }
+            if (rawRes.Results?.[0]?.Configuration) rawSourceConfig = rawRes.Results[0].Configuration;
         }
         if (rawSourceConfig) {
             const shapeCheck = ValidateGraphOverlayConfigShape(rawSourceConfig);
             if (!shapeCheck.Valid) {
-                const invalidMessage =
-                    `Invalid/legacy GraphOverlay configuration on ContentSource '${sourceID ?? 'unknown'}' (legacy shapes are not read by Canon): ${shapeCheck.Errors.join(' ')} ` +
-                    'Migrate to canonical shape: { "GraphOverlay": { "Enabled": true, "GraphID": "<graph-uuid>" } }.';
-                context.Log.Error(invalidMessage);
-                context.ReportProgress(invalidMessage);
+                const invalidMessage = `Invalid/legacy GraphOverlay configuration on ContentSource '${sourceID ?? 'unknown'}' (legacy shapes are not read by Canon): ${shapeCheck.Errors.join(' ')} Migrate to canonical shape: { "GraphOverlay": { "Enabled": true, "GraphID": "<graph-uuid>" } }.`;
+                context.Log.Error(invalidMessage); context.ReportProgress(invalidMessage);
                 return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(invalidMessage));
             }
         }
@@ -363,34 +365,16 @@ export class GraphStage extends BasePipelineStage {
         // Finding 141 & 155: ONE canonical enablement decision (`IsGraphBuildingEnabled`); typeConfig never turns graph building on.
         const sanitizedTypeConfig = StripEnablementFromTypeConfig(typeConfig);
         const runOverlayObj = context.Configuration['GraphOverlay'];
-        const hasExplicitRunEnabled =
-            typeof runOverlayObj === 'object' &&
-            runOverlayObj !== null &&
-            !Array.isArray(runOverlayObj) &&
-            'Enabled' in runOverlayObj &&
-            (runOverlayObj as Record<string, unknown>)['Enabled'] !== undefined;
-        const enabled = hasExplicitRunEnabled
-            ? IsGraphBuildingEnabled(context.Configuration)
-            : IsGraphBuildingEnabled(sourceConfig);
+        const hasExplicitRunEnabled = typeof runOverlayObj === 'object' && runOverlayObj !== null && !Array.isArray(runOverlayObj) && 'Enabled' in runOverlayObj && (runOverlayObj as Record<string, unknown>)['Enabled'] !== undefined;
+        const enabled = hasExplicitRunEnabled ? IsGraphBuildingEnabled(context.Configuration) : IsGraphBuildingEnabled(sourceConfig);
 
         if (!enabled) {
-            // Finding 164: a run-level override (GraphOverlay.Enabled: false in context.Configuration) is NOT
-            // a property of the item — return Skipped without persisting GraphOverlay:State = 'Skipped' in DB.
-            if (hasExplicitRunEnabled) {
-                return Outcome.Skipped('Graph overlay is disabled by run-level configuration override');
-            }
+            if (hasExplicitRunEnabled) return Outcome.Skipped('Graph overlay is disabled by run-level configuration override');
             const sourceOverlay = sourceConfig?.['GraphOverlay'];
-            const explicitlyDisabledOnSource =
-                typeof sourceOverlay === 'object' &&
-                sourceOverlay !== null &&
-                !Array.isArray(sourceOverlay) &&
-                (sourceOverlay as Record<string, unknown>)['Enabled'] === false;
+            const explicitlyDisabledOnSource = typeof sourceOverlay === 'object' && sourceOverlay !== null && !Array.isArray(sourceOverlay) && (sourceOverlay as Record<string, unknown>)['Enabled'] === false;
             if (!explicitlyDisabledOnSource && (explicitGraphID || sourceOverlay !== undefined)) {
                 const graphHint = explicitGraphID?.trim() || '<graph-uuid>';
-                context.Log.Warning(
-                    `GraphStage: ContentSource '${sourceID ?? 'unknown'}' lacks canonical GraphOverlay.Enabled === true; ` +
-                        `migrate Configuration to { "GraphOverlay": { "Enabled": true, "GraphID": "${graphHint}" } } to enable graph building.`,
-                );
+                context.Log.Warning(`GraphStage: ContentSource '${sourceID ?? 'unknown'}' lacks canonical GraphOverlay.Enabled === true; migrate Configuration to { "GraphOverlay": { "Enabled": true, "GraphID": "${graphHint}" } } to enable graph building.`);
             }
             return this.persistTerminalOutcome(record, store, context, Outcome.Skipped('Graph overlay is disabled for this content source'));
         }

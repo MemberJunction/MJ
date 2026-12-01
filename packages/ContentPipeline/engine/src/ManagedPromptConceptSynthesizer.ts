@@ -65,16 +65,11 @@ export const LEGACY_DETERMINISTIC_CONCEPT_SYNTHESIZER = 'Deterministic';
  */
 export const NO_MODEL_FOUND_MESSAGE_PREFIX = 'No suitable model found for prompt';
 
-/** Bounds inline transcript snippet length per timed chunk inside the untrusted media section wrapper (Finding 153). */
-const MAX_TIMED_CHUNK_SNIPPET_CHARS = 240; // Keeps timed chunk reference hints concise inside the media prompt wrapper
-
-/** Sentinel rank placing null-configuration prompt models after every explicit configuration-chain entry. */
+const MAX_TIMED_CHUNK_SNIPPET_CHARS = 240; // Keeps timed chunk reference hints concise inside the media prompt wrapper (Finding 153)
 const UNIVERSAL_CONFIG_CHAIN_RANK = 1000; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
-
-/** Sentinel rank for a configuration ID not present in the active configuration chain. */
 const UNMATCHED_CONFIG_CHAIN_RANK = 999; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
-/** Process-wide deduplication set so fallback driver limit notices log at most once per driver (Finding 139). */
-const loggedFallbackLimitDrivers = new Set<string>();
+/** Run-scoped deduplication map keyed by `request.Signal` so fallback driver limit notices log once per driver per run (Finding 139). */
+const loggedFallbackLimitDriversByRun = new WeakMap<object, Set<string>>();
 
 /** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
 export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
@@ -692,10 +687,12 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
                 );
                 return;
             }
-            // Finding 139: Enforce driver limits -> canon.media.* settings -> fallback ceilings (logged once per driver via LogStatus).
+            // Finding 139: Effective limit = min(driver cap, canon.media.* setting) -> fallback ceilings (logged once per driver per run).
             const limitCheck = ResolveMediaLoaderLimitsDetailed(caps, undefined, readCachedMediaLimitSettings());
-            if (limitCheck.UsedFallbackDefaults && !loggedFallbackLimitDrivers.has(candidate.DriverClass)) {
-                loggedFallbackLimitDrivers.add(candidate.DriverClass);
+            const runScopeKey: object = request.Signal ?? request.OverlayConfig ?? request;
+            const loggedForRun = loggedFallbackLimitDriversByRun.get(runScopeKey) ?? new Set<string>();
+            if (limitCheck.UsedFallbackDefaults && !loggedForRun.has(candidate.DriverClass)) {
+                loggedForRun.add(candidate.DriverClass); loggedFallbackLimitDriversByRun.set(runScopeKey, loggedForRun);
                 LogStatus(`[ManagedPromptConceptSynthesizer] Driver '${candidate.DriverClass}' (${candidate.ModelName}) missing [${limitCheck.FallbackFields.join(', ')}] and canon.media.* unset; using fallback ceilings (${limitCheck.Limits.MaxBytesPerBlock}B/block, ${limitCheck.Limits.MaxBlocksPerSection} blocks, ${limitCheck.Limits.MaxTotalBytesPerCall}B/call).`);
             }
             const { MaxBytesPerBlock, MaxBlocksPerSection, MaxTotalBytesPerCall } = limitCheck.Limits;

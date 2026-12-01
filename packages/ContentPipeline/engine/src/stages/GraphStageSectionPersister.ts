@@ -35,11 +35,7 @@ import {
     type InRunConceptVectorEntry,
     type ScoredConceptCandidate,
 } from '../graph/CanonVectorStore.js';
-import {
-    LoadRejectedConceptIDs,
-    LookupRejectedConceptsByNameOrSynonym,
-    type CanonVectorSettings,
-} from '../graph/CanonEmbeddingConfig.js';
+import type { CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
 import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
@@ -228,32 +224,17 @@ export async function ValidateAndPersistSection(
         context,
         persistence.LegacyInMemoryConcepts,
     );
-    const rejectedExactIDs =
-        matchedByName.length > 0
-            ? persistence.VectorAdapter?.LoadRejectedConceptIDs
-                ? await persistence.VectorAdapter.LoadRejectedConceptIDs(
-                      graphID,
-                      matchedByName.map((c) => c.ConceptID),
-                      matchedByName,
-                  )
-                : store?.LoadRejectedConceptIDs
-                  ? await store.LoadRejectedConceptIDs(
-                        graphID,
-                        matchedByName.map((c) => c.ConceptID),
-                        context.ContextUser,
-                        context.Provider,
-                        matchedByName,
-                    )
-                  : store !== null
-                    ? new UUIDSet(matchedByName.filter((c) => c.Status === 'Rejected').map((c) => c.ConceptID))
-                    : await LoadRejectedConceptIDs(
-                          graphID,
-                          matchedByName.map((c) => c.ConceptID),
-                          context.Provider,
-                          context.ContextUser,
-                          matchedByName,
-                      )
-            : new UUIDSet();
+    let rejectedExactIDs = new UUIDSet();
+    if (matchedByName.length > 0) {
+        const matchedIDs = matchedByName.map((c) => c.ConceptID);
+        if (persistence.VectorAdapter?.LoadRejectedConceptIDs) {
+            rejectedExactIDs = await persistence.VectorAdapter.LoadRejectedConceptIDs(graphID, matchedIDs, matchedByName);
+        } else if (store) {
+            rejectedExactIDs = await store.LoadRejectedConceptIDs(graphID, matchedIDs, context.ContextUser, context.Provider);
+        } else {
+            throw new Error('ValidateAndPersistSection requires an IGraphOverlayStore or VectorAdapter.LoadRejectedConceptIDs');
+        }
+    }
     const rejectedByTermMap = new Map<string, ExistingGraphConceptSeed>();
     const indexRejectedTerms = (seed: ExistingGraphConceptSeed): void => {
         rejectedExactIDs.Add(seed.ConceptID);
@@ -550,37 +531,19 @@ async function lookupRejectedNameOrSynonymMatches(
     const matches: ExistingGraphConceptSeed[] = [];
     const seen = new UUIDSet();
 
-    if (store?.LookupRejectedConceptsByNameOrSynonym) {
-        const storeMatches = await store.LookupRejectedConceptsByNameOrSynonym(
-            graphID,
-            newNames,
-            context.ContextUser,
-            context.Provider,
-        );
-        for (const seed of storeMatches) {
-            if (!seen.Has(seed.ConceptID)) {
-                matches.push(seed);
-                seen.Add(seed.ConceptID);
-            }
-        }
-    } else if (store === null) {
-        const dbMatches = await LookupRejectedConceptsByNameOrSynonym(
-            graphID,
-            newNames,
-            context.Provider,
-            context.ContextUser,
-        );
-        for (const m of dbMatches) {
-            if (!seen.Has(m.ConceptID)) {
-                matches.push({
-                    ConceptID: m.ConceptID,
-                    Name: m.Name,
-                    ConceptType: 'Term',
-                    Synonyms: [...m.Synonyms],
-                    Status: m.Status,
-                });
-                seen.Add(m.ConceptID);
-            }
+    if (!store) {
+        throw new Error('ValidateAndPersistSection requires an IGraphOverlayStore to look up rejected concepts by name or synonym');
+    }
+    const storeMatches = await store.LookupRejectedConceptsByNameOrSynonym(
+        graphID,
+        newNames,
+        context.ContextUser,
+        context.Provider,
+    );
+    for (const seed of storeMatches) {
+        if (!seen.Has(seed.ConceptID)) {
+            matches.push(seed);
+            seen.Add(seed.ConceptID);
         }
     }
 

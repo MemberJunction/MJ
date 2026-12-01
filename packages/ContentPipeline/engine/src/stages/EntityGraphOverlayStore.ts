@@ -963,15 +963,14 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         return this.edgeTypesByNameByGraphCache.Get(graphID)?.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
     }
 
-    /** Queries authoritative DB `Status = 'Rejected'` IDs for `conceptIDs` in `graphID` (D68, Finding 176). */
+    /** Queries authoritative DB `Status = 'Rejected'` IDs for `conceptIDs` in `graphID` (D68, Findings 176 & 178). */
     public async LoadRejectedConceptIDs(
         graphID: string,
         conceptIDs: readonly string[],
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
     ): Promise<UUIDSet> {
-        return LoadRejectedConceptIDs(graphID, conceptIDs, provider, contextUser, concepts);
+        return LoadRejectedConceptIDs(graphID, conceptIDs, provider, contextUser);
     }
 
     private resolveEndpointRecordID(graphID: string, rawID: string): string | null {

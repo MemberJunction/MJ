@@ -912,4 +912,60 @@ describe('CanonVectorSyncService', () => {
         expect(res.CostUnknown).toBe(true);
         expect(res.CostUSD).toBe(0);
     });
+
+    it('Finding 159: loadCanonicalConceptTypes throws on failed RunView and resolves inactive concept types identically across unsaved and persisted concepts', async () => {
+        mockEntityDocuments([
+            {
+                ID: CONCEPTS_DOC_ID,
+                Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME,
+                EntityID: 'ent-concepts',
+                Entity: 'MJ: Graph Concepts',
+                Status: 'Active',
+                TemplateID: CONCEPTS_TEMPLATE_ID,
+                Configuration: null,
+            },
+        ]);
+
+        // (a) Failed RunView on MJ: Graph Concept Types MUST throw (never silently return [])
+        const base = makeSyncProvider({});
+        const failingTypesProvider = {
+            ...base.provider,
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Graph Concept Types') {
+                    return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'concept types table offline' };
+                }
+                return (base.provider as unknown as { RunView: <R>(p: RunViewParams) => Promise<RunViewResult<R>> }).RunView<T>(params);
+            },
+        } as unknown as IMetadataProvider;
+        await expect(
+            RenderCanonConceptRecordText(
+                { Name: 'Archival Rule', ConceptType: 'legacystandard', Description: 'Desc' },
+                USER,
+                failingTypesProvider,
+            ),
+        ).rejects.toThrow(/loadCanonicalConceptTypes failed.*concept types table offline/i);
+
+        // (b) Inactive concept type renders identically across unsaved candidate and persisted vwGraphConcepts concept, with NO Status='Active' filter
+        const inactiveTypeID = '80000000-0000-4000-8000-000000000099';
+        const { provider: inactiveProvider, runViewCalls } = makeSyncProvider({
+            conceptTypes: [{ ID: inactiveTypeID, Name: 'LegacyStandard' }],
+        });
+        const unsavedRendered = await RenderCanonConceptRecordText(
+            { Name: 'Archival Rule', ConceptType: 'legacystandard', ConceptTypeID: inactiveTypeID, Synonyms: ['Old Std'], Description: 'Archived.' },
+            USER,
+            inactiveProvider,
+        );
+        const persistedRendered = await RenderCanonConceptRecordText(
+            { Name: 'Archival Rule', ConceptType: 'LegacyStandard', ConceptTypeID: inactiveTypeID, Synonyms: JSON.stringify(['Old Std']), Description: 'Archived.' },
+            USER,
+            inactiveProvider,
+        );
+        expect(unsavedRendered).toBe(persistedRendered);
+        expect(unsavedRendered).toContain('Archival Rule (LegacyStandard)');
+        const typeQueries = runViewCalls.filter((c) => c.EntityName === 'MJ: Graph Concept Types');
+        expect(typeQueries.length).toBeGreaterThanOrEqual(2);
+        for (const q of typeQueries) {
+            expect(String(q.ExtraFilter ?? '')).not.toMatch(/Status|IsActive/i);
+        }
+    });
 });

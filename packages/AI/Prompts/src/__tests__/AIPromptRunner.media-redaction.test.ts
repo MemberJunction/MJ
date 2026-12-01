@@ -332,7 +332,7 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(res.StrippedMediaAttachments![0].ModelName.length).toBeGreaterThan(0);
   });
 
-  it('(d) InspectDriverFileCapabilities logs errors via LogError instead of silently swallowing them and skips constructors for text-only drivers', () => {
+  it('(d) InspectDriverFileCapabilities logs errors via LogError, skips constructors for text-only drivers, and instantiates overriding drivers via ClassFactory (Findings 151 & 180)', () => {
     const boom = new Error('driver constructor exploded');
     class BrokenDriverLLM {
       public GetFileCapabilities(): null {
@@ -340,19 +340,22 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
       }
     }
     const getRegSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration');
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
     getRegSpy.mockReturnValueOnce({ SubClass: BrokenDriverLLM } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance').mockImplementation(() => {
+    tryCreateSpy.mockImplementationOnce(() => {
       throw boom;
     });
 
     const snap = AIPromptRunner.InspectDriverFileCapabilities('BrokenDriverLLM');
     expect(snap.DriverResolved).toBe(false);
     expect(snap.SupportsFiles).toBe(false);
+    expect(tryCreateSpy).toHaveBeenCalledWith(BaseLLM, 'BrokenDriverLLM', 'capability-probe');
     expect(h.logErrorSpy).toHaveBeenCalledTimes(1);
     expect(h.logErrorSpy.mock.calls[0][0]).toContain('BrokenDriverLLM');
     expect(h.logErrorSpy.mock.calls[0][2]).toBe(boom);
 
-    // Side-effect-free probe: a driver that inherits BaseLLM.GetFileCapabilities() must NOT invoke its constructor
+    // Side-effect-free probe: a driver that inherits BaseLLM.GetFileCapabilities() must NOT invoke its constructor or TryCreateInstance
+    tryCreateSpy.mockClear();
     let ctorCalls = 0;
     class SocketOpeningTextOnlyLLM extends BaseLLM {
       constructor(apiKey: string) {
@@ -375,6 +378,46 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(textOnlySnap.DriverResolved).toBe(true);
     expect(textOnlySnap.SupportsFiles).toBe(false);
     expect(ctorCalls).toBe(0);
+    expect(tryCreateSpy).not.toHaveBeenCalled();
+
+    // Driver overriding GetFileCapabilities() is instantiated cleanly via TryCreateInstance (no Object.create(proto))
+    class OverridingMultimodalLLM extends BaseLLM {
+      private readonly _initialized = true;
+      public override GetFileCapabilities(): FileCapabilities {
+        if (!this._initialized) {
+          throw new Error('must be constructed via ClassFactory, not Object.create');
+        }
+        return {
+          SupportedMimeTypes: ['image/png', 'application/pdf'],
+          MaxFileSize: 10 * 1024 * 1024, // 10 MiB test ceiling
+          MaxFilesPerRequest: 5,
+          HasFileAPI: true,
+        };
+      }
+      protected nonStreamingChatCompletion(): Promise<ChatResult> {
+        throw new Error('not implemented');
+      }
+      public SummarizeText(): Promise<SummarizeResult> {
+        throw new Error('not implemented');
+      }
+      public ClassifyText(): Promise<ClassifyResult> {
+        throw new Error('not implemented');
+      }
+    }
+    getRegSpy.mockReturnValueOnce({ SubClass: OverridingMultimodalLLM } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    tryCreateSpy.mockReturnValueOnce({
+      Resolved: true,
+      Instance: new OverridingMultimodalLLM('capability-probe'),
+      RegisteredKey: 'OverridingMultimodalLLM',
+    } as ReturnType<typeof MJGlobal.Instance.ClassFactory.TryCreateInstance>);
+
+    const multimodalSnap = AIPromptRunner.InspectDriverFileCapabilities('OverridingMultimodalLLM');
+    expect(tryCreateSpy).toHaveBeenCalledWith(BaseLLM, 'OverridingMultimodalLLM', 'capability-probe');
+    expect(multimodalSnap.DriverResolved).toBe(true);
+    expect(multimodalSnap.SupportsFiles).toBe(true);
+    expect(multimodalSnap.SupportedMimeTypes).toEqual(['image/png', 'application/pdf']);
+    expect(multimodalSnap.HasFileAPI).toBe(true);
+    expect(h.logErrorSpy).toHaveBeenCalledTimes(1);
   });
 
   it('(e) redacts raw JPEG base64 starting with /9j/4AAQSkZJRg when OmitMediaPayloadsInRunLog is true and preserves it when false (Finding 167)', async () => {

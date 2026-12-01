@@ -6,7 +6,11 @@ import {
     AssertDistinctExtractionJudgeVendor,
     DistinctJudgeVendorError,
     EvaluateExtractionPrecisionWithJudge,
+    ExtractVerifiedSourcePassage,
     ExtractionJudgeParseError,
+    JUDGED_PRECISION_SCHEMA_VERSION,
+    MAX_JUDGE_SECTION_CHARS,
+    MULTI_SECTION_PASSAGE_SEPARATOR,
     ParseJudgeVerdictPayload,
     ResolveRuntimeJudgeModelAndVendor,
     SelectSeededRandomSample,
@@ -151,9 +155,11 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
             },
         );
 
+        expect(snapshot.SchemaVersion).toBe(JUDGED_PRECISION_SCHEMA_VERSION);
         expect(snapshot.TotalEvaluatedCount).toBe(3);
         expect(snapshot.SupportedCount).toBe(2);
         expect(snapshot.UnsupportedCount).toBe(1);
+        expect(snapshot.MissingPassageCount).toBe(1);
         expect(snapshot.ConceptEvaluatedCount).toBe(2);
         expect(snapshot.ConceptJudgedCount).toBe(2);
         expect(snapshot.ConceptSupportedCount).toBe(1);
@@ -167,6 +173,13 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         expect(snapshot.HumanAuditStatus).toBe('pending');
         expect(snapshot.HumanAuditRequiredShare).toBe(EXPECTED_HUMAN_AUDIT_SHARE);
         expect(snapshot.HumanAuditSampleIndices.length).toBeGreaterThanOrEqual(1);
+        expect(snapshot.Verdicts[0].SourcePassageFound).toBe(true);
+        expect(snapshot.Verdicts[0].SourcePassage).toContain('Policy A');
+        expect(snapshot.Verdicts[1].SourcePassageFound).toBe(false);
+        expect(snapshot.Verdicts[1].SourcePassage).toBe('');
+        expect(snapshot.Verdicts[1].SourcePassageMissingParts).toEqual(['Hallucinated Z']);
+        expect(snapshot.Verdicts[2].SourcePassageFound).toBe(true);
+        expect(snapshot.Verdicts[2].SourcePassage).toContain('Process B');
         for (const verdict of snapshot.Verdicts) {
             expect(verdict.JudgeModelName).toBe('CrossVendor-Judge-Model');
             expect(verdict.JudgeVendorName).toBe('OpenAI');
@@ -174,7 +187,13 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
 
         expect(() => VerifyJudgedPrecisionSnapshot(snapshot)).not.toThrow();
 
-        // Tampering with JudgedPrecision, concept/edge split, or vendor separation must fail verification
+        // Tampering with SchemaVersion (e.g. old '1.0.0'), MissingPassageCount, JudgedPrecision, split, or vendor must fail
+        const legacyV1Snapshot = { ...snapshot, SchemaVersion: '1.0.0' } as unknown as JudgedPrecisionSnapshot;
+        expect(() => VerifyJudgedPrecisionSnapshot(legacyV1Snapshot)).toThrow(/SchemaVersion/i);
+
+        const tamperedMissingCount: JudgedPrecisionSnapshot = { ...snapshot, MissingPassageCount: 0 };
+        expect(() => VerifyJudgedPrecisionSnapshot(tamperedMissingCount)).toThrow('MissingPassageCount');
+
         const tamperedPrecision: JudgedPrecisionSnapshot = { ...snapshot, JudgedPrecision: 1 };
         expect(() => VerifyJudgedPrecisionSnapshot(tamperedPrecision)).toThrow('JudgedPrecision');
 
@@ -186,6 +205,122 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
 
         const sameVendorSnapshot: JudgedPrecisionSnapshot = { ...snapshot, JudgeVendorName: 'Vertex AI' };
         expect(() => VerifyJudgedPrecisionSnapshot(sameVendorSnapshot)).toThrow(DistinctJudgeVendorError);
+    });
+
+    it('passes the WHOLE document to the AI judge while recording bounded multi-section human-audit passages and MissingPassageCount without silent fallback (Finding 177)', async () => {
+        const secIntro = '## Overview\n' + 'Unrelated background prose. '.repeat(260);
+        const secSource = '## Billing Ledger\nThe Billing Ledger tracks finalized customer invoice postings across periods.';
+        const secMiddle = '## Mid Filler\n' + 'Middle operational filler text. '.repeat(260);
+        const secTarget = '## Dues Grace Period\nMembers receive a 60-day Dues Grace Period after invoice issuance.';
+        const fullDoc = `${secIntro}\n\n${secSource}\n\n${secMiddle}\n\n${secTarget}`;
+
+        // 1. Two-section edge combines BOTH sections joined by '\n\n---\n\n' within MAX_JUDGE_SECTION_CHARS.
+        const twoSec = ExtractVerifiedSourcePassage(fullDoc, {
+            ItemKind: 'edge',
+            EdgeSourceName: 'Billing Ledger',
+            EdgeTargetName: 'Dues Grace Period',
+        });
+        expect(twoSec.Found).toBe(true);
+        expect(twoSec.MissingParts).toEqual([]);
+        expect(twoSec.Passage).toBe(`${secSource}${MULTI_SECTION_PASSAGE_SEPARATOR}${secTarget}`);
+        expect(twoSec.Passage.length).toBeLessThanOrEqual(MAX_JUDGE_SECTION_CHARS);
+
+        // 2. Missing-endpoint edge returns Found=false, Passage='', MissingParts=['Nonexistent Policy'] (NEVER silent fallback).
+        const missingTarget = ExtractVerifiedSourcePassage(fullDoc, {
+            ItemKind: 'edge',
+            EdgeSourceName: 'Billing Ledger',
+            EdgeTargetName: 'Nonexistent Policy',
+        });
+        expect(missingTarget).toEqual({
+            Found: false,
+            Passage: '',
+            MissingParts: ['Nonexistent Policy'],
+        });
+
+        // 3. Oversized single-section doc is strictly bounded to maxSectionChars (never unbounded whole doc).
+        const hugeSingleSection = `Intro ${'x'.repeat(15_000)} Billing Ledger details ${'y'.repeat(15_000)}`;
+        const bounded = ExtractVerifiedSourcePassage(
+            hugeSingleSection,
+            { ItemKind: 'concept', Name: 'Billing Ledger' },
+            500,
+        );
+        expect(bounded.Found).toBe(true);
+        expect(bounded.Passage.length).toBeLessThanOrEqual(500);
+        expect(bounded.Passage).toContain('Billing Ledger');
+
+        // 4. End-to-end: judge ALWAYS receives fullDoc, while verdicts record exact two-section passage or SourcePassageFound=false.
+        const docsSeenByJudge: string[] = [];
+        const multiCorpus: RealPipelineGoldCorpus = {
+            CorpusName: 'WholeDocJudgeCorpus',
+            Version: '1.0.0',
+            Documents: [
+                {
+                    DocumentID: 'doc-multi-177',
+                    Title: 'Billing & Grace Guide',
+                    Domain: 'Finance',
+                    ContentSourceID: 'src-1',
+                    ContentSourceName: 'Unit Docs',
+                    AuthorityTier: 'ExecutiveSOP',
+                    RepoRelativePath: 'guides/billing.md',
+                    Chunks: [],
+                    RawMarkdown: fullDoc,
+                    Concepts: [],
+                    Edges: [],
+                },
+            ],
+        };
+        const runner: IExtractionJudgeRunner = {
+            ConfigurationName: 'Canon Extraction Judge',
+            ConfigurationID: '8AB014FB-C07A-4753-BB4B-17F8A1304D29',
+            PromptName: 'Graph Extraction Judge',
+            JudgeModelName: 'CrossVendor-Judge-Model',
+            JudgeVendorName: 'OpenAI',
+            JudgeItem: async (input) => {
+                docsSeenByJudge.push(input.DocumentText);
+                return {
+                    Verdict: { Supported: true, Confidence: EXPECTED_CONFIDENCE, Rationale: 'Whole doc verified', EvidenceQuote: 'Billing Ledger' },
+                    PromptRunID: `run-${docsSeenByJudge.length}`,
+                    CostUSD: 0.002,
+                };
+            },
+        };
+
+        const snap = await EvaluateExtractionPrecisionWithJudge(
+            multiCorpus,
+            [
+                {
+                    DocumentID: 'doc-multi-177',
+                    Concepts: [{ Name: 'Billing Ledger', ConceptType: 'Term' }],
+                    Edges: [
+                        { SourceName: 'Billing Ledger', EdgeTypeName: 'RelatesTo', TargetName: 'Dues Grace Period' },
+                        { SourceName: 'Billing Ledger', EdgeTypeName: 'Governs', TargetName: 'Phantom Endpoint' },
+                    ],
+                },
+            ],
+            {
+                RepoRoot: GOLD_SET_DIR,
+                ExtractorTier: 'STRONG',
+                ExtractorModelName: 'Extractor-Strong',
+                ExtractorVendorNames: ['Google'],
+                SampleSeed: 'finding-177-seed',
+                JudgeRunner: runner,
+            },
+        );
+
+        expect(snap.SchemaVersion).toBe(JUDGED_PRECISION_SCHEMA_VERSION);
+        expect(docsSeenByJudge).toHaveLength(3);
+        for (const seenDoc of docsSeenByJudge) {
+            expect(seenDoc).toBe(fullDoc);
+        }
+        expect(snap.MissingPassageCount).toBe(1);
+        expect(snap.Verdicts[0].SourcePassageFound).toBe(true);
+        expect(snap.Verdicts[0].SourcePassage).toBe(secSource);
+        expect(snap.Verdicts[1].SourcePassageFound).toBe(true);
+        expect(snap.Verdicts[1].SourcePassage).toBe(`${secSource}${MULTI_SECTION_PASSAGE_SEPARATOR}${secTarget}`);
+        expect(snap.Verdicts[2].SourcePassageFound).toBe(false);
+        expect(snap.Verdicts[2].SourcePassage).toBe('');
+        expect(snap.Verdicts[2].SourcePassageMissingParts).toEqual(['Phantom Endpoint']);
+        expect(() => VerifyJudgedPrecisionSnapshot(snap)).not.toThrow();
     });
 
     it('records the actual runtime judge model & vendor per verdict (including failover) and resolves promptRun over stale modelInfo (Finding 145)', async () => {
