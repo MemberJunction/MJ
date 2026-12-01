@@ -16,13 +16,20 @@ const h = vi.hoisted(() => ({
   startRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_ACTIVE' })),
   stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE' })),
   authorizeRoomAccess: vi.fn(async (): Promise<{ Authorized: boolean; Reason?: string }> => ({ Authorized: true })),
+  getRoomForEgress: vi.fn(async (): Promise<string | null> => 'room-1'),
+  roomForBridge: vi.fn(async (): Promise<string | null> => 'room-1'),
+  stopAgent: vi.fn(async () => true),
+  stopAll: vi.fn(async () => 1),
+  sendNotification: vi.fn(async () => ({ success: true })),
 }));
 
 vi.mock('@memberjunction/livekit-room-server', () => ({
   LiveKitTokenService: vi.fn(() => ({ MintClientToken: h.mintClientToken })),
   // SetSessionFactory is exercised by the resolver's module-load binding of the realtime-session factory.
-  LiveKitAgentRoomCoordinator: { Instance: { StartAgentRoomSession: vi.fn(), SetSessionFactory: vi.fn() } },
-  LiveKitEgressService: vi.fn(() => ({ StartRoomRecording: h.startRecording, StopRecording: h.stopRecording })),
+  LiveKitAgentRoomCoordinator: {
+    Instance: { StartAgentRoomSession: vi.fn(), SetSessionFactory: vi.fn(), StopAgentRoomSession: h.stopAgent, StopAllAgentsInRoom: h.stopAll },
+  },
+  LiveKitEgressService: vi.fn(() => ({ StartRoomRecording: h.startRecording, StopRecording: h.stopRecording, GetRoomForEgress: h.getRoomForEgress })),
 }));
 
 // Mock the agent factory so importing the resolver doesn't pull the heavy @memberjunction/ai-agents graph
@@ -39,6 +46,13 @@ vi.mock('@memberjunction/ai-agents', () => ({
 // The room check has its own suite (roomAccess.test.ts); here it is a seam the resolver must honour.
 vi.mock('../resolvers/roomAccess', () => ({
   AuthorizeRoomAccess: h.authorizeRoomAccess,
+  RoomForBridge: h.roomForBridge,
+  RoomInviteSecret: () => 'test-secret',
+  SignRoomInvite: (room: string, userId: string) => `sig:${room}:${userId}`,
+}));
+
+vi.mock('@memberjunction/notifications', () => ({
+  NotificationEngine: { Instance: { Config: vi.fn(async () => undefined), SendNotification: h.sendNotification } },
 }));
 
 vi.mock('../resolvers/meetingRecordingRegistration', () => ({
@@ -95,6 +109,58 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toMatch(/current user/i);
       expect(result.RoomName).toBe('room-1');
+    });
+  });
+
+  describe('room access gates', () => {
+    const refuse = () => h.authorizeRoomAccess.mockResolvedValueOnce({ Authorized: false, Reason: 'You are not a participant in this room.' });
+    beforeEach(() => {
+      for (const fn of [h.startRecording, h.stopRecording, h.stopAgent, h.stopAll, h.sendNotification, h.authorizeRoomAccess]) fn.mockClear();
+    });
+
+    it('starts no recording when the room check refuses', async () => {
+      refuse();
+      const result = await resolver.StartLiveKitRecording(Object.assign(new LiveKitRecordingInput(), { RoomName: 'room-1' }), ctx);
+      expect(result.Success).toBe(false);
+      expect(h.startRecording).not.toHaveBeenCalled();
+    });
+
+    it('stops no recording when the room check refuses or the egress has no known room', async () => {
+      refuse();
+      expect((await resolver.StopLiveKitRecording('eg-1', ctx)).Success).toBe(false);
+      h.getRoomForEgress.mockResolvedValueOnce(null);
+      expect((await resolver.StopLiveKitRecording('eg-unknown', ctx)).Success).toBe(false);
+      expect(h.stopRecording).not.toHaveBeenCalled();
+    });
+
+    it('ends a room only for a caller the room check admits', async () => {
+      refuse();
+      expect(await resolver.EndLiveKitRoom('room-1', ctx)).toBe(false);
+      expect(h.stopAll).not.toHaveBeenCalled();
+      expect(await resolver.EndLiveKitRoom('room-1', ctx)).toBe(true);
+      expect(h.stopAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops an agent only when its room is known and the caller is admitted', async () => {
+      h.roomForBridge.mockResolvedValueOnce(null);
+      expect(await resolver.StopLiveKitAgentRoomSession('bridge-x', ctx)).toBe(false);
+      refuse();
+      expect(await resolver.StopLiveKitAgentRoomSession('bridge-1', ctx)).toBe(false);
+      expect(h.stopAgent).not.toHaveBeenCalled();
+      expect(await resolver.StopLiveKitAgentRoomSession('bridge-1', ctx)).toBe(true);
+      expect(h.authorizeRoomAccess).toHaveBeenLastCalledWith('room-1', expect.anything(), null);
+    });
+
+    it('sends no invites when the inviter is refused, and signs each invite for its invitee', async () => {
+      refuse();
+      expect(await resolver.InviteUsersToLiveKitRoom('room-1', ['u2'], ctx)).toBe(false);
+      expect(h.sendNotification).not.toHaveBeenCalled();
+      expect(await resolver.InviteUsersToLiveKitRoom(' room-1 ', ['u2', 'u3'], ctx)).toBe(true);
+      const configs = h.sendNotification.mock.calls.map((c) => (c as unknown as [{ resourceConfiguration: unknown }])[0].resourceConfiguration);
+      expect(configs).toEqual([
+        { type: 'meet-room', room: 'room-1', sig: 'sig:room-1:u2' },
+        { type: 'meet-room', room: 'room-1', sig: 'sig:room-1:u3' },
+      ]);
     });
   });
 

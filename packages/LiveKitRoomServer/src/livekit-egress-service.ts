@@ -92,6 +92,16 @@ export class LiveKitEgressService {
   }
 
   /**
+   * The room an egress records, or null when LiveKit does not know the egress.
+   *
+   * @param egressId The egress id returned by {@link StartRoomRecording}.
+   */
+  public async GetRoomForEgress(egressId: string): Promise<string | null> {
+    const list = await this.client.listEgress({ egressId });
+    return list[0]?.roomName || null;
+  }
+
+  /**
    * Lists active recordings for a room.
    *
    * @param roomName The room to query.

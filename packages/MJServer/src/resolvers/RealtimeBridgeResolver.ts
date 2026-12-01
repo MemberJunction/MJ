@@ -10,7 +10,7 @@ import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { registerMeetingRecordingFile, correlateRecordingStart } from './meetingRecordingRegistration.js';
-import { AuthorizeRoomAccess } from './roomAccess.js';
+import { AuthorizeRoomAccess, RoomForBridge, RoomInviteSecret, SignRoomInvite } from './roomAccess.js';
 
 /**
  * Binds the agent realtime-session factory onto the LiveKit room coordinator's model-session creation seam.
@@ -232,12 +232,13 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!user) {
         return failure('Unable to determine current user.');
       }
-      const access = await AuthorizeRoomAccess(input.RoomName, user, GetReadWriteProvider(context.providers) as unknown as IMetadataProvider);
+      const room = input.RoomName?.trim() ?? '';
+      const access = await AuthorizeRoomAccess(room, user, GetReadWriteProvider(context.providers) as unknown as IMetadataProvider);
       if (!access.Authorized) {
         return failure(access.Reason ?? 'Room access denied.');
       }
       const tokenService = new LiveKitTokenService();
-      const minted = await tokenService.MintClientToken(input.RoomName, this.participantIdentity(user), input.DisplayName ?? user.Name ?? user.Email);
+      const minted = await tokenService.MintClientToken(room, this.participantIdentity(user), input.DisplayName ?? user.Name ?? user.Email);
       return { Success: true, ...minted };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -344,6 +345,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const room = await RoomForBridge(sessionBridgeID, provider);
+      if (!room) {
+        LogError(`StopLiveKitAgentRoomSession refused: no room found for bridge ${sessionBridgeID}`);
+        return false;
+      }
+      const access = await AuthorizeRoomAccess(room, user, provider);
+      if (!access.Authorized) {
+        LogError(`StopLiveKitAgentRoomSession refused for user ${user.ID}: ${access.Reason ?? 'room access denied'}`);
+        return false;
+      }
       return await LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(sessionBridgeID, 'Explicit', user, provider);
     } catch (error) {
       LogError(`StopLiveKitAgentRoomSession failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -370,6 +381,11 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const access = await AuthorizeRoomAccess(roomName, user, provider);
+      if (!access.Authorized) {
+        LogError(`EndLiveKitRoom refused for user ${user.ID}: ${access.Reason ?? 'room access denied'}`);
+        return false;
+      }
       await LiveKitAgentRoomCoordinator.Instance.StopAllAgentsInRoom(roomName, 'Explicit', user, provider);
       return true;
     } catch (error) {
@@ -423,9 +439,15 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
-      const access = await AuthorizeRoomAccess(roomName, user, provider);
+      const room = roomName?.trim() ?? '';
+      const access = await AuthorizeRoomAccess(room, user, provider);
       if (!access.Authorized) {
         LogError(`InviteUsersToLiveKitRoom refused for user ${user.ID}: ${access.Reason ?? 'room access denied'}`);
+        return false;
+      }
+      const secret = RoomInviteSecret();
+      if (!secret) {
+        LogError('InviteUsersToLiveKitRoom refused: LIVEKIT_API_SECRET is not set, so invites cannot be signed.');
         return false;
       }
       await NotificationEngine.Instance.Config(false, user, provider);
@@ -442,7 +464,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
             typeNameOrId: 'Live Room Invite',
             title: `${inviter} invited you to a live room`,
             message: `${inviter} is inviting you to join a live Meet room. Open this notification to join.`,
-            resourceConfiguration: { type: 'meet-room', room: roomName },
+            resourceConfiguration: { type: 'meet-room', room, sig: SignRoomInvite(room, userId, secret) },
           },
           user,
         );
@@ -469,11 +491,15 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!user) {
         return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
       }
+      const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const access = await AuthorizeRoomAccess(input.RoomName, user, provider);
+      if (!access.Authorized) {
+        return { Success: false, ErrorMessage: access.Reason ?? 'Room access denied.', EgressID: '', Status: '' };
+      }
       const info = await new LiveKitEgressService().StartRoomRecording({ RoomName: input.RoomName, Layout: input.Layout });
 
       // Best-effort: correlate the live recording with the room's Meeting-Room Conversation (if it exists
       // yet) by stamping its EgressID. Never fail the start on this — the stop-flow resolves/creates it.
-      const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
       void correlateRecordingStart(input.RoomName, info.EgressID, user, provider);
 
       return { Success: true, EgressID: info.EgressID, Status: info.Status };
@@ -497,8 +523,17 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!user) {
         return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: egressID, Status: '' };
       }
-      const info = await new LiveKitEgressService().StopRecording(egressID);
       const provider = GetReadWriteProvider(context.providers) as unknown as IMetadataProvider;
+      const egressService = new LiveKitEgressService();
+      const room = await egressService.GetRoomForEgress(egressID);
+      if (!room) {
+        return { Success: false, ErrorMessage: `Unable to determine the room for egress '${egressID}'.`, EgressID: egressID, Status: '' };
+      }
+      const access = await AuthorizeRoomAccess(room, user, provider);
+      if (!access.Authorized) {
+        return { Success: false, ErrorMessage: access.Reason ?? 'Room access denied.', EgressID: egressID, Status: '' };
+      }
+      const info = await egressService.StopRecording(egressID);
 
       // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still
