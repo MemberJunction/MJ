@@ -93,6 +93,16 @@ function resolveFieldIDs(entity: EntityInfo, columnNames: readonly string[]): st
   return ids;
 }
 
+interface SaveProposedIndexOutcome {
+  Success: boolean;
+  Error?: string;
+}
+
+function formatEntitySaveError(entity: BaseEntity, fallback: string): string {
+  const msg = entity.LatestResult?.CompleteMessage?.trim();
+  return msg && msg.length > 0 ? msg : fallback;
+}
+
 async function saveProposedIndex(
   provider: IMetadataProvider,
   entity: EntityInfo,
@@ -101,7 +111,7 @@ async function saveProposedIndex(
   keyFieldIDs: readonly string[],
   includeFieldIDs: readonly string[],
   contextUser?: UserInfo,
-): Promise<boolean> {
+): Promise<SaveProposedIndexOutcome> {
   const indexEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEXES_NAME, contextUser);
   indexEntity.NewRecord();
   await indexEntity.LoadFromData({
@@ -120,43 +130,63 @@ async function saveProposedIndex(
   });
 
   if (!(await indexEntity.Save())) {
-    return false;
+    return {
+      Success: false,
+      Error: formatEntitySaveError(indexEntity, `Save() returned false for ${ENTITY_INDEXES_NAME}`),
+    };
   }
 
   const indexID = String(indexEntity.PrimaryKey.GetValueByIndex(0));
-  let sequence = 1;
-  for (const fieldID of keyFieldIDs) {
-    const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
-    fieldEntity.NewRecord();
-    await fieldEntity.LoadFromData({
-      EntityIndexID: indexID,
-      EntityFieldID: fieldID,
-      Expression: null,
-      Sequence: sequence++,
-      Role: 'Key',
-      SortDirection: 'ASC',
-    });
-    if (!(await fieldEntity.Save())) {
-      return false;
+  const rollbackHeader = async (): Promise<void> => {
+    try {
+      await indexEntity.Delete();
+    } catch {
+      // Best-effort rollback of orphan header so we preserve the original field-save error.
     }
-  }
-  for (const fieldID of includeFieldIDs) {
-    const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
-    fieldEntity.NewRecord();
-    await fieldEntity.LoadFromData({
-      EntityIndexID: indexID,
-      EntityFieldID: fieldID,
-      Expression: null,
-      Sequence: sequence++,
-      Role: 'Include',
-      SortDirection: 'ASC',
-    });
-    if (!(await fieldEntity.Save())) {
-      return false;
+  };
+
+  try {
+    let sequence = 1;
+    for (const fieldID of keyFieldIDs) {
+      const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
+      fieldEntity.NewRecord();
+      await fieldEntity.LoadFromData({
+        EntityIndexID: indexID,
+        EntityFieldID: fieldID,
+        Expression: null,
+        Sequence: sequence++,
+        Role: 'Key',
+        SortDirection: 'ASC',
+      });
+      if (!(await fieldEntity.Save())) {
+        const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} key field ${fieldID}`);
+        await rollbackHeader();
+        return { Success: false, Error: err };
+      }
     }
+    for (const fieldID of includeFieldIDs) {
+      const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
+      fieldEntity.NewRecord();
+      await fieldEntity.LoadFromData({
+        EntityIndexID: indexID,
+        EntityFieldID: fieldID,
+        Expression: null,
+        Sequence: sequence++,
+        Role: 'Include',
+        SortDirection: 'ASC',
+      });
+      if (!(await fieldEntity.Save())) {
+        const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} include field ${fieldID}`);
+        await rollbackHeader();
+        return { Success: false, Error: err };
+      }
+    }
+  } catch (err) {
+    await rollbackHeader();
+    throw err;
   }
 
-  return true;
+  return { Success: true };
 }
 
 /**
@@ -191,6 +221,10 @@ export async function PersistIndexProposalsToMJMetadata(
     return result;
   }
 
+  if (typeof provider.EnsureEntityIndexesLoaded === 'function') {
+    await provider.EnsureEntityIndexesLoaded(options.ContextUser);
+  }
+
   for (const proposal of proposals) {
     const entity = findEntityForTable(provider.Entities, proposal.SchemaName, proposal.TableName);
     if (!entity) {
@@ -212,7 +246,7 @@ export async function PersistIndexProposalsToMJMetadata(
     }
 
     try {
-      const saved = await saveProposedIndex(
+      const outcome = await saveProposedIndex(
         provider,
         entity,
         proposal,
@@ -221,10 +255,11 @@ export async function PersistIndexProposalsToMJMetadata(
         includeFieldIDs,
         options.ContextUser,
       );
-      if (saved) {
+      if (outcome.Success) {
         result.Persisted++;
       } else {
-        result.Errors.push(`Failed to save proposed index ${proposedName} on ${entity.Name}`);
+        const detail = outcome.Error ? `: ${outcome.Error}` : '';
+        result.Errors.push(`Failed to save proposed index ${proposedName} on ${entity.Name}${detail}`);
       }
     } catch (err) {
       result.Errors.push(

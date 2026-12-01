@@ -7266,6 +7266,43 @@ export class ManageMetadataBase {
       }
    }
 
+   private static mapSQLServerIndexCatalogRow(r: CodeGenQueryRow): SQLServerIndexCatalogRow {
+      return {
+         SchemaName: String(r.SchemaName ?? ''),
+         TableName: String(r.TableName ?? ''),
+         IndexName: String(r.IndexName ?? ''),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: typeof r.IsUnique === 'number' ? r.IsUnique : Boolean(r.IsUnique),
+         IsPrimaryKey: typeof r.IsPrimaryKey === 'number' ? r.IsPrimaryKey : Boolean(r.IsPrimaryKey),
+         IsClustered: typeof r.IsClustered === 'number' ? r.IsClustered : Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         ColumnName: r.ColumnName == null ? null : String(r.ColumnName),
+         IsIncludedColumn: r.IsIncludedColumn == null ? null : (typeof r.IsIncludedColumn === 'number' ? r.IsIncludedColumn : Boolean(r.IsIncludedColumn)),
+         IsDescendingKey: r.IsDescendingKey == null ? null : (typeof r.IsDescendingKey === 'number' ? r.IsDescendingKey : Boolean(r.IsDescendingKey)),
+         KeyOrdinal: r.KeyOrdinal == null ? null : Number(r.KeyOrdinal),
+         IndexColumnID: r.IndexColumnID == null ? null : Number(r.IndexColumnID),
+      };
+   }
+
+   private static mapPostgreSQLIndexCatalogRow(r: CodeGenQueryRow): PostgreSQLIndexCatalogRow {
+      return {
+         SchemaName: String(r.SchemaName ?? ''),
+         TableName: String(r.TableName ?? ''),
+         IndexName: String(r.IndexName ?? ''),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: Boolean(r.IsUnique),
+         IsPrimaryKey: Boolean(r.IsPrimaryKey),
+         IsClustered: Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         HasExpressions: Boolean(r.HasExpressions),
+         ColumnName: r.ColumnName == null ? null : String(r.ColumnName),
+         Expression: r.Expression == null ? null : String(r.Expression),
+         Sequence: r.Sequence == null ? null : Number(r.Sequence),
+         IsIncluded: r.IsIncluded == null ? null : Boolean(r.IsIncluded),
+         IsDescending: r.IsDescending == null ? null : Boolean(r.IsDescending),
+      };
+   }
+
    /**
     * Reads the database index catalog using the shared `@memberjunction/sql-dialect` catalog
     * queries for the active platform (SQL Server or PostgreSQL).
@@ -7273,10 +7310,27 @@ export class ManageMetadataBase {
    private async readCatalogIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<CatalogIndex[]> {
       if (this.dialect.PlatformKey === 'postgresql') {
          const res = await this.runQuery(pool, BuildPostgreSQLIndexCatalogQuery({ ExcludeSchemas: excludeSchemas }));
-         return MapPostgreSQLIndexCatalogRows(res.recordset as unknown as PostgreSQLIndexCatalogRow[]);
+         return MapPostgreSQLIndexCatalogRows(res.recordset.map(ManageMetadataBase.mapPostgreSQLIndexCatalogRow));
       }
       const res = await this.runQuery(pool, BuildSQLServerIndexCatalogQuery({ ExcludeSchemas: excludeSchemas }));
-      return MapSQLServerIndexCatalogRows(res.recordset as unknown as SQLServerIndexCatalogRow[]);
+      return MapSQLServerIndexCatalogRows(res.recordset.map(ManageMetadataBase.mapSQLServerIndexCatalogRow));
+   }
+
+   /**
+    * Returns true when both `EntityIndex` and `EntityIndexField` tables exist in `schema`
+    * (Finding 266: allows CodeGen to skip index sync cleanly on databases that have not yet
+    * applied the Wave 2 migration).
+    */
+   private async entityIndexTablesExist(pool: CodeGenConnection, schema: string): Promise<boolean> {
+      const schemaLit = this.dialect.QuoteStringLiteral(schema.toLowerCase());
+      const sql = `SELECT COUNT(*) AS ${this.dialect.QuoteIdentifier('TableCount')}
+FROM INFORMATION_SCHEMA.TABLES
+WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
+  AND LOWER(TABLE_NAME) IN ('entityindex', 'entityindexfield')`;
+      const res = await this.runQuery(pool, sql);
+      const row = res.recordset[0];
+      const count = Number(row?.TableCount ?? row?.tablecount ?? 0);
+      return count >= 2;
    }
 
    /**
@@ -7298,6 +7352,10 @@ export class ManageMetadataBase {
    protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try {
          const schema = MjCoreSchema();
+         if (!(await this.entityIndexTablesExist(pool, schema))) {
+            LogWarning(`   > Skipping entity index sync: ${schema}.EntityIndex / ${schema}.EntityIndexField tables do not exist yet on this database. Apply the EntityIndex migration to enable catalog index syncing.`);
+            return true;
+         }
          const [catalogIndexes, entitiesRes, fieldsRes, storedIdxRes, storedFldRes] = await Promise.all([
             this.readCatalogIndexes(pool, excludeSchemas),
             this.runQuery(pool, BuildEntitiesForIndexSyncSQL(this.dialect, schema, excludeSchemas)),

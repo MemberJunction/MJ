@@ -13,6 +13,7 @@
  * - W2P4 (D45): Path search over `"MJ Schema"` NEVER crosses a `Deprecated` or `Disabled` entity in
  *   either `HopFirst` or `Weighted` mode.
  */
+import { randomUUID } from 'node:crypto';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { EntityIndexInfo, EntityInfo, RunView } from '@memberjunction/core';
 import {
@@ -34,6 +35,11 @@ const BUNDLE = 'canon-wave2-path-ranking';
 
 interface IdRow {
     ID: string;
+}
+
+interface SqlExecProvider {
+    PlatformKey?: string;
+    ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
 function pathContainsRecord(nodes: readonly { RecordID: string }[], targetId: string): boolean {
@@ -119,6 +125,9 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                 ctx.Provider.EntityByName('MJ: Graph Edges'),
                 'MJ: Graph Edges entity metadata not found',
             );
+            if (typeof ctx.Provider.EnsureEntityIndexesLoaded === 'function') {
+                await ctx.Provider.EnsureEntityIndexesLoaded(ctx.User);
+            }
             const activeIndexes: readonly EntityIndexInfo[] = graphEdgesEntity.ActiveIndexes ?? [];
             Assert(activeIndexes.length > 0, 'EntityInfo.ActiveIndexes did not hydrate on MJ: Graph Edges');
             Assert(
@@ -354,6 +363,116 @@ export const CanonWave2PathRankingChecks: NamedCheck[] = [
                         `D45 violation: ${strategy} FindPaths crossed ${nonActiveStatus} entity "MJ: Graphs"`,
                     );
                 }
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.W2P5`,
+        Name: 'Dropping an indexed column and running spDeleteUnneededEntityFields cascades EntityIndexField cleanly (Finding 260)',
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const p = ctx.Provider as IntegrationCheckContext['Provider'] & SqlExecProvider;
+            Assert(typeof p.ExecuteSQL === 'function', 'W2P5 requires a SQL-capable server provider');
+            if (typeof p.ExecuteSQL !== 'function') {
+                return;
+            }
+            const isPg = p.PlatformKey === 'postgresql';
+            const schema = ctx.Schema || '__mj';
+            const tag = suffix().replace(/[^a-zA-Z0-9]/g, '');
+            const tableName = `W2P5DropCol_${tag}`;
+            const viewName = `vw${tableName}`;
+            const indexName = `IX_${tableName}_DropMe`;
+            const entityId = randomUUID();
+            const idFieldId = randomUUID();
+            const dropFieldId = randomUUID();
+            const entityIndexId = randomUUID();
+            const entityIndexFieldId = randomUUID();
+            const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
+            const qObj = (name: string): string => `${q(schema)}.${q(name)}`;
+
+            try {
+                if (isPg) {
+                    await p.ExecuteSQL(
+                        `CREATE TABLE ${qObj(tableName)} ("ID" UUID NOT NULL, "DropMe" VARCHAR(100) NULL, CONSTRAINT "PK_${tableName}" PRIMARY KEY ("ID"))`,
+                    );
+                    await p.ExecuteSQL(`CREATE INDEX "${indexName}" ON ${qObj(tableName)} ("DropMe")`);
+                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT "ID", "DropMe" FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('Entity')} ("ID", "Name", "SchemaName", "BaseTable", "BaseView", "VirtualEntity", "IncludeInAPI") VALUES ('${entityId}', 'W2P5 Temp ${tag}', '${schema}', '${tableName}', '${viewName}', false, false)`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityField')} ("ID", "EntityID", "Sequence", "Name", "Type", "Length", "AllowsNull", "IsPrimaryKey", "IsVirtual", "AutoIncrement", "AllowUpdateAPI", "IsComputed", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsUnique") VALUES ` +
+                        `('${idFieldId}', '${entityId}', 1, 'ID', 'uniqueidentifier', 16, false, true, false, false, false, false, false, false, false, false, true), ` +
+                        `('${dropFieldId}', '${entityId}', 2, 'DropMe', 'nvarchar', 200, true, false, false, false, true, false, false, false, false, true, false)`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityIndex')} ("ID", "EntityID", "Name", "IndexType", "NativeType", "IsUnique", "IsPrimaryKey", "IsClustered", "HasExpressions", "Source", "Status") VALUES ('${entityIndexId}', '${entityId}', '${indexName}', 'BTree', 'btree', false, false, false, false, 'Database', 'Active')`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityIndexField')} ("ID", "EntityIndexID", "EntityFieldID", "Sequence", "Role", "SortDirection") VALUES ('${entityIndexFieldId}', '${entityIndexId}', '${dropFieldId}', 1, 'Key', 'ASC')`,
+                    );
+                    await p.ExecuteSQL(`DROP VIEW ${qObj(viewName)}`);
+                    await p.ExecuteSQL(`DROP INDEX ${qObj(indexName)}`);
+                    await p.ExecuteSQL(`ALTER TABLE ${qObj(tableName)} DROP COLUMN "DropMe"`);
+                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT "ID" FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(`SELECT * FROM ${qObj('spDeleteUnneededEntityFields')}('', '${entityId}')`);
+                } else {
+                    await p.ExecuteSQL(
+                        `CREATE TABLE ${qObj(tableName)} ([ID] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [PK_${tableName}] PRIMARY KEY ([ID]), [DropMe] NVARCHAR(100) NULL)`,
+                    );
+                    await p.ExecuteSQL(`CREATE INDEX [${indexName}] ON ${qObj(tableName)} ([DropMe])`);
+                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT [ID], [DropMe] FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('Entity')} ([ID], [Name], [SchemaName], [BaseTable], [BaseView], [VirtualEntity], [IncludeInAPI]) VALUES ('${entityId}', N'W2P5 Temp ${tag}', N'${schema}', N'${tableName}', N'${viewName}', 0, 0)`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityField')} ([ID], [EntityID], [Sequence], [Name], [Type], [Length], [AllowsNull], [IsPrimaryKey], [IsVirtual], [AutoIncrement], [AllowUpdateAPI], [IsComputed], [IsNameField], [IncludeInUserSearchAPI], [IncludeRelatedEntityNameFieldInBaseView], [DefaultInView], [IsUnique]) VALUES ` +
+                        `('${idFieldId}', '${entityId}', 1, N'ID', N'uniqueidentifier', 16, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1), ` +
+                        `('${dropFieldId}', '${entityId}', 2, N'DropMe', N'nvarchar', 200, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0)`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityIndex')} ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [HasExpressions], [Source], [Status]) VALUES ('${entityIndexId}', '${entityId}', N'${indexName}', N'BTree', N'NONCLUSTERED', 0, 0, 0, 0, N'Database', N'Active')`,
+                    );
+                    await p.ExecuteSQL(
+                        `INSERT INTO ${qObj('EntityIndexField')} ([ID], [EntityIndexID], [EntityFieldID], [Sequence], [Role], [SortDirection]) VALUES ('${entityIndexFieldId}', '${entityIndexId}', '${dropFieldId}', 1, N'Key', N'ASC')`,
+                    );
+                    await p.ExecuteSQL(`DROP VIEW ${qObj(viewName)}`);
+                    await p.ExecuteSQL(`DROP INDEX [${indexName}] ON ${qObj(tableName)}`);
+                    await p.ExecuteSQL(`ALTER TABLE ${qObj(tableName)} DROP COLUMN [DropMe]`);
+                    await p.ExecuteSQL(`CREATE VIEW ${qObj(viewName)} AS SELECT [ID] FROM ${qObj(tableName)}`);
+                    await p.ExecuteSQL(
+                        `EXEC ${qObj('spDeleteUnneededEntityFields')} @ExcludedSchemaNames = N'', @EntityIDs = N'${entityId}'`,
+                    );
+                }
+
+                const remainingField = await p.ExecuteSQL<{ ID: string }>(
+                    `SELECT ${q('ID')} FROM ${qObj('EntityField')} WHERE ${q('ID')} = '${dropFieldId}'`,
+                );
+                const remainingIdxField = await p.ExecuteSQL<{ ID: string }>(
+                    `SELECT ${q('ID')} FROM ${qObj('EntityIndexField')} WHERE ${q('ID')} = '${entityIndexFieldId}'`,
+                );
+                const survivingIdField = await p.ExecuteSQL<{ ID: string }>(
+                    `SELECT ${q('ID')} FROM ${qObj('EntityField')} WHERE ${q('ID')} = '${idFieldId}'`,
+                );
+                Assert(remainingField.length === 0, 'Expected spDeleteUnneededEntityFields to delete dropped indexed EntityField');
+                Assert(
+                    remainingIdxField.length === 0,
+                    'Expected FK_EntityIndexField_EntityField ON DELETE CASCADE to delete EntityIndexField referencing dropped column',
+                );
+                Assert(survivingIdField.length === 1, 'Expected non-dropped ID EntityField to remain untouched');
+            } finally {
+                const safeExec = async (sql: string): Promise<void> => {
+                    try {
+                        await p.ExecuteSQL?.(sql);
+                    } catch {
+                        // Best-effort cleanup of temporary fixture objects
+                    }
+                };
+                await safeExec(`DELETE FROM ${qObj('EntityIndexField')} WHERE ${q('EntityIndexID')} = '${entityIndexId}'`);
+                await safeExec(`DELETE FROM ${qObj('EntityIndex')} WHERE ${q('ID')} = '${entityIndexId}'`);
+                await safeExec(`DELETE FROM ${qObj('EntityField')} WHERE ${q('EntityID')} = '${entityId}'`);
+                await safeExec(`DELETE FROM ${qObj('Entity')} WHERE ${q('ID')} = '${entityId}'`);
+                await safeExec(`DROP VIEW IF EXISTS ${qObj(viewName)}`);
+                await safeExec(`DROP TABLE IF EXISTS ${qObj(tableName)}`);
             }
         },
     },

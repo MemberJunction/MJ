@@ -1,0 +1,191 @@
+/**
+ * Unit tests verifying Finding 270: every index or index-backed constraint (PRIMARY KEY, UNIQUE,
+ * CREATE [UNIQUE] INDEX) emitted by CodeGen's SQL Server and PostgreSQL DDL generators carries an
+ * explicit, deterministic name — never letting the database pick a random system name.
+ */
+import { describe, it, expect } from 'vitest';
+import { EntityInfo } from '@memberjunction/core';
+import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
+import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
+import type { MaterializedColumnSpec } from '../Database/codeGenDatabaseProvider';
+
+/**
+ * Strips SQL comments and inspects DDL for any unnamed:
+ *  - `CREATE [UNIQUE] INDEX ON ...` (missing index name)
+ *  - `PRIMARY KEY (...)` not preceded by `CONSTRAINT <name>`
+ *  - `UNIQUE (...)` / `UNIQUE NULLS ... (...)` not preceded by `CONSTRAINT <name>`
+ *
+ * SQL Server `CREATE FULLTEXT INDEX ON ... KEY INDEX <name> ON <catalog>` is explicitly excluded
+ * because SQL Server syntax does not allow naming a full-text index itself.
+ */
+function findUnnamedIndexOrConstraintViolations(sql: string): string[] {
+   const stripped = sql
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/--[^\n]*/g, ' ');
+   const violations: string[] = [];
+
+   // 1. Unnamed CREATE [UNIQUE] INDEX ON (ignoring FULLTEXT INDEX)
+   const unnamedCreateIndex = /\bCREATE\s+(?:UNIQUE\s+)?(?:CLUSTERED\s+|NONCLUSTERED\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?ON\b/gi;
+   for (const m of stripped.matchAll(unnamedCreateIndex)) {
+      violations.push(`Unnamed CREATE INDEX: "${m[0]}"`);
+   }
+
+   // 2. Unnamed PRIMARY KEY (not preceded by CONSTRAINT <ident>)
+   const pkMatches = stripped.matchAll(/\bPRIMARY\s+KEY\b/gi);
+   for (const m of pkMatches) {
+      const prefix = stripped.slice(Math.max(0, (m.index ?? 0) - 160), m.index ?? 0);
+      if (!/\bCONSTRAINT\s+(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*$/i.test(prefix)) {
+         violations.push(`Unnamed PRIMARY KEY near: "${prefix.slice(-50)}PRIMARY KEY"`);
+      }
+   }
+
+   // 3. Unnamed UNIQUE constraint (ignoring CREATE UNIQUE INDEX and UNIQUEIDENTIFIER)
+   const uqMatches = stripped.matchAll(/\bUNIQUE\b(?!\s+(?:CLUSTERED|NONCLUSTERED|INDEX)\b)/gi);
+   for (const m of uqMatches) {
+      const idx = m.index ?? 0;
+      const prefix = stripped.slice(Math.max(0, idx - 160), idx);
+      const suffix = stripped.slice(idx, idx + 40);
+      // Skip CREATE UNIQUE ... or non-constraint uses
+      if (/\bCREATE\s+$/i.test(prefix)) {
+         continue;
+      }
+      if (!/^UNIQUE\s*(?:NULLS\s+(?:NOT\s+)?DISTINCT\s*)?\(/i.test(suffix) && !/^UNIQUE\b(?=\s*(?:,|\)|$))/i.test(suffix)) {
+         continue;
+      }
+      if (!/\bCONSTRAINT\s+(?:\[[^\]]+\]|"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)\s*$/i.test(prefix)) {
+         violations.push(`Unnamed UNIQUE constraint near: "${prefix.slice(-40)}${suffix}"`);
+      }
+   }
+
+   return violations;
+}
+
+function makeFixtureEntity(opts: { softPk?: boolean } = {}): EntityInfo {
+   return new EntityInfo({
+      ID: '11111111-1111-1111-1111-111111111111',
+      Name: 'Sample Orders',
+      SchemaName: 'dbo',
+      BaseTable: 'SampleOrder',
+      BaseView: 'vwSampleOrders',
+      CodeName: 'SampleOrder',
+      BaseTableCodeName: 'SampleOrder',
+      VirtualEntity: false,
+      FullTextSearchEnabled: true,
+      FullTextCatalogGenerated: true,
+      FullTextIndexGenerated: true,
+      FullTextSearchFunctionGenerated: true,
+      FullTextCatalog: 'MJ_FullTextCatalog',
+      EntityFields: [
+         {
+            ID: '22222222-2222-2222-2222-222222222201',
+            EntityID: '11111111-1111-1111-1111-111111111111',
+            Name: 'ID',
+            CodeName: 'ID',
+            Type: 'uniqueidentifier',
+            Length: 16,
+            IsPrimaryKey: true,
+            IsSoftPrimaryKey: opts.softPk === true,
+            IsVirtual: false,
+            Sequence: 1,
+         },
+         {
+            ID: '22222222-2222-2222-2222-222222222202',
+            EntityID: '11111111-1111-1111-1111-111111111111',
+            Name: 'CustomerID',
+            CodeName: 'CustomerID',
+            Type: 'uniqueidentifier',
+            Length: 16,
+            IsPrimaryKey: false,
+            IsVirtual: false,
+            RelatedEntityID: '33333333-3333-3333-3333-333333333333',
+            RelatedEntity: 'Customers',
+            Sequence: 2,
+         },
+         {
+            ID: '22222222-2222-2222-2222-222222222203',
+            EntityID: '11111111-1111-1111-1111-111111111111',
+            Name: 'Notes',
+            CodeName: 'Notes',
+            Type: 'nvarchar',
+            Length: 400,
+            IsPrimaryKey: false,
+            IsVirtual: false,
+            IncludeInUserSearchAPI: true,
+            Sequence: 3,
+         },
+      ],
+   });
+}
+
+const MAT_COLUMNS: MaterializedColumnSpec[] = [
+   { Name: 'RowID', SQLType: 'BIGINT', Nullable: false, IsPrimaryKey: true },
+   { Name: 'CustomerID', SQLType: 'UNIQUEIDENTIFIER', Nullable: false, IsPrimaryKey: false },
+];
+
+describe('CodeGen DDL generators — explicit deterministic names for every index and constraint (Finding 270)', () => {
+   const providers = [
+      { label: 'SQLServerCodeGenProvider', provider: new SQLServerCodeGenProvider() },
+      { label: 'PostgreSQLCodeGenProvider', provider: new PostgreSQLCodeGenProvider() },
+   ] as const;
+
+   for (const { label, provider } of providers) {
+      describe(label, () => {
+         it('names every foreign-key index deterministically', () => {
+            const entity = makeFixtureEntity();
+            const ddls = provider.GenerateForeignKeyIndexes(entity);
+            expect(ddls.length).toBeGreaterThan(0);
+            for (const ddl of ddls) {
+               expect(findUnnamedIndexOrConstraintViolations(ddl)).toEqual([]);
+            }
+            const combined = ddls.join('\n');
+            if (label === 'SQLServerCodeGenProvider') {
+               expect(combined).toContain('IDX_AUTO_MJ_FKEY_SampleOrder_CustomerID');
+            } else {
+               expect(combined).toContain('idx_auto_mj_fkey_sample_order_customer_id');
+            }
+         });
+
+         it('names every soft primary key composite index deterministically', () => {
+            const entity = makeFixtureEntity({ softPk: true });
+            const ddls = provider.GenerateSoftPrimaryKeyIndex(entity);
+            expect(ddls.length).toBeGreaterThan(0);
+            for (const ddl of ddls) {
+               expect(findUnnamedIndexOrConstraintViolations(ddl)).toEqual([]);
+            }
+            const combined = ddls.join('\n');
+            if (label === 'SQLServerCodeGenProvider') {
+               expect(combined).toContain('IDX_AUTO_MJ_SOFTPK_SampleOrder');
+            } else {
+               expect(combined).toContain('idx_auto_mj_softpk_sample_order');
+            }
+         });
+
+         it('names the PRIMARY KEY constraint on materialized tables deterministically', () => {
+            const ddl = provider.generateMaterializedTableSQL('__mj', 'materialized_SampleOrders', MAT_COLUMNS);
+            expect(findUnnamedIndexOrConstraintViolations(ddl)).toEqual([]);
+            expect(ddl).toContain('PK_materialized_SampleOrders');
+         });
+
+         it('names full-text search indexes deterministically without unnamed constraints', () => {
+            const entity = makeFixtureEntity();
+            const searchFields = entity.Fields.filter((f) => f.IncludeInUserSearchAPI);
+            const result = provider.generateFullTextSearch(entity, searchFields, 'PK_SampleOrder');
+            expect(findUnnamedIndexOrConstraintViolations(result.sql)).toEqual([]);
+            if (label === 'PostgreSQLCodeGenProvider') {
+               expect(result.sql).toContain('idx_fts_sample_order');
+            }
+         });
+      });
+   }
+
+   it('sanity-checks that the violation detector rejects unnamed indexes, primary keys, and unique constraints', () => {
+      expect(findUnnamedIndexOrConstraintViolations('CREATE TABLE Foo (ID UNIQUEIDENTIFIER PRIMARY KEY);')).toHaveLength(1);
+      expect(findUnnamedIndexOrConstraintViolations('CREATE TABLE Foo (ID UUID, Code TEXT, UNIQUE (Code));')).toHaveLength(1);
+      expect(findUnnamedIndexOrConstraintViolations('CREATE INDEX ON Foo (Code);')).toHaveLength(1);
+      expect(
+         findUnnamedIndexOrConstraintViolations(
+            'CREATE TABLE Foo (ID UUID, Code TEXT, CONSTRAINT PK_Foo PRIMARY KEY (ID), CONSTRAINT UQ_Foo_Code UNIQUE (Code)); CREATE INDEX IX_Foo_Code ON Foo (Code);',
+         ),
+      ).toEqual([]);
+   });
+});

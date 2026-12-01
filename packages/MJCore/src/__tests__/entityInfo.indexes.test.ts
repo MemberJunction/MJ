@@ -216,8 +216,40 @@ describe('ProviderBase.PostProcessEntityMetadata — EntityIndexes linking', () 
         expect(entities[0].Fields[0].IsLeadingIndexColumn).toBe(true);
     });
 
-    it('includes EntityIndexes and EntityIndexFields in MetadataBuildItemCodes', () => {
-        expect(ProviderBase.MetadataBuildItemCodes.has('EntityIndexes')).toBe(true);
-        expect(ProviderBase.MetadataBuildItemCodes.has('EntityIndexFields')).toBe(true);
+    it('keeps EntityIndexes and EntityIndexFields out of eager MJ_Metadata boot (Finding 267)', () => {
+        expect(ProviderBase.MetadataBuildItemCodes.has('EntityIndexes')).toBe(false);
+        expect(ProviderBase.MetadataBuildItemCodes.has('EntityIndexFields')).toBe(false);
+    });
+
+    it('hydrates EntityInfo.Indexes lazily via SetIndexes in deterministic order', () => {
+        const entity = makeEntity([]);
+        expect(entity.Indexes).toHaveLength(0);
+        entity.SetIndexes([
+            new EntityIndexInfo({
+                ID: 'idx-b',
+                EntityID: ENTITY_ID,
+                Name: 'PK_Order',
+                IsPrimaryKey: true,
+                IsUnique: true,
+                Status: 'Active',
+                Source: 'Database',
+                EntityIndexFields: [
+                    { ID: 'fb1', EntityIndexID: 'idx-b', EntityFieldID: FIELD_ID_PK, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+                ],
+            }),
+            new EntityIndexInfo({
+                ID: 'idx-a',
+                EntityID: ENTITY_ID,
+                Name: 'IX_Order_TenantID',
+                Status: 'Active',
+                Source: 'CodeGen',
+                EntityIndexFields: [
+                    { ID: 'fa1', EntityIndexID: 'idx-a', EntityFieldID: FIELD_ID_TENANT, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+                ],
+            }),
+        ]);
+        expect(entity.Indexes.map((i) => i.Name)).toEqual(['IX_Order_TenantID', 'PK_Order']);
+        expect(entity.ActiveIndexes).toHaveLength(2);
+        expect(entity.Fields.find((f) => f.Name === 'TenantID')?.IsLeadingIndexColumn).toBe(true);
     });
 });

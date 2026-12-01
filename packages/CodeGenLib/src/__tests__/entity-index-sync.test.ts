@@ -5,6 +5,7 @@ import {
    DiffEntityIndexes,
    BuildEntityIndexSyncSQL,
    ClassifyCatalogIndexSource,
+   IsSystemGeneratedIndexName,
    type IndexSyncEntityRef,
    type IndexSyncEntityFieldRef,
    type StoredEntityIndex,
@@ -75,15 +76,15 @@ describe('entity-index-sync', () => {
       const fkIdx = desired.find((d) => d.Name === 'IDX_AUTO_MJ_FKEY_Order_CustomerID')!;
       expect(fkIdx.Source).toBe('CodeGen');
       expect(fkIdx.Fields).toEqual([
-         { EntityFieldID: FIELD_CUSTOMER, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { EntityFieldID: FIELD_CUSTOMER, ColumnName: 'CustomerID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
       ]);
 
       const exprIdx = desired.find((d) => d.Name === 'IX_Order_LowerStatus_Expr')!;
       expect(exprIdx.Source).toBe('Database');
       expect(exprIdx.HasExpressions).toBe(true);
       expect(exprIdx.Fields).toEqual([
-         { EntityFieldID: null, Expression: 'lower(status)', Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
-         { EntityFieldID: FIELD_TOTAL, Expression: null, Sequence: 2, Role: 'Include', SortDirection: 'ASC' },
+         { EntityFieldID: null, ColumnName: null, Expression: 'lower(status)', Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+         { EntityFieldID: FIELD_TOTAL, ColumnName: 'Total', Expression: null, Sequence: 2, Role: 'Include', SortDirection: 'ASC' },
       ]);
 
       expect(ClassifyCatalogIndexSource('idx_auto_mj_fkey_Foo_Bar')).toBe('CodeGen');
@@ -205,5 +206,116 @@ describe('entity-index-sync', () => {
       expect(pg).toHaveLength(2);
       expect(pg[0]).toContain('INSERT INTO "__mj"."EntityIndex"');
       expect(pg[1]).toContain('INSERT INTO "__mj"."EntityIndexField"');
+   });
+
+   it('matches system-named primary keys and unique constraints by structure across hosts with zero diff (Finding 261)', () => {
+      expect(IsSystemGeneratedIndexName('PK__Explorer__3214EC271BB186EE')).toBe(true);
+      expect(IsSystemGeneratedIndexName('UQ__Order__A1B2C3D4E5F60708')).toBe(true);
+      expect(IsSystemGeneratedIndexName('PK_Order')).toBe(false);
+      expect(IsSystemGeneratedIndexName('IDX_AUTO_MJ_FKEY_Order_CustomerID')).toBe(false);
+
+      const desired = ResolveDesiredEntityIndexes(
+         [
+            catalogIdx({
+               IndexName: 'PK__Order__3214EC271BB186EE',
+               IsPrimaryKey: true,
+               IsUnique: true,
+               IsClustered: true,
+               NativeType: 'CLUSTERED',
+               Fields: [{ ColumnName: 'ID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+            }),
+         ],
+         [ENTITY_ORDER],
+         FIELDS,
+      );
+
+      // Host B already seeded the same PK structure under its own SQL Server random suffix
+      const storedOnAnotherHost: StoredEntityIndex[] = [
+         {
+            ID: 'host-b-pk',
+            EntityID: ENTITY_ORDER.ID,
+            Name: 'PK__Order__99999999AABBCCDD',
+            IndexType: 'BTree',
+            NativeType: 'CLUSTERED',
+            IsUnique: true,
+            IsPrimaryKey: true,
+            IsClustered: true,
+            FilterDefinition: null,
+            HasExpressions: false,
+            Source: 'Database',
+            Status: 'Active',
+            Description: null,
+         },
+      ];
+      const storedFields: StoredEntityIndexField[] = [
+         { ID: 'host-b-f1', EntityIndexID: 'host-b-pk', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+      ];
+
+      const changes = DiffEntityIndexes(desired, storedOnAnotherHost, storedFields);
+      expect(changes.Inserts).toEqual([]);
+      expect(changes.Updates).toEqual([]);
+      expect(changes.Deletes).toEqual([]);
+   });
+
+   it('never emits a system-generated PK/UQ name literal into generated sync SQL on insert or update (Finding 261)', () => {
+      const desired = ResolveDesiredEntityIndexes(
+         [
+            catalogIdx({
+               IndexName: 'PK__Order__3214EC271BB186EE',
+               IsPrimaryKey: true,
+               IsUnique: true,
+               IsClustered: true,
+               NativeType: 'CLUSTERED',
+               Fields: [{ ColumnName: 'ID', Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' }],
+            }),
+         ],
+         [ENTITY_ORDER],
+         FIELDS,
+      );
+
+      let seq = 0;
+      const nextId = () => `sys-${++seq}`;
+
+      // Fresh insert resolves host name from sys.indexes / pg_index instead of hardcoding PK__...
+      const insertChanges = DiffEntityIndexes(desired, [], []);
+      expect(insertChanges.Inserts).toHaveLength(1);
+
+      const mssqlInsert = BuildEntityIndexSyncSQL(new SQLServerDialect(), '__mj', insertChanges, nextId);
+      expect(mssqlInsert).toHaveLength(2);
+      expect(mssqlInsert.join('\n')).not.toContain('PK__Order__3214EC271BB186EE');
+      expect(mssqlInsert[0]).toContain('FROM sys.indexes i');
+      expect(mssqlInsert[0]).toContain("c.name = 'ID'");
+      expect(mssqlInsert[1]).toContain('WHERE EXISTS (SELECT 1 FROM [__mj].[EntityIndex]');
+
+      const pgInsert = BuildEntityIndexSyncSQL(new PostgreSQLDialect(), '__mj', insertChanges, nextId);
+      expect(pgInsert).toHaveLength(2);
+      expect(pgInsert.join('\n')).not.toContain('PK__Order__3214EC271BB186EE');
+      expect(pgInsert[0]).toContain('FROM pg_index ix');
+
+      // Structural property change on an existing system-named PK omits Name from UPDATE SET
+      const storedChanged: StoredEntityIndex[] = [
+         {
+            ID: 'host-b-pk',
+            EntityID: ENTITY_ORDER.ID,
+            Name: 'PK__Order__99999999AABBCCDD',
+            IndexType: 'BTree',
+            NativeType: 'NONCLUSTERED',
+            IsUnique: true,
+            IsPrimaryKey: true,
+            IsClustered: false,
+            FilterDefinition: null,
+            HasExpressions: false,
+            Source: 'Database',
+            Status: 'Active',
+            Description: null,
+         },
+      ];
+      const storedFields: StoredEntityIndexField[] = [
+         { ID: 'host-b-f1', EntityIndexID: 'host-b-pk', EntityFieldID: FIELD_ID, Expression: null, Sequence: 1, Role: 'Key', SortDirection: 'ASC' },
+      ];
+      const updateChanges = DiffEntityIndexes(desired, storedChanged, storedFields);
+      expect(updateChanges.Updates).toHaveLength(1);
+      const mssqlUpdate = BuildEntityIndexSyncSQL(new SQLServerDialect(), '__mj', updateChanges, nextId);
+      expect(mssqlUpdate.join('\n')).not.toContain('PK__Order__');
    });
 });

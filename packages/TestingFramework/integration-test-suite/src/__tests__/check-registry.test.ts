@@ -369,7 +369,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-u2', CanonWave2U2Checks, 2], // W2U1-W2U2 U2 derived edge providers and D22 derived Tagged edges (IT206)
         ['canon-wave2-authority', CanonWave2AuthorityChecks, 3], // W2A1-W2A3 per-concept AuthoritativeFor and AuthorityTierID overrides (IT207)
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
-        ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 4], // W2P1-W2P4 EntityIndex metadata, MJ Schema graph, weighted path ranking, and D45 active-only entity guard (IT209)
+        ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -473,7 +473,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1b-per-source-graphs': 3,
         'canon-wave2-authority': 3,
         'canon-wave2-effective-dates': 3,
-        'canon-wave2-path-ranking': 4,
+        'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,

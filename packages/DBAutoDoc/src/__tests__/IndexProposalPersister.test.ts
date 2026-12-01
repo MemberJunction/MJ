@@ -119,4 +119,86 @@ describe('IndexProposalPersister', () => {
     const name = BuildProposedIndexName('VeryLongTableName', ['ColA', 'ColB', 'C'.repeat(130)]);
     expect(name.length).toBe(128);
   });
+
+  it('captures LatestResult.CompleteMessage on header Save() failure', async () => {
+    const ordersEntity = new EntityInfo({
+      ID: ENTITY_ID,
+      Name: 'Orders',
+      SchemaName: 'dbo',
+      BaseTable: 'Orders',
+      VirtualEntity: false,
+      EntityFields: [
+        { ID: FIELD_CUSTOMER, EntityID: ENTITY_ID, Name: 'CustomerID', Sequence: 1 },
+        { ID: FIELD_TOTAL, EntityID: ENTITY_ID, Name: 'Total', Sequence: 2 },
+      ],
+      EntityIndexes: [],
+    });
+
+    const mockProvider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) =>
+        name === 'MJ: Entity Indices' || name === 'MJ: Entity Index Fields' ? ordersEntity : undefined,
+      GetEntityObject: vi.fn(async () => ({
+        NewRecord: vi.fn(),
+        LoadFromData: vi.fn(async () => true),
+        Save: vi.fn(async () => false),
+        Delete: vi.fn(async () => true),
+        LatestResult: { CompleteMessage: 'UQ_EntityIndex_EntityID_Name violation' },
+        PrimaryKey: { GetValueByIndex: () => 'idx-fail' },
+      })),
+    } as unknown as IMetadataProvider;
+
+    const res = await PersistIndexProposalsToMJMetadata([PROPOSAL], { Provider: mockProvider });
+    expect(res.Persisted).toBe(0);
+    expect(res.Errors).toHaveLength(1);
+    expect(res.Errors[0]).toContain('UQ_EntityIndex_EntityID_Name violation');
+  });
+
+  it('deletes the parent EntityIndex header and reports CompleteMessage when saving an EntityIndexField fails', async () => {
+    const ordersEntity = new EntityInfo({
+      ID: ENTITY_ID,
+      Name: 'Orders',
+      SchemaName: 'dbo',
+      BaseTable: 'Orders',
+      VirtualEntity: false,
+      EntityFields: [
+        { ID: FIELD_CUSTOMER, EntityID: ENTITY_ID, Name: 'CustomerID', Sequence: 1 },
+        { ID: FIELD_TOTAL, EntityID: ENTITY_ID, Name: 'Total', Sequence: 2 },
+      ],
+      EntityIndexes: [],
+    });
+
+    const headerDeleteSpy = vi.fn(async () => true);
+    const mockProvider = {
+      Entities: [ordersEntity],
+      EntityByName: (name: string) =>
+        name === 'MJ: Entity Indices' || name === 'MJ: Entity Index Fields' ? ordersEntity : undefined,
+      GetEntityObject: vi.fn(async (entityName: string) => {
+        if (entityName === 'MJ: Entity Indices') {
+          return {
+            NewRecord: vi.fn(),
+            LoadFromData: vi.fn(async () => true),
+            Save: vi.fn(async () => true),
+            Delete: headerDeleteSpy,
+            LatestResult: { CompleteMessage: '' },
+            PrimaryKey: { GetValueByIndex: () => 'idx-orphan' },
+          };
+        }
+        return {
+          NewRecord: vi.fn(),
+          LoadFromData: vi.fn(async () => true),
+          Save: vi.fn(async () => false),
+          Delete: vi.fn(async () => true),
+          LatestResult: { CompleteMessage: 'FK_EntityIndexField_EntityField constraint error' },
+          PrimaryKey: { GetValueByIndex: () => 'fld-fail' },
+        };
+      }),
+    } as unknown as IMetadataProvider;
+
+    const res = await PersistIndexProposalsToMJMetadata([PROPOSAL], { Provider: mockProvider });
+    expect(res.Persisted).toBe(0);
+    expect(headerDeleteSpy).toHaveBeenCalledTimes(1);
+    expect(res.Errors).toHaveLength(1);
+    expect(res.Errors[0]).toContain('FK_EntityIndexField_EntityField constraint error');
+  });
 });

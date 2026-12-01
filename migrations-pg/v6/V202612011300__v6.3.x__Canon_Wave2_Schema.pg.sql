@@ -123,7 +123,7 @@ CREATE TABLE __mj."EntityIndexField" (
   ) ON DELETE CASCADE,
   CONSTRAINT "FK_EntityIndexField_EntityField" FOREIGN KEY ("EntityFieldID") REFERENCES __mj."EntityField" (
     "ID"
-  ),
+  ) ON DELETE CASCADE,
   CONSTRAINT "UQ_EntityIndexField_Index_Sequence" UNIQUE NULLS NOT DISTINCT (
     "EntityIndexID",
     "Sequence"
@@ -154,7 +154,7 @@ CREATE TABLE __mj."GraphLink" (
   ),
   "GraphID" UUID NOT NULL,
   "EntityID" UUID NOT NULL,
-  "RecordID" VARCHAR(400) NOT NULL,
+  "RecordID" VARCHAR(700) NOT NULL,
   "LinkType" VARCHAR(20) NOT NULL DEFAULT (
     'References'
   ),
@@ -164,7 +164,7 @@ CREATE TABLE __mj."GraphLink" (
   CONSTRAINT "PK_GraphLink" PRIMARY KEY ("ID"),
   CONSTRAINT "FK_GraphLink_Graph" FOREIGN KEY ("GraphID") REFERENCES __mj."Graph" (
     "ID"
-  ),
+  ) ON DELETE CASCADE,
   CONSTRAINT "FK_GraphLink_Entity" FOREIGN KEY ("EntityID") REFERENCES __mj."Entity" (
     "ID"
   ),
@@ -1488,7 +1488,7 @@ END $$;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '2c728153-4215-44a6-ae14-2987e68fbd9d' OR ("EntityID" = '7CACEB65-9239-4708-9304-95CFA929FB16' AND "Name" = 'RecordID')) THEN
-    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2c728153-4215-44a6-ae14-2987e68fbd9d', '7CACEB65-9239-4708-9304-95CFA929FB16' /* Entity: MJ: Graph Links */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '7CACEB65-9239-4708-9304-95CFA929FB16'), 'RecordID', 'Record ID', 'Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.', 'nvarchar', 800, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('2c728153-4215-44a6-ae14-2987e68fbd9d', '7CACEB65-9239-4708-9304-95CFA929FB16' /* Entity: MJ: Graph Links */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '7CACEB65-9239-4708-9304-95CFA929FB16'), 'RecordID', 'Record ID', 'Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.', 'nvarchar', 1400, 0, 0, FALSE, NULL, FALSE, TRUE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
 
@@ -3589,7 +3589,7 @@ CREATE OR REPLACE FUNCTION "__mj"."spCreateGraphLink"(
     p_id UUID DEFAULT NULL,
     p_graphid UUID DEFAULT NULL,
     p_entityid UUID DEFAULT NULL,
-    p_recordid varchar(400) DEFAULT NULL,
+    p_recordid varchar(700) DEFAULT NULL,
     p_linktype varchar(20) DEFAULT NULL,
     p_description_clear boolean DEFAULT false,
     p_description TEXT DEFAULT NULL,
@@ -3660,7 +3660,7 @@ CREATE OR REPLACE FUNCTION "__mj"."spUpdateGraphLink"(
     p_id UUID,
     p_graphid UUID DEFAULT NULL,
     p_entityid UUID DEFAULT NULL,
-    p_recordid varchar(400) DEFAULT NULL,
+    p_recordid varchar(700) DEFAULT NULL,
     p_linktype varchar(20) DEFAULT NULL,
     p_description_clear boolean DEFAULT false,
     p_description TEXT DEFAULT NULL,
@@ -3766,10 +3766,15 @@ $$ LANGUAGE plpgsql;
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteGraphLink" TO "cdp_Developer";
 GRANT EXECUTE ON FUNCTION "__mj"."spDeleteGraphLink" TO "cdp_Integration";
 
--- ===================== Native PG EntityIndex Catalog Seed =====================
--- Populates __mj."EntityIndex" and __mj."EntityIndexField" from PostgreSQL's live
--- pg_index/pg_class catalog so PG deployments get accurate Active index metadata
--- from migrations alone without a separate CodeGen pass.
+-- ===================== Native PG EntityIndex Catalog Seed (Finding 261) =====================
+-- Exception granted for this file only (Canon Wave 2 Review Finding 261):
+--   Although migrations/CLAUDE.md normally requires the PostgreSQL twin to come exclusively
+--   from the migration converter, EntityIndex/EntityIndexField rows describe per-host catalog
+--   facts (including host-specific constraint names and Open App / client schemas) that no
+--   build-time migration converter can produce. Both this PostgreSQL block and its SQL Server
+--   mirror populate Active index metadata at apply time from the host's own catalog for every
+--   registered non-virtual entity in __mj."Entity" (core, Open App, and client tables alike).
+--   Everything else in this migration twin remains converter output.
 DO $seed_entity_indexes$
 BEGIN
     INSERT INTO __mj."EntityIndex" (

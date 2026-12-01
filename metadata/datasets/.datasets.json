@@ -503,40 +503,6 @@
             "lastModified": "2026-10-27T19:47:29.544Z",
             "checksum": "436ce0029e2221338e3376093ed1086833bfe96a0c6ee3accbe51946767f7e0c"
           }
-        },
-        {
-          "fields": {
-            "Code": "EntityIndexes",
-            "DatasetID": "@parent:ID",
-            "Sequence": 35,
-            "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Indices",
-            "DateFieldToCheck": "__mj_UpdatedAt",
-            "Description": "Database indexes and advisor proposals for each entity's base table, linked to their entities during metadata post-processing"
-          },
-          "primaryKey": {
-            "ID": "C07954A3-81F3-4A9B-BB42-8E43941891C0"
-          },
-          "sync": {
-            "lastModified": "2026-12-01T13:18:59.186Z",
-            "checksum": "497ff52b1400a6ea77b4a9d0b90601c0e4271ebb7d65e6aede1efdf0350154c7"
-          }
-        },
-        {
-          "fields": {
-            "Code": "EntityIndexFields",
-            "DatasetID": "@parent:ID",
-            "Sequence": 36,
-            "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Index Fields",
-            "DateFieldToCheck": "__mj_UpdatedAt",
-            "Description": "Ordered key and INCLUDE field entries for each EntityIndex, linked to their parent EntityIndex during metadata post-processing"
-          },
-          "primaryKey": {
-            "ID": "6C34EFCE-47CA-4C37-9673-6D13EC1C5801"
-          },
-          "sync": {
-            "lastModified": "2026-12-01T13:18:59.205Z",
-            "checksum": "40fd55ced3c5a01d13622e8cb09a64256f8636f9e907f49289351ab8f77c71b1"
-          }
         }
       ]
     },

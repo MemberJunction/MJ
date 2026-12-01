@@ -5070,6 +5070,14 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * Replaces the entity's loaded index metadata (sorted deterministically by Name, ID). Used by
+     * `ProviderBase.EnsureEntityIndexesLoaded` to hydrate indexes lazily after initial metadata boot.
+     */
+    public SetIndexes(indexes: EntityIndexInfo[]): void {
+        this._indexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+    }
+
+    /**
      * Whether a row is identified by its values in `fieldNames`: true when the names include every
      * primary key field, a field that is unique on its own ({@link EntityFieldInfo.IsUnique}, which
      * also covers uniqueness declared by configuration on a view), or every field of an unfiltered
