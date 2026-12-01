@@ -19,6 +19,9 @@ Kept by the reviewer. On 2026-12-01 the sponsor asked the run to continue throug
 | A11 | The reviewer releases each wave when it is clean (your instruction of 2026-12-01). | — | — |
 | A12 | The first D72 prompt listed cue words for Policy and Process (`invariant`, `guard`, `pipeline`, `cascade` and others) that are the head nouns of gold items. The reviewer had them removed and both tiers run again, at about $36, so the reported figures are not fitted to the gold set. | Finding 214 | You accept the fitted wording. |
 | A13 | A wave is released when its code is clean even if recall is below target; the miss is listed in section B. | Your instruction of 2026-12-01 | You want recall to hold wave 2. |
+| A14 | The entity-index work of [MJ 6932](https://github.com/MemberJunction/MJ/pull/6932) is folded into wave 2 ([MJ 7106](https://github.com/MemberJunction/MJ/pull/7106)), in wave 2's single migration. MJ 6932 itself is untouched; you close it after wave 2 merges. | Slice 2.4 | You want MJ 6932 merged by itself first. |
+| A15 | A source marked authoritative for a concept with no usable tier on the mark ranks at the source's default tier, or unranked if it has none. The concept's own tier is not used. | Finding 242 | You want the concept's tier to count. |
+| A16 | Effective dates are exact instants, inclusive at both ends. No date means now; a date with no time means that whole UTC day. A concept whose last day is the 31st has to be stored as ending at the end of the 31st. | Findings 247, 248 | You want calendar days, which means changing the column type. |
 
 Earlier choices from the first night (the gold-label list as applied, D60 targets in configuration, the run gate records then compares, the judge from a different vendor, SG5 as a labelled replay, a metadata push counts as seeded content) are in the plan's change log under 2026-11-29 and 2026-11-30.
 
