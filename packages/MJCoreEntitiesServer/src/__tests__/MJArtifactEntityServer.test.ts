@@ -1532,4 +1532,29 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
             vi.restoreAllMocks();
         }
     });
+
+    it('Finding 389 (DSLC14): PostgreSQL BuildSqlArtifactReadablePredicate uses bounded WITH RECURSIVE instead of 8-hop nested EXISTS', () => {
+        const pgProvider = {
+            ProviderType: 'Database',
+            PlatformKey: 'postgresql',
+            MJCoreSchemaName: '__mj',
+            Entities: [{ ID: '00000000-0000-4000-8000-0000000000e1', Name: 'MJ: Artifacts', BaseView: 'vwArtifacts', SchemaName: '__mj' }],
+            EntityByName: (name: string) =>
+                name.trim().toLowerCase() === 'mj: artifacts'
+                    ? { ID: '00000000-0000-4000-8000-0000000000e1', Name: 'MJ: Artifacts', BaseView: 'vwArtifacts', SchemaName: '__mj' }
+                    : undefined
+        } as unknown as IMetadataProvider;
+        const pred = BuildSqlArtifactReadablePredicate(
+            '"__mj"."vwArtifactVersions"."ArtifactID"',
+            pgProvider,
+            sharedEditorUser,
+            { precomputedCollectionIds: new Set() }
+        );
+        expect(pred).toContain('EXISTS (WITH RECURSIVE');
+        expect(pred).toContain('"__mj"."vwArtifacts"');
+        expect(pred).toContain('"__mj"."vwArtifactPermissions"');
+        expect(pred).toContain('< 8');
+        // Flat CTE instead of 8 nested EXISTS over vwArtifacts (prevents PG LLVM JIT explosion)
+        expect((pred.match(/vwArtifacts/g) ?? []).length).toBe(2);
+    });
 });

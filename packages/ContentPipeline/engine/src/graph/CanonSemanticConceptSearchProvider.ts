@@ -56,6 +56,7 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
         MinScore: number;
         ContextUser: UserInfo;
         Provider: IMetadataProvider;
+        QueryVector?: readonly number[];
     }): Promise<SemanticConceptSearchResult> {
         const queryText = params.QueryText?.trim();
         if (!queryText || params.GraphIDs.length === 0 || params.TopK <= 0) {
@@ -87,15 +88,19 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
         }
 
         let queryVector: number[];
-        try {
-            const embedded = await EmbedSingleTextForCanon(queryText, config, params.ContextUser, params.Provider);
-            queryVector = embedded.Vector;
-        } catch (err) {
-            return {
-                Ok: false,
-                Hits: [],
-                UnavailableReason: err instanceof Error ? err.message : String(err),
-            };
+        if (params.QueryVector && params.QueryVector.length > 0) {
+            queryVector = [...params.QueryVector];
+        } else {
+            try {
+                const embedded = await EmbedSingleTextForCanon(queryText, config, params.ContextUser, params.Provider);
+                queryVector = embedded.Vector;
+            } catch (err) {
+                return {
+                    Ok: false,
+                    Hits: [],
+                    UnavailableReason: err instanceof Error ? err.message : String(err),
+                };
+            }
         }
 
         const normalizedGraphIDs = [...new Set(params.GraphIDs.map((id) => NormalizeUUID(id)))];
@@ -154,7 +159,7 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
         }
 
         if (hits.length === 0) {
-            return { Ok: true, Hits: [] };
+            return { Ok: true, Hits: [], QueryVector: queryVector };
         }
 
         // D68: Exclude Rejected concepts via the single isolated check so rejected tombstones
@@ -184,7 +189,7 @@ export class CanonSemanticConceptSearchProvider implements ISemanticConceptSearc
             };
         }
 
-        return { Ok: true, Hits: hits.filter((h) => !rejectedIDs.Has(h.ConceptID)) };
+        return { Ok: true, Hits: hits.filter((h) => !rejectedIDs.Has(h.ConceptID)), QueryVector: queryVector };
     }
 }
 

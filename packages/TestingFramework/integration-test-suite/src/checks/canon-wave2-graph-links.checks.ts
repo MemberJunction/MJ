@@ -330,7 +330,7 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.W2L2`,
-        Name: 'D70 read isolation: UI user without Read sees zero links; Read reveals; user-direct None denies; UI+Developer exempt per Review 7 ruling',
+        Name: 'D70 read isolation: UI and UI+Developer without Read on a new graph see zero links; Read reveals; user-direct None denies (A27 / Wave 3)',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const rolesMeta = requireDefined(ctx.Provider.EntityByName('MJ: Roles'), 'MJ: Roles entity not found');
             const tag = randomUUID().slice(0, 8);
@@ -386,18 +386,21 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                     'D70 violation: user without Read on graph saw a GraphLink from a readable linked record',
                 );
 
-                // 2. UI + Developer user -> CAN read links without a graph grant (Review 7 delegation ruling:
-                // Developer/Integration unfiltered Read exempts RLS until Wave 3)
-                const uiDevRes = await rv.RunView<{ ID: string }>(
+                // 2. Wave 3 / A27 (Finding 363): Developer is now row-filtered per graph on MJ: Graph Links.
+                // A brand-new throwaway graph grants nothing to other users until explicitly granted, so
+                // UI + Developer sees 0 rows before a grant and sees the link after a Read grant.
+                const uiDevBeforeRes = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: Graph Links', ExtraFilter: recordFilter, Fields: ['ID'], ResultType: 'simple' },
                     uiDevUser,
                 );
-                Assert(
-                    uiDevRes.Success && uiDevRes.Results.length === 1,
-                    `Expected UI+Developer user to read GraphLink per Review 7 ruling (success=${uiDevRes.Success}, count=${uiDevRes.Results.length}, err=${uiDevRes.ErrorMessage ?? 'none'})`,
+                Assert(uiDevBeforeRes.Success, `RunView as UI+Developer before grant failed: ${uiDevBeforeRes.ErrorMessage}`);
+                AssertEqual(
+                    uiDevBeforeRes.Results.length,
+                    0,
+                    'Wave 3 / A27: UI+Developer user without a grant on a new graph must see 0 GraphLink rows',
                 );
 
-                // 3. Grant Role-level Read to UI role -> restricted UI user now sees the link
+                // 3. Grant Role-level Read to UI role -> both restricted UI user and UI+Developer now see the link
                 await saveGraphPermission(ctx, graph.ID, { RoleID: uiRoleId }, 'Read', cleanups);
 
                 const withReadRes = await rv.RunView<{ ID: string }>(
@@ -407,6 +410,14 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                 Assert(
                     withReadRes.Success && withReadRes.Results.length === 1,
                     `Expected user with Read on graph to see GraphLink (success=${withReadRes.Success}, count=${withReadRes.Results.length}, err=${withReadRes.ErrorMessage ?? 'none'})`,
+                );
+                const uiDevAfterRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Graph Links', ExtraFilter: recordFilter, Fields: ['ID'], ResultType: 'simple' },
+                    uiDevUser,
+                );
+                Assert(
+                    uiDevAfterRes.Success && uiDevAfterRes.Results.length === 1,
+                    `Expected UI+Developer user with Read grant on new graph to see GraphLink (success=${uiDevAfterRes.Success}, count=${uiDevAfterRes.Results.length}, err=${uiDevAfterRes.ErrorMessage ?? 'none'})`,
                 );
 
                 // 4. Explicit user-direct 'None' deny overrides role grant -> returns 0 rows again
