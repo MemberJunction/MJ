@@ -51,8 +51,9 @@ DIRTY=()
 node "$LANES/fix-agent.mjs" prompt --test "$TEST_NAME" --package "$PACKAGE" --output "$OUTPUT" \
     --worktree "$WORKTREE" --source "$REPO" ${DIRTY[@]+"${DIRTY[@]}"} > "$OUTPUT/prompt.md" || exit 2
 
-# perl gives the time limit: macOS has no `timeout` command.
-(cd "$WORKTREE" && perl -e 'alarm shift; exec @ARGV' "$(( ${FIX_AGENT_MINUTES:-60} * 60 ))" \
+# perl gives the time limit: macOS has no `timeout` command. Background commands are off:
+# `claude -p` does not exit while one is active, so a wait loop that never ends uses the full limit.
+(cd "$WORKTREE" && CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 perl -e 'alarm shift; exec @ARGV' "$(( ${FIX_AGENT_MINUTES:-60} * 60 ))" \
     claude -p "$(cat "$OUTPUT/prompt.md")" \
         --model "${FIX_AGENT_MODEL:-opus}" --effort "${FIX_AGENT_EFFORT:-medium}" \
         --permission-mode acceptEdits \

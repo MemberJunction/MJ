@@ -52,6 +52,7 @@ export function BuildFixPrompt(input) {
         '',
         '- Do not run `git commit` or `git push`. Leave the change in the worktree for a person to review.',
         '- Do not start, stop or change Docker containers.',
+        '- Do not run a command in the background, and do not start a loop that waits for another command. Run each command to its end. The run cannot stop while a background command is active.',
         '- Do not weaken a test or a check to make it pass.',
         '',
         '## Output',

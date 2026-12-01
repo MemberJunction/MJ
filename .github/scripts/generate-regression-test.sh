@@ -38,8 +38,9 @@ echo "$PROMPT" > "$OUTPUT/prompt.md"
 echo "Regression test agent on $(git -C "$REPO" branch --show-current) against $BASE"
 echo "  output: $OUTPUT"
 
-# perl gives the time limit: macOS has no `timeout` command.
-(cd "$REPO" && perl -e 'alarm shift; exec @ARGV' "$(( ${GENERATE_MINUTES:-30} * 60 ))" \
+# perl gives the time limit: macOS has no `timeout` command. Background commands are off:
+# `claude -p` does not exit while one is active, so a wait loop that never ends uses the full limit.
+(cd "$REPO" && CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 perl -e 'alarm shift; exec @ARGV' "$(( ${GENERATE_MINUTES:-30} * 60 ))" \
     claude -p "$PROMPT" \
         --model "${GENERATE_MODEL:-opus}" --effort "${GENERATE_EFFORT:-medium}" \
         --permission-mode acceptEdits \

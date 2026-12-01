@@ -21,6 +21,10 @@ describe('BuildFixPrompt', () => {
         sourceIsDirty: true,
     });
 
+    it('tells the agent to run each command to its end, with no background command', () => {
+        expect(prompt).toContain('Do not run a command in the background');
+    });
+
     it('names the package, the output folder and the two output files', () => {
         expect(prompt).toContain('/lanes/run/failures/T025/issue.md');
         expect(prompt).toContain('/lanes/run/fixes/T025/pr-body.md');
