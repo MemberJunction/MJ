@@ -1,5 +1,5 @@
 /**
- * Harness credential helpers. On lts/6.1 this file carries only the turn-output scrub from
+ * Harness credential helpers. On lts/6.2 this file carries only the turn-output scrub from
  * `next` (#6639); the rest of the `next` resolver is not on this line.
  */
 
