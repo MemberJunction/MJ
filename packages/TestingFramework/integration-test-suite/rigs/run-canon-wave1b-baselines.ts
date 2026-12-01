@@ -92,7 +92,8 @@ interface TierCacheKey {
 interface DocExtractionAttemptRecord {
     readonly Attempt: number;
     readonly Status: string;
-    readonly CostUSD: number;
+    readonly CostUSD: number | null;
+    readonly CostUnknown?: boolean;
     readonly Message: string | null;
 }
 
@@ -102,6 +103,7 @@ interface CachedDocExtraction {
     readonly MaxCostPerDocUSD?: number;
     readonly Attempts?: readonly DocExtractionAttemptRecord[];
     readonly TotalAttemptSpendUSD?: number;
+    readonly AttemptCostUnknown?: boolean;
     readonly Document: CandidateDocumentExtraction;
     readonly RawOutput: RawDocumentExtractionOutput;
 }
@@ -468,11 +470,14 @@ async function runSingleDocWithRetry(
             });
             const d = out.Documents[0];
             const raw = out.RawModelOutputs?.[0] ?? { DocumentID: doc.DocumentID, Sections: [] };
-            const attemptCost = typeof d.AccumulatedCostUSD === 'number' && Number.isFinite(d.AccumulatedCostUSD) ? d.AccumulatedCostUSD : 0;
+            const hasFiniteCost = typeof d.AccumulatedCostUSD === 'number' && Number.isFinite(d.AccumulatedCostUSD);
+            const attemptCostUnknown = Boolean(d.CostUnknown) || !hasFiniteCost;
+            const attemptCost = hasFiniteCost ? d.AccumulatedCostUSD! : null;
             attempts.push({
                 Attempt: attempt,
                 Status: d.GraphStageStatus ?? 'Unknown',
                 CostUSD: attemptCost,
+                ...(attemptCostUnknown ? { CostUnknown: true } : {}),
                 Message: d.GraphStageMessage ?? null,
             });
             if (d.GraphStageStatus === 'Complete' && !d.CostUnknown) {
@@ -485,26 +490,31 @@ async function runSingleDocWithRetry(
                     ResolvedModelID: resolvedRuntimeModelID,
                     ...(runtimeModelIDs.length > 0 ? { ActualRuntimeModelIDs: runtimeModelIDs } : {}),
                 };
-                const totalAttemptSpendUSD = attempts.reduce((acc, a) => acc + a.CostUSD, 0);
+                const totalAttemptSpendUSD = attempts.reduce(
+                    (acc, a) => acc + (typeof a.CostUSD === 'number' && Number.isFinite(a.CostUSD) ? a.CostUSD : 0),
+                    0,
+                );
+                const anyAttemptCostUnknown = attempts.some((a) => a.CostUnknown === true || a.CostUSD === null);
                 const entry: CachedDocExtraction = {
                     CacheKey: persistedCacheKey,
                     CompletedAtIso: new Date().toISOString(),
                     MaxCostPerDocUSD: cacheKey.MaxCostPerDocUSD,
                     Attempts: attempts,
                     TotalAttemptSpendUSD: totalAttemptSpendUSD,
+                    AttemptCostUnknown: anyAttemptCostUnknown,
                     Document: d,
                     RawOutput: raw,
                 };
                 writeFileAtomically(cacheFile, JSON.stringify(entry, null, 2) + '\n');
                 console.log(
-                    `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} attemptSpend=$${totalAttemptSpendUSD.toFixed(4)} attempts=${attempts.length} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
+                    `  [${label}] (${index + 1}/${total}) ${doc.DocumentID}: status=${d.GraphStageStatus} calls=${d.ModelCallCount} promptRuns=${d.PromptRunIDs?.length ?? 0} cost=$${(d.AccumulatedCostUSD ?? 0).toFixed(4)} attemptSpend=$${totalAttemptSpendUSD.toFixed(4)} attemptCostUnknown=${anyAttemptCostUnknown} attempts=${attempts.length} concepts=${d.Concepts.length} edges=${d.Edges.length} (${((Date.now() - t0) / 1000).toFixed(1)}s)`,
                 );
                 return entry;
             }
             if (d.GraphStageMessage?.toLowerCase().includes('cost cap')) {
                 // Finding 221: never swallow or retry a cost-cap stop; rethrow immediately so capped docs are not re-rolled.
                 throw new CostCapStopError(
-                    `Stopped at cost cap ($${cacheKey.MaxCostPerDocUSD}) for '${doc.DocumentID}' after attempt ${attempt} (spend=$${attemptCost.toFixed(4)}): ${d.GraphStageMessage}`,
+                    `Stopped at cost cap ($${cacheKey.MaxCostPerDocUSD}) for '${doc.DocumentID}' after attempt ${attempt} (spend=${attemptCost !== null ? `$${attemptCost.toFixed(4)}` : 'unknown'}): ${d.GraphStageMessage}`,
                 );
             }
             console.warn(
@@ -516,7 +526,8 @@ async function runSingleDocWithRetry(
                 throw err;
             }
             lastErr = err instanceof Error ? err : new Error(String(err));
-            attempts.push({ Attempt: attempt, Status: 'Error', CostUSD: 0, Message: lastErr.message });
+            // Finding 221: throwing attempts may have incurred billable spend before failing; never record them as $0 known cost.
+            attempts.push({ Attempt: attempt, Status: 'Error', CostUSD: null, CostUnknown: true, Message: lastErr.message });
             console.warn(`  [${label}] (${index + 1}/${total}) ${doc.DocumentID} attempt ${attempt} threw: ${lastErr.message}`);
         }
         if (attempt < MAX_DOC_ATTEMPTS) {
@@ -536,7 +547,11 @@ async function runCorpusConcurrent(
     provider: IMetadataProvider,
     label: string,
     maxCostPerDocUSD?: number,
-): Promise<{ readonly Candidate: CandidateExtractionSet; readonly CompletedAtIso: string }> {
+): Promise<{
+    readonly Candidate: CandidateExtractionSet;
+    readonly CompletedAtIso: string;
+    readonly AttemptSpend: { readonly TotalAttemptSpendUSD: number; readonly AttemptCostUnknown: boolean };
+}> {
     const docs = REAL_DOCS_GOLD_CORPUS.Documents;
     const results: CachedDocExtraction[] = new Array(docs.length);
     let cursor = 0;
@@ -569,6 +584,27 @@ async function runCorpusConcurrent(
         .sort();
     const completedAtIso =
         completedTimestamps.length > 0 ? completedTimestamps[completedTimestamps.length - 1] : new Date().toISOString();
+    let totalAttemptSpendUSD = 0;
+    let attemptCostUnknown = false;
+    for (const r of results) {
+        const hasAttemptRecord =
+            Array.isArray(r.Attempts) &&
+            r.Attempts.length > 0 &&
+            typeof r.TotalAttemptSpendUSD === 'number' &&
+            Number.isFinite(r.TotalAttemptSpendUSD);
+        if (hasAttemptRecord) {
+            totalAttemptSpendUSD += r.TotalAttemptSpendUSD!;
+        } else {
+            // Finding 221: legacy cache entries without an attempt record cannot certify total retry spend.
+            attemptCostUnknown = true;
+            if (typeof r.Document.AccumulatedCostUSD === 'number' && Number.isFinite(r.Document.AccumulatedCostUSD)) {
+                totalAttemptSpendUSD += r.Document.AccumulatedCostUSD;
+            }
+        }
+        if (r.AttemptCostUnknown || r.Document.CostUnknown) {
+            attemptCostUnknown = true;
+        }
+    }
     return {
         Candidate: {
             ExtractorName: `Wave1b-${tier}`,
@@ -577,6 +613,10 @@ async function runCorpusConcurrent(
             RawModelOutputs: results.map((r) => r.RawOutput),
         },
         CompletedAtIso: completedAtIso,
+        AttemptSpend: {
+            TotalAttemptSpendUSD: totalAttemptSpendUSD,
+            AttemptCostUnknown: attemptCostUnknown,
+        },
     };
 }
 
@@ -635,6 +675,7 @@ async function main(): Promise<void> {
             strongRun.CompletedAtIso,
             activeDbTemplateSha256,
             effectiveMaxCostPerDocUSD,
+            strongRun.AttemptSpend,
         );
         VerifyModelTierBaselineSnapshot(strongSnapshot, REAL_DOCS_GOLD_CORPUS, 'STRONG');
         writeFileAtomically(strongPath, JSON.stringify(strongSnapshot, null, 2) + '\n');
@@ -677,6 +718,7 @@ async function main(): Promise<void> {
                 runOut.CompletedAtIso,
                 draftTemplateSha256,
                 effectiveMaxCostPerDocUSD,
+                runOut.AttemptSpend,
             );
             VerifyModelTierBaselineSnapshot(snap, REAL_DOCS_GOLD_CORPUS, 'DRAFT');
             draftSnapshots.push(snap);

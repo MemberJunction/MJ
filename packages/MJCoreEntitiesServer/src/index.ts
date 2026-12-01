@@ -138,6 +138,8 @@ export * from './custom/MJGraphConceptEntityServer.server';
 export * from './custom/MJGraphEdgeEntityServer.server';
 export * from './custom/MJGraphEdgeTypeEntityServer.server';
 export * from './custom/MJGraphEdgeProviderEntityServer.server';
+export * from './custom/MJGraphLinkEntityServer.server';
+export * from './custom/MJGraphPermissionEntityServer.server';
 export * from './custom/MJContentSourceEntityServer.server';
 export * from './custom/MJContentSourceTypeEntityServer.server';
 export * from './custom/MJTaskEntityServer.server';

@@ -110,7 +110,12 @@ describe('GetGraphContextAction', () => {
         expect(result.Resolution).toBe('Matched');
         expect(result.NodeCount).toBe(2);
         expect(ensureSpy).toHaveBeenCalledWith(caller, undefined);
-        expect(resolveSpy).toHaveBeenCalledWith('What is Unpaid Invoices?', caller, { GraphNames: ['MJ Canon'], IncludeProposed: false, provider: undefined });
+        expect(resolveSpy).toHaveBeenCalledWith('What is Unpaid Invoices?', caller, {
+            GraphNames: ['MJ Canon'],
+            IncludeProposed: false,
+            AsOfDate: expect.any(Date),
+            provider: undefined,
+        });
         const [graphName, seeds, options, user, provider] = subgraphSpy.mock.calls[0];
         expect(graphName).toBe('MJ Canon');
         expect(seeds).toEqual([{ EntityName: 'MJ: Graph Concepts', EntityID: undefined, RecordID: 'c-open-ar' }]);
@@ -121,7 +126,12 @@ describe('GetGraphContextAction', () => {
 
     it('asks for proposed concepts only when IncludeProposed is set, for the seeds and the traversal alike', async () => {
         await run([{ Name: 'Question', Value: 'Open AR' }, { Name: 'IncludeProposed', Value: true }]);
-        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon'], IncludeProposed: true, provider: undefined });
+        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, {
+            GraphNames: ['MJ Canon'],
+            IncludeProposed: true,
+            AsOfDate: expect.any(Date),
+            provider: undefined,
+        });
         expect(subgraphSpy.mock.calls[0][2]).toMatchObject({ IncludeProposed: true });
     });
 
@@ -220,7 +230,12 @@ describe('GetGraphContextAction', () => {
         ]);
         expect(result.Success).toBe(true);
         expect(result.ResultCode).toBe('SUCCESS');
-        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon'], IncludeProposed: false, provider: undefined });
+        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, {
+            GraphNames: ['MJ Canon'],
+            IncludeProposed: false,
+            AsOfDate: expect.any(Date),
+            provider: undefined,
+        });
         expect(subgraphSpy.mock.calls[0][0]).toBe('MJ Canon');
     });
 
@@ -233,7 +248,12 @@ describe('GetGraphContextAction', () => {
         });
         await run([{ Name: 'Question', Value: 'Open AR' }]);
         expect(readableGraphsSpy).toHaveBeenCalledWith(undefined, caller, { Provider: undefined });
-        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, { GraphNames: ['MJ Canon', 'Finance'], IncludeProposed: false, provider: undefined });
+        expect(resolveSpy).toHaveBeenCalledWith('Open AR', caller, {
+            GraphNames: ['MJ Canon', 'Finance'],
+            IncludeProposed: false,
+            AsOfDate: expect.any(Date),
+            provider: undefined,
+        });
     });
 
     it('returns MISSING_PARAMETER when neither Question nor Seeds is provided', async () => {

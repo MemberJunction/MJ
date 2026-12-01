@@ -364,4 +364,42 @@ describe('CanonGraphEngine graph readability gate fails closed (Finding 71)', ()
         const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(['Finance Canon', 'Sales Canon'], analyst, { Provider: withoutRunViews });
         expect(readable).toEqual([]);
     });
+
+    it('rejects HopFirst combined with MaxPaths > 1 at GraphEngine and CanonGraphEngine with explicit error results (Finding 318)', async () => {
+        await setup();
+        const detailed = await GraphEngine.Instance.FindPathsDetailed(
+            'Finance Canon',
+            { EntityName: 'MJ: Graph Concepts', RecordID: CONCEPT_A_REV_ID },
+            { EntityName: 'MJ: Queries', RecordID: QUERY_A_ID },
+            { Strategy: 'HopFirst', MaxPaths: 3 },
+            analyst,
+            provider,
+        );
+        expect(detailed.Paths).toEqual([]);
+        expect(detailed.InvalidParameterMessage).toContain('HopFirst');
+
+        const detailedSpy = vi.spyOn(GraphEngine.Instance, 'FindPathsDetailed');
+        const betweenRes = await CanonGraphEngine.Instance.FindPathBetween(
+            'Finance Canon',
+            { Concept: 'Revenue' },
+            { EntityName: 'MJ: Queries', RecordID: QUERY_A_ID },
+            { Strategy: 'HopFirst', MaxPaths: 3 },
+            analyst,
+            provider,
+        );
+        expect(betweenRes.Status).toBe('InvalidParameter');
+        expect(betweenRes.Path.Message).toContain('HopFirst');
+
+        const acrossRes = await CanonGraphEngine.Instance.FindPathAcrossGraphs(
+            ['Finance Canon'],
+            { Concept: 'Revenue' },
+            { EntityName: 'MJ: Queries', RecordID: QUERY_A_ID },
+            { MaxPaths: 2 },
+            analyst,
+            provider,
+        );
+        expect(acrossRes.Status).toBe('InvalidParameter');
+        expect(acrossRes.Path.Message).toContain('HopFirst');
+        expect(detailedSpy).not.toHaveBeenCalled();
+    });
 });
