@@ -550,6 +550,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-c2-s6-2-2': 1,
         'ps-gate-c3-s4-1': 1,
         'ps-gate-c3-s9-5': 1,
+        'ps-gate-c4-c1-4': 1,
         'ps-gate-c4-s2-4': 1,
         'ps-gate-d1c-s6-4': 1,
         'ps-gate-d1c-s8-1': 1,
@@ -559,6 +560,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-d1r-s8-2': 1,
         'ps-gate-d1r-s8-5': 1,
         'ps-gate-d2-s8-3': 1,
+        'ps-gate-n1c-c1-4': 1,
         'ps-gate-n1c-s6-5': 1,
         'ps-gate-n1r-s6-5': 1,
         'ps-gate-r1-s6-6': 1,
@@ -609,6 +611,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-gate-w2-s6-5': 1,
         'ps-gate-w2-s6-5-2': 1,
         'ps-gate-w3-c1-1': 1,
+        'ps-gate-w3-c1-4': 1,
         'ps-gate-w3-s2-4': 1,
         'ps-gate-w3-s7-2': 1,
         'ps-gate-w4-s2-1': 1,
@@ -723,7 +726,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(301);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(304);
     });
 });
 
@@ -1032,6 +1035,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-c2-s6-2.G2.34',
         'ps-gate-c3-s4-1.G2.18',
         'ps-gate-c3-s9-5.G3.10',
+        'ps-gate-c4-c1-4.G4.5',
         'ps-gate-c4-s2-4.G2.9',
         'ps-gate-d1c-s6-4.G2.37',
         'ps-gate-d1c-s8-1.G6.1',
@@ -1041,6 +1045,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-d1r-s8-2.G6.2',
         'ps-gate-d1r-s8-5.G6.10',
         'ps-gate-d2-s8-3.G6.8',
+        'ps-gate-n1c-c1-4.G4.4',
         'ps-gate-n1c-s6-5.G2.1',
         'ps-gate-n1r-s6-5.G2.2',
         'ps-gate-r1-s6-6.G2.17',
@@ -1091,6 +1096,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'ps-gate-w2-s6-5-2.G3.4',
         'ps-gate-w2-s6-5.G2.3',
         'ps-gate-w3-c1-1.G0.3',
+        'ps-gate-w3-c1-4.G4.6',
         'ps-gate-w3-s2-4.G2.10',
         'ps-gate-w3-s7-2.G3.3',
         'ps-gate-w4-s2-1-2.G1.4',
