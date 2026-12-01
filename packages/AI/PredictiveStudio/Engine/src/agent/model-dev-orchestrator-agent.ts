@@ -83,6 +83,10 @@ interface RunSession {
 }
 
 /** The message the orchestrator hands the Pipeline Builder when it dispatches an approved, claimed build. */
+/** The Goal Analyst: drafts the prediction target, so the system (not the prompt) says whether its names exist. */
+const GOAL_ANALYST = 'Goal Analyst';
+/** The prompt steps that end a gather turn in words to the person (D5-63: never the end of a session with no target). */
+const CHAT_ONLY_STEPS: readonly string[] = ['Chat', 'Success'];
 const BUILD_MESSAGE = 'The plan is approved and claimed — build the pipeline, train it, and apply the publish gate now.';
 
 @RegisterClass(BaseAgent, 'PredictiveStudioModelDevAgent')
@@ -97,6 +101,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private dbClockOffsetMs = 0;
   /** Whether this run's reply already carries its note about the session's newest request or claim. */
   private noted = false;
+  /** Set once this run handed the person's request to the Goal Analyst, by code or by its prompt (D5-63). */
+  private goalAnalystConsulted = false;
   /** The session's newest claim as this run first read it (read once per run). */
   private claimRead: { readonly ClaimID: string; readonly Fact: BuildClaimFact | null } | null = null;
   /** The draft Actions' refusals this run, by stage and input hash (`unit:<hash>`, `protocol:<hash>`). */
@@ -451,6 +457,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const payload = this.payloadOf(params, decided);
     const facts = await this.LoadControlFacts(params, payload);
     const state = AgentControlPath.StateOf(facts);
+    if (decided.step === 'Sub-Agent' && decided.subAgent?.name === GOAL_ANALYST) this.goalAnalystConsulted = true;
     // A gathered target naming what does not exist is repaired, then declined, by code whatever the prompt chose
     // (D5-W4-1): after a sub-agent turn the framework runs the prompt, whose reply would otherwise end the turn.
     const gathered = state === 'gather' ? AgentControlPath.Next(state, facts) : null;
@@ -458,6 +465,8 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       const code = await this.codeStepFor<P>(params, payload, decided, gathered, facts);
       if (code !== null) return code;
     }
+    const consult = this.goalAnalystInPlaceOfChat<P>(params, payload, decided, facts);
+    if (consult !== null) return consult;
     // A complete plan not yet presented with this hash is presented by code whatever the prompt chose to say; the
     // prompt's message goes on the card.
     if (AgentControlPath.CODE_STATES.includes(state) && AgentControlPath.PRESENTABLE_STEPS.includes(String(decided.step))) {
@@ -785,6 +794,40 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /**
+   * "Never only in chat text" (D5-W4-4, D5-63): a gather turn whose prompt ends in words to the person with no target
+   * drafted — asking which table holds the data, deciding in chat that the data is too small or does not exist, offering
+   * to set things up — is not the end of the session. Code hands the person's request, verbatim, to the Goal Analyst
+   * once per run, so the system decides with names and counts: a target naming what the database does not hold ends in
+   * `decline-unresolved-reference` (repaired, then declined, by {@link executePromptDecision}), a resolved one goes on to
+   * the drafts and the profile (`decline-small-data`, `decline-no-signal`). Code reads nothing in the message; it only
+   * forwards it. A prompt question after the Goal Analyst drafted no target (the message names no outcome) stands.
+   * Null when the rule does not apply.
+   */
+  private goalAnalystInPlaceOfChat<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, decided: BaseAgentNextStep<P>, facts: AgentControlFacts): BaseAgentNextStep<P> | null {
+    if (this.goalAnalystConsulted || !CHAT_ONLY_STEPS.includes(String(decided.step))) return null;
+    if (payload.TargetDefinition || AgentControlPath.StateOf(facts) !== 'gather') return null;
+    const request = PredictiveStudioModelDevAgent.PersonRequest(params.conversationMessages);
+    if (!request) return null;
+    this.goalAnalystConsulted = true;
+    const step = this.codeStep<P>({
+      step: 'Sub-Agent', terminate: false,
+      subAgent: { name: GOAL_ANALYST, message: AgentControlPath.GoalAnalystRequest(request), terminateAfter: false },
+      previousPayload: decided.newPayload ?? decided.previousPayload,
+    }, payload);
+    return this.withCatalog<P>(payload, step, step);
+  }
+
+  /** The text of the person's newest message, or null (a run with no user message has nothing to hand over). */
+  public static PersonRequest(messages: readonly ChatMessage[] | undefined): string | null {
+    const newest = [...(messages || [])].reverse().find((m) => m.role === 'user');
+    if (!newest) return null;
+    const text = typeof newest.content === 'string'
+      ? newest.content
+      : newest.content.filter((b) => b.type === 'text').map((b) => b.content).join('\n');
+    return text.trim() || null;
+  }
+
+  /**
    * The step a prompt turn returned (the framework's `executeNextStep` for a first or `Retry` turn). A complete plan not
    * yet presented with its hash is presented by code in place of a presentable step, the prompt's message on the card:
    * the framework ends the run on a terminal `Chat` or `Success` without asking this agent again, so this is the only
@@ -802,6 +845,12 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
         if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
         return code;
       }
+    }
+    const consult = this.goalAnalystInPlaceOfChat<P>(params, payload, decided, facts);
+    if (consult !== null) {
+      // The framework raised a request for the prompt's Chat; the session goes on, so it is canceled.
+      if (String(decided.step) === 'Chat') await this.CancelPromptRaisedRequests(params);
+      return consult;
     }
     if (!decided.terminate || this.noted) return decided;
     return this.noteStep<P>(params, decided, facts);
