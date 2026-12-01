@@ -861,24 +861,12 @@ export class AIPromptParams extends AIModelRunParams {
    * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
    */
   OmitMediaPayloadsInRunLog?: boolean;
-
-  /**
-   * When `true`, `AIPromptRunner` omits prompt messages, template data, model result text, and
-   * sensitive validation/error excerpts from the persisted `AIPromptRun` record (`Messages = null`,
-   * `Result = null`, generic non-sensitive error details) while preserving operational telemetry
-   * (`TokensUsed`, `TokensPrompt`, `TokensCompletion`, `Cost`, `ModelID`, `VendorID`, `Success`,
-   * `RunAt`, `CompletedAt`, `ExecutionTimeMS`) and returning the full in-memory result to the caller.
-   * Propagated through {@link PickPromptExecutionScope} so internal child runs (such as AI JSON repair
-   * or parallel result selection) also omit prompt and result text. Defaults to `false`.
-   */
-  OmitPromptAndResultInRunLog?: boolean;
 }
 
 /**
- * The {@link AIPromptParams} fields that decide who a prompt runs as, which credentials it may
- * spend, and whether run-log prompt/result text must be omitted: the user, the metadata provider,
- * the AI configuration, the runtime keys and key resolver, the per-request credential, the
- * credential scope, and `OmitPromptAndResultInRunLog`.
+ * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
+ * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
+ * the per-request credential and the credential scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -887,14 +875,7 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  | 'contextUser'
-  | 'provider'
-  | 'configurationId'
-  | 'apiKeys'
-  | 'APIKeyResolver'
-  | 'credentialId'
-  | 'CredentialScope'
-  | 'OmitPromptAndResultInRunLog'
+  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'APIKeyResolver' | 'credentialId' | 'CredentialScope'
 >;
 
 /**
@@ -913,7 +894,6 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
-    OmitPromptAndResultInRunLog: params.OmitPromptAndResultInRunLog,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

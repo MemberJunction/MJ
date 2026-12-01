@@ -783,13 +783,23 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(Date.now() - t0).toBeLessThan(100);
     });
 
-    it('displays SourcePassageMatchMethod & SourcePassageMatchedTerm clearly in audit RequestText and helpText, and succeeds cleanly on the real committed wave1b-judged-precision.json (Finding 173)', () => {
+    it('displays SourcePassageMatchMethod & SourcePassageMatchedTerm clearly in audit RequestText and helpText, and succeeds cleanly on the real committed wave1b-judged-precision.json (Findings 173 & 189)', () => {
         expect(FormatSourcePassageMatchNote('synonym', 'Derived Agent')).toBe('Matched via synonym: "Derived Agent"');
         expect(FormatSourcePassageMatchNote('entity-name', 'AIPromptRun')).toBe('Matched via entity name: "AIPromptRun"');
         expect(FormatSourcePassageMatchNote('extracted-section', '1. The mental model')).toBe(
             'Extracted from section: "1. The mental model"',
         );
-        expect(FormatSourcePassageMatchNote('exact', 'Dues Grace Period')).toBe('Matched verbatim: "Dues Grace Period"');
+        expect(FormatSourcePassageMatchNote('exact', 'Dues Grace Period')).toBe('Name found: "Dues Grace Period"');
+        expect(FormatSourcePassageMatchNote('exact')).toBe('Name found');
+        expect(
+            FormatSourcePassageMatchNote(
+                'extracted-section',
+                'source (entity-name: "AIPromptRun") + target (extracted-section: "2. Cross-record invariants")',
+            ),
+        ).toBe('Source: Matched via entity name: "AIPromptRun"; Target: Extracted from section: "2. Cross-record invariants"');
+        expect(
+            FormatSourcePassageMatchNote('entity-name', 'source (entity-name: "AIPromptRun") + target (exact: "Unpriced Runs")'),
+        ).toBe('Source: Matched via entity name: "AIPromptRun"; Target: Name found: "Unpriced Runs"');
 
         const base = makeSnapshot();
         const annotatedSnapshot = makeSnapshot({
@@ -797,16 +807,16 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
                 idx === 0
                     ? { ...v, SourcePassageMatchMethod: 'synonym' as const, SourcePassageMatchedTerm: 'Derived Agent' }
                     : idx === 2
-                      ? { ...v, SourcePassageMatchMethod: 'extracted-section' as const, SourcePassageMatchedTerm: 'Billing Guide > Grace Period' }
+                      ? { ...v, SourcePassageMatchMethod: 'extracted-section' as const, SourcePassageMatchedTerm: 'source (entity-name: "BillingGuide") + target (extracted-section: "Billing Guide > Grace Period")' }
                       : v,
             ),
         });
         const annotatedItems = BuildBlindAuditSampleItems(annotatedSnapshot);
         const { RequestText, ResponseSchema } = BuildJudgedPrecisionAuditFormAndRequest(annotatedSnapshot, annotatedItems);
         expect(RequestText).toContain('Matched via synonym: "Derived Agent"');
-        expect(RequestText).toContain('Extracted from section: "Billing Guide > Grace Period"');
+        expect(RequestText).toContain('Source: Matched via entity name: "BillingGuide"; Target: Extracted from section: "Billing Guide > Grace Period"');
         expect(ResponseSchema.questions[0].helpText).toContain('Matched via synonym: "Derived Agent"');
-        expect(ResponseSchema.questions[1].helpText).toContain('Extracted from section: "Billing Guide > Grace Period"');
+        expect(ResponseSchema.questions[1].helpText).toContain('Source: Matched via entity name: "BillingGuide"; Target: Extracted from section: "Billing Guide > Grace Period"');
 
         // Real committed wave1b-judged-precision.json must build 20/20 grounded audit items cleanly with ZERO missing passages.
         const realSnapshotPath = resolve(__dirname, '../../../evaluation/gold-set/wave1b-judged-precision.json');

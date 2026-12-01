@@ -312,24 +312,44 @@ function formatHelpTextPassageExcerpt(
     return `${trimmed.slice(0, maxChars)}… (see full judge section in request body)`;
 }
 
-/** Formats a clear match-provenance line so human auditors always know why the shown passage was selected (Finding 173). */
-export function FormatSourcePassageMatchNote(
-    method?: SourcePassageMatchMethod,
-    matchedTerm?: string,
-): string | null {
+const DUAL_MATCH_METHODS: ReadonlySet<string> = new Set<SourcePassageMatchMethod>(['exact', 'entity-name', 'extracted-section', 'synonym']);
+
+function formatSingleSourcePassageMatchNote(method?: SourcePassageMatchMethod, matchedTerm?: string): string | null {
     const term = matchedTerm?.trim();
     switch (method) {
-        case 'exact':
-            return term ? `Matched verbatim: "${term}"` : 'Matched verbatim';
-        case 'entity-name':
-            return term ? `Matched via entity name: "${term}"` : 'Matched via entity name';
-        case 'synonym':
-            return term ? `Matched via synonym: "${term}"` : 'Matched via synonym';
-        case 'extracted-section':
-            return term ? `Extracted from section: "${term}"` : 'Extracted from recorded source section';
-        default:
-            return null;
+        case 'exact': return term ? `Name found: "${term}"` : 'Name found';
+        case 'entity-name': return term ? `Matched via entity name: "${term}"` : 'Matched via entity name';
+        case 'synonym': return term ? `Matched via synonym: "${term}"` : 'Matched via synonym';
+        case 'extracted-section': return term ? `Extracted from section: "${term}"` : 'Extracted from recorded source section';
+        default: return null;
     }
+}
+
+function parseDualEndpointSegment(segment: string, prefix: string): { Method: SourcePassageMatchMethod; Term: string } | null {
+    if (!segment.startsWith(prefix) || !segment.endsWith('")')) return null;
+    const inner = segment.slice(prefix.length, -2);
+    const sep = inner.indexOf(': "');
+    if (sep < 0) return null;
+    const method = inner.slice(0, sep).trim();
+    return DUAL_MATCH_METHODS.has(method) ? { Method: method as SourcePassageMatchMethod, Term: inner.slice(sep + 3) } : null;
+}
+
+/** Formats a clear match-provenance line so human auditors always know why the shown passage was selected (Findings 173 & 189). */
+export function FormatSourcePassageMatchNote(method?: SourcePassageMatchMethod, matchedTerm?: string): string | null {
+    const term = matchedTerm?.trim();
+    if (term && term.startsWith('source (')) {
+        const splitIdx = term.indexOf('") + target (');
+        if (splitIdx > 0) {
+            const src = parseDualEndpointSegment(term.slice(0, splitIdx + 2), 'source (');
+            const tgt = parseDualEndpointSegment(term.slice(splitIdx + 5), 'target (');
+            if (src && tgt) {
+                const srcNote = formatSingleSourcePassageMatchNote(src.Method, src.Term);
+                const tgtNote = formatSingleSourcePassageMatchNote(tgt.Method, tgt.Term);
+                if (srcNote && tgtNote) return `Source: ${srcNote}; Target: ${tgtNote}`;
+            }
+        }
+    }
+    return formatSingleSourcePassageMatchNote(method, term);
 }
 
 /**

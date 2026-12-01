@@ -255,7 +255,7 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
         };
     }
 
-    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88, D50 Finding 181). */
+    /** Builds untrusted-data-neutralized {@link AIPromptParams} (finding 88, D50). */
     public BuildPromptParams(
         prompt: MJAIPromptEntityExtended,
         request: ConceptResolutionModelRequest,
@@ -265,10 +265,10 @@ export class ManagedPromptConceptResolutionModel implements IConceptResolutionMo
         params.provider = request.Provider;
         params.contextUser = request.ContextUser;
         if (request.IsIsolatedRejectedCheck) {
-            // Finding 181 (D50): omit prompt messages and result text from persisted MJ: AI Prompt Runs
-            // (and any child AI JSON repair runs via PickPromptExecutionScope) so unreadable rejected
-            // concept details are NEVER written to the run log, without switching contextUser.
-            params.OmitPromptAndResultInRunLog = true;
+            // The isolated prompt run stores its text like any other call under `request.ContextUser`
+            // with no agent run linkage; `UI`-role authors cannot read it because `UI: Own AI Prompt Runs`
+            // (`E1AF0003-0000-4000-B000-000000000003`) hides standalone prompt runs belonging to no agent run.
+            // If Canon extraction is ever executed as a step of an agent run owned by the author, that protection ends.
             params.agentId = undefined;
             params.parentPromptRunId = undefined;
         }
@@ -333,12 +333,6 @@ export interface MatchSectionConceptsParams {
     readonly ConceptTypes?: readonly Pick<GraphConceptTypeDescriptor, 'ID' | 'Name'>[];
     readonly QueryNearestConcepts: (vector: readonly number[], topK: number, overfetchFactor: number, minScore: number) => Promise<ScoredConceptCandidate[]>;
     readonly ResolutionModel: IConceptResolutionModel;
-    /** Optional override for rejected concept lookup (defaults to {@link LoadRejectedConceptIDs}). */
-    readonly LoadRejectedIDs?: (
-        graphID: string,
-        conceptIDs: readonly string[],
-        concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
-    ) => Promise<UUIDSet>;
 }
 
 /** Output of {@link MatchSectionConcepts}. */
@@ -367,7 +361,6 @@ export async function MatchSectionConcepts(
         Section: section,
         Concepts: inputConcepts,
         Edges: inputEdges,
-        OfferedExistingConcepts: offeredExisting,
         OverlayConfig: overlayConfig,
         Run: run,
         Store: store,
@@ -383,14 +376,12 @@ export async function MatchSectionConcepts(
     } = params;
 
     const graphID = overlayConfig.GraphID!;
-    const loadRejected =
-        params.LoadRejectedIDs ??
-        (store
-            ? (gid: string, ids: readonly string[]) =>
-                  store.LoadRejectedConceptIDs(gid, ids, context.ContextUser, context.Provider)
-            : () => {
-                  throw new Error('MatchSectionConcepts requires an IGraphOverlayStore or LoadRejectedIDs callback to check rejected concepts');
-              });
+    const loadRejected = store
+        ? (gid: string, ids: readonly string[]) =>
+              store.LoadRejectedConceptIDs(gid, ids, context.ContextUser, context.Provider)
+        : () => {
+              throw new Error('MatchSectionConcepts requires an IGraphOverlayStore to check rejected concepts');
+          };
 
     const outConcepts: SynthesizedGraphConcept[] = [];
     let workingEdges: SynthesizedGraphEdge[] = [...inputEdges];
@@ -422,9 +413,7 @@ export async function MatchSectionConcepts(
     const preBoundIDs = inputConcepts
         .map((c) => c.ExistingConceptID)
         .filter((id): id is string => Boolean(id));
-    const preBoundIDSet = new UUIDSet(preBoundIDs);
-    const preBoundSeeds = offeredExisting.filter((c) => preBoundIDSet.Has(c.ConceptID));
-    const preBoundRejected = preBoundIDs.length > 0 ? await loadRejected(graphID, preBoundIDs, preBoundSeeds) : new UUIDSet();
+    const preBoundRejected = preBoundIDs.length > 0 ? await loadRejected(graphID, preBoundIDs) : new UUIDSet();
 
     for (const candidate of inputConcepts) {
         // Already bound to an offered candidate during extraction: bypass matcher LLM call.
@@ -467,7 +456,6 @@ export async function MatchSectionConcepts(
             ? await loadRejected(
                   graphID,
                   allRawSeeds.map((n) => n.ConceptID),
-                  allRawSeeds,
               )
             : new UUIDSet();
 

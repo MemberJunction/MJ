@@ -43,6 +43,7 @@ import {
     MJContentSourceEntity,
     MJContentSourceTypeEntity,
     MJContentTypeEntity,
+    MJGraphConceptTypeEntity,
     MJGraphEdgeEntity,
     MJRecordProcessEntity,
     MJTemplateContentEntity,
@@ -69,6 +70,7 @@ import {
     GRAPH_STATE_ATTRIBUTE,
     GraphStage,
     GraphStageExecutionSummary,
+    LookupRejectedConceptsByNameOrSynonym,
     PipelineProcessor,
     RegisterPipelineWorkType,
     SaveGraphItemComplete,
@@ -94,6 +96,7 @@ import {
     ModelSourcedFromSection,
     ReadGraphConcepts,
     RunCleanups,
+    SeedConcept,
     SnapshotConcept,
 } from './canon-wave1b-extraction.fixtures';
 import {
@@ -880,17 +883,54 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
             const guardedEnabled = `CASE WHEN ISJSON([Configuration]) = 1 THEN JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') ELSE NULL END`;
             const guardedTag = `CASE WHEN ISJSON([Configuration]) = 1 THEN JSON_VALUE([Configuration], '$.GraphOverlay.Tag') ELSE NULL END`;
             const nullLabels = ['objVal', 'arrVal', 'jsonNull', 'missingPath', 'oops', 'notJson', 'empty', 'topArr', 'bareNum', 'sqlNull'];
+            const allLabels = cases.map(([label]) => label);
 
             await runSourceFilter(`${guardedEnabled} = 'true'`, ['scalarStr', 'scalarBool'], 'CASE WHEN ISJSON/JSON_VALUE = true');
             await runSourceFilter(`${guardedEnabled} = '42'`, ['scalarNum'], 'CASE WHEN ISJSON/JSON_VALUE = 42');
             await runSourceFilter(`${guardedTag} = 'alpha'`, ['scalarStr'], 'CASE WHEN ISJSON/JSON_VALUE nested string tag');
             await runSourceFilter(`${guardedEnabled} IS NULL`, nullLabels, 'CASE WHEN ISJSON/JSON_VALUE IS NULL for object/array/json-null/missing/malformed/NULL');
 
+            // Finding 187: valid literal operand + exact Graph ScopeFilter subquery shape on both SQL Server & PostgreSQL
+            await runSourceFilter(`CASE WHEN ISJSON('{"a":"ok"}') = 1 THEN JSON_VALUE('{"a":"ok"}', '$.a') ELSE NULL END = 'ok'`, allLabels, 'Finding 187: literal valid JSON_VALUE guarded by ISJSON');
+            await runSourceFilter(`ID IN (SELECT [ID] FROM [${schema}].[ContentSource] WHERE ${guardedEnabled} = 'true')`, ['scalarStr', 'scalarBool'], 'Finding 187: Graph ScopeFilter subquery shape on MJ: Content Sources');
+            const itemSubqRes = await rv.RunView<{ ID: string }>(
+                { EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `ContentSourceID IN (SELECT [ID] FROM [${schema}].[ContentSource] WHERE ${guardedEnabled} = 'true') AND ContentSourceID IN (${allIdsSql})`, ResultType: 'simple' },
+                ctx.User,
+            );
+            Assert(itemSubqRes.Success, `Finding 187: ContentSourceID IN subquery on MJ: Content Items failed: ${itemSubqRes.ErrorMessage}`);
+
             if (isPg) {
+                // Finding 187: PG translateJsonValue guards (expr)::text inside CASE BEFORE ::jsonb so even constant-folded malformed literals never fail at plan time
+                // (SQL Server itself constant-folds literal JSON_VALUE('{oops', '$.a') at compile time even inside CASE WHEN ISJSON('{oops') = 1).
+                await runSourceFilter(`CASE WHEN ISJSON('{oops') = 1 THEN JSON_VALUE('{oops', '$.a') ELSE NULL END IS NULL`, allLabels, 'Finding 187: PG literal malformed JSON_VALUE guarded by ISJSON');
+                await runSourceFilter(`JSON_VALUE('{oops', '$.a') IS NULL`, allLabels, 'Finding 187: PG literal malformed JSON_VALUE IS NULL without plan-time crash');
                 await runSourceFilter(`ISJSON([Configuration]) = 1 AND JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') = 'true'`, ['scalarStr', 'scalarBool'], 'PG unguarded AND ISJSON + JSON_VALUE');
                 await runSourceFilter(`JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') = '42'`, ['scalarNum'], 'PG standalone JSON_VALUE = 42 with malformed rows');
                 await runSourceFilter(`JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') IS NULL`, nullLabels, 'PG standalone JSON_VALUE IS NULL with malformed rows');
             }
+
+            // Finding 188: real-DB padded-name & internal-tab Rejected concept lookup parity across SQL Server & PostgreSQL
+            const rejGraph = await CreateFixtureGraph(ctx, cleanups, `w1b15-rej-${s}`);
+            const ctTypeRes = await rv.RunView<MJGraphConceptTypeEntity>({ EntityName: 'MJ: Graph Concept Types', ResultType: 'simple', MaxRows: 1 }, ctx.User);
+            Assert(ctTypeRes.Success && ctTypeRes.Results.length > 0, `Seeded GraphConceptType must exist: ${ctTypeRes.ErrorMessage}`);
+            const conceptTypeId = ctTypeRes.Results[0].ID;
+            const paddedConcept = await SeedConcept(ctx, rejGraph, { Name: `Padded Rejected Name ${s}`, Status: 'Rejected', Origin: 'Declared', Description: 'Finding 188 padded name test', ConceptTypeID: conceptTypeId, Synonyms: [` \tPadded Synonym ${s}\t `] });
+            const tabConcept = await SeedConcept(ctx, rejGraph, { Name: `Internal Tab Placeholder ${s}`, Status: 'Rejected', Origin: 'Declared', Description: 'Finding 188 internal tab test', ConceptTypeID: conceptTypeId });
+            const [gcTable, gcNameCol, gcIdCol] = isPg ? [`"${schema}"."GraphConcept"`, '"Name"', '"ID"'] : [`[${schema}].[GraphConcept]`, '[Name]', '[ID]'];
+            const paddedSqlVal = isPg ? `E' \\tPadded Rejected Name ${EscapeSQLString(s)}\\t '` : `N' ' + NCHAR(9) + N'Padded Rejected Name ${EscapeSQLString(s)}' + NCHAR(9) + N' '`;
+            const tabSqlVal = isPg ? `E'Internal\\tTab ${EscapeSQLString(s)}'` : `N'Internal' + NCHAR(9) + N'Tab ${EscapeSQLString(s)}'`;
+            await sqlProvider.ExecuteSQL!(`UPDATE ${gcTable} SET ${gcNameCol} = ${paddedSqlVal} WHERE ${gcIdCol} = '${EscapeSQLString(paddedConcept.ID)}'`);
+            await sqlProvider.ExecuteSQL!(`UPDATE ${gcTable} SET ${gcNameCol} = ${tabSqlVal} WHERE ${gcIdCol} = '${EscapeSQLString(tabConcept.ID)}'`);
+            const foundPadded = await LookupRejectedConceptsByNameOrSynonym(rejGraph.ID, [`Padded Rejected Name ${s}`], ctx.Provider, ctx.User);
+            AssertEqual(foundPadded.length, 1, `Finding 188: LookupRejectedConceptsByNameOrSynonym must match space+tab padded Rejected Name, got ${JSON.stringify(foundPadded)}`);
+            Assert(UUIDsEqual(foundPadded[0].ConceptID, paddedConcept.ID), 'Finding 188: matched concept ID must be paddedConcept');
+            const foundBySyn = await LookupRejectedConceptsByNameOrSynonym(rejGraph.ID, [`  PADDED SYNONYM ${s}  `], ctx.Provider, ctx.User);
+            AssertEqual(foundBySyn.length, 1, `Finding 188: LookupRejectedConceptsByNameOrSynonym must match padded Rejected Synonym, got ${JSON.stringify(foundBySyn)}`);
+            const noInternalCollapse = await LookupRejectedConceptsByNameOrSynonym(rejGraph.ID, [`Internal Tab ${s}`], ctx.Provider, ctx.User);
+            AssertEqual(noInternalCollapse.length, 0, `Finding 188: internal tab must NOT match space-separated term, got ${JSON.stringify(noInternalCollapse)}`);
+            const exactInternalTab = await LookupRejectedConceptsByNameOrSynonym(rejGraph.ID, [` \tInternal\tTab ${s}\t `], ctx.Provider, ctx.User);
+            AssertEqual(exactInternalTab.length, 1, `Finding 188: exact internal tab with outer padding must match, got ${JSON.stringify(exactInternalTab)}`);
+            Assert(UUIDsEqual(exactInternalTab[0].ConceptID, tabConcept.ID), 'Finding 188: matched concept ID must be tabConcept');
         }),
     },
 ];

@@ -556,7 +556,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
             expect(call.ExtraFilter).toContain('AND');
         }
         expect(String(ssConceptCalls[1].ExtraFilter)).toContain("LOWER([Name]) IN ('grace period')");
-        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' ')))) IN ('grace period', 'late alias')");
+        expect(String(ssConceptCalls[2].ExtraFilter)).toContain("LOWER(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + ' ' FROM [Name])) IN ('grace period', 'late alias')");
         expect(String(ssConceptCalls[2].ExtraFilter)).toContain(`LOWER([Synonyms]) LIKE '%late alias%'`);
         expect(ssConceptCalls[2].MaxRows).toBeUndefined();
 
@@ -898,7 +898,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(adminLogs.some((m) => m.includes('[CanonAdmin][D68]') && m.includes('Novel Concept Carrying Rejected Synonym'))).toBe(true);
     });
 
-    it('Findings 178, 179 & 181: in-memory store with real RunView provider never offers rejected concepts; isolated check invalid verdict/error fails closed uniformly and omits run-log prompt/result without user switching', async () => {
+    it('Findings 178 & 179 (D50): in-memory store with real RunView provider never offers rejected concepts; isolated check invalid verdict/error fails closed uniformly and runs under caller contextUser with no user switching or agent/parent linkage', async () => {
         // 1. Finding 178: in-memory store holding a rejected concept (non-UUID ID) with a RunView-capable provider NEVER offers it
         const inMemStore = new VectorBackedTestStore();
         const rejectedNonUuid = seed('CONCEPT-REJ-NON-UUID', 'Banned Legacy Term', { Status: 'Rejected', Description: 'Rejected.' });
@@ -954,15 +954,15 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Invalid Verdict': not written");
         expect(summaryOf(isoRec).RejectionReasons).toContain("sec-179: concept 'Iso Throws Error': not written");
 
-        // 3. Finding 181: ManagedPromptConceptResolutionModel sets OmitPromptAndResultInRunLog ONLY on isolated checks with NO user switching
+        // 3. ManagedPromptConceptResolutionModel runs isolated checks under caller contextUser with NO user switching and NO agent/parent linkage
         const authorUser = new UserInfo(undefined, { ID: 'aaaa1111-1111-4111-8111-000000000001', Name: 'UIAuthor', Email: 'ui@test.mj', Type: 'User', IsActive: true });
         const simpleProvider = { Entities: [], Applications: [], CurrentUser: authorUser, RunView: async () => ok([]) } as unknown as IMetadataProvider;
-        const capturedCalls: Array<{ contextUserID?: string; UserID?: string; agentId?: string; parentPromptRunId?: string; OmitPromptAndResultInRunLog?: boolean }> = [];
+        const capturedCalls: Array<{ contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string }> = [];
         class CapturingResolutionModel extends ManagedPromptConceptResolutionModel {
             protected override CreatePromptRunner() {
                 return {
-                    ExecutePrompt: async (p: { contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string; OmitPromptAndResultInRunLog?: boolean }) => {
-                        capturedCalls.push({ contextUserID: p.contextUser?.ID, UserID: p.UserID, agentId: p.agentId, parentPromptRunId: p.parentPromptRunId, OmitPromptAndResultInRunLog: p.OmitPromptAndResultInRunLog });
+                    ExecutePrompt: async (p: { contextUser?: UserInfo; UserID?: string; agentId?: string; parentPromptRunId?: string }) => {
+                        capturedCalls.push({ contextUser: p.contextUser, UserID: p.UserID, agentId: p.agentId, parentPromptRunId: p.parentPromptRunId });
                         return { success: true, result: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'ok' }, promptRun: { ID: 'pr-iso', Cost: 0.001 } };
                     },
                 } as unknown as ReturnType<ManagedPromptConceptResolutionModel['CreatePromptRunner']>;
@@ -974,7 +974,9 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         const model = new CapturingResolutionModel();
         await model.ResolveConcept({ Candidate: concept('Isolated Candidate'), OfferedNeighbors: [], SectionContext: 'ctx', OverlayConfig: overlayCfg, ContextUser: authorUser, Provider: simpleProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: true });
         await model.ResolveConcept({ Candidate: concept('Readable Candidate'), OfferedNeighbors: [], SectionContext: 'ctx', OverlayConfig: overlayCfg, ContextUser: authorUser, Provider: simpleProvider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: false });
-        expect(capturedCalls[0]).toEqual({ contextUserID: authorUser.ID, UserID: undefined, agentId: undefined, parentPromptRunId: undefined, OmitPromptAndResultInRunLog: true });
-        expect(capturedCalls[1]).toEqual({ contextUserID: authorUser.ID, UserID: undefined, agentId: undefined, parentPromptRunId: undefined, OmitPromptAndResultInRunLog: undefined });
+        expect(capturedCalls[0].contextUser).toBe(authorUser);
+        expect(capturedCalls[0]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
+        expect(capturedCalls[1].contextUser).toBe(authorUser);
+        expect(capturedCalls[1]).toEqual({ contextUser: authorUser, UserID: undefined, agentId: undefined, parentPromptRunId: undefined });
     });
 });

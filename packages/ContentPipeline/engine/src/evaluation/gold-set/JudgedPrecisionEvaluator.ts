@@ -182,7 +182,7 @@ const VALID_MATCH_METHODS: ReadonlySet<SourcePassageMatchMethod> = new Set([
     'exact', 'entity-name', 'synonym', 'extracted-section', 'not-found',
 ]);
 const MATCH_METHOD_RANK: Readonly<Record<SourcePassageMatchMethod, number>> = {
-    exact: 0, 'entity-name': 1, synonym: 2, 'extracted-section': 3, 'not-found': 4,
+    exact: 0, 'entity-name': 1, 'extracted-section': 2, synonym: 3, 'not-found': 4,
 };
 const MIN_ENTITY_VARIANT_CHARS = 3; // Prevents accidental short-token matches on entity-name expansion
 const MIN_HEADING_PARTIAL_CHARS = 4; // Minimum length for substring heading fallback matching
@@ -331,17 +331,28 @@ function buildEntityNameVariants(rawName: string): string[] {
 interface TermCandidate { readonly Display: string; readonly Lower: string; readonly Method: Exclude<SourcePassageMatchMethod, 'extracted-section' | 'not-found'>; }
 interface PartSectionHit { readonly SectionIndex: number; readonly LowerNeedle: string | null; readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>; readonly MatchedTerm: string; }
 
-function buildVerbatimCandidates(rawName: string, synonyms?: readonly string[]): TermCandidate[] {
+function buildNameCandidates(rawName: string): TermCandidate[] {
     const out: TermCandidate[] = [];
     const seen = new Set<string>();
-    const add = (display: string, method: TermCandidate['Method']): void => {
+    const add = (display: string, method: 'exact' | 'entity-name'): void => {
         const trimmed = display.trim();
         const lower = trimmed.toLowerCase();
         if (lower.length > 0 && !seen.has(lower)) { seen.add(lower); out.push({ Display: trimmed, Lower: lower, Method: method }); }
     };
     add(rawName, 'exact');
     for (const variant of buildEntityNameVariants(rawName)) add(variant, 'entity-name');
-    for (const syn of synonyms ?? []) add(syn, 'synonym');
+    return out;
+}
+
+function buildSynonymCandidates(rawName: string, synonyms?: readonly string[]): TermCandidate[] {
+    if (!synonyms || synonyms.length === 0) return [];
+    const seen = new Set(buildNameCandidates(rawName).map((c) => c.Lower));
+    const out: TermCandidate[] = [];
+    for (const syn of synonyms) {
+        const trimmed = syn.trim();
+        const lower = trimmed.toLowerCase();
+        if (lower.length > 0 && !seen.has(lower)) { seen.add(lower); out.push({ Display: trimmed, Lower: lower, Method: 'synonym' }); }
+    }
     return out;
 }
 
@@ -444,17 +455,23 @@ function combineEdgeMatchMetadata(
 ): { readonly MatchMethod: Exclude<SourcePassageMatchMethod, 'not-found'>; readonly MatchedTerm: string } {
     const sRank = MATCH_METHOD_RANK[sourceHit.MatchMethod];
     const tRank = MATCH_METHOD_RANK[targetHit.MatchMethod];
-    if (sRank > tRank) return { MatchMethod: sourceHit.MatchMethod, MatchedTerm: sourceHit.MatchedTerm };
-    if (tRank > sRank) return { MatchMethod: targetHit.MatchMethod, MatchedTerm: targetHit.MatchedTerm };
+    const weakerMethod = sRank >= tRank ? sourceHit.MatchMethod : targetHit.MatchMethod;
+    if (sourceHit.MatchMethod !== targetHit.MatchMethod) {
+        return {
+            MatchMethod: weakerMethod,
+            MatchedTerm: `source (${sourceHit.MatchMethod}: "${sourceHit.MatchedTerm}") + target (${targetHit.MatchMethod}: "${targetHit.MatchedTerm}")`,
+        };
+    }
     const sameTerm = sourceHit.MatchedTerm.toLowerCase() === targetHit.MatchedTerm.toLowerCase();
-    return { MatchMethod: sourceHit.MatchMethod, MatchedTerm: sameTerm ? sourceHit.MatchedTerm : `${sourceHit.MatchedTerm} | ${targetHit.MatchedTerm}` };
+    return { MatchMethod: weakerMethod, MatchedTerm: sameTerm ? sourceHit.MatchedTerm : `${sourceHit.MatchedTerm} | ${targetHit.MatchedTerm}` };
 }
 
 /**
  * Extracts a verified, strictly bounded source passage (`<= maxSectionChars`) for D69 blind human
- * spot-audit using linear O(N) scans with zero regexes (Findings 173 & 177):
- *   1. Exact name (`'exact'`), 2. `MJ:` entity-name variants (`'entity-name'`), 3. Synonyms (`'synonym'`),
- *   4. Recorded `RawModelOutputs` section (`'extracted-section'`), 5. `{ Found: false, MatchMethod: 'not-found' }`.
+ * spot-audit using linear O(N) scans with zero regexes (Findings 173, 177 & 189):
+ *   1. Exact name (`'exact'`), 2. `MJ:` entity-name variants (`'entity-name'`),
+ *   3. Recorded `RawModelOutputs` section (`'extracted-section'`), 4. Synonyms (`'synonym'`),
+ *   5. `{ Found: false, MatchMethod: 'not-found' }`.
  */
 export function ExtractVerifiedSourcePassage(
     documentText: string,
@@ -470,8 +487,9 @@ export function ExtractVerifiedSourcePassage(
         const missingName = query.Name.trim() || query.Name;
         if (sections.length === 0) return { Found: false, Passage: '', MatchMethod: 'not-found', MissingParts: [missingName] };
         const hit =
-            findVerbatimHitAcrossSections(lowerSections, buildVerbatimCandidates(query.Name, query.Synonyms)) ??
-            findSectionByExtractedHints(sectionHeadings, lowerSections, query.ExtractedSectionHints);
+            findVerbatimHitAcrossSections(lowerSections, buildNameCandidates(query.Name)) ??
+            findSectionByExtractedHints(sectionHeadings, lowerSections, query.ExtractedSectionHints) ??
+            findVerbatimHitAcrossSections(lowerSections, buildSynonymCandidates(query.Name, query.Synonyms));
         if (!hit) return { Found: false, Passage: '', MatchMethod: 'not-found', MissingParts: [missingName] };
         return {
             Found: true, Passage: clampSectionAroundNeedle(sections[hit.SectionIndex], hit.LowerNeedle, maxSectionChars),
@@ -483,19 +501,19 @@ export function ExtractVerifiedSourcePassage(
     const targetLabel = query.EdgeTargetName.trim() || query.EdgeTargetName;
     if (sections.length === 0) return { Found: false, Passage: '', MatchMethod: 'not-found', MissingParts: [sourceLabel, targetLabel] };
 
-    const sourceCandidates = buildVerbatimCandidates(query.EdgeSourceName, query.EdgeSourceSynonyms);
-    const targetCandidates = buildVerbatimCandidates(query.EdgeTargetName, query.EdgeTargetSynonyms);
+    const sourceNameCandidates = buildNameCandidates(query.EdgeSourceName);
+    const targetNameCandidates = buildNameCandidates(query.EdgeTargetName);
 
     let bestSharedIdx = -1;
     let bestSharedRank = Number.POSITIVE_INFINITY;
     let bestSharedScore = 0;
     let bestSharedSource: TermCandidate | null = null;
     let bestSharedTarget: TermCandidate | null = null;
-    if (sourceCandidates.length > 0 && targetCandidates.length > 0) {
+    if (sourceNameCandidates.length > 0 && targetNameCandidates.length > 0) {
         for (let i = 0; i < lowerSections.length; i++) {
-            const sHit = findBestCandidateInLowerSection(lowerSections[i], sourceCandidates);
+            const sHit = findBestCandidateInLowerSection(lowerSections[i], sourceNameCandidates);
             if (!sHit) continue;
-            const tHit = findBestCandidateInLowerSection(lowerSections[i], targetCandidates);
+            const tHit = findBestCandidateInLowerSection(lowerSections[i], targetNameCandidates);
             if (!tHit) continue;
             const rank = Math.max(MATCH_METHOD_RANK[sHit.Method], MATCH_METHOD_RANK[tHit.Method]) * 10 + MATCH_METHOD_RANK[sHit.Method] + MATCH_METHOD_RANK[tHit.Method];
             const score = sHit.Lower.length + tHit.Lower.length;
@@ -516,14 +534,24 @@ export function ExtractVerifiedSourcePassage(
     }
 
     const edgeSectionHit = findSectionByExtractedHints(sectionHeadings, lowerSections, query.EdgeExtractedSectionHints);
-    const sourceHit =
-        findVerbatimHitAcrossSections(lowerSections, sourceCandidates) ??
+    const sourceStrong =
+        findVerbatimHitAcrossSections(lowerSections, sourceNameCandidates) ??
         findSectionByExtractedHints(sectionHeadings, lowerSections, query.EdgeSourceExtractedSectionHints) ??
         edgeSectionHit;
-    const targetHit =
-        findVerbatimHitAcrossSections(lowerSections, targetCandidates) ??
+    const targetStrong =
+        findVerbatimHitAcrossSections(lowerSections, targetNameCandidates) ??
         findSectionByExtractedHints(sectionHeadings, lowerSections, query.EdgeTargetExtractedSectionHints) ??
         edgeSectionHit;
+    const findEndpointSynonym = (preferredIdx: number | null, synCands: readonly TermCandidate[]): PartSectionHit | null => {
+        if (synCands.length === 0) return null;
+        if (preferredIdx !== null) {
+            const local = findBestCandidateInLowerSection(lowerSections[preferredIdx], synCands);
+            if (local) return { SectionIndex: preferredIdx, LowerNeedle: local.Lower, MatchMethod: local.Method, MatchedTerm: local.Display };
+        }
+        return findVerbatimHitAcrossSections(lowerSections, synCands);
+    };
+    const sourceHit = sourceStrong ?? findEndpointSynonym(targetStrong?.SectionIndex ?? null, buildSynonymCandidates(query.EdgeSourceName, query.EdgeSourceSynonyms));
+    const targetHit = targetStrong ?? findEndpointSynonym(sourceHit?.SectionIndex ?? null, buildSynonymCandidates(query.EdgeTargetName, query.EdgeTargetSynonyms));
 
     const missingParts: string[] = [];
     if (!sourceHit) missingParts.push(sourceLabel);

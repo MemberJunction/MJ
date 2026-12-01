@@ -152,30 +152,35 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             );
         });
 
-        it('translates single-level and nested JSON_VALUE with internal planner-safe pg_input_is_valid and scalar-only jsonb_typeof guards (Findings 170 & 182)', () => {
+        it('translates single-level and nested JSON_VALUE with pre-cast pg_input_is_valid and scalar-only jsonb_typeof guards for both columns and literals (Findings 170, 182 & 187)', () => {
+            const safeCfg = `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN ("Configuration")::text ELSE NULL END)::jsonb`;
             expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['Enabled']) END) ELSE NULL END) = 'true'`,
+                `(CASE WHEN jsonb_typeof((${safeCfg} #> ARRAY['Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (${safeCfg} #>> ARRAY['Enabled']) END) = 'true'`,
             );
             expect(t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (CASE WHEN jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) END) ELSE NULL END) = 'true'`,
+                `(CASE WHEN jsonb_typeof((${safeCfg} #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null') THEN NULL ELSE (${safeCfg} #>> ARRAY['GraphOverlay', 'Enabled']) END) = 'true'`,
             );
+            // Finding 187: malformed literal operand must NEVER emit bare ('{oops')::jsonb (which crashes PG at plan time)
+            const litOut = t(`JSON_VALUE('{oops', '$.a') IS NULL`);
+            expect(litOut).not.toContain(`('{oops')::jsonb`);
+            expect(litOut).toContain(`(CASE WHEN pg_input_is_valid(('{oops')::text, 'jsonb') AND left(btrim(('{oops')::text), 1) IN ('{', '[') THEN ('{oops')::text ELSE NULL END)::jsonb`);
         });
 
-        it('guards both CASE WHEN ISJSON and unguarded AND ISJSON/JSON_VALUE shapes with internal pg_input_is_valid, jsonb_typeof, and zero regex (Finding 182)', () => {
+        it('guards both CASE WHEN ISJSON and unguarded AND ISJSON/JSON_VALUE shapes with internal pg_input_is_valid, jsonb_typeof, and zero regex (Finding 182 & 187)', () => {
             const caseOut = t(
                 `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
             );
             expect(caseOut).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
             expect(caseOut).not.toContain('regexp_match');
             expect(caseOut).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
-            expect(caseOut).toContain(`jsonb_typeof((("Configuration")::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null')`);
+            expect(caseOut).toContain(`::jsonb #> ARRAY['GraphOverlay', 'Enabled'])) IN ('object', 'array', 'null')`);
             expect(caseOut).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
 
             const andOut = t(
                 `ISJSON("Configuration") = 1 AND JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`,
             );
             expect(andOut).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
-            expect(andOut.match(/pg_input_is_valid\(\("Configuration"\)::text, 'jsonb'\)/g)).toHaveLength(2);
+            expect(andOut.match(/pg_input_is_valid\(\("Configuration"\)::text, 'jsonb'\)/g)).toHaveLength(3);
             const autoQuotedAnd = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentSources" WHERE ${andOut}`);
             expect(autoQuotedAnd).not.toContain('"pg_input_is_valid"');
             expect(autoQuotedAnd).not.toContain('"jsonb_typeof"');

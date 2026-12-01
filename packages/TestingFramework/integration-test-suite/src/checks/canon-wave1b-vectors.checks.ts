@@ -326,7 +326,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
     // W1B_V4: D68/D63/D50 real Rejected status, bidirectional synonyms, isolated unreadable-rejected matcher verdicts, uniform author-visible outcome, and idempotent re-run
     {
         Id: `${BUNDLE}.W1B_V4`,
-        Name: 'W1B_V4: Approved same writes edges-only with proposedSynonym; Rejected blocks all 4 verdicts, bidirectional name/synonym matches, and isolated unreadable-rejected non-distinct verdicts with uniform author-visible outcome (while distinct unreadable-rejected proceeds and Deprecated != Rejected); two runs are idempotent',
+        Name: 'W1B_V4: Approved same writes edges-only with proposedSynonym; Rejected blocks all 4 verdicts, bidirectional name/synonym matches, and isolated unreadable-rejected non-distinct verdicts with uniform author-visible outcome (isolated prompt text is stored and hidden from UI-role authors by UI: Own AI Prompt Runs RLS filter E1AF0003-0000-4000-B000-000000000003 because content-pipeline prompt runs are steps of no agent run; distinct unreadable-rejected proceeds and Deprecated != Rejected); two runs are idempotent',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -535,7 +535,9 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(JSON.stringify(conceptsAfterRun2.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID))), snapshotConceptsRun1, 'Two runs must leave identical concept rows');
                 AssertEqual((await ReadGraphEdges(ctx, fixture.Graph.ID)).length, edgeCountRun1, 'Two runs must not duplicate edges');
 
-                // Findings 179 & 181 (D50): real UI-role author running real ManagedPromptConceptResolutionModel (NO user switching) omits Messages/Result on isolated runs while preserving telemetry & normal-run persistence.
+                // Finding 179 & D50: real UI-role author running real ManagedPromptConceptResolutionModel (NO user switching).
+                // Prompt text is stored like any other call, and UI-role authors cannot read it because `UI: Own AI Prompt Runs`
+                // RLS (`E1AF0003-0000-4000-B000-000000000003`) hides standalone prompt runs belonging to no agent run.
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
                 const [uiRoleRes, llmTypeRes, mvRes] = await Promise.all([
                     rv.RunView<Pick<MJRoleEntity, 'ID' | 'Name'>>({ EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: `Name = 'UI'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
@@ -594,22 +596,13 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const isoRunQuery = { EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result', 'ErrorMessage', 'ErrorDetails', 'ValidationSummary', 'TokensPrompt', 'TokensCompletion', 'TokensUsed'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple' as const, BypassCache: true };
                 const [adminPromptRuns, uiReadableRuns] = await Promise.all([rv.RunView<IsoRunRow>(isoRunQuery, ctx.User), rv.RunView<IsoRunRow>(isoRunQuery, uiAuthorUser)]);
                 Assert(adminPromptRuns.Success && adminPromptRuns.Results.length >= 2, `Expected >=2 real persisted isolated MJ: AI Prompt Runs rows, got ${adminPromptRuns.Results.length} (${adminPromptRuns.ErrorMessage})`);
+                Assert(adminPromptRuns.Results.some((r) => String(r.Messages ?? '').includes(hiddenRejectedName)), 'Admin control read must see stored isolated prompt text (hiddenRejectedName in Messages), proving UI: Own AI Prompt Runs RLS (E1AF0003-...) is what protects UI authors');
                 Assert(uiReadableRuns.Success, `RunView MJ: AI Prompt Runs as UI author failed: ${uiReadableRuns.ErrorMessage}`);
-                const isolatedRunIDs = new UUIDSet(adminPromptRuns.Results.map((r) => r.ID));
-                for (const row of [...adminPromptRuns.Results, ...uiReadableRuns.Results]) {
-                    Assert(!row.Messages && !row.Result, `Finding 181 (D50): isolated prompt run '${row.ID}' must omit Messages & Result`);
-                    Assert((row.TokensUsed ?? 0) > 0, `Finding 181: isolated prompt run '${row.ID}' must preserve operational token telemetry`);
+                AssertEqual(uiReadableRuns.Results.length, 0, `D50: UI-role author must receive ZERO rows for standalone isolated MJ: AI Prompt Runs under UI: Own AI Prompt Runs RLS (E1AF0003-0000-4000-B000-000000000003), got ${uiReadableRuns.Results.length}`);
+                for (const row of uiReadableRuns.Results) {
                     const serialized = `${row.Messages ?? ''} ${row.Result ?? ''} ${row.ErrorMessage ?? ''} ${row.ErrorDetails ?? ''} ${row.ValidationSummary ?? ''}`.toLowerCase();
-                    for (const token of secretTokens) Assert(!serialized.includes(token.toLowerCase()), `Finding 181 (D50): isolated prompt run '${row.ID}' leaked hidden token '${token}'`);
+                    for (const token of secretTokens) Assert(!serialized.includes(token.toLowerCase()), `D50: UI-role author view of MJ: AI Prompt Runs row '${row.ID}' leaked hidden rejected token '${token}'`);
                 }
-                // Finding 181 control: a normal non-isolated run DOES persist Messages and Result (fails if OmitPromptAndResultInRunLog were reverted).
-                const controlCandName = `Control Benign Concept ${s}`;
-                w1bV4IsolatedResponseFn = () => JSON.stringify({ decision: 'distinct', matchedConceptId: null, confidence: 0.91, reason: 'control distinct' });
-                await realModel.ResolveConcept({ Candidate: ModelConcept(controlCandName, { Description: 'Benign non-isolated control check.' }), OfferedNeighbors: [], SectionContext: 'Control section context.', OverlayConfig: isoOverlayCfg, ContextUser: uiAuthorUser, Provider: ctx.Provider, Signal: new AbortController().signal, IsIsolatedRejectedCheck: false });
-                const controlRuns = await rv.RunView<IsoRunRow>(isoRunQuery, ctx.User);
-                Assert(controlRuns.Success, `Control RunView MJ: AI Prompt Runs failed: ${controlRuns.ErrorMessage}`);
-                const newControlRows = controlRuns.Results.filter((r) => !isolatedRunIDs.Has(r.ID));
-                Assert(newControlRows.length >= 1 && newControlRows.some((r) => String(r.Messages ?? '').includes(controlCandName) && String(r.Result ?? '').length > 0), 'Finding 181 control: non-isolated run must persist Messages and Result');
             } catch (err) {
                 failed = true;
                 throw err;

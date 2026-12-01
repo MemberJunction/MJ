@@ -32,6 +32,7 @@ import {
     IsCanonEmbeddingConfigResolved,
     LoadRejectedConceptIDs,
     LookupRejectedConceptsByNameOrSynonym,
+    NormalizeRejectedConceptLookupKey,
     NotifyAdminsCanonEmbeddingUnconfigured,
     ReadCanonVectorSettings,
     ResetCanonAdminNoticeThrottleForTests,
@@ -477,11 +478,15 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(ssCalls[0].IgnoreMaxRows).not.toBe(true);
         const ssFilter = String(ssCalls[0].ExtraFilter);
         expect(ssFilter).toContain(
-            "LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' ')))) IN ('late fee ban', '100%_off [vip]', 'old policy')",
+            "LOWER(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + ' ' FROM [Name])) IN ('late fee ban', '100%_off [vip]', 'old policy')",
         );
         expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%late fee ban%'`);
         expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%100[%][_]off [[]vip]%'`);
         expect(ssFilter).not.toContain(`LIKE '%"late fee ban"%'`);
+
+        // Finding 188: NormalizeRejectedConceptLookupKey trims ONLY leading/trailing ASCII whitespace and preserves internal tabs/newlines
+        expect(NormalizeRejectedConceptLookupKey(' \t\r\nFoo\tBar\nBaz \t\r\n')).toBe('foo\tbar\nbaz');
+        expect(NormalizeRejectedConceptLookupKey('Foo\tBar')).not.toBe(NormalizeRejectedConceptLookupKey('Foo Bar'));
 
         const pgCalls: RunViewParams[] = [];
         const pgSynProvider = {

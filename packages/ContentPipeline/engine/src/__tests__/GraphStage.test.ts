@@ -785,19 +785,83 @@ describe('GraphStage (@memberjunction/content-pipeline)', () => {
         expect(store.SavedConcepts.every((c) => c.Status === 'Proposed')).toBe(true);
     });
 
-    it('Finding 180 / 183: logs via LogError and returns Retry (not persisted Fatal) when reading ContentSource.Configuration fails', async () => {
+    it('Finding 180 / 183 / 186: persists RetryCount on failed ContentSource.Configuration & loadItemState reads and transitions to Fatal after maxRetries', async () => {
         const logErrSpy = vi.spyOn(MJCore, 'LogError').mockImplementation(() => {});
+        const retrySpy = vi.fn(async () => 60);
+        const fatalSpy = vi.fn(async () => {});
+        let persistedRetryCount = 0;
+        const trackedStore: IGraphOverlayStore = {
+            ...store,
+            LoadGraphItemState: async () => ({ State: persistedRetryCount > 0 ? 'Retry' : null, RetryCount: persistedRetryCount, FatalHashes: new Map() }),
+            SaveGraphItemRetry: retrySpy,
+            SaveGraphItemFatal: fatalSpy,
+            LoadRejectedConceptIDs: store.LoadRejectedConceptIDs.bind(store),
+            LookupRejectedConceptsByNameOrSynonym: store.LookupRejectedConceptsByNameOrSynonym.bind(store),
+            UpsertConcept: store.UpsertConcept.bind(store),
+            UpsertEdges: store.UpsertEdges.bind(store),
+        };
         const stage = new GraphStage();
         const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://canon.test/f180.pdf', 'ITEM-180'));
         record.SetExtension('Pipeline', 'contentSourceID', '00000000-0000-4000-8000-000000000180');
-        const ctx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-180' }, GraphOverlayStore: store });
-        ctx.Provider = {
-            RunView: async () => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable' }),
-        } as never;
-        const outcome = await stage.Run(record, ctx);
-        expect(outcome.Status).toBe('Retry');
-        expect(outcome.Message).toContain('content source table unavailable');
+        const makeFailingSourceCtx = () => {
+            const ctx = buildStageContext({ GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-180' }, GraphOverlayStore: trackedStore, GraphMaxRetries: 2 });
+            ctx.Provider = {
+                RunView: async (params: { EntityName: string }) =>
+                    params.EntityName === 'MJ: Content Sources'
+                        ? { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'content source table unavailable' }
+                        : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' },
+            } as never;
+            return ctx;
+        };
+
+        // Attempt 1: records RetryCount = 1 via SaveGraphItemRetry, does not persist Fatal
+        const outcome1 = await stage.Run(record, makeFailingSourceCtx());
+        expect(outcome1.Status).toBe('Retry');
+        expect(outcome1.Message).toContain('content source table unavailable');
         expect(logErrSpy).toHaveBeenCalledWith(expect.stringContaining('content source table unavailable'));
+        expect(retrySpy).toHaveBeenCalledTimes(1);
+        expect(retrySpy).toHaveBeenCalledWith('ITEM-180', 1, expect.anything(), expect.anything());
+        expect(fatalSpy).not.toHaveBeenCalled();
+
+        // Attempt 3 (prior RetryCount === maxRetries === 2): transitions to Fatal so unreadable sources do not loop forever
+        persistedRetryCount = 2;
+        retrySpy.mockClear();
+        const outcomeFatal = await stage.Run(record, makeFailingSourceCtx());
+        expect(outcomeFatal.Status).toBe('Failed');
+        expect(outcomeFatal.Message).toContain('Max retries (2) exceeded');
+        expect(retrySpy).not.toHaveBeenCalled();
+        expect(fatalSpy).toHaveBeenCalledTimes(1);
+        expect(fatalSpy).toHaveBeenCalledWith('ITEM-180', expect.anything(), expect.anything(), expect.stringContaining('Max retries (2) exceeded'), undefined);
+
+        // Failed loadItemState also persists RetryCount via SaveGraphItemRetry (Finding 186)
+        const stateFailRetrySpy = vi.fn(async () => 60);
+        const stateFailStore: IGraphOverlayStore = {
+            ...store,
+            LoadGraphItemState: async () => { throw new Error('item attributes table unavailable'); },
+            SaveGraphItemRetry: stateFailRetrySpy,
+            SaveGraphItemFatal: vi.fn(async () => {}),
+            LoadConceptTypes: store.LoadConceptTypes.bind(store),
+            LoadAuthorityTiers: store.LoadAuthorityTiers.bind(store),
+            LoadGraphType: store.LoadGraphType.bind(store),
+            LoadItemChunks: store.LoadItemChunks.bind(store),
+            LoadRejectedConceptIDs: store.LoadRejectedConceptIDs.bind(store),
+            LookupRejectedConceptsByNameOrSynonym: store.LookupRejectedConceptsByNameOrSynonym.bind(store),
+            UpsertConcept: store.UpsertConcept.bind(store),
+            UpsertEdges: store.UpsertEdges.bind(store),
+        };
+        const stateFailRecord = buildWorkingItemWithChunks([{ recordId: 'CHUNK-186', text: 'Some policy text.' }]);
+        const stateFailCtx = buildStageContext({
+            GraphOverlay: { Enabled: true, GraphID: 'GRAPH-CANON-186' },
+            GraphOverlayStore: stateFailStore,
+            GraphMaxRetries: 2,
+            ModelExtractor: makeStubExtractor(() => ({ Concepts: [], Edges: [] })),
+            CanonVectorAdapter: { FetchChunkVectors: async () => new Map(), QueryConceptCandidates: async () => [], SyncConceptVector: async () => [] },
+        });
+        const stateFailOutcome = await stage.Run(stateFailRecord, stateFailCtx);
+        expect(stateFailOutcome.Status).toBe('Retry');
+        expect(stateFailOutcome.Message).toContain('item attributes table unavailable');
+        expect(stateFailRetrySpy).toHaveBeenCalledTimes(1);
+        expect(stateFailRetrySpy).toHaveBeenCalledWith(stateFailRecord.Identity.RecordID, 1, expect.anything(), expect.anything());
         logErrSpy.mockRestore();
     });
 });

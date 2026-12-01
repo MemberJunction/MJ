@@ -258,7 +258,7 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         });
         expect(entityEdge.Found).toBe(true);
         expect(entityEdge.MatchMethod).toBe('entity-name');
-        expect(entityEdge.MatchedTerm).toBe('AIPromptRun');
+        expect(entityEdge.MatchedTerm).toBe('source (entity-name: "AIPromptRun") + target (exact: "Unpriced Runs")');
         expect(entityEdge.Passage).toContain('AIPromptRun');
 
         const synConcept = ExtractVerifiedSourcePassage(entityDoc, {
@@ -269,6 +269,45 @@ describe('D49 Cross-Vendor Judged Precision Evaluator (AC-1B2-4)', () => {
         expect(synConcept.Found).toBe(true);
         expect(synConcept.MatchMethod).toBe('synonym');
         expect(synConcept.MatchedTerm).toBe('Derived Agent');
+
+        // Finding 189: recorded extracted-section MUST outrank a short synonym (e.g. "Metric") for both concepts and edges
+        const metricPriorityDoc = [
+            '## Intro Summary',
+            'Every dashboard tracks at least one Metric across departments.',
+            '',
+            '## 2. Cross-record invariants → `ValidateAsync` (not DB triggers)',
+            'Server-side entity overrides run async checks before saving across related records.',
+        ].join('\n');
+        const extractedSectionBeatsSynonym = ExtractVerifiedSourcePassage(metricPriorityDoc, {
+            ItemKind: 'concept',
+            Name: 'ValidateAsync Cross-Record Validation',
+            Synonyms: ['Metric'],
+            ExtractedSectionHints: [
+                { SectionID: 'doc-entity#segment-2', HeadingPath: '2. Cross-record invariants → `ValidateAsync` (not DB triggers)', Excerpt: 'Server-side entity overrides run async checks' },
+            ],
+        });
+        expect(extractedSectionBeatsSynonym.Found).toBe(true);
+        expect(extractedSectionBeatsSynonym.MatchMethod).toBe('extracted-section');
+        expect(extractedSectionBeatsSynonym.MatchedTerm).toBe('2. Cross-record invariants → `ValidateAsync` (not DB triggers)');
+        expect(extractedSectionBeatsSynonym.Passage).toContain('Server-side entity overrides');
+
+        // Finding 189: mixed-method edge records BOTH endpoints' provenance cleanly in MatchedTerm (and extracted-section beats target synonym)
+        const mixedEdge = ExtractVerifiedSourcePassage(entityDoc, {
+            ItemKind: 'edge',
+            EdgeSourceName: 'MJ: AI Prompt Runs',
+            EdgeTargetName: 'ValidateAsync Cross-Record Validation',
+            EdgeTargetSynonyms: ['Derived Agent'],
+            EdgeTargetExtractedSectionHints: [
+                { SectionID: 'doc-entity#segment-2', HeadingPath: '2. Cross-record invariants → `ValidateAsync` (not DB triggers)', Excerpt: 'Server-side entity overrides run async checks' },
+            ],
+        });
+        expect(mixedEdge.Found).toBe(true);
+        expect(mixedEdge.MatchMethod).toBe('extracted-section');
+        expect(mixedEdge.MatchedTerm).toBe(
+            'source (entity-name: "AIPromptRun") + target (extracted-section: "2. Cross-record invariants → `ValidateAsync` (not DB triggers)")',
+        );
+        expect(mixedEdge.Passage).toContain('AIPromptRun');
+        expect(mixedEdge.Passage).toContain('Server-side entity overrides');
 
         const lookup = BuildExtractedSectionLookup([
             {

@@ -624,16 +624,10 @@ export class AIPromptRunner extends BaseModelRunner {
 
       // Update prompt run with error if it was created
       if (promptRun) {
-        const omitPromptAndResult = params.OmitPromptAndResultInRunLog === true;
         promptRun.CompletedAt = endTime;
         promptRun.ExecutionTimeMS = executionTimeMS;
         promptRun.Success = false;
-        if (omitPromptAndResult) {
-          promptRun.Messages = null;
-          promptRun.Result = null;
-        } else {
-          promptRun.Result = `ERROR: ${error.message}`;
-        }
+        promptRun.Result = `ERROR: ${error.message}`;
         
         // Set Status and Cancelled based on error type
         if (error.message.includes('cancelled')) {
@@ -642,9 +636,7 @@ export class AIPromptRunner extends BaseModelRunner {
           promptRun.CancellationReason = 'user_requested';
         } else {
           promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = omitPromptAndResult
-            ? 'Prompt execution failed (details omitted)'
-            : error.message;
+          promptRun.ErrorDetails = error.message;
         }
         
         const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
@@ -772,17 +764,7 @@ export class AIPromptRunner extends BaseModelRunner {
     const executionTimeMS = endTime.getTime() - startTime.getTime();
 
     // Update the prompt run with results including validation attempts and cumulative tokens
-    await this.updatePromptRun(
-      promptRun,
-      prompt,
-      modelResult,
-      parsedResult,
-      endTime,
-      executionTimeMS,
-      validationAttempts,
-      cumulativeTokens,
-      params.OmitPromptAndResultInRunLog === true,
-    );
+    await this.updatePromptRun(promptRun, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
 
     const chatResult = modelResult as ChatResult;
     const usage = chatResult.data?.usage;
@@ -1034,17 +1016,14 @@ export class AIPromptRunner extends BaseModelRunner {
     // Update with parallel execution metadata (applied immediately in memory and re-applied inside the
     // queued Update callback so an in-flight INSERT reload can never clobber the consolidated fields).
     const endTime = new Date();
-    const omitPromptAndResult = params.OmitPromptAndResultInRunLog === true;
-    const storedMessagesJSON = omitPromptAndResult
-      ? null
-      : this.buildStoredMessagesJSON(prompt, params, params.conversationMessages || [], {
-          parallelizationMode: prompt.ParallelizationMode,
-          totalTasks: executionTasks.length,
-          successfulTasks: parallelResult.successCount,
-          failedTasks: parallelResult.failureCount,
-          selectedTaskId: selectedResult.task.taskId,
-          executionGroups: Array.from(parallelResult.groupResults.keys()),
-        });
+    const storedMessagesJSON = this.buildStoredMessagesJSON(prompt, params, params.conversationMessages || [], {
+      parallelizationMode: prompt.ParallelizationMode,
+      totalTasks: executionTasks.length,
+      successfulTasks: parallelResult.successCount,
+      failedTasks: parallelResult.failureCount,
+      selectedTaskId: selectedResult.task.taskId,
+      executionGroups: Array.from(parallelResult.groupResults.keys()),
+    });
     const selectedToolCallingMode = GetToolCallingMode(selectedResult.modelResult) ?? null;
     const selectedResultUsage = selectedResult.modelResult?.data?.usage;
     const consolidatedStatus: MJAIPromptRunEntityExtended['Status'] =
@@ -1057,7 +1036,7 @@ export class AIPromptRunner extends BaseModelRunner {
       }
       consolidatedPromptRun.CompletedAt = endTime;
       consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
-      consolidatedPromptRun.Result = omitPromptAndResult ? null : (selectedResult.rawResult || '');
+      consolidatedPromptRun.Result = selectedResult.rawResult || '';
       consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
 
       // Layer 4 instrumentation, same as the single-model path. This path reaches the same
@@ -4608,14 +4587,9 @@ export class AIPromptRunner extends BaseModelRunner {
     // (data, templateData) that the run's template-data capture mode allows.
     // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
     // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
-    // When OmitPromptAndResultInRunLog is true, persist Messages = null so no prompt or template data is stored.
-    if (params.OmitPromptAndResultInRunLog === true) {
-      promptRun.Messages = null;
-    } else {
-      const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
-      if (storedMessages) {
-        promptRun.Messages = storedMessages;
-      }
+    const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
+    if (storedMessages) {
+      promptRun.Messages = storedMessages;
     }
 
     // Populate new retry tracking columns with initial values
@@ -4649,9 +4623,6 @@ export class AIPromptRunner extends BaseModelRunner {
     systemPromptText: string,
     vendorId?: string
   ): string | undefined {
-    if (params.OmitPromptAndResultInRunLog === true) {
-      return undefined;
-    }
     if (!(params.data || params.templateData || systemPromptText || (params.conversationMessages?.length ?? 0) > 0)) {
       return undefined;
     }
@@ -4770,8 +4741,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
-    omitPromptAndResult: boolean = false,
+    }
   ): Promise<void> {
     // A chat run succeeds only if the model call succeeded AND its output did not fail validation.
     const success = modelResult.success && (parsedResult.validationResult?.Success !== false);
@@ -4787,26 +4757,12 @@ export class AIPromptRunner extends BaseModelRunner {
         // is lost on any call that returns faster than the INSERT. Left NULL when no model call
         // happened, which is the honest value.
         run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
-        if (omitPromptAndResult) {
-          run.Messages = null;
-        } else {
-          // The prompt this attempt actually sent, when it was rendered again for its own path.
-          const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
-          if (rerenderedMessages) {
-            run.Messages = rerenderedMessages;
-          }
+        // The prompt this attempt actually sent, when it was rendered again for its own path.
+        const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
+        if (rerenderedMessages) {
+          run.Messages = rerenderedMessages;
         }
-        this.applyChatResultFields(
-          run,
-          prompt,
-          modelResult,
-          parsedResult,
-          endTime,
-          executionTimeMS,
-          validationAttempts,
-          cumulativeTokens,
-          omitPromptAndResult,
-        );
+        this.applyChatResultFields(run, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
       }
     );
   }
@@ -4830,8 +4786,7 @@ export class AIPromptRunner extends BaseModelRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
-    omitPromptAndResult: boolean = false,
+    }
   ): void {
     // Determine what to save as the result
     let resultToSave: string;
@@ -4849,19 +4804,13 @@ export class AIPromptRunner extends BaseModelRunner {
       const answeredWithToolCalls = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
       if (!promptRun.ErrorMessage && !answeredWithToolCalls) {
         if (!modelResult.success) {
-          promptRun.ErrorMessage = omitPromptAndResult
-            ? 'Model execution failed (details omitted)'
-            : (modelResult.errorMessage || 'Model execution failed');
+          promptRun.ErrorMessage = modelResult.errorMessage || 'Model execution failed';
         } else {
           const validationErrors = parsedResult.validationResult?.Errors;
           if (validationErrors && validationErrors.length > 0) {
-            promptRun.ErrorMessage = omitPromptAndResult
-              ? 'JSON parsing/validation failed (details omitted)'
-              : `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
+            promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
           } else {
-            promptRun.ErrorMessage = omitPromptAndResult
-              ? 'Failed to parse result into expected format (details omitted)'
-              : 'Failed to parse result into expected format; raw output saved instead';
+            promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
           }
         }
       }
@@ -4871,12 +4820,7 @@ export class AIPromptRunner extends BaseModelRunner {
       resultToSave = JSON.stringify(parsedResult.result);
     }
     
-    if (omitPromptAndResult) {
-      promptRun.Messages = null;
-      promptRun.Result = null;
-    } else {
-      promptRun.Result = resultToSave;
-    }
+    promptRun.Result = resultToSave;
 
     // Extract token usage and cost - use cumulative if retries occurred
     if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
@@ -4929,8 +4873,8 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
     }
 
-    // Save model-specific response details if available (omitted when run-log prompt/result omission is active)
-    if (!omitPromptAndResult && modelResult.modelSpecificResponseDetails) {
+    // Save model-specific response details if available
+    if (modelResult.modelSpecificResponseDetails) {
       promptRun.ModelSpecificResponseDetails = JSON.stringify(modelResult.modelSpecificResponseDetails);
     }
 
@@ -4954,66 +4898,62 @@ export class AIPromptRunner extends BaseModelRunner {
       // Get final validation error if any
       const finalAttempt = validationAttempts[validationAttempts.length - 1];
       if (!finalAttempt.success && finalAttempt.errorMessage) {
+        promptRun.FinalValidationError = finalAttempt.errorMessage.substring(0, 500); // Truncate to fit column
         promptRun.ValidationErrorCount = finalAttempt.validationErrors?.length || 0;
-        if (!omitPromptAndResult) {
-          promptRun.FinalValidationError = finalAttempt.errorMessage.substring(0, 500); // Truncate to fit column
+      }
+      
+      // Find most common validation error
+      if (validationAttempts.some(a => !a.success)) {
+        const errorCounts = new Map<string, number>();
+        validationAttempts.forEach(attempt => {
+          if (!attempt.success && attempt.errorMessage) {
+            const count = errorCounts.get(attempt.errorMessage) || 0;
+            errorCounts.set(attempt.errorMessage, count + 1);
+          }
+        });
+        
+        if (errorCounts.size > 0) {
+          const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+          promptRun.CommonValidationError = commonError.substring(0, 255); // Truncate to fit column
         }
       }
       
-      if (!omitPromptAndResult) {
-        // Find most common validation error
-        if (validationAttempts.some(a => !a.success)) {
-          const errorCounts = new Map<string, number>();
-          validationAttempts.forEach(attempt => {
-            if (!attempt.success && attempt.errorMessage) {
-              const count = errorCounts.get(attempt.errorMessage) || 0;
-              errorCounts.set(attempt.errorMessage, count + 1);
-            }
-          });
-          
-          if (errorCounts.size > 0) {
-            const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-            promptRun.CommonValidationError = commonError.substring(0, 255); // Truncate to fit column
-          }
-        }
-        
-        // Store detailed attempts in JSON columns
-        promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
-          attemptNumber: a.attemptNumber,
-          success: a.success,
-          errorMessage: a.errorMessage,
-          validationErrorCount: a.validationErrors?.length || 0,
-          timestamp: a.timestamp.toISOString(),
-          outputLength: a.rawOutput?.length || 0
-        })));
-        
-        promptRun.ValidationSummary = JSON.stringify({
-          totalAttempts: validationAttempts.length,
-          successfulAttempts: validationAttempts.filter(a => a.success).length,
-          finalSuccess: parsedResult.validationResult?.Success || false,
-          validationBehavior: promptRun.ValidationBehavior,
-          retryStrategy: promptRun.RetryStrategy,
-          maxRetriesConfigured: promptRun.MaxRetriesConfigured,
-          actualRetriesUsed: validationAttempts.length - 1,
-          totalDurationMS: executionTimeMS,
-          retryDurationMS: promptRun.TotalRetryDurationMS || 0,
-          outputType: prompt.OutputType || 'unknown',
-          hasOutputExample: !!(prompt.OutputExample),
-          schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
-          finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
-            source: e.Source,
-            message: e.Message,
-            type: e.Type,
-            value: e.Value
-          })) || [],
-          validationDecision: this.getValidationDecisionDescription(
-            parsedResult.validationResult?.Success || false,
-            validationAttempts.length,
-            promptRun.ValidationBehavior || 'Warn'
-          ),
-          jsonRepairInfo: promptRun._jsonRepairInfo || null
-        });
-      }
+      // Store detailed attempts in JSON columns
+      promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
+        attemptNumber: a.attemptNumber,
+        success: a.success,
+        errorMessage: a.errorMessage,
+        validationErrorCount: a.validationErrors?.length || 0,
+        timestamp: a.timestamp.toISOString(),
+        outputLength: a.rawOutput?.length || 0
+      })));
+      
+      promptRun.ValidationSummary = JSON.stringify({
+        totalAttempts: validationAttempts.length,
+        successfulAttempts: validationAttempts.filter(a => a.success).length,
+        finalSuccess: parsedResult.validationResult?.Success || false,
+        validationBehavior: promptRun.ValidationBehavior,
+        retryStrategy: promptRun.RetryStrategy,
+        maxRetriesConfigured: promptRun.MaxRetriesConfigured,
+        actualRetriesUsed: validationAttempts.length - 1,
+        totalDurationMS: executionTimeMS,
+        retryDurationMS: promptRun.TotalRetryDurationMS || 0,
+        outputType: prompt.OutputType || 'unknown',
+        hasOutputExample: !!(prompt.OutputExample),
+        schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
+        finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
+          source: e.Source,
+          message: e.Message,
+          type: e.Type,
+          value: e.Value
+        })) || [],
+        validationDecision: this.getValidationDecisionDescription(
+          parsedResult.validationResult?.Success || false,
+          validationAttempts.length,
+          promptRun.ValidationBehavior || 'Warn'
+        ),
+        jsonRepairInfo: promptRun._jsonRepairInfo || null
+      });
     } else {
       // No validation attempts (possibly skipped validation)
       promptRun.ValidationAttemptCount = 1; // At least one attempt was made
@@ -5022,8 +4962,8 @@ export class AIPromptRunner extends BaseModelRunner {
       promptRun.LastAttemptAt = endTime;
       promptRun.TotalRetryDurationMS = 0;
 
-      // Even without validation, persist JSON repair info if a repair occurred (omitted when run-log prompt/result omission is active)
-      if (!omitPromptAndResult && promptRun._jsonRepairInfo) {
+      // Even without validation, persist JSON repair info if a repair occurred
+      if (promptRun._jsonRepairInfo) {
         promptRun.ValidationSummary = JSON.stringify({
           jsonRepairInfo: promptRun._jsonRepairInfo
         });
@@ -5041,13 +4981,9 @@ export class AIPromptRunner extends BaseModelRunner {
     // Set ErrorDetails if failed
     if (!promptRun.Success) {
       if (!modelResult.success && modelResult.errorMessage) {
-        promptRun.ErrorDetails = omitPromptAndResult
-          ? 'Model execution failed (details omitted)'
-          : modelResult.errorMessage;
+        promptRun.ErrorDetails = modelResult.errorMessage;
       } else if (parsedResult.validationResult?.Success === false) {
-        promptRun.ErrorDetails = omitPromptAndResult
-          ? 'Validation failed (details omitted)'
-          : `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;
+        promptRun.ErrorDetails = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;
       }
     }
   }

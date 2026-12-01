@@ -611,11 +611,22 @@ export interface RejectedConceptNameMatch {
     readonly Status: MJGraphConceptEntity['Status'];
 }
 
+/** Normalizes a rejected-concept name/synonym lookup key by trimming leading/trailing ASCII whitespace (` `, `\t`, `\r`, `\n`) ONLY and lowercasing, matching SQL Server `TRIM` and PostgreSQL `BTRIM` identically (Finding 188). */
+export function NormalizeRejectedConceptLookupKey(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && isAsciiWhitespaceCode(value.charCodeAt(start))) start++;
+    while (end > start && isAsciiWhitespaceCode(value.charCodeAt(end - 1))) end--;
+    return value.slice(start, end).toLowerCase();
+}
+function isAsciiWhitespaceCode(code: number): boolean { return code === 32 || code === 9 || code === 10 || code === 13; }
+
 /**
  * Targeted batched lookup of `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any entry
  * in its `Synonyms` JSON array matches any entry in `candidateTerms` case-insensitively (D68, D38,
- * Findings 171, 178, 180). Never scans the full graph and never applies an arbitrary row cap that
- * could drop matches; verifies exact case-insensitive equality in JS so SQL `LIKE` cannot over-block.
+ * Findings 171, 178, 180, 188). Never scans the full graph and never applies an arbitrary row cap that
+ * could drop matches; verifies exact case-insensitive equality via {@link NormalizeRejectedConceptLookupKey}
+ * so SQL `LIKE` cannot over-block and whitespace trimming is identical across JS, SQL Server, and PostgreSQL.
  * Throws on invalid `graphID`, missing `RunView`, or DB read failure (fail closed).
  */
 export async function LookupRejectedConceptsByNameOrSynonym(
@@ -635,7 +646,7 @@ export async function LookupRejectedConceptsByNameOrSynonym(
         LogError(msg);
         throw new Error(msg);
     }
-    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    const wanted = new Set(candidateTerms.map((n) => NormalizeRejectedConceptLookupKey(n)).filter((n) => n.length > 0));
     if (wanted.size === 0) {
         return [];
     }
@@ -643,7 +654,7 @@ export async function LookupRejectedConceptsByNameOrSynonym(
     const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
     const nameCol = isPostgres
         ? 'LOWER(BTRIM("Name", E\' \\t\\r\\n\'))'
-        : "LOWER(LTRIM(RTRIM(REPLACE(REPLACE(REPLACE([Name], CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))))";
+        : "LOWER(TRIM(CHAR(9) + CHAR(10) + CHAR(13) + ' ' FROM [Name]))";
     const synonymsCol = isPostgres ? 'LOWER("Synonyms")' : 'LOWER([Synonyms])';
     const baseFilter = WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' });
     const uniqueTerms = [...wanted];
@@ -678,8 +689,8 @@ export async function LookupRejectedConceptsByNameOrSynonym(
                 continue;
             }
             const synonyms = parseRejectedSynonyms(row.Synonyms);
-            const nameMatched = typeof row.Name === 'string' && wanted.has(row.Name.trim().toLowerCase());
-            const synonymMatched = synonyms.some((syn) => wanted.has(syn.trim().toLowerCase()));
+            const nameMatched = typeof row.Name === 'string' && wanted.has(NormalizeRejectedConceptLookupKey(row.Name));
+            const synonymMatched = synonyms.some((syn) => wanted.has(NormalizeRejectedConceptLookupKey(syn)));
             if (nameMatched || synonymMatched) {
                 seen.Add(row.ID);
                 matches.push({

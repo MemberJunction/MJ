@@ -349,8 +349,8 @@ export class GraphStage extends BasePipelineStage {
             if (!rawRes.Success) {
                 const readErr = `GraphStage failed to read ContentSource '${sourceID}' Configuration: ${rawRes.ErrorMessage || 'unknown error'}`;
                 LogError(readErr); context.Log.Error(readErr); context.ReportProgress(readErr);
-                // Finding 183: RunView read failure may be transient DB unavailability; retry without persisting Fatal.
-                return Outcome.Retry(readErr);
+                // Finding 183 & 186: persist Retry through PersistGraphItemOutcome so unreadable sources increment RetryCount and transition to Fatal after maxRetries.
+                return this.persistRetryOutcome(record, store, context, readErr);
             }
             if (rawRes.Results?.[0]?.Configuration) rawSourceConfig = rawRes.Results[0].Configuration;
         }
@@ -926,30 +926,32 @@ export class GraphStage extends BasePipelineStage {
     }
 
     private async persistTerminalOutcome(
-        record: WorkingRecord,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-        outcome: StageOutcome,
+        record: WorkingRecord, store: IGraphOverlayStore | null, context: StageContext, outcome: StageOutcome,
         itemState: GraphItemState = { State: null, RetryCount: 0, FatalHashes: new Map() },
     ): Promise<StageOutcome> {
-        await PersistGraphItemOutcome({
-            Record: record,
-            Store: store,
-            Context: context,
-            ItemState: itemState,
-            NewFatalSectionHashes: new Map(),
-            Outcome: outcome,
-            FirstError: null,
-            HasRemainingWork: false,
-        });
+        await PersistGraphItemOutcome({ Record: record, Store: store, Context: context, ItemState: itemState, NewFatalSectionHashes: new Map(), Outcome: outcome, FirstError: null, HasRemainingWork: false });
         return outcome;
     }
 
-    private async loadItemState(
-        record: WorkingRecord,
-        store: IGraphOverlayStore | null,
-        context: StageContext,
-    ): Promise<GraphItemState | StageOutcome> {
+    private async persistRetryOutcome(
+        record: WorkingRecord, store: IGraphOverlayStore | null, context: StageContext, message: string,
+        existingItemState?: GraphItemState,
+    ): Promise<StageOutcome> {
+        const retryOutcome = Outcome.Retry(message);
+        let itemState = existingItemState ?? { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() };
+        if (!existingItemState && !context.IsTest && store?.LoadGraphItemState && record.Identity.RecordID) {
+            try { itemState = await store.LoadGraphItemState(record.Identity.RecordID, context.ContextUser, context.Provider); } catch { /* default state */ }
+        }
+        try {
+            const persisted = await PersistGraphItemOutcome({ Record: record, Store: store, Context: context, ItemState: itemState, NewFatalSectionHashes: new Map(), Outcome: retryOutcome, FirstError: null, HasRemainingWork: true });
+            return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? message) : retryOutcome;
+        } catch (persistErr) {
+            context.Log.Warning(`GraphStage could not persist retry outcome for '${record.Identity.RecordID ?? record.Identity.EphemeralID}': ${persistErr instanceof Error ? persistErr.message : String(persistErr)}`);
+            return retryOutcome;
+        }
+    }
+
+    private async loadItemState(record: WorkingRecord, store: IGraphOverlayStore | null, context: StageContext): Promise<GraphItemState | StageOutcome> {
         if (context.IsTest || !store?.LoadGraphItemState || !record.Identity.RecordID) {
             return { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() };
         }
@@ -957,9 +959,8 @@ export class GraphStage extends BasePipelineStage {
             return await store.LoadGraphItemState(record.Identity.RecordID, context.ContextUser, context.Provider);
         } catch (err) {
             const message = `GraphStage could not read Graph item state for '${record.Identity.RecordID}': ${err instanceof Error ? err.message : String(err)}`;
-            context.Log.Error(message);
-            context.ReportProgress(message);
-            return Outcome.Retry(message);
+            context.Log.Error(message); context.ReportProgress(message);
+            return this.persistRetryOutcome(record, store, context, message, { State: null, RetryCount: 0, FatalHashes: new Map<string, string>() });
         }
     }
 
