@@ -22,6 +22,9 @@ Kept by the reviewer. On 2026-12-01 the sponsor asked the run to continue throug
 | A14 | The entity-index work of [MJ 6932](https://github.com/MemberJunction/MJ/pull/6932) is folded into wave 2 ([MJ 7106](https://github.com/MemberJunction/MJ/pull/7106)), in wave 2's single migration. MJ 6932 itself is untouched; you close it after wave 2 merges. | Slice 2.4 | You want MJ 6932 merged by itself first. |
 | A15 | A source marked authoritative for a concept with no usable tier on the mark ranks at the source's default tier, or unranked if it has none. The concept's own tier is not used. | Finding 242 | You want the concept's tier to count. |
 | A16 | Effective dates are exact instants, inclusive at both ends. No date means now; a date with no time means that whole UTC day. A concept whose last day is the 31st has to be stored as ending at the end of the 31st. | Findings 247, 248 | You want calendar days, which means changing the column type. |
+| A17 | Deleting a graph removes its `MJ: Graph Links` rows by a database cascade. The link deletions leave no Record Changes history. This is in wave 2's migration and is permanent once it merges. | Finding 265, review 6 of wave 2 | You want links removed in code with history kept; say so before wave 2 merges. |
+| A18 | The weighted path search orders by tier, then meaning, then physical cost, then hops; five paths at most; a search that stops at the 200-node limit reports it. | Findings 271 to 276 | — |
+| A19 | Your naming rule for CodeGen indexes applies to what CodeGen creates from now on. Indexes that already exist on hosts are not renamed. | Finding 270 | You want existing indexes renamed, which is a schema change on every host. |
 
 Earlier choices from the first night (the gold-label list as applied, D60 targets in configuration, the run gate records then compares, the judge from a different vendor, SG5 as a labelled replay, a metadata push counts as seeded content) are in the plan's change log under 2026-11-29 and 2026-11-30.
 
@@ -58,6 +61,12 @@ Earlier choices from the first night (the gold-label list as applied, D60 target
 | D4 | The PostgreSQL translation of `JSON_VALUE` and `ISJSON` is new for every caller of filters on PostgreSQL, not only Canon. |
 | D5 | If Canon extraction is ever run as a step of an agent run the author owns, that author can read those prompt runs (the `UI` row filter allows a user their own agent runs' prompt steps). |
 | D6 | Open from before this list: an issue for employee interviews as a content source; `ForgetVisitor` archiving notes with no canonical check; the reviewer's readings of D51, D52 and D53; the demonstration videos. |
+
+### CI failures on the wave 2 branch that are not Canon's
+
+- The Zoom bridge unit tests fail on every push since the lockfile changed: `@zoom/rtms` has no usable entry point on the runner. They pass on `next`. Probably a fresh install does not set up the package's native binary. Belongs to the owner of the Zoom realtime bridge.
+- The realtime widget's tests all pass, then the run fails on unhandled errors from the test runner at shutdown. Seen once.
+- `NativeVectorBackend.test.ts` in `packages/AI/Vectors/MemoryServer` is flaky (three failures on the wave 1b branch).
 
 ## E. Corrections to the reviewer's own work
 
