@@ -100,6 +100,7 @@ import { MJListFormComponentExtended, LoadMJListFormComponentExtended } from "./
 // run at module load (Angular tree-shaking guard).
 import { TagPipelineConfigurationPanel } from "../panels/content-sources/tag-pipeline-configuration.panel";
 import { WebsiteCrawlerSettingsPanel } from "../panels/content-sources/website-crawler-settings.panel";
+import { GraphOverlayConfigurationPanel, LoadGraphOverlayConfigurationPanel } from "../panels/content-sources/graph-overlay-configuration.panel";
 import { MJSearchScopeFormComponentExtended } from "./SearchScopes/searchscope-form.component";
 import { MJSearchScopeProviderFormComponentExtended } from "./SearchScopes/searchscopeprovider-form.component";
 import { SearchModule } from "@memberjunction/ng-search";
@@ -159,6 +160,7 @@ LoadMJAIAgentFormComponentExtended();
 LoadAIAgentToolbarActions();
 LoadAgentRealtimePanel();
 LoadMJListFormComponentExtended();
+LoadGraphOverlayConfigurationPanel();
 
 @NgModule({
     declarations: [
@@ -216,6 +218,7 @@ LoadMJListFormComponentExtended();
         MJRubricCategoryFormComponentExtended,
         MJAIAgentRubricFormComponentExtended,
         // ContentSource-specific BaseFormPanel slot components (no custom form override).
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         // Entity-agnostic ('*') Model Predictions panel — mounts on every form, self-hides when N/A.
@@ -361,6 +364,7 @@ LoadMJListFormComponentExtended();
         MJTestRubricFormComponentExtended,
         EntityLinkPillComponent,
         MJListFormComponentExtended,
+        GraphOverlayConfigurationPanel,
         TagPipelineConfigurationPanel,
         WebsiteCrawlerSettingsPanel,
         ModelPredictionPanel,

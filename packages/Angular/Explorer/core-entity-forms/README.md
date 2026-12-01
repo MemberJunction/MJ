@@ -138,7 +138,7 @@ Before reaching for a full custom form override, check whether the lighter-weigh
 
 ### Pattern 1: `BaseFormPanel` slots (lightweight, additive)
 
-Standalone Angular components that extend `BaseFormPanel` and self-register via `@RegisterClassEx(BaseFormPanel, { metadata: { entity, slot, sortKey } })`. They mount into generated forms dynamically through `<mj-form-panel-slot>`. **No `*Extended` class, no restating the generated layout.** Panels live in `src/lib/panels/{entity-folder}/` in this package (see `panels/content-sources/` for the `TagPipelineConfigurationPanel` and `WebsiteCrawlerSettingsPanel` reference implementations).
+Standalone Angular components that extend `BaseFormPanel` and self-register via `@RegisterClassEx(BaseFormPanel, { metadata: { entity, slot, sortKey } })`. They mount into generated forms dynamically through `<mj-form-panel-slot>`. **No `*Extended` class, no restating the generated layout.** Panels live in `src/lib/panels/{entity-folder}/` in this package (see `panels/content-sources/` for the `GraphOverlayConfigurationPanel`, `TagPipelineConfigurationPanel`, and `WebsiteCrawlerSettingsPanel` reference implementations).
 
 When you'd reach for this:
 - Adding governance / metrics / typed-config panels alongside generated fields.

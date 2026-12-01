@@ -1,0 +1,49 @@
+[
+  {
+    "_comments": [
+      "Canon Graph Concepts — Entity Document for vectorizing MJ: Graph Concepts into Canon's shared vector space (D65).",
+      "VectorDatabaseID, VectorIndexID, and AIModelID are intentionally null: nothing hardcodes a vector vendor or embedding",
+      "model in metadata, and without Canon embedding configuration (canon.embedding.vectorIndexId) this document is not",
+      "auto-synced and nothing is spent. At runtime Canon's configured writable vector index governs both target DB and model."
+    ],
+    "fields": {
+      "Name": "Canon Graph Concepts",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-graph-concepts-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "metadata": {
+          "fieldStrategy": "include",
+          "fields": {
+            "GraphID": {
+              "included": true
+            },
+            "Status": {
+              "included": true
+            },
+            "Name": {
+              "included": true,
+              "isDisplayTitle": true
+            },
+            "ConceptType": {
+              "included": true
+            }
+          }
+        },
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "5BC953B7-DF0F-46E1-AF91-56B374BE569B"
+    }
+  }
+]

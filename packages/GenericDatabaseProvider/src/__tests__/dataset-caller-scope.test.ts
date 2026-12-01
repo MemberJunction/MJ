@@ -272,6 +272,35 @@ describe('MJ_Metadata stays loadable by every authenticated principal', () => {
         expect(provider.ItemStatements[0]).toBe(`SELECT * FROM "__mj"."vwThings" `);
     });
 
+    it('hands the entity catalog to a caller denied read on MJ: Entities, which an ordinary dataset refuses (finding 120)', async () => {
+        // Why Graph grounding may name any entity to any content reader: the MJ_Metadata 'Entities'
+        // item (names, descriptions, base tables and views) reaches every principal whatever its grants.
+        const ENTITIES_ENTITY_ID = 'E0000000-0000-0000-0000-000000000002';
+        const entitiesEntity = new EntityInfo({
+            ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', SchemaName: '__mj', BaseTable: 'Entity', BaseView: 'vwEntities',
+            Permissions: [
+                { ID: 'p-deny', EntityID: ENTITIES_ENTITY_ID, RoleID: OTHER_ROLE_ID, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false, ReadRLSFilterID: null, Type: 'Deny' },
+            ],
+            Fields: [],
+        });
+        const entitiesItem = (dataset: string) => item('Entities', dataset, { Entity: 'MJ: Entities', EntityID: ENTITIES_ENTITY_ID, EntityBaseView: 'vwEntities' });
+        const denied = user('guest', [OTHER_ROLE_ID]);
+
+        const metadataProvider = new ScopeTestProvider();
+        metadataProvider.SeedEntities([entitiesEntity]);
+        metadataProvider.DatasetItems = [entitiesItem('MJ_Metadata')];
+        const metadata = await metadataProvider.GetDatasetByName('MJ_Metadata', undefined, denied);
+        expect(metadata.Success).toBe(true);
+        expect(metadataProvider.ItemStatements[0]).toBe(`SELECT * FROM "__mj"."vwEntities" `);
+
+        const ordinaryProvider = new ScopeTestProvider();
+        ordinaryProvider.SeedEntities([entitiesEntity]);
+        ordinaryProvider.DatasetItems = [entitiesItem('TestDataset')];
+        const ordinary = await ordinaryProvider.GetDatasetByName('TestDataset', undefined, denied);
+        expect(ordinary.Success).toBe(false);
+        expect(ordinaryProvider.ItemStatements).toEqual([]);
+    });
+
     it('still screens a filter sent for the metadata dataset', async () => {
         const provider = new ScopeTestProvider();
         provider.SeedEntities([thingsEntity()]);
