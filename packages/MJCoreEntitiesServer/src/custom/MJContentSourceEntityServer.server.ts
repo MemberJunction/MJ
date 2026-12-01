@@ -19,6 +19,10 @@ import {
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
+/** Required canonical `ContentSource.Configuration` shape included in validation messages (Finding 155). */
+export const CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE =
+    '{ "GraphOverlay": { "Enabled": true, "GraphID": "<graph-uuid>" } }';
+
 /**
  * Pure validation helper for `MJ: Content Sources` graph-overlay configuration (Finding 155):
  *   1. Enforces {@link ValidateGraphOverlayConfigShape} (rejecting malformed JSON, string `"Enabled": "true"`,
@@ -35,7 +39,12 @@ export function ValidateContentSourceGraphOverlayConfig(
     if (!shapeCheck.Valid) {
         for (const message of shapeCheck.Errors) {
             errors.push(
-                new ValidationErrorInfo('Configuration', message, configuration ?? null, ValidationErrorType.Failure),
+                new ValidationErrorInfo(
+                    'Configuration',
+                    `${message} Expected canonical shape: ${CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE}.`,
+                    configuration ?? null,
+                    ValidationErrorType.Failure,
+                ),
             );
         }
         return errors;
@@ -47,7 +56,7 @@ export function ValidateContentSourceGraphOverlayConfig(
             errors.push(
                 new ValidationErrorInfo(
                     'GraphID',
-                    "Graph building is enabled ('GraphOverlay.Enabled: true'), but no target GraphID is configured on ContentSource.GraphID or Configuration.GraphOverlay.TargetGraphs.",
+                    `Graph building is enabled ('GraphOverlay.Enabled: true'), but no target GraphID is configured on ContentSource.GraphID or Configuration.GraphOverlay.TargetGraphs. Expected canonical shape: ${CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE}.`,
                     graphID ?? null,
                     ValidationErrorType.Failure,
                 ),

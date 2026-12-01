@@ -12,6 +12,8 @@
  *   - Graph-enabled Content Source vector routing in `ContentVectorInfrastructure`
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import {
@@ -53,10 +55,12 @@ import {
     type CanonVectorSettings,
 } from '../../graph/CanonEmbeddingConfig.js';
 import {
+    BuildConceptTemplateData,
     CosineSimilarity,
     FetchStoredVectors,
-    RenderConceptEmbeddingText,
+    RenderCanonTemplateText,
     type InRunConceptVectorEntry,
+    type ResolvedCanonTemplate,
     type ScoredConceptCandidate,
 } from '../../graph/CanonVectorStore.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
@@ -74,6 +78,22 @@ import { concept, extractorReturning, makeRecord, ok, seed, summaryOf } from './
 
 const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
 const USER = new UserInfo(undefined, { ID: '22222222-2222-4222-8222-222222222222', Name: 'Tester', Email: 't@test.mj' });
+const SHIPPED_CONCEPT_TEMPLATE: ResolvedCanonTemplate = {
+    Template: null,
+    TemplateContent: null,
+    TemplateContentID: 'tc-shipped-concepts',
+    TemplateText: readFileSync(resolve(__dirname, '../../../../../../metadata/entity-documents/templates/mj-graph-concepts-canon.njk'), 'utf8'),
+};
+
+function renderTestConceptText(c: {
+    readonly Name: string;
+    readonly ConceptType?: string | null;
+    readonly Synonyms?: readonly string[] | string | null;
+    readonly Description?: string | null;
+    readonly Specification?: string | null;
+}): Promise<string> {
+    return RenderCanonTemplateText(SHIPPED_CONCEPT_TEMPLATE, BuildConceptTemplateData(c), USER);
+}
 
 class VectorBackedTestStore implements IGraphOverlayStore {
     public ConceptsByID = new UUIDMap<ExistingGraphConceptSeed>();
@@ -100,6 +120,14 @@ class VectorBackedTestStore implements IGraphOverlayStore {
     public async LookupConceptsByNames(_graphID: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
         const wanted = new Set(names.map((n) => n.trim().toLowerCase()));
         return Array.from(this.ConceptsByID.Values()).filter((c) => wanted.has(c.Name.trim().toLowerCase()));
+    }
+
+    public async LookupRejectedConceptsByNameOrSynonym(_graphID: string, candidateNames: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(candidateNames.map((n) => n.trim().toLowerCase()));
+        return Array.from(this.ConceptsByID.Values()).filter((c) => {
+            if (!this.RejectedIDs.Has(c.ConceptID) && c.Status !== 'Rejected') return false;
+            return wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()));
+        });
     }
 
     public async FilterConceptsReadableByItemReaders(
@@ -258,8 +286,9 @@ function buildTestVectorHarness(
             embeddedTexts.push(text);
             return embedder.EmbedTextSync(text);
         },
+        RenderConceptText: (c) => renderTestConceptText(c),
         SyncConceptVector: async (_graphID, c, _status, existingVector, inRunConceptVectors) => {
-            const vector = existingVector && existingVector.length > 0 ? [...existingVector] : embedder.EmbedTextSync(RenderConceptEmbeddingText(c));
+            const vector = existingVector && existingVector.length > 0 ? [...existingVector] : embedder.EmbedTextSync(await renderTestConceptText(c));
             syncedConceptIDs.push(c.ConceptID);
             conceptIndex.set(NormalizeUUID(c.ConceptID), { ConceptID: c.ConceptID, Vector: vector });
             inRunConceptVectors.set(NormalizeUUID(c.ConceptID), { Seed: c, Vector: vector });
@@ -463,7 +492,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         for (const c of [existingActive, existingRejected, existingRefund]) {
             harness.conceptIndex.set(NormalizeUUID(c.ConceptID), {
                 ConceptID: c.ConceptID,
-                Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(c)),
+                Vector: harness.embedder.EmbedTextSync(await renderTestConceptText(c)),
             });
         }
         harness.chunkVectors.set('vec-all', harness.embedder.EmbedTextSync('Dues Grace Period and Refund Window policy text.'));
@@ -581,7 +610,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         );
         harness.conceptIndex.set(NormalizeUUID(existing.ConceptID), {
             ConceptID: existing.ConceptID,
-            Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(existing)),
+            Vector: harness.embedder.EmbedTextSync(await renderTestConceptText(existing)),
         });
         harness.chunkVectors.set('vec-bad', harness.embedder.EmbedTextSync('Late Payment Suspension Window'));
 
@@ -617,7 +646,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         for (const c of [hidden, visible]) {
             harness.conceptIndex.set(NormalizeUUID(c.ConceptID), {
                 ConceptID: c.ConceptID,
-                Vector: harness.embedder.EmbedTextSync(RenderConceptEmbeddingText(c)),
+                Vector: harness.embedder.EmbedTextSync(await renderTestConceptText(c)),
             });
         }
         // Chunk vector is 1.0 identical to the HIDDEN concept!
@@ -703,28 +732,39 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(pineconeRes.get('V2')).toEqual([0.1, 0.9]);
     });
 
-    it('EntityGraphOverlayStore performs ZERO unfiltered whole-graph RunView queries (only targeted ID/Name lookups)', async () => {
-        const calls: RunViewParams[] = [];
-        const provider = {
-            Entities: [],
-            Applications: [],
-            CurrentUser: USER,
-            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
-                calls.push(params);
-                return ok([] as T[]);
-            },
-        } as Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> as IMetadataProvider;
+    it('EntityGraphOverlayStore performs ZERO unfiltered whole-graph RunView queries and uses case-insensitive LOWER name predicates on both SQL Server and PostgreSQL (D68)', async () => {
+        const makeSpyProvider = (platformKey: 'sqlserver' | 'postgresql') => {
+            const calls: RunViewParams[] = [];
+            const provider = {
+                PlatformKey: platformKey,
+                Entities: [],
+                Applications: [],
+                CurrentUser: USER,
+                RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                    calls.push(params);
+                    return ok([] as T[]);
+                },
+            } as Pick<IMetadataProvider, 'Entities' | 'Applications' | 'CurrentUser'> as IMetadataProvider;
+            return { provider, calls };
+        };
 
+        const ss = makeSpyProvider('sqlserver');
         const store = new EntityGraphOverlayStore();
-        await store.LoadConceptsByIDs(GRAPH_ID, ['77777777-7777-4777-8777-000000000001'], USER, provider);
-        await store.LookupConceptsByNames(GRAPH_ID, ['Grace Period'], USER, provider);
+        await store.LoadConceptsByIDs(GRAPH_ID, ['77777777-7777-4777-8777-000000000001'], USER, ss.provider);
+        await store.LookupConceptsByNames(GRAPH_ID, ['Grace Period'], USER, ss.provider);
 
-        const conceptCalls = calls.filter((c) => c.EntityName === 'MJ: Graph Concepts');
-        expect(conceptCalls).toHaveLength(2);
-        for (const call of conceptCalls) {
+        const ssConceptCalls = ss.calls.filter((c) => c.EntityName === 'MJ: Graph Concepts');
+        expect(ssConceptCalls).toHaveLength(2);
+        for (const call of ssConceptCalls) {
             expect(call.IgnoreMaxRows).not.toBe(true);
             expect(call.ExtraFilter).toContain('AND');
         }
+        expect(String(ssConceptCalls[1].ExtraFilter)).toContain("LOWER([Name]) IN ('grace period')");
+
+        const pg = makeSpyProvider('postgresql');
+        await new EntityGraphOverlayStore().LookupConceptsByNames(GRAPH_ID, ['Grace Period'], USER, pg.provider);
+        const pgNameCall = pg.calls.find((c) => c.EntityName === 'MJ: Graph Concepts');
+        expect(String(pgNameCall?.ExtraFilter)).toContain('LOWER("Name") IN (\'grace period\')');
     });
 
     it('FilterGroundingTargetsReadableByEveryContentReader queries ONLY vector-returned IDs and fails closed on read errors', async () => {
@@ -996,6 +1036,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
             ConceptMatchMinScore: 0.1,
             ConceptMatchOverfetchFactor: 2,
             EmbedConceptText: async () => [1, 0],
+            RenderConceptText: (c) => renderTestConceptText(c),
             QueryNearestConcepts: async () => [{ Seed: existingActive, Score: 0.95, FromInRun: false }],
             ResolutionModel: {
                 ResolveConcept: async () => ({
@@ -1040,6 +1081,7 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
                 ConceptMatchMinScore: 0.1,
                 ConceptMatchOverfetchFactor: 2,
                 EmbedConceptText: async () => [1, 0],
+                RenderConceptText: (c) => renderTestConceptText(c),
                 QueryNearestConcepts: async () => [{ Seed: neighbor, Score: 0.9, FromInRun: false }],
                 ResolutionModel: {
                     ResolveConcept: async () => {
@@ -1075,5 +1117,107 @@ describe('GraphStage Slice 6.1 Vector Matching & Semantic Resolution', () => {
         expect(out.Status).toBe('Complete');
         // 0.005 (extract) + 0.015 (candidate embed) + 0 (reused vector sync) = 0.020
         expect(summaryOf(rec).AccumulatedCostUSD).toBeCloseTo(0.02, 6);
+    });
+
+    it('D68(a)+(b): blocks synonym & mixed-case matches of Rejected concepts AND blocks unreadable Rejected vector neighbors with ZERO writes and ZERO leak', async () => {
+        const store = new VectorBackedTestStore();
+        const rejectedWithSynonyms = seed('94444444-4444-4444-8444-000000000001', 'Rejected Penalty Policy', {
+            Status: 'Rejected',
+            Synonyms: ['Banned Penalty Alias', 'Late Surcharge Rule'],
+            Description: 'Rejected penalty policy with synonyms.',
+        });
+        const unreadableRejected = seed('94444444-4444-4444-8444-000000000002', 'SECRET_RESTRICTED_REJECTED_CONCEPT', {
+            Status: 'Rejected',
+            Description: 'CONFIDENTIAL_REJECTED_SOURCE_TEXT',
+        });
+        store.SeedConcept(rejectedWithSynonyms);
+        store.SeedConcept(unreadableRejected);
+        store.RejectedIDs.Add(rejectedWithSynonyms.ConceptID);
+        store.RejectedIDs.Add(unreadableRejected.ConceptID);
+        // Only rejectedWithSynonyms is readable; unreadableRejected is HIDDEN from item readers!
+        store.ReadableIDs = new Set([rejectedWithSynonyms.ConceptID]);
+
+        const harness = buildTestVectorHarness(
+            store,
+            () => ({ RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null }),
+            { ConceptMatchMinScore: 0.5 },
+        );
+        const hiddenVec = harness.embedder.EmbedTextSync('Hidden semantic paraphrase payload');
+        harness.conceptIndex.set(NormalizeUUID(unreadableRejected.ConceptID), {
+            ConceptID: unreadableRejected.ConceptID,
+            Vector: hiddenVec,
+        });
+        harness.chunkVectors.set('vec-d68-all', hiddenVec);
+
+        const logs: string[] = [];
+        const extractor = extractorReturning((req) => ({
+            Concepts: [
+                // 1. Matches synonym of Rejected concept in different letter case
+                concept('bAnNeD pEnAlTy AlIaS', { Description: 'Synonym match in mixed case.' }),
+                // 2. Matches Rejected concept Name in different letter case
+                concept('REJECTED PENALTY POLICY', { Description: 'Exact name in uppercase.' }),
+                // 3. Paraphrase whose vector matches the UNREADABLE Rejected concept above ConceptMatchMinScore
+                concept('Hidden semantic paraphrase payload', { Description: 'Paraphrase of hidden rejected concept.' }),
+            ],
+            Edges: [
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:bAnNeD pEnAlTy AlIaS',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:REJECTED PENALTY POLICY',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+                {
+                    EdgeTypeName: 'SourcedFrom',
+                    SourceEntityName: 'MJ: Graph Concepts',
+                    SourceRecordID: 'concept:Hidden semantic paraphrase payload',
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: req.Section.SectionID,
+                    Weight: 1,
+                    Confidence: 0.9,
+                    Origin: 'Inferred',
+                    Description: 'provenance',
+                },
+            ],
+            ModelResolved: true,
+            CostUSD: 0.002,
+        }));
+
+        const ctx = makeVectorContext(store, harness.adapter, extractor);
+        ctx.Log = { Info: (m) => logs.push(m), Warning: (m) => logs.push(m), Error: (m) => logs.push(m) };
+
+        const rec = makeVectorRecord('item-d68-ab', [{ id: 'sec-d68-ab', text: 'Hidden semantic paraphrase payload', vectorRecordID: 'vec-d68-all' }]);
+        const outcome = await new GraphStage().Run(rec, ctx);
+        expect(outcome.Status).toBe('Complete');
+
+        // ZERO concepts and ZERO edges written across synonym, mixed-case, AND unreadable rejected vector neighbor!
+        expect(store.SavedConcepts).toHaveLength(0);
+        expect(store.SavedEdges).toHaveLength(0);
+
+        // Unreadable rejected concept NEVER entered matcher prompt and NEVER leaked into logs/notices!
+        const allMatcherPayloads = JSON.stringify(harness.matcherRequests);
+        const allLogs = logs.join('\n');
+        expect(allMatcherPayloads).not.toContain('SECRET_RESTRICTED_REJECTED_CONCEPT');
+        expect(allMatcherPayloads).not.toContain('CONFIDENTIAL_REJECTED_SOURCE_TEXT');
+        expect(allMatcherPayloads).not.toContain(unreadableRejected.ConceptID);
+        expect(allLogs).not.toContain('SECRET_RESTRICTED_REJECTED_CONCEPT');
+        expect(allLogs).not.toContain('CONFIDENTIAL_REJECTED_SOURCE_TEXT');
+        expect(allLogs).not.toContain(unreadableRejected.ConceptID);
+        expect(allLogs).toContain("concept 'Hidden semantic paraphrase payload' was not written");
     });
 });

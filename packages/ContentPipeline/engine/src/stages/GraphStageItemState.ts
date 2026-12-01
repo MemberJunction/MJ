@@ -150,6 +150,60 @@ export function NormalizeSkippedSectionKey(sectionID: string): string {
     return BuildSkippedSectionAttributeName(sectionID).slice(GRAPH_SKIPPED_SECTION_PREFIX.length);
 }
 
+/**
+ * Computes the persisted `GraphSkipped:<sectionKey>` value combining BOTH the section's
+ * content/media hash and the active extraction `promptFingerprint` (including `AIPromptModel`
+ * and `AIConfiguration` rows), so adding a multimodal-capable model or updating the prompt
+ * automatically invalidates any prior permanent media skip and re-extracts the section (Finding 137).
+ */
+export function ComputeSkippedSectionHash(
+    sectionContentHash: string,
+    promptFingerprint: string,
+    mediaContentTag?: string | null,
+): string {
+    return createHash('sha256')
+        .update(
+            JSON.stringify({
+                contentHash: sectionContentHash.trim(),
+                mediaContentTag: mediaContentTag?.trim() || null,
+                promptFingerprint: promptFingerprint.trim(),
+            }),
+            'utf8',
+        )
+        .digest('hex');
+}
+
+/** Minimal section shape for checking remaining uncached/non-fatal/non-skipped sections. */
+export interface SectionSkipCheckLike {
+    readonly SectionID: string;
+    readonly Sequence: number;
+    readonly ContentHash: string;
+    readonly MediaSkippedOverLimit?: boolean;
+    readonly MediaContentTag?: string | null;
+}
+
+/** Returns true if any section after `currentIndex` still needs extraction under `promptFingerprint`. */
+export function HasRemainingSectionWithFingerprint(
+    sections: readonly SectionSkipCheckLike[],
+    currentIndex: number,
+    cachedHashes: Readonly<Record<string, string>>,
+    itemState: GraphItemState,
+    newFatal: ReadonlyMap<string, string>,
+    newSkipped: ReadonlyMap<string, string>,
+    promptFingerprint: string,
+): boolean {
+    for (let i = currentIndex + 1; i < sections.length; i++) {
+        const c = sections[i];
+        const fatalKey = NormalizeFatalSectionKey(c.SectionID);
+        if (itemState.FatalHashes.get(fatalKey) === c.ContentHash || newFatal.get(fatalKey) === c.ContentHash) continue;
+        const skipKey = NormalizeSkippedSectionKey(c.SectionID);
+        const skipTag = ComputeSkippedSectionHash(c.ContentHash, promptFingerprint, c.MediaContentTag);
+        if (c.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === skipTag || newSkipped.get(skipKey) === skipTag) continue;
+        if (cachedHashes[`sec-${c.Sequence}:${c.SectionID}`] !== c.ContentHash) return true;
+    }
+    return false;
+}
+
 function buildPrefixedSectionAttributeName(prefix: string, sectionKey: string): string {
     const raw = `${prefix}${sectionKey}`;
     if (raw.length <= MAX_ATTRIBUTE_NAME_LENGTH) {
@@ -531,6 +585,12 @@ export interface PersistItemOutcomeParams {
     readonly SourceSnapshot?: GraphSourceConfigSnapshot | null;
     /** True when the run stopped cleanly at the per-source cost cap with no section failure (Finding 154). */
     readonly StoppedAtCostCap?: boolean;
+    /**
+     * True when this item stopped cleanly before attempting any extraction of its own
+     * (e.g., source cost cap or unknown cost carried over from an earlier item or backfill)
+     * with zero section failures (Finding 163). Preserves `RetryCount` unchanged and never goes `Fatal`.
+     */
+    readonly StoppedBeforeExtraction?: boolean;
     /** True when this run completed at least one new section or persisted at least one concept (Finding 154). */
     readonly MadeProgress?: boolean;
 }
@@ -589,8 +649,9 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
             }
             return { TransitionedToFatal: false };
         }
-        // Finding 154: clean cost-cap stop with zero sections tried preserves RetryCount unchanged and never goes Fatal.
-        if (!isFailure && params.StoppedAtCostCap) {
+        // Finding 154 & 163: clean cost-cap stop OR stopping before this item attempted any extraction
+        // (including CostUnknown carried over from an earlier item/backfill) preserves RetryCount unchanged and never goes Fatal.
+        if (!isFailure && (params.StoppedAtCostCap || params.StoppedBeforeExtraction)) {
             if (store.SaveGraphItemRetry) {
                 await store.SaveGraphItemRetry(recordID, itemState.RetryCount, context.ContextUser, context.Provider);
             }
@@ -635,7 +696,8 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
     if (outcome.Status === 'Complete' && store.SaveGraphItemComplete) {
         await store.SaveGraphItemComplete(recordID, context.ContextUser, context.Provider, params.SourceSnapshot);
     } else if (outcome.Status === 'Retry') {
-        return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry', !params.StoppedAtCostCap);
+        const isNonFailureStop = Boolean(params.StoppedAtCostCap || params.StoppedBeforeExtraction);
+        return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry', !isNonFailureStop);
     } else if (outcome.Status === 'Failed' && store.SaveGraphItemFatal) {
         await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, outcome.Message ?? null, params.SourceSnapshot);
     } else if (outcome.Status === 'Skipped') {

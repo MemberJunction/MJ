@@ -21,12 +21,23 @@
  *   - `canon-wave1b-extraction-replay.W1B_R5` — Explicitly labeled `'replay'` verification of the
  *     recorded SG5 model fixture (`sg5-gemini4-hydrogen-replay.json`) through `GraphStage` +
  *     `ValidateModelExtractionOutput`, including template SHA-256 verification against the repo prompt.
+ *   - `canon-wave1b-extraction-replay.W1B_D69_AUDIT_DB` — Real-database D69 blind human spot-audit
+ *     lifecycle via `MJ: AI Agent Requests`: raises a request owned by `Canon Reviewer` under
+ *     `Canon Judged Precision Audit`, verifies DB persistence, zero judge-verdict leakage, pending
+ *     `"not yet checked by a person"` status, mismatched-snapshot refusal, strict human response
+ *     scoring, and full row cleanup.
  */
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, RunView } from '@memberjunction/core';
+import type {
+    MJAIAgentEntity,
+    MJAIAgentRequestEntity,
+    MJAIAgentRequestTypeEntity,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     BasePipelineStage,
     ClassifiedTag,
@@ -45,8 +56,11 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import {
     AssertAllJudgeBindingsDistinctFromExtractor,
+    BuildAuditQuestionID,
+    CANON_AUDIT_REQUEST_TYPE_NAME,
     CANON_DRAFT_AI_CONFIGURATION_NAME,
     CANON_JUDGE_AI_CONFIGURATION_NAME,
+    CANON_REVIEWER_AGENT_NAME,
     CANON_STRONG_AI_CONFIGURATION_NAME,
     EPHEMERAL_CONCEPT_ID_PREFIX,
     EXTRACTION_CONTENT_ITEM_ALIAS,
@@ -58,6 +72,8 @@ import {
     MANAGED_PROMPT_CONCEPT_SYNTHESIZER,
     ManagedPromptConceptSynthesizer,
     REAL_DOCS_GOLD_CORPUS,
+    RaiseJudgedPrecisionAuditRequest,
+    ReadJudgedPrecisionAuditReport,
     ResolveCanonEvalTargets,
     ResolveExtractionJudgeConfig,
     ResolveExtractionTierConfig,
@@ -516,6 +532,217 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
     }
 }
 
+async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Promise<void> {
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const [agentRes, typeRes] = await Promise.all([
+        rv.RunView<Pick<MJAIAgentEntity, 'ID' | 'Name'>>(
+            {
+                EntityName: 'MJ: AI Agents',
+                Fields: ['ID', 'Name'],
+                ExtraFilter: `Name = '${EscapeSQLString(CANON_REVIEWER_AGENT_NAME)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        ),
+        rv.RunView<Pick<MJAIAgentRequestTypeEntity, 'ID' | 'Name'>>(
+            {
+                EntityName: 'MJ: AI Agent Request Types',
+                Fields: ['ID', 'Name'],
+                ExtraFilter: `Name = '${EscapeSQLString(CANON_AUDIT_REQUEST_TYPE_NAME)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        ),
+    ]);
+    Assert(
+        agentRes.Success && (agentRes.Results?.length ?? 0) === 1,
+        `Metadata agent '${CANON_REVIEWER_AGENT_NAME}' must exist in MJ: AI Agents`,
+    );
+    Assert(
+        typeRes.Success && (typeRes.Results?.length ?? 0) === 1,
+        `Metadata request type '${CANON_AUDIT_REQUEST_TYPE_NAME}' must exist in MJ: AI Agent Request Types`,
+    );
+    const expectedAgentID = agentRes.Results![0].ID;
+    const expectedRequestTypeID = typeRes.Results![0].ID;
+
+    const snapshot: JudgedPrecisionSnapshot = {
+        SchemaVersion: 'canon-wave1b-judged-precision/v1',
+        EvaluatedAtIso: '2026-11-30T23:45:00.000Z',
+        JudgeConfigurationName: CANON_JUDGE_AI_CONFIGURATION_NAME,
+        JudgeConfigurationID: '8AB014FB-C07A-4753-BB4B-17F8A1304D29',
+        JudgePromptName: 'Graph Extraction Judge',
+        JudgeModelName: 'D69-DB-Test-Judge',
+        JudgeVendorName: 'OpenAI',
+        ExtractorTier: 'STRONG',
+        ExtractorModelName: 'D69-DB-Test-Extractor',
+        ExtractorVendorName: 'Google',
+        SampleSeed: 'it203-d69-db-lifecycle-seed',
+        HumanAuditStatus: 'pending',
+        HumanAuditRequiredShare: 1.0, // All 2 fixture items included in this minimal DB audit check
+        HumanAuditSampleIndices: [0, 1],
+        HumanAuditNote: 'Pending person audit (IT203 real DB check)',
+        TotalEvaluatedCount: 2,
+        SupportedCount: 2,
+        UnsupportedCount: 0,
+        JudgedPrecision: 1.0,
+        ConceptEvaluatedCount: 1,
+        ConceptSupportedCount: 1,
+        EdgeEvaluatedCount: 1,
+        EdgeSupportedCount: 1,
+        TotalJudgeCostUSD: 0.01,
+        JudgeCostUnknown: false,
+        PromptRunIDs: ['it203-d69-pr-1', 'it203-d69-pr-2'],
+        Verdicts: [
+            {
+                DocumentID: 'it203-d69-doc-1',
+                ItemKind: 'concept',
+                Label: 'Dues Grace Period',
+                DetailsSummary: 'Policy granting a 60-day dues grace period after invoice issuance.',
+                Supported: true,
+                Confidence: 0.97,
+                Rationale: 'SECRET_IT203_D69_JUDGE_RATIONALE_0',
+                EvidenceQuote: 'SECRET_IT203_D69_JUDGE_QUOTE_0',
+                PromptRunID: 'it203-d69-pr-1',
+                CostUSD: 0.005,
+                JudgeModelName: 'D69-DB-Test-Judge',
+                JudgeVendorName: 'OpenAI',
+            },
+            {
+                DocumentID: 'it203-d69-doc-2',
+                ItemKind: 'edge',
+                Label: 'Billing Guide --[Describes]--> Dues Grace Period',
+                DetailsSummary: 'The Billing Guide describes the Dues Grace Period policy.',
+                Supported: true,
+                Confidence: 0.91,
+                Rationale: 'SECRET_IT203_D69_JUDGE_RATIONALE_1',
+                EvidenceQuote: 'SECRET_IT203_D69_JUDGE_QUOTE_1',
+                PromptRunID: 'it203-d69-pr-2',
+                CostUSD: 0.005,
+                JudgeModelName: 'D69-DB-Test-Judge',
+                JudgeVendorName: 'OpenAI',
+            },
+        ],
+    };
+
+    const docTexts = new Map<string, string>([
+        ['it203-d69-doc-1', 'Section 4.2: Members receive a 60-day Dues Grace Period after invoice issuance.'],
+        ['it203-d69-doc-2', 'The Billing Guide describes the Dues Grace Period and membership renewal rules.'],
+    ]);
+    const docTitles = new Map<string, string>([
+        ['it203-d69-doc-1', 'Association Bylaws'],
+        ['it203-d69-doc-2', 'Billing Guide'],
+    ]);
+
+    let createdRequestID: string | null = null;
+    try {
+        // 1. Raise a real MJ: AI Agent Requests row in the database.
+        const raised = await RaiseJudgedPrecisionAuditRequest(
+            {
+                Snapshot: snapshot,
+                DocumentTextsByID: docTexts,
+                DocumentTitlesByID: docTitles,
+            },
+            ctx.User,
+            ctx.Provider,
+        );
+        createdRequestID = raised.RequestID;
+        Assert(createdRequestID.trim().length > 0, 'Raised D69 audit request must return a non-empty RequestID');
+
+        // 2. Load the row back from the real DB and verify ownership, assignment, status, and blind payload.
+        const persisted = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+        const loaded = await persisted.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
+        Assert(loaded, `Failed loading newly created MJ: AI Agent Requests row '${createdRequestID}'`);
+        Assert(
+            UUIDsEqual(persisted.AgentID, expectedAgentID),
+            `Persisted AgentID '${persisted.AgentID}' must match '${CANON_REVIEWER_AGENT_NAME}' (${expectedAgentID})`,
+        );
+        Assert(
+            UUIDsEqual(persisted.RequestTypeID ?? '', expectedRequestTypeID),
+            `Persisted RequestTypeID '${persisted.RequestTypeID ?? 'null'}' must match '${CANON_AUDIT_REQUEST_TYPE_NAME}' (${expectedRequestTypeID})`,
+        );
+        Assert(
+            UUIDsEqual(persisted.RequestForUserID ?? '', ctx.User.ID),
+            `Persisted RequestForUserID '${persisted.RequestForUserID ?? 'null'}' must default to ctx.User.ID (${ctx.User.ID})`,
+        );
+        AssertEqual(persisted.Status, 'Requested', 'Initial D69 audit request Status');
+
+        const serializedPayload = `${persisted.Request ?? ''}\n${persisted.ResponseSchema ?? ''}`;
+        Assert(
+            !serializedPayload.includes('SECRET_IT203_D69_JUDGE_RATIONALE_0') &&
+                !serializedPayload.includes('SECRET_IT203_D69_JUDGE_QUOTE_0') &&
+                !serializedPayload.includes('SECRET_IT203_D69_JUDGE_RATIONALE_1') &&
+                !serializedPayload.includes('SECRET_IT203_D69_JUDGE_QUOTE_1') &&
+                !serializedPayload.includes('D69-DB-Test-Judge'),
+            'Persisted D69 Request and ResponseSchema must contain ZERO AI judge verdicts, rationales, quotes, or judge model names',
+        );
+
+        const pendingReport = await ReadJudgedPrecisionAuditReport(snapshot, createdRequestID, ctx.User, ctx.Provider);
+        AssertEqual(pendingReport.AuditStatus, 'pending', 'Unanswered D69 AuditStatus');
+        AssertEqual(pendingReport.CheckedByPerson, false, 'Unanswered D69 CheckedByPerson');
+        AssertEqual(pendingReport.MeetsTargetEligible, false, 'Unanswered D69 MeetsTargetEligible');
+        Assert(
+            pendingReport.StatusMessage.toLowerCase().includes('not yet checked by a person'),
+            `Unanswered D69 StatusMessage must state 'not yet checked by a person', got: ${pendingReport.StatusMessage}`,
+        );
+
+        // 3. Verify ReadJudgedPrecisionAuditReport refuses a mismatched snapshot (different tier/seed).
+        const mismatchedSnapshot: JudgedPrecisionSnapshot = {
+            ...snapshot,
+            ExtractorTier: 'DRAFT',
+            SampleSeed: 'it203-d69-different-seed',
+        };
+        const mismatchReport = await ReadJudgedPrecisionAuditReport(
+            mismatchedSnapshot,
+            createdRequestID,
+            ctx.User,
+            ctx.Provider,
+        );
+        AssertEqual(mismatchReport.AuditStatus, 'invalid_mismatch', 'Mismatched snapshot must return invalid_mismatch');
+        AssertEqual(mismatchReport.CheckedByPerson, false, 'Mismatched snapshot CheckedByPerson');
+        AssertEqual(mismatchReport.MeetsTargetEligible, false, 'Mismatched snapshot MeetsTargetEligible');
+
+        // 4. Save a real human answer to the DB row.
+        persisted.Status = 'Responded';
+        persisted.ResponseData = JSON.stringify({
+            [BuildAuditQuestionID(0)]: 'supported',
+            [BuildAuditQuestionID(1)]: 'unsupported',
+        });
+        persisted.ResponseByUserID = ctx.User.ID;
+        persisted.RespondedAt = new Date();
+        const savedAnswer = await persisted.Save();
+        Assert(
+            savedAnswer,
+            `Failed saving human response to MJ: AI Agent Requests '${createdRequestID}': ${persisted.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+
+        // 5. Read back and assert exact completed human audit metrics.
+        const completedReport = await ReadJudgedPrecisionAuditReport(snapshot, createdRequestID, ctx.User, ctx.Provider);
+        AssertEqual(completedReport.AuditStatus, 'completed', 'Answered D69 AuditStatus');
+        AssertEqual(completedReport.CheckedByPerson, true, 'Answered D69 CheckedByPerson');
+        AssertEqual(completedReport.MeetsTargetEligible, true, 'Answered D69 MeetsTargetEligible');
+        AssertEqual(completedReport.PersonJudgedPrecision, 0.5, 'Answered D69 PersonJudgedPrecision');
+        AssertEqual(completedReport.JudgeAgreementRate, 0.5, 'Answered D69 JudgeAgreementRate');
+        AssertEqual(completedReport.PersonSupportedCount, 1, 'Answered D69 PersonSupportedCount');
+        AssertEqual(completedReport.PersonUnsupportedCount, 1, 'Answered D69 PersonUnsupportedCount');
+        AssertEqual(completedReport.JudgeAgreementCount, 1, 'Answered D69 JudgeAgreementCount');
+        AssertEqual(completedReport.Comparisons.length, 2, 'Answered D69 Comparisons count');
+    } finally {
+        if (createdRequestID) {
+            const cleanup = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+            const loadedForDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
+            if (loadedForDelete) {
+                const deleted = await cleanup.Delete();
+                Assert(
+                    deleted,
+                    `Failed deleting test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        }
+    }
+}
+
 export const CanonWave1bExtractionReplayChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.W1B_R1`,
@@ -541,6 +768,11 @@ export const CanonWave1bExtractionReplayChecks: NamedCheck[] = [
         Id: `${BUNDLE}.W1B_R5`,
         Name: 'W1B_R5: Labeled SG5 replay fixture executes deterministically through GraphStage and matches current prompt template SHA-256',
         Fn: checkLabeledSg5Replay,
+    },
+    {
+        Id: `${BUNDLE}.W1B_D69_AUDIT_DB`,
+        Name: 'W1B_D69_AUDIT_DB: Real-DB D69 blind human spot-audit lifecycle via MJ: AI Agent Requests (raise, blind verification, mismatch refusal, human response scoring, cleanup)',
+        Fn: checkD69AuditRequestDbLifecycle,
     },
 ];
 

@@ -29,8 +29,8 @@ import {
     CanonEmbeddingConfigResolver,
     DEFAULT_CANON_VECTOR_SETTINGS,
     IsCanonEmbeddingConfigResolved,
-    IsConceptRejected,
     LoadRejectedConceptIDs,
+    LookupRejectedConceptsByNameOrSynonym,
     NotifyAdminsCanonEmbeddingUnconfigured,
     ReadCanonVectorSettings,
     ResetCanonAdminNoticeThrottleForTests,
@@ -391,14 +391,14 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(result.Hits.map((h) => h.ConceptID)).toEqual([visibleID]);
     });
 
-    it('LoadRejectedConceptIDs / IsConceptRejected checks provided Status first, queries MJ: Graph Concepts for unresolved IDs, and NEVER treats Deprecated as rejected (D68 / finding 123)', async () => {
+    it('LoadRejectedConceptIDs queries authoritative DB when RunView exists (never blindly trusting caller Status), falls back to caller Status only without RunView, and NEVER treats Deprecated as rejected (D68 / Findings 123, 127, 167)', async () => {
         const rejectedConceptID = '90000000-0000-4000-8000-000000000001';
         const deprecatedConceptID = '90000000-0000-4000-8000-000000000002';
         const proposedConceptID = '90000000-0000-4000-8000-000000000003';
         const activeConceptID = '90000000-0000-4000-8000-000000000004';
         const dbRejectedID = '90000000-0000-4000-8000-000000000005';
         const runViewCalls: RunViewParams[] = [];
-        const provider = {
+        const dbProvider = {
             ...makeProvider({}),
             RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
                 runViewCalls.push(params);
@@ -409,11 +409,39 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
             },
         } as IMetadataProvider;
 
-        // 1. All concepts have defined Status -> zero DB queries
-        const rejectedSet = await LoadRejectedConceptIDs(
+        // 1. Finding 167: When provider supports RunView, MUST query MJ: Graph Concepts even if caller passes Status='Approved'
+        const authoritativeSet = await LoadRejectedConceptIDs(
+            GRAPH_ID,
+            [dbRejectedID, rejectedConceptID, deprecatedConceptID, activeConceptID],
+            dbProvider,
+            USER,
+            [
+                // Stale caller claims dbRejectedID is Approved, and claims rejectedConceptID is Rejected:
+                // DB is authoritative -> ONLY dbRejectedID (returned by DB Status='Rejected') is marked rejected!
+                { ConceptID: dbRejectedID, Status: 'Approved' },
+                { ConceptID: rejectedConceptID, Status: 'Rejected' },
+                { ConceptID: deprecatedConceptID, Status: 'Deprecated' },
+                { ConceptID: activeConceptID, Status: 'Approved' },
+            ],
+        );
+        expect(runViewCalls).toHaveLength(1);
+        expect(runViewCalls[0].EntityName).toBe('MJ: Graph Concepts');
+        expect(String(runViewCalls[0].ExtraFilter)).toContain("Status='Rejected'");
+        expect(authoritativeSet.Has(dbRejectedID)).toBe(true);
+        expect(authoritativeSet.Has(rejectedConceptID)).toBe(false);
+        expect(authoritativeSet.Has(deprecatedConceptID)).toBe(false);
+        expect(authoritativeSet.Has(activeConceptID)).toBe(false);
+
+        // 2. In-memory provider WITHOUT RunView: falls back to caller-supplied Status and NEVER treats Deprecated as rejected
+        const inMemoryProvider = {
+            Entities: [],
+            Applications: [],
+            CurrentUser: USER,
+        } as unknown as IMetadataProvider;
+        const fallbackSet = await LoadRejectedConceptIDs(
             GRAPH_ID,
             [rejectedConceptID, deprecatedConceptID, proposedConceptID, activeConceptID],
-            provider,
+            inMemoryProvider,
             USER,
             [
                 { ConceptID: rejectedConceptID, Status: 'Rejected' },
@@ -422,31 +450,26 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
                 { ConceptID: activeConceptID, Status: 'Approved' },
             ],
         );
-        expect(runViewCalls).toHaveLength(0);
-        expect(rejectedSet.Has(rejectedConceptID)).toBe(true);
-        expect(rejectedSet.Has(deprecatedConceptID)).toBe(false);
-        expect(rejectedSet.Has(proposedConceptID)).toBe(false);
-        expect(rejectedSet.Has(activeConceptID)).toBe(false);
+        expect(fallbackSet.Has(rejectedConceptID)).toBe(true);
+        expect(fallbackSet.Has(deprecatedConceptID)).toBe(false);
+        expect(fallbackSet.Has(proposedConceptID)).toBe(false);
+        expect(fallbackSet.Has(activeConceptID)).toBe(false);
 
-        // 2. Unresolved IDs (omitted from concepts or Status undefined) query MJ: Graph Concepts with Status = 'Rejected'
-        const dbRejectedSet = await LoadRejectedConceptIDs(GRAPH_ID, [dbRejectedID, activeConceptID], provider, USER);
-        expect(runViewCalls).toHaveLength(1);
-        expect(runViewCalls[0].EntityName).toBe('MJ: Graph Concepts');
-        expect(String(runViewCalls[0].ExtraFilter)).toContain("Status='Rejected'");
-        expect(dbRejectedSet.Has(dbRejectedID)).toBe(true);
-        expect(dbRejectedSet.Has(activeConceptID)).toBe(false);
+        // 3. D68(a): LookupRejectedConceptsByNameOrSynonym matches Name AND Synonyms case-insensitively
+        const synProvider = makeProvider({
+            'MJ: Graph Concepts': [
+                { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['Penalty Alias One', 'Late Fee Ban']), Status: 'Rejected' },
+                { ID: activeConceptID, Name: 'Unrelated Rejected', Synonyms: null, Status: 'Rejected' },
+            ],
+        });
+        const bySynonym = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['LATE FEE BAN'], synProvider, USER);
+        expect(bySynonym.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
+        const byCaseName = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['banned penalty rule'], synProvider, USER);
+        expect(byCaseName.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
 
-        expect(
-            await IsConceptRejected({ ConceptID: deprecatedConceptID, Status: 'Deprecated', GraphID: GRAPH_ID }, provider, USER),
-        ).toBe(false);
-        expect(
-            await IsConceptRejected({ ConceptID: proposedConceptID, Status: 'Proposed', GraphID: GRAPH_ID }, provider, USER),
-        ).toBe(false);
-        expect(
-            await IsConceptRejected({ ConceptID: rejectedConceptID, Status: 'Rejected', GraphID: GRAPH_ID }, provider, USER),
-        ).toBe(true);
-
-        // Verify single source of truth for canon.search.* keys & defaults (Finding 147)
+        // 4. Finding 127: unused CoverageAmbiguousWeight is removed; canon.search.* single source of truth remains intact
+        expect('CoverageAmbiguousWeight' in CANON_VECTOR_SETTING_KEYS).toBe(false);
+        expect('CoverageAmbiguousWeight' in DEFAULT_CANON_VECTOR_SETTINGS).toBe(false);
         expect(CANON_VECTOR_SETTING_KEYS.SearchTopK).toBe(CANON_SEARCH_SETTING_KEYS.TopK);
         expect(CANON_VECTOR_SETTING_KEYS.SearchMinScore).toBe(CANON_SEARCH_SETTING_KEYS.MinScore);
         expect(CANON_VECTOR_SETTING_KEYS.SearchAmbiguousWeight).toBe(CANON_SEARCH_SETTING_KEYS.AmbiguousWeight);

@@ -23,7 +23,7 @@ import {
     MJGraphEntity,
     MJGraphTypeEntity,
 } from '@memberjunction/core-entities';
-import { IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     FindAuthorityTier,
@@ -41,6 +41,7 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
+import { LookupRejectedConceptsByNameOrSynonym } from '../graph/CanonEmbeddingConfig.js';
 import { RunWithSuppressedConceptVectorSync } from '../graph/CanonVectorSyncService.js';
 import {
     type ConceptReadabilityMemo,
@@ -123,9 +124,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     }
 
     /**
-     * Looks up existing concepts in `graphID` matching ONLY the given exact concept names (used for
-     * the per-section hidden-concept exact-name collision guard on <= 20 returned names).
-     * Never scans the full graph. Throws on a failed read (finding 109).
+     * Looks up existing concepts in `graphID` matching ONLY the given concept names case-insensitively
+     * on BOTH SQL Server (`LOWER([Name]) IN (...)`) and PostgreSQL (`LOWER("Name") IN (...)`).
+     * Never scans the full graph. Throws on a failed read (finding 109, D68).
      */
     public async LookupConceptsByNames(
         graphID: string,
@@ -133,11 +134,31 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ExistingGraphConceptSeed[]> {
-        const uniqueNames = [...new Set(names.map((n) => n.trim()).filter((n) => n.length > 0))];
-        if (uniqueNames.length === 0) {
+        const lowerNames = [...new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0))];
+        if (lowerNames.length === 0) {
             return [];
         }
-        return this.loadConceptSeedsByField(graphID, 'Name', uniqueNames, contextUser, provider, 'LookupConceptsByNames');
+        return this.loadConceptSeedsByField(graphID, 'Name', lowerNames, contextUser, provider, 'LookupConceptsByNames');
+    }
+
+    /**
+     * Looks up `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any entry in `Synonyms`
+     * matches any entry in `candidateNames` case-insensitively (D68). Throws on failed DB read.
+     */
+    public async LookupRejectedConceptsByNameOrSynonym(
+        graphID: string,
+        candidateNames: readonly string[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ExistingGraphConceptSeed[]> {
+        const matches = await LookupRejectedConceptsByNameOrSynonym(graphID, candidateNames, provider, contextUser);
+        return matches.map((m) => ({
+            ConceptID: m.ConceptID,
+            Name: m.Name,
+            ConceptType: 'Term',
+            Synonyms: [...m.Synonyms],
+            Status: m.Status,
+        }));
     }
 
     private async loadConceptSeedsByField(
@@ -153,14 +174,19 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         const tierNameByID = new Map<string, GraphAuthorityTier>(tiers.map((t) => [t.ID.toLowerCase(), t.Name]));
         const seeds: ExistingGraphConceptSeed[] = [];
         const seen = new UUIDSet();
+        const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
 
         for (let i = 0; i < values.length; i += CONCEPT_LOOKUP_BATCH_SIZE) {
             const batch = values.slice(i, i + CONCEPT_LOOKUP_BATCH_SIZE);
+            const fieldPredicate =
+                field === 'Name'
+                    ? `${isPostgres ? 'LOWER("Name")' : 'LOWER([Name])'} IN (${batch.map((v) => `'${EscapeSQLString(v)}'`).join(', ')})`
+                    : WhereAnyOf(field, batch);
             const result = await rv.RunView<MJGraphConceptEntity>(
                 {
                     EntityName: 'MJ: Graph Concepts',
                     Fields: ['ID', 'Name', 'ConceptType', 'ConceptTypeID', 'Synonyms', 'AuthorityTier', 'AuthorityTierID', 'Status', 'Description', 'Specification'],
-                    ExtraFilter: `${WhereEqual({ GraphID: graphID })} AND (${WhereAnyOf(field, batch)})`,
+                    ExtraFilter: `${WhereEqual({ GraphID: graphID })} AND (${fieldPredicate})`,
                     ResultType: 'simple',
                 },
                 contextUser,

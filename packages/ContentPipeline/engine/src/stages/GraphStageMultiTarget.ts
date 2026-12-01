@@ -36,6 +36,7 @@ import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphC
 import { PROMPT_CONCEPT_CANDIDATE_CAP_KEY, ResolvePromptConceptCandidateCap } from './GraphPromptCandidates.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
 import {
+    ComputeSkippedSectionHash,
     type GraphItemState,
     type GraphSourceConfigSnapshot,
     IsFatalModelExtractionError,
@@ -54,8 +55,6 @@ import {
     CombineTargetOutcomes,
     ComputeCombinedSectionHash,
     FilterGroundingForMode,
-    HasRemainingSectionForAnyBucket,
-    MediaSkipTagForSection,
     MergeEdgeTypeRules,
     PickBroadestGroundingMode,
     SectionCacheKey,
@@ -118,6 +117,8 @@ interface MultiTargetSectionLoopState {
     readonly StoredChunkVectors: ReadonlyMap<string, number[]>;
     readonly NewFatalSectionHashes: Map<string, string>;
     readonly NewSkippedSectionHashes: Map<string, string>;
+    readonly PromptFingerprint: string;
+    SectionsAttempted: number;
     SkippedOverLimitCount: number;
     LastSkipReason: string | null;
     SharedModelCallCount: number;
@@ -196,6 +197,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         itemID,
         buckets,
         sectionCount,
+        promptFingerprint,
         itemState,
         vectorAdapter,
         record,
@@ -222,6 +224,8 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         StoredChunkVectors: chunkVectorsOrRetry,
         NewFatalSectionHashes: new Map<string, string>(),
         NewSkippedSectionHashes: new Map<string, string>(),
+        PromptFingerprint: promptFingerprint,
+        SectionsAttempted: 0,
         SkippedOverLimitCount: 0,
         LastSkipReason: null,
         SharedModelCallCount: 0,
@@ -269,29 +273,18 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     const aggregateSummary = BuildMultiTargetSummary(targetSummaries, targetConfigs, loopState.SharedModelCallCount, accumulatedCostUSD);
     record.SetExtension(GRAPH_STAGE_EXTENSION_NS, 'summary', aggregateSummary);
 
-    const hasRemainingWork =
-        stoppedAtIndex < sectionCount &&
-        HasRemainingSectionForAnyBucket(
-            buckets,
-            stoppedAtIndex - 1,
-            itemState.FatalHashes,
-            loopState.NewFatalSectionHashes,
-            itemState.SkippedHashes,
-            loopState.NewSkippedSectionHashes,
-        );
+    const hasRemainingWork = stoppedAtIndex < sectionCount && hasRemainingSectionForAnyBucket(
+        buckets, stoppedAtIndex - 1, promptFingerprint, itemState.FatalHashes, loopState.NewFatalSectionHashes, itemState.SkippedHashes, loopState.NewSkippedSectionHashes,
+    );
     const finalOutcome = firstError
         ? null
-        : (interruption ??
-              CombineTargetOutcomes(
-                  buckets,
-                  targetSummaries,
-                  loopState.SharedModelCallCount,
-                  accumulatedCostUSD,
-                  context,
-                  loopState.SkippedOverLimitCount,
-                  loopState.LastSkipReason,
-              ));
+        : (interruption ?? CombineTargetOutcomes(buckets, targetSummaries, loopState.SharedModelCallCount, accumulatedCostUSD, context, loopState.SkippedOverLimitCount, loopState.LastSkipReason));
 
+    const stoppedBeforeExtraction =
+        loopState.SectionsAttempted === 0 &&
+        buckets.some((b) => b.Run.StoppedAtCostCap || b.Run.CostUnknown) &&
+        buckets.every((b) => b.Run.FailedSections.length === 0 && !b.Run.UnavailableReason) &&
+        !firstError;
     const persisted = await PersistGraphItemOutcome({
         Record: record,
         Store: store,
@@ -306,6 +299,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         StoppedAtCostCap:
             buckets.some((b) => b.Run.StoppedAtCostCap) &&
             buckets.every((b) => b.Run.FailedSections.length === 0 && !b.Run.UnavailableReason),
+        StoppedBeforeExtraction: stoppedBeforeExtraction,
         MadeProgress: buckets.some((b) => b.Run.HashesChanged || b.Run.PersistedConceptCount > 0),
     });
 
@@ -322,6 +316,7 @@ async function fetchMultiTargetChunkVectors(
     itemID: string,
     buckets: readonly TargetExecutionBucket[],
     sectionCount: number,
+    promptFingerprint: string,
     itemState: GraphItemState,
     vectorAdapter: ICanonVectorPipelineAdapter | null,
     record: WorkingRecord,
@@ -340,7 +335,8 @@ async function fetchMultiTargetChunkVectors(
             continue;
         }
         const skipKey = NormalizeSkippedSectionKey(baseSec.SectionID);
-        if (baseSec.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === MediaSkipTagForSection(baseSec)) {
+        const skipTag = ComputeSkippedSectionHash(combinedHash, promptFingerprint, baseSec.MediaContentTag);
+        if (baseSec.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === skipTag) {
             continue;
         }
         const needsAny = buckets.some(
@@ -395,9 +391,9 @@ async function processMultiTargetSection(
         return { Kind: 'next' };
     }
 
-    // Finding 139: check MediaSkippedOverLimit BEFORE MediaLoadError so oversized files are permanently skipped, never retried.
+    // Finding 137 & 139: check MediaSkippedOverLimit & fingerprint-keyed GraphSkipped:* BEFORE MediaLoadError.
     const skipKey = NormalizeSkippedSectionKey(baseSection.SectionID);
-    const skipTag = MediaSkipTagForSection(baseSection);
+    const skipTag = ComputeSkippedSectionHash(combinedHash, state.PromptFingerprint, baseSection.MediaContentTag);
     if (baseSection.MediaSkippedOverLimit || state.ItemState.SkippedHashes?.get(skipKey) === skipTag) {
         state.SkippedOverLimitCount++;
         state.LastSkipReason = baseSection.SkipReason ?? state.LastSkipReason ?? 'Media payload exceeded configured size limit';
@@ -526,6 +522,7 @@ async function processMultiTargetSection(
     };
 
     // STRICTLY ONE extraction model call per section across all target graphs (D60).
+    state.SectionsAttempted++;
     const rawResult = await callSharedExtractor(
         state.Extractor,
         {
@@ -586,9 +583,10 @@ async function processMultiTargetSection(
     const neutralResult = StripCrossGraphConceptBindings(rawResult, sharedCandidates);
     await fanOutSectionToTargets(activeBuckets, idx, cacheKey, neutralResult, candidatesByGraph, sharedGroundingTargets, state);
 
-    const hasMore = HasRemainingSectionForAnyBucket(
+    const hasMore = hasRemainingSectionForAnyBucket(
         buckets,
         idx,
+        state.PromptFingerprint,
         state.ItemState.FatalHashes,
         state.NewFatalSectionHashes,
         state.ItemState.SkippedHashes,
@@ -912,12 +910,37 @@ async function callSharedExtractor(
         }
         throw err;
     }
+    // Finding 162: pre-call permanent media skip (CostUSD === 0 or omitted without LLM call) must NOT mark CostUnknown.
     if (result.CostUSD !== undefined) {
         recordMultiTargetSpend(result.CostUSD, activeBuckets, costTracker, spendKey);
-    } else if (result.ModelResolved) {
+    } else if (result.ModelResolved && !result.MediaUnsupportedPermanent) {
         recordMultiTargetSpend(null, activeBuckets, costTracker, spendKey);
     }
     return result;
+}
+
+function hasRemainingSectionForAnyBucket(
+    buckets: readonly TargetExecutionBucket[],
+    currentIdx: number,
+    promptFingerprint: string,
+    existingFatal: ReadonlyMap<string, string>,
+    newFatal: ReadonlyMap<string, string>,
+    existingSkipped?: ReadonlyMap<string, string>,
+    newSkipped?: ReadonlyMap<string, string>,
+): boolean {
+    const total = buckets[0]?.Sections.length ?? 0;
+    for (let i = Math.max(0, currentIdx + 1); i < total; i++) {
+        const baseSec = buckets[0].Sections[i];
+        const fatalKey = NormalizeFatalSectionKey(baseSec.SectionID);
+        const combinedHash = ComputeCombinedSectionHash(buckets, i);
+        if (existingFatal.get(fatalKey) === combinedHash || newFatal.get(fatalKey) === combinedHash) continue;
+        const skipKey = NormalizeSkippedSectionKey(baseSec.SectionID);
+        const skipTag = ComputeSkippedSectionHash(combinedHash, promptFingerprint, baseSec.MediaContentTag);
+        if (baseSec.MediaSkippedOverLimit || existingSkipped?.get(skipKey) === skipTag || newSkipped?.get(skipKey) === skipTag) continue;
+        const cacheKey = SectionCacheKey(baseSec);
+        if (buckets.some((b) => b.CachedHashes[cacheKey] !== b.Sections[i].ContentHash)) return true;
+    }
+    return false;
 }
 
 function recordMultiTargetSpend(

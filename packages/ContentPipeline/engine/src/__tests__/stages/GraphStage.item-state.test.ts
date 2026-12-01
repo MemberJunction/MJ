@@ -32,6 +32,7 @@ import {
     BuildSkippedSectionAttributeName,
     ClearGraphItemState,
     ComputeGraphRetryDelaySeconds,
+    ComputeSkippedSectionHash,
     GRAPH_FATAL_REASON_ATTRIBUTE,
     GRAPH_FATAL_SECTION_PREFIX,
     GRAPH_RETRY_COUNT_ATTRIBUTE,
@@ -53,6 +54,7 @@ import {
     SaveGraphItemSkipped,
     SaveSkippedSectionHashes,
 } from '../../stages/GraphStageItemState.js';
+import type { GraphStageExecutionSummary } from '../../stages/GraphStage.js';
 import { CreateGraphExtractionCostTracker } from '../../stages/GraphExtractionCostTracker.js';
 import { concept, extractorReturning, FindingsStore, GRAPH_ID, makeContext, makeRecord, ok, seed } from './graph-stage-test-helpers.js';
 
@@ -647,52 +649,139 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(rows.some((r) => r.Name === GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE)).toBe(false);
     });
 
-    it('Finding 155 & 137: records GraphOverlay:State=Skipped on run-level off, missing GraphID, and permanent MediaUnsupportedPermanent', async () => {
+    it('Finding 155, 164 & 137: run-level Enabled:false writes ZERO Skipped attributes, missing GraphID persists Skipped, and MediaUnsupportedPermanent skips cleanly', async () => {
         const store = new StatefulFindingsStore();
         const stage = new GraphStage();
 
-        // 1. Run-level off persists Skipped
-        const runOff = await stage.Run(
-            makeRecord('item-skip-off', ['Some text']),
-            makeContext(store, { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID } }),
-        );
+        // 1. Finding 164: Run-level override GraphOverlay.Enabled: false MUST NOT suppress the item in DB
+        const runOff = await stage.Run(makeRecord('item-skip-off', ['Some text']), makeContext(store, { GraphOverlay: { Enabled: false, GraphID: GRAPH_ID } }));
         expect(runOff.Status).toBe('Skipped');
-        expect(store.ItemAttributes.get('item-skip-off')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
-        expect(store.ItemAttributes.get('item-skip-off')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('disabled');
+        expect(store.ItemAttributes.get('item-skip-off')).toBeUndefined();
+        expect(store.SavedStates.some((s) => s.ItemID === 'item-skip-off')).toBe(false);
+
+        // Subsequent normal run still extracts the item cleanly
+        const normalExtractor = extractorReturning(() => ({ Concepts: [concept('Recovered After Override')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
+        const afterOverride = await stage.Run(makeRecord('item-skip-off', ['Some text']), makeContext(store, { ModelExtractor: normalExtractor }));
+        expect(afterOverride.Status).toBe('Complete');
+        expect(normalExtractor.Requests).toHaveLength(1);
+        expect(store.ItemAttributes.get('item-skip-off')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
 
         // 2. Enabled with no GraphID persists Skipped
-        const noGraph = await stage.Run(
-            makeRecord('item-skip-nograph', ['Some text']),
-            makeContext(store, { GraphOverlay: { Enabled: true, GraphID: null } }),
-        );
+        const noGraph = await stage.Run(makeRecord('item-skip-nograph', ['Some text']), makeContext(store, { GraphOverlay: { Enabled: true, GraphID: null } }));
         expect(noGraph.Status).toBe('Skipped');
         expect(store.ItemAttributes.get('item-skip-nograph')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
         expect(store.ItemAttributes.get('item-skip-nograph')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('no GraphID');
 
-        // 3. Finding 137: MediaUnsupportedPermanent marks section & item permanently Skipped (0 retries, 0 calls on rerun)
+        // 3. Finding 137 & 162: MediaUnsupportedPermanent with real extractor shape (ModelResolved: true, CostUSD: 0)
         const unsupportedExtractor = extractorReturning(() => ({
-            Concepts: [],
-            Edges: [],
-            ModelResolved: false,
-            MediaUnsupportedPermanent: true,
+            Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0, MediaUnsupportedPermanent: true,
             SkipReason: 'video/x-flv is not supported by any configured extraction model',
         }));
-        const firstUnsupported = await stage.Run(
-            makeRecord('item-skip-media', ['Media fallback text']),
-            makeContext(store, { ModelExtractor: unsupportedExtractor }),
-        );
+        const firstUnsupported = await stage.Run(makeRecord('item-skip-media', ['Media fallback text']), makeContext(store, { ModelExtractor: unsupportedExtractor }));
         expect(firstUnsupported.Status).toBe('Skipped');
         expect(store.ItemAttributes.get('item-skip-media')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
         expect(store.ItemAttributes.get('item-skip-media')?.get(GRAPH_SKIP_REASON_ATTRIBUTE)).toContain('video/x-flv');
         expect(unsupportedExtractor.Requests).toHaveLength(1);
 
         // Second run skips immediately from persisted GraphSkipped:* with 0 model calls
-        const secondUnsupported = await stage.Run(
-            makeRecord('item-skip-media', ['Media fallback text']),
-            makeContext(store, { ModelExtractor: unsupportedExtractor }),
-        );
-        expect(secondUnsupported.Status).toBe('Skipped');
+        expect((await stage.Run(makeRecord('item-skip-media', ['Media fallback text']), makeContext(store, { ModelExtractor: unsupportedExtractor }))).Status).toBe('Skipped');
         expect(unsupportedExtractor.Requests).toHaveLength(1);
+    });
+
+    it('Finding 162: pre-call MediaUnsupportedPermanent (ModelResolved: true, CostUSD: 0) does NOT mark CostUnknown and subsequent sections run cleanly', async () => {
+        const store = new StatefulFindingsStore();
+        const extractor = extractorReturning((req) =>
+            req.Section.Sequence === 0
+                ? { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0, MediaUnsupportedPermanent: true, SkipReason: 'video/x-flv is not supported by any configured extraction model' }
+                : { Concepts: [concept('Second Section Concept')], Edges: [], ModelResolved: true, CostUSD: 0.002 },
+        );
+
+        const rec = makeRecord('item-mixed-media', ['Unsupported media section', 'Normal text section']);
+        const outcome = await new GraphStage().Run(rec, makeContext(store, { ModelExtractor: extractor }));
+        expect(outcome.Status).toBe('Complete');
+        expect(extractor.Requests).toHaveLength(2);
+        const summary = rec.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
+        expect(summary?.CostUnknown).toBe(false);
+        expect(summary?.PersistedConceptCount).toBe(1);
+        expect(store.ItemAttributes.get('item-mixed-media')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+    });
+
+    it('Finding 163: item stopped BEFORE its own extraction began due to CostUnknown from an earlier item stays Retry with RetryCount=0 across 6 runs (NEVER Fatal)', async () => {
+        const store = new StatefulFindingsStore();
+        const stage = new GraphStage();
+        const item1Extractor = extractorReturning(() => ({ Concepts: [concept('Item 1 Concept')], Edges: [], ModelResolved: true, CostUSD: null }));
+        const item2Extractor = extractorReturning(() => ({ Concepts: [concept('Never Called')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
+
+        // Runs 1..3: tracker already CostUnknown from item 1 before item 2 enters extractSections
+        for (let runIdx = 0; runIdx < 3; runIdx++) {
+            const tracker = CreateGraphExtractionCostTracker();
+            await stage.Run(makeRecord(`item-1-run-${runIdx}`, ['Item 1 text.']), makeContext(store, { ModelExtractor: item1Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
+            expect(tracker.IsCostUnknown?.('source-findings')).toBe(true);
+            const item2Run = await stage.Run(makeRecord('item-2-unknown-cost', ['Item 2 text.']), makeContext(store, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
+            expect(item2Run.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
+        }
+
+        // Runs 4..6: CostUnknown flips during candidate selection so item 2 stops at GraphStage.ts:791 before callExtractor
+        for (let runIdx = 3; runIdx < 6; runIdx++) {
+            const tracker = CreateGraphExtractionCostTracker();
+            const markingStore = new StatefulFindingsStore();
+            markingStore.ItemAttributes = store.ItemAttributes;
+            markingStore.LoadExistingConcepts = async () => {
+                tracker.MarkCostUnknown?.('source-findings');
+                return [];
+            };
+            const item2Run = await stage.Run(makeRecord('item-2-unknown-cost', ['Item 2 text.']), makeContext(markingStore, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
+            expect(item2Run.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
+        }
+        expect(item2Extractor.Requests).toHaveLength(0);
+    });
+
+    it('Finding 137: GraphSkipped:<section> is keyed on content hash + prompt/model fingerprint, so adding a multimodal model automatically re-extracts', async () => {
+        const store = new StatefulFindingsStore();
+        let hasMultimodalModel = false;
+        const user = new UserInfo(undefined, { ID: 'u-mm', Name: 'MM', Email: 'mm@test.mj' });
+        const provider = {
+            Entities: [],
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Prompts') return ok([{ ID: 'p-mm', Name: 'Graph Concept Extraction', TemplateID: 't-mm', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: Template Contents') return ok([{ ID: 'tc-mm', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: AI Prompt Models') {
+                    const rows = [{ ID: 'pm-text', PromptID: 'p-mm', ModelID: 'm-text-only', VendorID: 'v-1', ConfigurationID: null, Priority: 1, Status: 'Active', EffortLevel: null, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }];
+                    if (hasMultimodalModel) rows.push({ ID: 'pm-vision', PromptID: 'p-mm', ModelID: 'm-multimodal', VendorID: 'v-2', ConfigurationID: null, Priority: 2, Status: 'Active', EffortLevel: null, __mj_UpdatedAt: '2026-11-30T10:00:00.000Z' });
+                    return ok(rows);
+                }
+                return ok([]);
+            },
+        } as unknown as IMetadataProvider;
+
+        const extractor = extractorReturning(() =>
+            hasMultimodalModel
+                ? { Concepts: [concept('Multimodal Policy')], Edges: [], ModelResolved: true, CostUSD: 0.003 }
+                : { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0, MediaUnsupportedPermanent: true, SkipReason: 'image/png unsupported by text-only model' },
+        );
+        const buildCtx = () => ({ ...makeContext(store, { ModelExtractor: extractor }), ContextUser: user, Provider: provider }) as unknown as StageContext;
+        const stage = new GraphStage();
+
+        const run1 = await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx());
+        expect(run1.Status).toBe('Skipped');
+        expect(extractor.Requests).toHaveLength(1);
+        const skipAttr = BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('item-mm-rerun-c0'));
+        expect(store.ItemAttributes.get('item-mm-rerun')?.get(skipAttr)).toMatch(/^[0-9a-f]{64}$/);
+
+        // Run 2: same model list -> skipped from GraphSkipped:* with 0 extractor calls
+        expect((await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx())).Status).toBe('Skipped');
+        expect(extractor.Requests).toHaveLength(1);
+
+        // Run 3: add multimodal AIPromptModel row -> fingerprint changes -> skip invalidated -> extracts & completes!
+        hasMultimodalModel = true;
+        expect((await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx())).Status).toBe('Complete');
+        expect(extractor.Requests).toHaveLength(2);
+        expect(store.ItemAttributes.get('item-mm-rerun')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+        expect(ComputeSkippedSectionHash('h1', 'fp1', 'tag')).not.toBe(ComputeSkippedSectionHash('h1', 'fp2', 'tag'));
     });
 
     it('Finding 127: ResolveLiveExtractionPromptFingerprint changes when a tier AIPromptModel row Priority or EffortLevel changes in the provider', async () => {
@@ -786,7 +875,7 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(extractor.Requests).toHaveLength(0);
         expect(store.ItemAttributes.get('item-oversize')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Skipped');
         const skipAttr = BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('chunk-oversize-1'));
-        expect(store.ItemAttributes.get('item-oversize')?.get(skipAttr)).toBe('tag-huge-v1');
+        expect(store.ItemAttributes.get('item-oversize')?.get(skipAttr)).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('Finding 147: refuses extraction when user lacks write permission on the single target graph', async () => {

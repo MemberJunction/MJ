@@ -50,46 +50,30 @@ const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw byte
 const OMITTED_MEDIA_PREFIX = '[omitted media payload:';
 const MIN_RAW_BASE64_CHARS = 4; // Shortest valid standard base64 group is 4 characters (1-3 raw bytes)
 
-/** True when `value` starts with a URI scheme such as `http://`, `https://`, `gs://`, or `s3://`. */
-function hasUriScheme(value: string): boolean {
-  const sepIdx = value.indexOf('://');
-  if (sepIdx <= 0) {
-    return false;
-  }
-  const firstCode = value.charCodeAt(0);
-  const isFirstAlpha = (firstCode >= 65 && firstCode <= 90) || (firstCode >= 97 && firstCode <= 122);
-  if (!isFirstAlpha) {
-    return false;
-  }
-  for (let i = 1; i < sepIdx; i++) {
-    const code = value.charCodeAt(i);
-    const valid =
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      (code >= 48 && code <= 57) ||
-      code === 43 || // '+'
-      code === 45 || // '-'
-      code === 46; // '.'
-    if (!valid) {
-      return false;
-    }
-  }
-  return true;
-}
+const EXPLICIT_PROVIDER_URI_SCHEMES: readonly string[] = [
+  'http://',
+  'https://',
+  'gs://',
+  's3://',
+  'file://',
+  'gemini://',
+  'openai://',
+];
 
-/** True when `value` looks like an external/provider file reference rather than an inline base64 payload. */
+/**
+ * True when `value` is an explicit remote/provider URI (`http://`, `https://`, `gs://`, `s3://`,
+ * `file://`, `gemini://`, `openai://`) or provider file handle (`files/`, `file-`, `file_`).
+ * Never treats a bare leading `/` as a file reference because raw JPEG base64 starts with `/9j/` (Finding 167).
+ */
 function isProviderFileReference(value: string): boolean {
-  if (hasUriScheme(value)) {
+  const lower = value.toLowerCase();
+  if (EXPLICIT_PROVIDER_URI_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
     return true;
   }
-  const lower = value.toLowerCase();
   return (
     lower.startsWith('files/') ||
     lower.startsWith('file-') ||
-    lower.startsWith('file_') ||
-    lower.startsWith('projects/') ||
-    lower.startsWith('urn:') ||
-    value.startsWith('/')
+    lower.startsWith('file_')
   );
 }
 

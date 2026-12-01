@@ -58,6 +58,7 @@ import {
     CanonEmbeddingConfigResolver,
     ContentReaderRoleIDs,
     DeleteCanonConceptVector,
+    EMBED_FAILED_VECTOR_ID_PREFIX,
     EnsureCanonConceptsIndexedForGraph,
     EnsureCanonGroundingTargetsIndexed,
     EntityGraphOverlayStore,
@@ -71,8 +72,8 @@ import {
     PROPOSED_SYNONYM_ATTRIBUTE_KEY,
     QueryGroundingCandidatesByVector,
     RegisterCanonGraphConceptVectorSyncHook,
-    RenderConceptEmbeddingText,
     ResetCanonAdminNoticeThrottleForTests,
+    ResetCanonConceptEmbedFailureCooldownForTests,
     ResolveCanonConceptsEntityDocument,
     ResolveCanonGroundingEntityDocuments,
     type IConceptResolutionModel,
@@ -110,6 +111,7 @@ import {
     CanonW1BV7DeterministicEmbeddings,
     CanonW1BV7WritableVectorDB,
     CreateW1BV7DeterministicEmbedder,
+    ProbeColocatedVectorSupport,
     SharedNormalizedTokens,
     W1B_V7_EMBEDDING_DRIVER,
     W1B_V7_VECTOR_DB_CLASS,
@@ -404,16 +406,31 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     ConceptTypeID: policyType,
                 });
 
-                // D68: Seed REAL Status: 'Rejected' in the database (zero stubbing of LoadRejectedConceptIDs!)
+                // D68: Seed REAL Status: 'Rejected' with Synonyms in DB (zero stubbing of LoadRejectedConceptIDs!)
                 const rejectedName = `Rejected Penalty Rule ${s}`;
+                const rejectedSynonym = `Banned Penalty Alias ${s}`;
                 const rejectedConcept = await SeedConcept(ctx, fixture.Graph, {
                     Name: rejectedName,
                     Status: 'Rejected',
                     Origin: 'Inferred',
+                    Synonyms: [rejectedSynonym],
                     Description: 'Previously rejected penalty concept.',
                     ConceptTypeID: policyType,
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, rejectedConcept.ID, fixture.Chunks[0].ID);
+
+                // D68(b): Seed an UNREADABLE Rejected concept (provenance in restricted Source A) so vector match blocks silently with ZERO leak.
+                const restrictedFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-rej-hidden`, graph: fixture.Graph, chunkTexts: [`Hidden restricted rejection anchor ${s}.`] });
+                const hiddenRejectedName = `Hidden Secret Rejected ${s}`;
+                const hiddenRejectedDesc = `SECRET-REJECTED-TEXT-${s}`;
+                const hiddenRejectedConcept = await SeedConcept(ctx, fixture.Graph, {
+                    Name: hiddenRejectedName,
+                    Status: 'Rejected',
+                    Origin: 'Inferred',
+                    Description: hiddenRejectedDesc,
+                    ConceptTypeID: policyType,
+                });
+                await SeedSourcedFrom(ctx, fixture.Graph, hiddenRejectedConcept.ID, restrictedFixture.Chunks[0].ID);
 
                 // D68 control: Deprecated concept must NEVER be treated as Rejected by LoadRejectedConceptIDs!
                 const deprecatedConcept = await SeedConcept(ctx, fixture.Graph, {
@@ -425,11 +442,11 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 });
                 const dbRejectedCheck = await LoadRejectedConceptIDs(
                     fixture.Graph.ID,
-                    [rejectedConcept.ID, deprecatedConcept.ID, approvedConcept.ID],
+                    [rejectedConcept.ID, hiddenRejectedConcept.ID, deprecatedConcept.ID, approvedConcept.ID],
                     ctx.Provider,
                     ctx.User,
                 );
-                Assert(dbRejectedCheck.Has(rejectedConcept.ID), 'Real LoadRejectedConceptIDs must detect DB Status=Rejected');
+                Assert(dbRejectedCheck.Has(rejectedConcept.ID) && dbRejectedCheck.Has(hiddenRejectedConcept.ID), 'Real LoadRejectedConceptIDs must detect DB Status=Rejected');
                 Assert(!dbRejectedCheck.Has(deprecatedConcept.ID), 'Real LoadRejectedConceptIDs must NEVER treat Status=Deprecated as Rejected (D68)');
                 Assert(!dbRejectedCheck.Has(approvedConcept.ID), 'Real LoadRejectedConceptIDs must not flag Approved concept');
 
@@ -443,6 +460,8 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const rejectedBroaderName = `Penalty Umbrella ${s}`;
                 const rejectedNarrowerName = `Penalty Subtype ${s}`;
                 const rejectedConflictsName = `Penalty Counter Rule ${s}`;
+                const hiddenRejectedParaphrase = `Unreadable Rejected Paraphrase ${s}`;
+                const hiddenParaphraseVec = embedder.EmbedTextSync(hiddenRejectedParaphrase);
 
                 const makeHarness = () =>
                     BuildDeterministicDbVectorAdapter(ctx, store, {
@@ -452,8 +471,9 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                             [fixture.Chunks[1].VectorRecordID!, chunk1Vec],
                         ]),
                         ConceptVectors: [
-                            { GraphID: fixture.Graph.ID, ConceptID: approvedConcept.ID, Vector: embedder.EmbedTextSync(RenderConceptEmbeddingText({ Name: approvedName, ConceptType: 'Policy', Description: approvedConcept.Description })), ForcedScore: 0.93 },
+                            { GraphID: fixture.Graph.ID, ConceptID: approvedConcept.ID, Vector: embedder.EmbedTextSync(`${approvedName} ${approvedConcept.Description ?? ''}`), ForcedScore: 0.93 },
                             { GraphID: fixture.Graph.ID, ConceptID: rejectedConcept.ID, Vector: chunk1Vec, ForcedScore: 0.91 },
+                            { GraphID: fixture.Graph.ID, ConceptID: hiddenRejectedConcept.ID, Vector: hiddenParaphraseVec },
                         ],
                         SettingsOverrides: { PromptConceptMinScore: 0.35, ConceptMatchMinScore: 0.50 },
                         ResolveConceptVerdict: (req) => {
@@ -480,10 +500,21 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req) => {
                         if (req.Section.Sequence === 0) {
-                            // D68 exact-name test: re-emitting the exact name of a Rejected concept + edges writes NOTHING!
+                            // D68(a)+(b): re-emitting Rejected name in DIFFERENT CASE, Rejected SYNONYM in different case,
+                            // and a paraphrase of an UNREADABLE Rejected concept must ALL write ZERO rows/edges!
+                            const upperRejectedName = rejectedName.toUpperCase();
+                            const mixedCaseSynonym = rejectedSynonym.toLowerCase();
                             return {
-                                Concepts: [ModelConcept(rejectedName, { Description: 'Re-proposed exact name of rejected concept.' })],
-                                Edges: [ModelSourcedFromSection(rejectedName)],
+                                Concepts: [
+                                    ModelConcept(upperRejectedName, { Description: 'Case-varied re-proposal of rejected concept.' }),
+                                    ModelConcept(mixedCaseSynonym, { Description: 'Synonym of rejected concept.' }),
+                                    ModelConcept(hiddenRejectedParaphrase, { Description: 'Paraphrase of unreadable rejected concept.' }),
+                                ],
+                                Edges: [
+                                    ModelSourcedFromSection(upperRejectedName),
+                                    ModelSourcedFromSection(mixedCaseSynonym),
+                                    ModelSourcedFromSection(hiddenRejectedParaphrase),
+                                ],
                                 ModelResolved: true,
                                 CostUSD: 0.001,
                             };
@@ -513,18 +544,24 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const overlay = { Enabled: true, GraphID: fixture.Graph.ID };
 
                 // Run 1
-                const run1 = await stage.Run(
-                    BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store, CanonVectorAdapter: makeHarness().Adapter, ModelExtractor: extractor }),
-                );
+                const run1Harness = makeHarness();
+                const run1Logs: string[] = [];
+                const run1Ctx = BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store, CanonVectorAdapter: run1Harness.Adapter, ModelExtractor: extractor });
+                run1Ctx.Log = { Info: (m) => run1Logs.push(m), Warning: (m) => run1Logs.push(m), Error: (m) => run1Logs.push(m) };
+                const run1 = await stage.Run(BuildWorkingRecord(fixture, []), run1Ctx);
                 AssertEqual(run1.Status, 'Complete', `Run 1 must complete: ${run1.Message ?? ''}`);
 
                 const conceptsAfterRun1 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
-                // Only the 3 pre-seeded concepts (approved, rejected, deprecated) may exist — ZERO new concept rows!
-                AssertEqual(conceptsAfterRun1.length, 3, `D68: ALL 4 verdicts against Rejected + exact-name match + Approved same must write ZERO new concept rows, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
-                for (const forbidden of [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName]) {
+                // Only the 4 pre-seeded concepts (approved, rejected, hiddenRejected, deprecated) may exist — ZERO new concept rows!
+                AssertEqual(conceptsAfterRun1.length, 4, `D68: ALL 4 verdicts + mixed-case exact-name + synonym + unreadable rejected + Approved same must write ZERO new concept rows, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
+                for (const forbidden of [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName, hiddenRejectedParaphrase, rejectedSynonym.toLowerCase()]) {
                     Assert(!conceptsAfterRun1.some((c) => c.Name === forbidden), `Concept '${forbidden}' must NOT be written (D68)`);
                 }
+                const matcherLeakCheck = JSON.stringify(run1Harness.MatcherRequests);
+                const logsLeakCheck = run1Logs.join('\n');
+                const hiddenIdToken = hiddenRejectedConcept.ID.toLowerCase();
+                Assert(!matcherLeakCheck.includes(hiddenRejectedName) && !matcherLeakCheck.includes(hiddenRejectedDesc) && !matcherLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into matcher prompt');
+                Assert(!logsLeakCheck.includes(hiddenRejectedName) && !logsLeakCheck.includes(hiddenRejectedDesc) && !logsLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into logs');
                 const approvedNow = conceptsAfterRun1.find((c) => UUIDsEqual(c.ID, approvedConcept.ID));
                 Assert(approvedNow != null, 'Approved concept must still exist');
                 AssertEqual(JSON.stringify(SnapshotConcept(approvedNow!)), approvedSnapshotBefore, 'Approved concept row must remain byte-for-byte unchanged');
@@ -544,8 +581,8 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     `SourcedFrom edge Attributes must record '${PROPOSED_SYNONYM_ATTRIBUTE_KEY}' = '${paraphraseName}', got ${approvedChunk1Edge!.Attributes ?? 'null'}`,
                 );
 
-                // ZERO new edges beyond the 1 pre-seeded Chunk[0] SourcedFrom edge + 1 Approved Chunk[1] SourcedFrom edge!
-                AssertEqual(edgesAfterRun1.length, 2, `D68: Rejected verdicts & exact-name match must write ZERO edges, got ${JSON.stringify(edgesAfterRun1.map((e) => `${e.EdgeType}:${e.SourceRecordID}->${e.TargetRecordID}`))}`);
+                // ZERO new edges beyond the 2 pre-seeded SourcedFrom edges + 1 Approved Chunk[1] SourcedFrom edge!
+                AssertEqual(edgesAfterRun1.length, 3, `D68: Rejected verdicts, synonyms, case-varied names & unreadable rejected must write ZERO edges, got ${JSON.stringify(edgesAfterRun1.map((e) => `${e.EdgeType}:${e.SourceRecordID}->${e.TargetRecordID}`))}`);
 
                 // Run 2 (remove hashes so section re-runs on the SAME content) — idempotent!
                 const snapshotConceptsRun1 = JSON.stringify(
@@ -632,7 +669,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
 
-                const targetedConceptFilterRe = /(\[?id\]?\s*(=|in\b)|\[?name\]?\s*(=|in\b))/i;
+                const targetedConceptFilterRe = /(\[?id\]?\s*(=|in\b)|"?\[?name\]?"?\s*\)?\s*(=|in\b)|"?\[?status\]?"?\s*=\s*'rejected')/i;
                 const badConceptQueries = observedQueries.filter((q) => q.EntityName === 'MJ: Graph Concepts' && (q.IgnoreMaxRows || !targetedConceptFilterRe.test(q.ExtraFilter)));
                 AssertEqual(badConceptQueries.length, 0, `GraphStage must NEVER issue an unfiltered GraphID-only or IgnoreMaxRows query on MJ: Graph Concepts, saw: ${JSON.stringify(badConceptQueries)}`);
 
@@ -698,10 +735,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
         },
     },
 
-    // W1B_V7: Deterministic test-embedder vector store wiring verification (NOT semantic meaning — Finding 121)
+    // W1B_V7: Deterministic test-embedder vector store wiring verification (NOT semantic meaning — Finding 121/168)
     {
         Id: `${BUNDLE}.W1B_V7`,
-        Name: 'W1B_V7: Real vector store wiring with deterministic test embedder (no stub adapter, not semantic meaning) verifies index sync, null concept DocumentText privacy, edit re-sync, Delete() cleanup, single-concept failure isolation, and grounding sync',
+        Name: 'W1B_V7: Vector store wiring with deterministic test embedder (uses host colocated store when available, otherwise in-memory VectorDBBase fallback; no stub adapter, not semantic meaning) verifies index sync, null concept DocumentText privacy, edit re-sync, Delete() cleanup, durable embed-failure marker, and grounding sync',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -714,13 +751,29 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const indexName = `w1b_v7_idx_${safeTag}`;
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
 
-                // 1. Provision colocated MJ: Vector Databases + deterministic Embeddings model + strict prompt + real Vector Index.
-                const dbRes = await rv.RunView<MJVectorDatabaseEntity>(
-                    { EntityName: 'MJ: Vector Databases', ExtraFilter: `ClassKey = '${EscapeSQLString(targetClassKey)}'`, ResultType: 'entity_object', MaxRows: 1 },
-                    ctx.User,
-                );
-                Assert(dbRes.Success, `RunView MJ: Vector Databases failed: ${dbRes.ErrorMessage}`);
-                const vectorDBRow = dbRes.Results[0] ?? (await saveThrowawayEntity<MJVectorDatabaseEntity>(ctx, cleanups, 'MJ: Vector Databases', (e) => { e.Name = `W1B V7 ${targetClassKey} ${s} ${FIXTURE_TAG}`; e.ClassKey = targetClassKey; }));
+                // 1. Probe host colocated vector support BEFORE saving any MJ: Vector Indexes row so
+                // MJVectorIndexEntityServer's detached createIndexInProvider() never races on fallback (Finding 168).
+                const colocatedProbe = await ProbeColocatedVectorSupport(targetClassKey, ctx.Provider, `w1b_v7_probe_${safeTag}`);
+                const vectorBackend: 'colocated-native' | 'fallback-in-memory-vector-db' = colocatedProbe.Supported
+                    ? 'colocated-native'
+                    : 'fallback-in-memory-vector-db';
+                const expectedClassKey = colocatedProbe.Supported ? targetClassKey : W1B_V7_VECTOR_DB_CLASS;
+
+                let vectorDBRow: MJVectorDatabaseEntity;
+                if (colocatedProbe.Supported) {
+                    const dbRes = await rv.RunView<MJVectorDatabaseEntity>(
+                        { EntityName: 'MJ: Vector Databases', ExtraFilter: `ClassKey = '${EscapeSQLString(targetClassKey)}'`, ResultType: 'entity_object', MaxRows: 1 },
+                        ctx.User,
+                    );
+                    Assert(dbRes.Success, `RunView MJ: Vector Databases failed: ${dbRes.ErrorMessage}`);
+                    vectorDBRow = dbRes.Results[0] ?? (await saveThrowawayEntity<MJVectorDatabaseEntity>(ctx, cleanups, 'MJ: Vector Databases', (e) => { e.Name = `W1B V7 ${targetClassKey} ${s} ${FIXTURE_TAG}`; e.ClassKey = targetClassKey; }));
+                } else {
+                    // Saved BEFORE vectorIndex so LIFO teardown deletes vectorIndex BEFORE fallbackDB (zero PG FK error!).
+                    vectorDBRow = await saveThrowawayEntity<MJVectorDatabaseEntity>(
+                        ctx, cleanups, 'MJ: Vector Databases',
+                        (e) => { e.Name = `W1B V7 InMemory VectorDB ${s} ${FIXTURE_TAG}`; e.ClassKey = W1B_V7_VECTOR_DB_CLASS; },
+                    );
+                }
 
                 const [mtRes, mvTemplateRes, promptTemplateRes] = await Promise.all([
                     rv.RunView<Pick<MJAIModelTypeEntity, 'ID'>>({ EntityName: 'MJ: AI Model Types', Fields: ['ID'], ExtraFilter: `Name = 'Embeddings'`, ResultType: 'simple', MaxRows: 1 }, ctx.User),
@@ -746,18 +799,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
 
                 await saveThrowawayEntity<MJAIPromptModelEntity>(ctx, cleanups, 'MJ: AI Prompt Models', (e) => { e.PromptID = prompt.ID; e.ModelID = model.ID; e.VendorID = mvTemplateRes.Results[0].VendorID; e.Priority = 10; e.Status = 'Active'; });
 
-                // Register fallbackDB cleanup BEFORE vectorIndex so LIFO teardown deletes vectorIndex BEFORE fallbackDB (zero PG FK error!).
-                let fallbackDBToDelete: MJVectorDatabaseEntity | null = null;
-                cleanups.push(async () => {
-                    if (fallbackDBToDelete) {
-                        await DeleteRecordChangesForRecord(ctx, 'MJ: Vector Databases', fallbackDBToDelete.ID);
-                        await fallbackDBToDelete.Delete();
-                    }
-                });
-
+                // Set ExternalID = indexName so MJVectorIndexEntityServer adopts the row without spawning a detached CreateIndex race.
                 const vectorIndex = await saveThrowawayEntity<MJVectorIndexEntity>(
                     ctx, cleanups, 'MJ: Vector Indexes',
-                    (e) => { e.Name = indexName; e.VectorDatabaseID = vectorDBRow.ID; e.EmbeddingModelID = model.ID; e.Dimensions = DEFAULT_TEST_EMBEDDING_DIMENSIONS; },
+                    (e) => { e.Name = indexName; e.ExternalID = indexName; e.VectorDatabaseID = vectorDBRow.ID; e.EmbeddingModelID = model.ID; e.Dimensions = DEFAULT_TEST_EMBEDDING_DIMENSIONS; },
                     async (e) => { await DeleteEntitiesByFilter(ctx, 'MJ: Entity Record Documents', `VectorIndexID = '${EscapeSQLString(e.ID)}'`); },
                 );
                 cleanups.push(async () => { InvalidateCanonVectorSyncCache(); await AIEngine.Instance.Config(true, ctx.User, ctx.Provider); });
@@ -772,30 +817,14 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     [CANON_VECTOR_SETTING_KEYS.ConceptMatchMinScore]: 0.50,
                     [CANON_VECTOR_SETTING_KEYS.PromptGroundingMinScore]: 0.01,
                 };
-                let resolved = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider, settingOverrides);
-                Assert(IsCanonEmbeddingConfigResolved(resolved), `W1B_V7 resolver must resolve on ${targetClassKey}: ${!IsCanonEmbeddingConfigResolved(resolved) ? `${resolved.Code}: ${resolved.AdminDetail}` : ''}`);
+                const resolved = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider, settingOverrides);
+                Assert(IsCanonEmbeddingConfigResolved(resolved), `[backend=${vectorBackend}] W1B_V7 resolver must resolve on ${expectedClassKey}: ${!IsCanonEmbeddingConfigResolved(resolved) ? `${resolved.Code}: ${resolved.AdminDetail}` : ''}`);
                 if (!IsCanonEmbeddingConfigResolved(resolved)) return;
+                AssertEqual(resolved.VectorDatabase.ClassKey, expectedClassKey, `[backend=${vectorBackend}] Expected VectorDB ClassKey '${expectedClassKey}', got '${resolved.VectorDatabase.ClassKey}'`);
 
-                let vectorBackend: 'colocated-native' | 'fallback-in-memory-vector-db' = 'colocated-native';
-                let createIdxRes = await resolved.VectorDB.CreateIndex({ id: resolved.IndexName, dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS, metric: 'cosine' });
-                if (!createIdxRes.success && /major version|pgvector|extension|vector type|unavailable/i.test(createIdxRes.message ?? '')) {
-                    vectorBackend = 'fallback-in-memory-vector-db';
-                    const fallbackDB = await ctx.Provider.GetEntityObject<MJVectorDatabaseEntity>('MJ: Vector Databases', ctx.User);
-                    fallbackDB.NewRecord();
-                    fallbackDB.Name = `W1B V7 VectorDB ${s}`;
-                    fallbackDB.ClassKey = W1B_V7_VECTOR_DB_CLASS;
-                    Assert(await fallbackDB.Save(), `Failed saving fallback VectorDB: ${fallbackDB.LatestResult?.CompleteMessage}`);
-                    fallbackDBToDelete = fallbackDB;
-                    vectorIndex.VectorDatabaseID = fallbackDB.ID;
-                    Assert(await vectorIndex.Save(), `Failed switching VectorIndex to fallback VectorDB: ${vectorIndex.LatestResult?.CompleteMessage}`);
-                    await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
-                    resolved = await CanonEmbeddingConfigResolver.Resolve(ctx.User, ctx.Provider, settingOverrides);
-                    Assert(IsCanonEmbeddingConfigResolved(resolved), `W1B_V7 fallback VectorDB must resolve`);
-                    if (!IsCanonEmbeddingConfigResolved(resolved)) return;
-                    createIdxRes = await resolved.VectorDB.CreateIndex({ id: resolved.IndexName, dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS, metric: 'cosine' });
-                }
-                Assert(createIdxRes.success, `[backend=${vectorBackend}] CreateIndex('${resolved.IndexName}') failed: ${createIdxRes.message}`);
-                const backendBanner = `[W1B_V7] vectorBackend=${vectorBackend} (target=${targetClassKey}, classKey=${resolved.VectorDatabase.ClassKey})`;
+                const createIdxRes = await resolved.VectorDB.CreateIndex({ id: resolved.IndexName, dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS, metric: 'cosine' });
+                Assert(createIdxRes.success, `[backend=${vectorBackend}] CreateIndex('${resolved.IndexName}') on ${resolved.VectorDatabase.ClassKey} failed: ${createIdxRes.message}`);
+                const backendBanner = `[W1B_V7] vectorBackend=${vectorBackend} (target=${targetClassKey}, actualClassKey=${resolved.VectorDatabase.ClassKey}${colocatedProbe.Reason ? `, fallbackReason=${colocatedProbe.Reason}` : ''})`;
                 LogStatus(backendBanner);
                 console.log(backendBanner);
 
@@ -875,14 +904,23 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const erdAfter = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'DocumentText' | 'VectorJSON'>>({ EntityName: 'MJ: Entity Record Documents', Fields: ['DocumentText', 'VectorJSON'], ExtraFilter: erdFilter, ResultType: 'simple', MaxRows: 1 }, ctx.User);
                 Assert(erdAfter.Success && erdAfter.Results.length === 1 && erdAfter.Results[0].DocumentText === null && erdAfter.Results[0].VectorJSON !== erdBefore.Results[0].VectorJSON, `[backend=${vectorBackend}] Edited concept ERD must keep DocumentText = null (Finding 147) and update VectorJSON`);
 
-                // 5. Finding 121: 1 bad/unembeddable concept does NOT block healthy sibling concepts + concept Delete() removes vector & ERD row!
+                // 5. Finding 121: 1 bad/unembeddable concept writes durable ERD marker (zero retry after restart) & does NOT block healthy sibling + concept Delete() cleans up!
                 CanonW1BV7DeterministicEmbeddings.FailOnSubstrings.add(poisonToken);
-                await SeedConcept(ctx, fixture.Graph, { Name: `Unembeddable Poison Concept ${s}`, Status: 'Proposed', Origin: 'Inferred', Description: `Triggers embed failure ${poisonToken}`, ConceptTypeID: policyType });
+                const poisonConcept = await SeedConcept(ctx, fixture.Graph, { Name: `Unembeddable Poison Concept ${s}`, Status: 'Proposed', Origin: 'Inferred', Description: `Triggers embed failure ${poisonToken}`, ConceptTypeID: policyType });
                 const healthySibling = await SeedConcept(ctx, fixture.Graph, { Name: `Healthy Sibling Concept ${s}`, Status: 'Proposed', Origin: 'Inferred', Description: 'Standard governance policy for healthy sync.', ConceptTypeID: policyType });
 
                 const resilientRes = await EnsureCanonConceptsIndexedForGraph(fixture.Graph.ID, resolved, ctx.User, ctx.Provider, undefined, { Force: true });
                 AssertEqual(resilientRes.SyncedCount, 1, `[backend=${vectorBackend}] Healthy sibling must still sync when 1 bad concept fails`);
                 AssertEqual(resilientRes.FailedCount, 1, `[backend=${vectorBackend}] Exactly 1 bad concept must be recorded as failed`);
+                const poisonERD = await rv.RunView<Pick<MJEntityRecordDocumentEntity, 'VectorID' | 'VectorJSON' | 'DocumentText'>>(
+                    { EntityName: 'MJ: Entity Record Documents', Fields: ['VectorID', 'VectorJSON', 'DocumentText'], ExtraFilter: `EntityDocumentID = '${EscapeSQLString(conceptsDoc!.ID)}' AND VectorIndexID = '${EscapeSQLString(vectorIndex.ID)}' AND LOWER(RecordID) = '${EscapeSQLString(poisonConcept.ID.toLowerCase())}'`, ResultType: 'simple', MaxRows: 1, BypassCache: true },
+                    ctx.User,
+                );
+                Assert(poisonERD.Success && poisonERD.Results.length === 1 && poisonERD.Results[0].VectorJSON === null && poisonERD.Results[0].DocumentText === null && (poisonERD.Results[0].VectorID ?? '').startsWith(EMBED_FAILED_VECTOR_ID_PREFIX), `[backend=${vectorBackend}] Failed concept must persist durable ERD marker with null VectorJSON & DocumentText`);
+                ResetCanonConceptEmbedFailureCooldownForTests();
+                const restartRes = await EnsureCanonConceptsIndexedForGraph(fixture.Graph.ID, resolved, ctx.User, ctx.Provider, undefined, { Force: true });
+                AssertEqual(restartRes.SyncedCount, 0, `[backend=${vectorBackend}] Durable ERD marker must prevent retry after restart`);
+                AssertEqual(restartRes.FailedCount, 0, `[backend=${vectorBackend}] Durable ERD marker must prevent re-failing after restart`);
 
                 const siblingVectorID = BuildEntityDocumentVectorID(conceptsDoc!.ID, healthySibling.ID, conceptsDoc!.VectorIdStrategy);
                 const siblingBeforeVecs = await FetchStoredVectors(resolved.VectorDB, resolved.IndexName, [siblingVectorID], resolved.ProviderConfig);

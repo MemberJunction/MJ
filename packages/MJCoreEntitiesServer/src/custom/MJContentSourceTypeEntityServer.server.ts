@@ -15,23 +15,60 @@ import {
     MJContentSourceTypeEntity,
     ValidateGraphOverlayConfigShape,
 } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
+
+/** Clear migration message when `GraphOverlay` is placed on `MJ: Content Source Types` (Finding 155). */
+export const CONTENT_SOURCE_TYPE_GRAPH_OVERLAY_ERROR =
+    'GraphOverlay settings belong on MJ: Content Sources, not MJ: Content Source Types; remove GraphOverlay from Content Source Type configuration.';
 
 /**
  * Pure validation helper for `MJ: Content Source Types.Configuration` (Finding 155):
- * rejects malformed JSON, any `GraphOverlay.Enabled` flag (graph building may only be enabled on
- * individual Content Sources), and all legacy enablement keys.
+ * rejects malformed JSON, any `GraphOverlay` settings (even `Enabled: false`), and all legacy
+ * enablement keys (`EnableGraphOverlay`, `Options.GraphOverlay`).
  */
 export function ValidateContentSourceTypeGraphOverlayConfig(
     configuration: string | null | undefined,
 ): ValidationErrorInfo[] {
-    const shapeCheck = ValidateGraphOverlayConfigShape(configuration, { IsContentSourceType: true });
-    if (shapeCheck.Valid) {
+    if (configuration == null || configuration.trim().length === 0) {
         return [];
     }
-    return shapeCheck.Errors.map(
-        (message) => new ValidationErrorInfo('Configuration', message, configuration ?? null, ValidationErrorType.Failure),
-    );
+    const parsed = SafeJSONParse<Record<string, unknown>>(configuration.trim());
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return [
+            new ValidationErrorInfo(
+                'Configuration',
+                'Configuration must be a valid JSON object.',
+                configuration,
+                ValidationErrorType.Failure,
+            ),
+        ];
+    }
+
+    const errors: ValidationErrorInfo[] = [];
+    const hasGraphOverlay = 'GraphOverlay' in parsed && parsed['GraphOverlay'] !== undefined;
+    if (hasGraphOverlay) {
+        errors.push(
+            new ValidationErrorInfo(
+                'Configuration',
+                CONTENT_SOURCE_TYPE_GRAPH_OVERLAY_ERROR,
+                configuration,
+                ValidationErrorType.Failure,
+            ),
+        );
+    }
+
+    // Check remaining legacy keys (e.g., top-level EnableGraphOverlay or Options.GraphOverlay) without
+    // duplicating or emitting misleading "cannot be enabled" errors for GraphOverlay itself.
+    const rest: Record<string, unknown> = { ...parsed };
+    delete rest['GraphOverlay'];
+    const shapeCheck = ValidateGraphOverlayConfigShape(rest, { IsContentSourceType: true });
+    if (!shapeCheck.Valid) {
+        for (const message of shapeCheck.Errors) {
+            errors.push(new ValidationErrorInfo('Configuration', message, configuration, ValidationErrorType.Failure));
+        }
+    }
+
+    return errors;
 }
 
 /**

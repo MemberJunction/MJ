@@ -17,6 +17,7 @@ import { LogError, RunView } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
+    ApplicationSettingEngine,
     MJContentItemChunkEntity,
     MJContentItemEntity,
     MJContentItemTagEntity,
@@ -36,13 +37,14 @@ import {
     WorkingRecord,
 } from '@memberjunction/content-pipeline-base';
 import {
+    CANON_MEDIA_SETTING_KEYS,
     ContentMediaLoadError,
     ContentMediaLoader,
     IsNonTextModality,
     type LoadMediaOptions,
     type MediaLoaderLimits,
     NormalizeGraphModality,
-    ResolveMediaLoaderLimits,
+    ResolveMediaLoaderLimitsDetailed,
 } from '../ContentMediaLoader.js';
 import { WhereEqual } from '../Filters.js';
 import { SelectPrimaryPromptModelCandidate } from '../ManagedPromptConceptSynthesizer.js';
@@ -232,16 +234,60 @@ export async function LoadChunksForGraphRecord(
 }
 
 /**
- * Resolves effective media limits from `context.Configuration['MediaLimits']` and the active
- * extraction prompt's selected primary model candidate (`SelectPrimaryPromptModelCandidate`,
- * shared with `ManagedPromptConceptSynthesizer.CheckMultimodalModelSupport`) (Finding 139).
- * Logs a warning whenever `AIEngine` is unloaded or driver metadata is unavailable so fallback
- * limits are never applied silently.
+ * Reads optional positive numeric `canon.media.*` Application Settings when available (Finding 139).
  */
-function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits {
+async function readConfiguredMediaLimitSettings(context: StageContext): Promise<MediaLoaderLimits> {
+    const appSettings = ApplicationSettingEngine.Instance;
+    if (!appSettings.Loaded && context.Provider && 'RunView' in context.Provider) {
+        try {
+            await appSettings.Config(false, context.ContextUser, context.Provider);
+        } catch (err) {
+            LogError(
+                `[GraphStageSectionLoader] Failed to load ApplicationSettingEngine for canon.media.* settings: ${err instanceof Error ? err.message : String(err)}`,
+                null,
+                err,
+            );
+            return {};
+        }
+    }
+    if (!appSettings.Loaded) {
+        return {};
+    }
+    const readPositiveIntSetting = (key: string): number | undefined => {
+        const raw = appSettings.GetSetting(key);
+        if (typeof raw !== 'string' || raw.trim().length === 0) {
+            return undefined;
+        }
+        const parsed = Number(raw.trim());
+        return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : undefined;
+    };
+    const maxBytes = readPositiveIntSetting(CANON_MEDIA_SETTING_KEYS.MaxBytesPerBlock);
+    const maxBlocks = readPositiveIntSetting(CANON_MEDIA_SETTING_KEYS.MaxBlocksPerSection);
+    const maxTotal = readPositiveIntSetting(CANON_MEDIA_SETTING_KEYS.MaxTotalBytesPerCall);
+    return {
+        ...(maxBytes !== undefined ? { MaxBytesPerBlock: maxBytes } : {}),
+        ...(maxBlocks !== undefined ? { MaxBlocksPerSection: maxBlocks } : {}),
+        ...(maxTotal !== undefined ? { MaxTotalBytesPerCall: maxTotal } : {}),
+    };
+}
+
+/**
+ * Resolves effective media limits from `context.Configuration['MediaLimits']`, `ApplicationSetting`
+ * (`canon.media.*`), and the active extraction prompt's selected primary model candidate
+ * (`SelectPrimaryPromptModelCandidate`, shared with `ManagedPromptConceptSynthesizer`) (Finding 139).
+ * Logs an explicit `LogError` + `context.Log.Warning` whenever `AIEngine` is unloaded or driver
+ * capability metadata is unavailable so hardcoded code defaults are never applied silently.
+ */
+async function resolveMediaLimitsForContext(context: StageContext): Promise<MediaLoaderLimits> {
     const rawLimits = context.Configuration['MediaLimits'];
     const explicitLimits: MediaLoaderLimits =
         rawLimits && typeof rawLimits === 'object' ? (rawLimits as MediaLoaderLimits) : {};
+    const appSettingLimits = await readConfiguredMediaLimitSettings(context);
+    const configuredOverrides: MediaLoaderLimits = {
+        MaxBytesPerBlock: explicitLimits.MaxBytesPerBlock ?? appSettingLimits.MaxBytesPerBlock,
+        MaxBlocksPerSection: explicitLimits.MaxBlocksPerSection ?? appSettingLimits.MaxBlocksPerSection,
+        MaxTotalBytesPerCall: explicitLimits.MaxTotalBytesPerCall ?? appSettingLimits.MaxTotalBytesPerCall,
+    };
     let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
     let fallbackReason: string | null = null;
     const engine = AIEngine.Instance;
@@ -275,14 +321,18 @@ function resolveMediaLimitsForContext(context: StageContext): MediaLoaderLimits 
             }
         }
     }
-    const resolved = ResolveMediaLoaderLimits(driverCaps, explicitLimits);
-    if (fallbackReason && explicitLimits.MaxBytesPerBlock == null) {
-        context.Log.Warning(
-            `GraphStageSectionLoader: using fallback media limits (${resolved.MaxBytesPerBlock} bytes/block, ` +
-                `${resolved.MaxTotalBytesPerCall} bytes/call) because ${fallbackReason}`,
-        );
+    const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, configuredOverrides);
+    if (detailed.UsedFallbackDefaults || (fallbackReason && configuredOverrides.MaxBytesPerBlock == null)) {
+        const reasonDetail = fallbackReason ?? `missing driver capability field(s): [${detailed.FallbackFields.join(', ')}]`;
+        const notice =
+            `[GraphStageSectionLoader] Driver media limits unavailable (${reasonDetail}); ` +
+            `applying fallback media limits (${detailed.Limits.MaxBytesPerBlock} bytes/block, ` +
+            `${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call). ` +
+            `Load AIEngine with file-capable driver metadata or configure MediaLimits / canon.media.* Application Settings.`;
+        LogError(notice);
+        context.Log.Warning(notice);
     }
-    return resolved;
+    return detailed.Limits;
 }
 
 /**
@@ -303,24 +353,15 @@ async function hydrateChunksWithMedia(
         return [...chunks];
     }
 
-    const limits = resolveMediaLimitsForContext(context);
+    const limits = await resolveMediaLimitsForContext(context);
     const allowedHostsRaw = context.Configuration['AllowedRemoteMediaHosts'];
     const allowedRemoteMediaHosts = Array.isArray(allowedHostsRaw)
         ? allowedHostsRaw.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
         : undefined;
-    const resolveDnsRaw = context.Configuration['ResolveDns'];
-    const resolveDns =
-        typeof resolveDnsRaw === 'function' ? (resolveDnsRaw as LoadMediaOptions['ResolveDns']) : undefined;
     const loader = new ContentMediaLoader({
         ...limits,
         ...(allowedRemoteMediaHosts ? { AllowedRemoteMediaHosts: allowedRemoteMediaHosts } : {}),
-        ...(resolveDns ? { ResolveDns: resolveDns } : {}),
     });
-    const fetchMediaRaw = context.Configuration['FetchMedia'];
-    const fetchMedia =
-        typeof fetchMediaRaw === 'function'
-            ? (fetchMediaRaw as LoadMediaOptions['FetchMedia'])
-            : undefined;
     let fallbackFileID: string | null | undefined;
     const resolveFallbackFileID = async (): Promise<string | null> => {
         if (fallbackFileID !== undefined) {
@@ -372,7 +413,6 @@ async function hydrateChunksWithMedia(
             ...(limits.MaxBytesPerBlock != null ? { MaxBytes: limits.MaxBytesPerBlock } : {}),
             ...(limits.MaxBlocksPerSection != null ? { MaxBlocksPerSection: limits.MaxBlocksPerSection } : {}),
             ...(limits.MaxTotalBytesPerCall != null ? { MaxTotalBytesPerCall: limits.MaxTotalBytesPerCall } : {}),
-            ...(fetchMedia ? { FetchMedia: fetchMedia } : {}),
         };
         try {
             let mediaBlocks: GraphExtractionMediaBlock[] = [];

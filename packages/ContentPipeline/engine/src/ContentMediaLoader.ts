@@ -3,25 +3,28 @@
  * (Canon Slice 1b.4 / D66).
  *
  * Resolves typed {@link GraphExtractionMediaBlock} payloads from in-memory extensions or persisted
- * `MJ: Files` rows via `FileStorageEngine`, checking `Driver.GetObjectMetadata` before reading and
- * enforcing a streaming byte ceiling via `Driver.GetObjectStream` whenever available (Finding 139).
+ * `MJ: Files` rows via `FileStorageEngine`, checking `Driver.GetObjectMetadata` first and enforcing
+ * a streaming byte ceiling via `Driver.GetObjectStream` whenever available (Finding 139).
  *
- * SSRF protection (Finding 152 / D56): server-side HTTP fetching of untrusted document `http(s)://`
- * URLs is DISABLED by default. Without explicit `AllowedRemoteMediaHosts`, remote URLs are returned
- * as URL-reference blocks hashed by URL + storage/provider validators (`ETag`, `LastModified`,
- * `ContentLength`); remote target mutation without validator change is not detected when remote
- * fetch is disabled. Opt-in `AllowedRemoteMediaHosts` validates every host + redirect hop (max 3),
- * resolves DNS and refuses all private/loopback/link-local/CGNAT/unspecified/multicast/IPv4-mapped
- * IPv6 addresses before connecting, and streams responses with a hard byte ceiling.
+ * SSRF protection (Finding 152 / D56): server-side HTTP fetching of untrusted `http(s)://` URLs is
+ * DISABLED by default (returning URL-reference blocks hashed by URL + validators; remote mutation
+ * without validator change is not detected when remote fetch is disabled). Opt-in
+ * `AllowedRemoteMediaHosts` validates every host + redirect hop (max 3), blocks all private/loopback/
+ * link-local/CGNAT/unspecified/multicast/benchmark/documentation/NAT64/6to4/Teredo/IPv4-compatible/
+ * IPv4-mapped IPs, pins the checked IP directly into Node's `http.request`/`https.request` `lookup`
+ * callback (zero second DNS lookup / DNS rebinding window), and destroys the socket over `MaxFileSize`.
  *
  * @module @memberjunction/content-pipeline
  */
 
 import { createHash } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import type { LookupFunction } from 'node:net';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { CompositeKey, IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { MJFileEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
@@ -46,8 +49,17 @@ export const DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL = 20 * 1024 * 1024; // 20 Mi
 /** Maximum number of manual HTTP redirect hops validated when opt-in allow-listed remote media fetch is enabled (Finding 152). */
 export const MAX_REMOTE_MEDIA_REDIRECTS = 3; // Caps redirect chains to prevent loops and SSRF pivoting across redirect hops
 
+/** Optional `MJ: Application Settings` keys overriding media loader ceilings when configured (Finding 139). */
+export const CANON_MEDIA_SETTING_KEYS = {
+    MaxBytesPerBlock: 'canon.media.maxBytesPerBlock',
+    MaxBlocksPerSection: 'canon.media.maxBlocksPerSection',
+    MaxTotalBytesPerCall: 'canon.media.maxTotalBytesPerCall',
+} as const;
+
 const BASE64_DECODE_NUMERATOR = 3; // 3 raw bytes per 4 base64 characters
 const BASE64_DECODE_DENOMINATOR = 4; // 4 base64 characters per 3 raw bytes
+const HTTP_STATUS_OK_MIN = 200; // Inclusive lower bound for successful HTTP 2xx status codes
+const HTTP_STATUS_OK_MAX = 299; // Inclusive upper bound for successful HTTP 2xx status codes
 const REDIRECT_STATUS_CODES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
@@ -58,61 +70,87 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 
 const VALID_MODALITIES: ReadonlySet<GraphExtractionModality> = new Set(['text', 'image', 'audio', 'video', 'multimodal']);
 
-/** Configurable media limits sourced from driver `GetFileCapabilities()` or explicit settings. */
-export interface MediaLoaderLimits {
-    readonly MaxBytesPerBlock?: number;
-    readonly MaxBlocksPerSection?: number;
-    readonly MaxTotalBytesPerCall?: number;
+/** {@link GraphExtractionMediaBlock} annotated when a linked/remote file's byte size could not be verified (Finding 139). */
+export interface ResolvedGraphExtractionMediaBlock extends GraphExtractionMediaBlock {
+    readonly SizeUnknown?: boolean;
 }
+
+/** Configurable media limits sourced from driver `GetFileCapabilities()` or explicit settings. */
+export interface MediaLoaderLimits { readonly MaxBytesPerBlock?: number; readonly MaxBlocksPerSection?: number; readonly MaxTotalBytesPerCall?: number; }
 
 /** Narrow structural contract for driver capability objects (matches `BaseLLM.GetFileCapabilities()`). */
-export interface DriverFileCapabilitiesLike {
-    readonly MaxFileSize?: number;
-    readonly MaxFileSizeBytes?: number;
-    readonly MaxFilesPerRequest?: number;
-}
+export interface DriverFileCapabilitiesLike { readonly MaxFileSize?: number; readonly MaxFileSizeBytes?: number; readonly MaxFilesPerRequest?: number; }
 
 /** Concrete resolved media limits enforced by {@link ContentMediaLoader}. */
-export interface ResolvedMediaLoaderLimits {
-    readonly MaxBytesPerBlock: number;
-    readonly MaxBlocksPerSection: number;
-    readonly MaxTotalBytesPerCall: number;
+export interface ResolvedMediaLoaderLimits { readonly MaxBytesPerBlock: number; readonly MaxBlocksPerSection: number; readonly MaxTotalBytesPerCall: number; }
+
+/** Detailed limit resolution report indicating whether any limit fell back to code defaults (Finding 139). */
+export interface ResolvedMediaLoaderLimitsResult {
+    readonly Limits: ResolvedMediaLoaderLimits;
+    readonly UsedFallbackDefaults: boolean;
+    readonly FallbackFields: readonly ('MaxBytesPerBlock' | 'MaxBlocksPerSection' | 'MaxTotalBytesPerCall')[];
 }
 
 /** DNS lookup result shape matching `node:dns/promises` `lookup(host, { all: true })`. */
-export interface RemoteDnsAddress {
-    readonly address: string;
-    readonly family: number;
+export interface RemoteDnsAddress { readonly address: string; readonly family: number; }
+
+/** Pinned IP transport request passed to Node `http.request`/`https.request` or the test-only seam (Finding 152). */
+export interface PinnedRemoteHttpRequest { readonly URL: URL; readonly PinnedAddress: string; readonly PinnedFamily: 4 | 6; }
+
+/** Streaming HTTP response returned by the pinned IP transport or test-only seam (Finding 152). */
+export interface PinnedRemoteHttpResponse {
+    readonly StatusCode: number;
+    readonly Headers: Readonly<Record<string, string | string[] | undefined>>;
+    readonly Stream: NodeJS.ReadableStream & { destroy?: (error?: Error) => void };
+    readonly DestroyRequest?: () => void;
+}
+
+/** Explicit test-only network hooks for deterministic SSRF and pinned-IP transport tests (NEVER read from StageContext.Configuration). */
+export interface ContentMediaLoaderTestNetworkHooks {
+    readonly ResolveDns?: (hostname: string) => Promise<readonly RemoteDnsAddress[]>;
+    readonly RequestPinned?: (req: PinnedRemoteHttpRequest) => Promise<PinnedRemoteHttpResponse>;
 }
 
 /** Constructor options for {@link ContentMediaLoader}. */
 export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
-    /** Opt-in allow-list of remote hostnames (exact or subdomain match) permitted for server-side HTTP fetch. Empty/unset disables server-side fetch (Finding 152). */
+    /** Opt-in allow-list of remote hostnames (exact or subdomain match) permitted for server-side HTTP fetch. Empty/unset disables fetch (Finding 152). */
     readonly AllowedRemoteMediaHosts?: readonly string[];
-    /** Optional DNS resolver seam for testing SSRF IP blocking deterministically; defaults to `dns.lookup(host, { all: true })`. */
-    readonly ResolveDns?: (hostname: string) => Promise<readonly RemoteDnsAddress[]>;
+}
+
+/** Resolves effective per-block, per-section, and per-call media limits and reports any fallback to code defaults (Finding 139). */
+export function ResolveMediaLoaderLimitsDetailed(
+    driverCaps?: DriverFileCapabilitiesLike | null,
+    overrides?: MediaLoaderLimits | null,
+): ResolvedMediaLoaderLimitsResult {
+    const driverMaxBytes = positiveFinite(driverCaps?.MaxFileSizeBytes) ?? positiveFinite(driverCaps?.MaxFileSize);
+    const driverMaxBlocks = positiveFinite(driverCaps?.MaxFilesPerRequest);
+    const overrideMaxBytes = positiveFinite(overrides?.MaxBytesPerBlock);
+    const overrideMaxBlocks = positiveFinite(overrides?.MaxBlocksPerSection);
+    const overrideMaxTotal = positiveFinite(overrides?.MaxTotalBytesPerCall);
+
+    const fallbackFields: Array<'MaxBytesPerBlock' | 'MaxBlocksPerSection' | 'MaxTotalBytesPerCall'> = [];
+    const maxBytesPerBlock = overrideMaxBytes ?? driverMaxBytes ?? (fallbackFields.push('MaxBytesPerBlock'), MAX_INLINE_MEDIA_BYTES);
+    const maxBlocksPerSection = overrideMaxBlocks ?? driverMaxBlocks ?? (fallbackFields.push('MaxBlocksPerSection'), DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION);
+    const maxTotalBytesPerCall =
+        overrideMaxTotal ??
+        (driverMaxBytes !== null ? maxBytesPerBlock : (fallbackFields.push('MaxTotalBytesPerCall'), DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL));
+
+    return {
+        Limits: { MaxBytesPerBlock: maxBytesPerBlock, MaxBlocksPerSection: maxBlocksPerSection, MaxTotalBytesPerCall: maxTotalBytesPerCall },
+        UsedFallbackDefaults: fallbackFields.length > 0,
+        FallbackFields: fallbackFields,
+    };
 }
 
 /** Resolves effective per-block, per-section, and per-call media limits from driver capabilities and overrides. */
-export function ResolveMediaLoaderLimits(
-    driverCaps?: DriverFileCapabilitiesLike | null,
-    overrides?: MediaLoaderLimits | null,
-): ResolvedMediaLoaderLimits {
-    const driverMaxBytes = positiveFinite(driverCaps?.MaxFileSizeBytes) ?? positiveFinite(driverCaps?.MaxFileSize);
-    const driverMaxBlocks = positiveFinite(driverCaps?.MaxFilesPerRequest);
-    const maxBytesPerBlock = positiveFinite(overrides?.MaxBytesPerBlock) ?? driverMaxBytes ?? MAX_INLINE_MEDIA_BYTES;
-    const maxBlocksPerSection = positiveFinite(overrides?.MaxBlocksPerSection) ?? driverMaxBlocks ?? DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION;
-    const maxTotalBytesPerCall =
-        positiveFinite(overrides?.MaxTotalBytesPerCall) ??
-        (driverMaxBytes !== null ? maxBytesPerBlock : DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL);
-    return { MaxBytesPerBlock: maxBytesPerBlock, MaxBlocksPerSection: maxBlocksPerSection, MaxTotalBytesPerCall: maxTotalBytesPerCall };
+export function ResolveMediaLoaderLimits(driverCaps?: DriverFileCapabilitiesLike | null, overrides?: MediaLoaderLimits | null): ResolvedMediaLoaderLimits {
+    return ResolveMediaLoaderLimitsDetailed(driverCaps, overrides).Limits;
 }
 
 /** Structured diagnostic metadata carried on {@link ContentMediaLoadError} for over-limit skip recording (Finding 139). */
 export interface ContentMediaLoadErrorDetails {
-    readonly MediaSizeBytes?: number | null;
-    readonly MediaContentTag?: string | null;
-    readonly MaxAllowedBytes?: number | null;
+    readonly MediaSizeBytes?: number | null; readonly MediaContentTag?: string | null;
+    readonly MaxAllowedBytes?: number | null; readonly UnknownSizeBlockCount?: number | null;
 }
 
 /** Explicit error thrown when media bytes cannot be loaded, exceed limits, fail SSRF validation, or have an unsupported MIME type. */
@@ -121,6 +159,7 @@ export class ContentMediaLoadError extends Error {
     public readonly MediaSizeBytes: number | null;
     public readonly MediaContentTag: string | null;
     public readonly MaxAllowedBytes: number | null;
+    public readonly UnknownSizeBlockCount: number;
 
     public constructor(message: string, code: ContentMediaLoadError['Code'], details: ContentMediaLoadErrorDetails = {}) {
         super(message);
@@ -129,61 +168,41 @@ export class ContentMediaLoadError extends Error {
         this.MediaSizeBytes = details.MediaSizeBytes ?? null;
         this.MediaContentTag = details.MediaContentTag ?? null;
         this.MaxAllowedBytes = details.MaxAllowedBytes ?? null;
+        this.UnknownSizeBlockCount = details.UnknownSizeBlockCount ?? 0;
     }
 }
 
 /** Builds a deterministic SHA-256 tag (`FileID/URL + SizeBytes + UpdatedAt/ETag`) for permanent over-limit skip tracking. */
 export function BuildOversizedMediaContentTag(input: {
-    readonly FileID?: string | null;
-    readonly SourceURL?: string | null;
-    readonly FileName?: string | null;
-    readonly SizeBytes: number;
-    readonly UpdatedAt?: Date | string | null;
-    readonly ETag?: string | null;
+    readonly FileID?: string | null; readonly SourceURL?: string | null; readonly FileName?: string | null;
+    readonly SizeBytes: number; readonly UpdatedAt?: Date | string | null; readonly ETag?: string | null;
 }): string {
-    const canonical = JSON.stringify({
-        fileID: input.FileID ? NormalizeUUID(input.FileID) : null,
-        sourceURL: input.SourceURL?.trim() ?? null,
-        fileName: input.FileName?.trim() ?? null,
-        sizeBytes: input.SizeBytes,
-        updatedAt: formatOptionalTimestamp(input.UpdatedAt) || null,
-        etag: input.ETag?.trim() ?? null,
-    });
-    return createHash('sha256').update(canonical, 'utf8').digest('hex');
+    return createHash('sha256').update(JSON.stringify({
+        fileID: input.FileID ? NormalizeUUID(input.FileID) : null, sourceURL: input.SourceURL?.trim() ?? null,
+        fileName: input.FileName?.trim() ?? null, sizeBytes: input.SizeBytes,
+        updatedAt: formatOptionalTimestamp(input.UpdatedAt) || null, etag: input.ETag?.trim() ?? null,
+    }), 'utf8').digest('hex');
 }
 
 /**
- * Hashes a remote `http(s)://` media URL together with available storage/provider validators
- * (`ETag`, `LastModified`, `ContentLength`) when server-side remote fetch is disabled (Finding 152).
- *
- * NOTE: When remote fetch is disabled (default — no `AllowedRemoteMediaHosts` configured),
- * mutating the remote target in place without changing its URL or validators is NOT detected.
+ * Hashes a remote `http(s)://` media URL with available validators (`ETag`, `LastModified`, `ContentLength`)
+ * when remote fetch is disabled (Finding 152). Remote mutation without validator changes is not detected.
  */
 export function BuildRemoteMediaReferenceHash(input: {
-    readonly URL: string;
-    readonly ETag?: string | null;
-    readonly LastModified?: Date | string | null;
-    readonly ContentLength?: number | null;
+    readonly URL: string; readonly ETag?: string | null; readonly LastModified?: Date | string | null; readonly ContentLength?: number | null;
 }): string {
-    const canonical = JSON.stringify({
-        kind: 'remote-url-reference',
-        url: input.URL.trim(),
-        etag: input.ETag?.trim() || null,
+    return createHash('sha256').update(JSON.stringify({
+        kind: 'remote-url-reference', url: input.URL.trim(), etag: input.ETag?.trim() || null,
         lastModified: formatOptionalTimestamp(input.LastModified) || null,
         contentLength: typeof input.ContentLength === 'number' && Number.isFinite(input.ContentLength) && input.ContentLength >= 0 ? input.ContentLength : null,
-    });
-    return createHash('sha256').update(canonical, 'utf8').digest('hex');
+    }), 'utf8').digest('hex');
 }
 
 /** True when `rawUrl` uses `http:`/`https:` AND its host matches `allowedHosts` by exact hostname or subdomain suffix. */
 export function IsRemoteMediaHostAllowed(rawUrl: string, allowedHosts: readonly string[]): boolean {
     if (allowedHosts.length === 0) return false;
     let parsed: URL;
-    try {
-        parsed = new URL(rawUrl.trim());
-    } catch {
-        return false;
-    }
+    try { parsed = new URL(rawUrl.trim()); } catch { return false; }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
     const hostname = stripBrackets(parsed.hostname.toLowerCase()).replace(/\.$/, '');
     if (!hostname) return false;
@@ -193,7 +212,7 @@ export function IsRemoteMediaHostAllowed(rawUrl: string, allowedHosts: readonly 
     });
 }
 
-/** True when `ip` is private, loopback, link-local, CGNAT, unspecified, multicast, reserved, IPv4-mapped IPv6 (`::ffff:`), or invalid (Finding 152). */
+/** True when `ip` is private, loopback, link-local, CGNAT, unspecified, multicast, benchmark, documentation, NAT64, 6to4, Teredo, IPv4-compatible/mapped IPv6, reserved, or invalid (Finding 152). */
 export function IsBlockedRemoteIpAddress(ip: string): boolean {
     const cleaned = stripBrackets(ip.trim()).split('%')[0].toLowerCase();
     const version = isIP(cleaned);
@@ -216,10 +235,6 @@ export interface LoadMediaOptions {
     readonly ContentLength?: number | null;
     /** Opt-in allow-list of remote hosts permitted for server-side HTTP fetch (empty/unset disables fetch, Finding 152). */
     readonly AllowedRemoteMediaHosts?: readonly string[];
-    /** Optional DNS lookup override for deterministic SSRF testing; defaults to `dns.lookup(host, { all: true })`. */
-    readonly ResolveDns?: (hostname: string) => Promise<readonly RemoteDnsAddress[]>;
-    /** Optional HTTP fetch implementation used ONLY when `AllowedRemoteMediaHosts` is explicitly configured. */
-    readonly FetchMedia?: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
 interface CachedFilePayload {
@@ -294,12 +309,11 @@ export function BuildMediaBlockFromBytes(
     if (!blockType) {
         throw new ContentMediaLoadError(`Unsupported media MIME type '${mimeType}' for multimodal processing`, 'UNSUPPORTED_MIME');
     }
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
     return {
         Type: blockType,
         MimeType: normalizedMime,
         Content: `data:${normalizedMime};base64,${Buffer.from(bytes).toString('base64')}`,
-        ContentSHA256: sha256,
+        ContentSHA256: createHash('sha256').update(bytes).digest('hex'),
         ByteLength: bytes.byteLength,
         ...(options.FileName ? { FileName: options.FileName } : {}),
         ...(options.StartMs != null ? { StartMs: options.StartMs } : {}),
@@ -313,9 +327,7 @@ export function BuildMediaBlockFromBytes(
 /** Converts {@link GraphExtractionMediaBlock} items into `AIEmbeddingRunner` {@link EmbeddingContentBlock} items, fusing optional leading text. */
 export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMediaBlock[], leadingText?: string | null): EmbeddingContentBlock[] {
     const blocks: EmbeddingContentBlock[] = [];
-    if (typeof leadingText === 'string' && leadingText.trim().length > 0) {
-        blocks.push({ type: 'text', content: leadingText.trim() });
-    }
+    if (typeof leadingText === 'string' && leadingText.trim().length > 0) blocks.push({ type: 'text', content: leadingText.trim() });
     for (const block of mediaBlocks) {
         blocks.push({
             type: block.Type,
@@ -329,60 +341,72 @@ export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMe
 }
 
 /**
- * Per-item / per-batch media loader that resolves binary attachments from in-memory pipeline
- * extensions or persisted `MJ: Files` rows via `FileStorageEngine` with `FileID` memoization,
- * metadata-first + streaming byte enforcement, SSRF-safe remote URL handling, and per-section
- * count / cumulative total-byte limits.
+ * Per-item / per-batch media loader resolving binary attachments from in-memory extensions or
+ * persisted `MJ: Files` rows via `FileStorageEngine` with `FileID` memoization, metadata-first +
+ * streaming byte enforcement, SSRF-safe pinned-IP remote URL handling, and per-section count /
+ * cumulative byte budgets (never counting unknown-size blocks as 0).
  */
 export class ContentMediaLoader {
+    private static testNetworkHooks: ContentMediaLoaderTestNetworkHooks | null = null;
+
+    /** Installs explicit test-only DNS / pinned-HTTP hooks (NEVER read from production `StageContext.Configuration`; Finding 152). */
+    public static SetTestNetworkHooks(hooks: ContentMediaLoaderTestNetworkHooks): void { ContentMediaLoader.testNetworkHooks = hooks; }
+
+    /** Clears any installed test-only network hooks. */
+    public static ResetTestNetworkHooks(): void { ContentMediaLoader.testNetworkHooks = null; }
+
+    /** Creates a Node socket `lookup` callback pinned to an already-validated IP (zero second DNS resolution; Finding 152). */
+    public static CreatePinnedLookup(pinnedAddress: string, pinnedFamily: 4 | 6): LookupFunction {
+        return (_hostname, options, callback) => {
+            if (options && typeof options === 'object' && options.all) {
+                callback(null, [{ address: pinnedAddress, family: pinnedFamily }]);
+            } else {
+                callback(null, pinnedAddress, pinnedFamily);
+            }
+        };
+    }
+
     private readonly fileCache = new UUIDMap<Promise<CachedFilePayload>>();
-    private readonly remoteUrlCache = new Map<string, Promise<GraphExtractionMediaBlock>>();
-    private readonly defaultLimits: ResolvedMediaLoaderLimits;
+    private readonly remoteUrlCache = new Map<string, Promise<ResolvedGraphExtractionMediaBlock>>();
+    private readonly configuredLimits: MediaLoaderLimits;
     private readonly allowedRemoteMediaHosts: readonly string[];
-    private readonly resolveDns: ((hostname: string) => Promise<readonly RemoteDnsAddress[]>) | undefined;
     private loggedRemoteFetchDisabledNotice = false;
+    private loggedFallbackLimitsError = false;
 
     public constructor(options?: ContentMediaLoaderOptions) {
-        this.defaultLimits = ResolveMediaLoaderLimits(null, options);
+        this.configuredLimits = {
+            ...(positiveFinite(options?.MaxBytesPerBlock) !== null ? { MaxBytesPerBlock: options!.MaxBytesPerBlock } : {}),
+            ...(positiveFinite(options?.MaxBlocksPerSection) !== null ? { MaxBlocksPerSection: options!.MaxBlocksPerSection } : {}),
+            ...(positiveFinite(options?.MaxTotalBytesPerCall) !== null ? { MaxTotalBytesPerCall: options!.MaxTotalBytesPerCall } : {}),
+        };
         this.allowedRemoteMediaHosts = Array.isArray(options?.AllowedRemoteMediaHosts)
             ? options.AllowedRemoteMediaHosts.filter((h) => typeof h === 'string' && h.trim().length > 0)
             : [];
-        this.resolveDns = options?.ResolveDns;
     }
 
-    /**
-     * Resolves media blocks for a `WorkingRecord` in precedence order (`mediaBlocks` → `embedContent` → `FileID`),
-     * enforcing `MaxBlocksPerSection` and cumulative `MaxTotalBytesPerCall` BEFORE decoding remaining blocks (Finding 139).
-     */
+    /** Resolves media blocks for a `WorkingRecord` (`mediaBlocks` → `embedContent` → `FileID`), enforcing count, unknown-size, and cumulative byte caps (Finding 139). */
     public async LoadForWorkingRecord(
         record: WorkingRecord,
         context: Pick<StageContext, 'Provider' | 'ContextUser'>,
         options: LoadMediaOptions = {},
-    ): Promise<GraphExtractionMediaBlock[]> {
+    ): Promise<ResolvedGraphExtractionMediaBlock[]> {
         const limits = this.resolveCallLimits(options);
         const existingMediaBlocks = record.GetExtension<readonly GraphExtractionMediaBlock[]>('Pipeline', 'mediaBlocks');
-        if (Array.isArray(existingMediaBlocks) && existingMediaBlocks.length > 0) {
-            return this.ValidateExplicitBlocks(existingMediaBlocks, options);
-        }
+        if (Array.isArray(existingMediaBlocks) && existingMediaBlocks.length > 0) return this.ValidateExplicitBlocks(existingMediaBlocks, options);
 
         const embedBlocks = record.GetExtension<readonly EmbeddingContentBlock[]>('Pipeline', 'embedContent');
         if (Array.isArray(embedBlocks) && embedBlocks.length > 0) {
-            const mediaEmbeds = embedBlocks.filter(
-                (b) => b.type === 'image_url' || b.type === 'audio_url' || b.type === 'video_url' || b.type === 'file_url',
-            );
-            if (mediaEmbeds.length > limits.MaxBlocksPerSection) {
-                throw createBlockCountError(mediaEmbeds.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall);
-            }
-            const resolved: GraphExtractionMediaBlock[] = [];
+            const mediaEmbeds = embedBlocks.filter((b) => b.type === 'image_url' || b.type === 'audio_url' || b.type === 'video_url' || b.type === 'file_url');
+            if (mediaEmbeds.length > limits.MaxBlocksPerSection) throw createBlockCountError(mediaEmbeds.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall);
+            const resolved: ResolvedGraphExtractionMediaBlock[] = [];
             let runningBytes = 0;
             for (const block of mediaEmbeds) {
                 const converted = await this.convertEmbeddingBlockAsync(block, options, limits.MaxBytesPerBlock);
                 if (converted) {
-                    runningBytes += converted.ByteLength ?? 0;
+                    if (isUnknownSizeBlock(converted)) throw createUnknownSizeBudgetError([...resolved, converted], 1, runningBytes, limits.MaxTotalBytesPerCall);
+                    runningBytes += converted.ByteLength!;
                     resolved.push(converted);
-                    if (runningBytes > limits.MaxTotalBytesPerCall) {
-                        throw createTotalBytesError(resolved, runningBytes, limits.MaxTotalBytesPerCall);
-                    }
+                    if (runningBytes > limits.MaxTotalBytesPerCall) throw createTotalBytesError(resolved, runningBytes, limits.MaxTotalBytesPerCall);
                 }
             }
             if (resolved.length > 0) return this.ValidateSectionMediaBlocks(resolved, options);
@@ -394,35 +418,26 @@ export class ContentMediaLoader {
         return this.ValidateSectionMediaBlocks([fromFile], options);
     }
 
-    /** Validates explicit blocks sequentially, enforcing `MaxBlocksPerSection` and cumulative `MaxTotalBytesPerCall` before decoding remaining blocks. */
-    public async ValidateExplicitBlocks(
-        blocks: readonly GraphExtractionMediaBlock[],
-        options: Omit<LoadMediaOptions, 'FileID'> = {},
-    ): Promise<GraphExtractionMediaBlock[]> {
+    /** Validates explicit blocks sequentially, enforcing `MaxBlocksPerSection`, unknown-size rejection, and cumulative `MaxTotalBytesPerCall`. */
+    public async ValidateExplicitBlocks(blocks: readonly GraphExtractionMediaBlock[], options: Omit<LoadMediaOptions, 'FileID'> = {}): Promise<ResolvedGraphExtractionMediaBlock[]> {
         const limits = this.resolveCallLimits(options);
-        if (blocks.length > limits.MaxBlocksPerSection) {
-            throw createBlockCountError(blocks.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall);
-        }
-        const validated: GraphExtractionMediaBlock[] = [];
+        if (blocks.length > limits.MaxBlocksPerSection) throw createBlockCountError(blocks.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall);
+        const validated: ResolvedGraphExtractionMediaBlock[] = [];
         let runningBytes = 0;
         for (const block of blocks) {
             const checked = await this.validateAndDecorateBlockAsync(block, options, limits.MaxBytesPerBlock);
-            runningBytes += checked.ByteLength ?? 0;
+            if (isUnknownSizeBlock(checked)) throw createUnknownSizeBudgetError([...validated, checked], 1, runningBytes, limits.MaxTotalBytesPerCall);
+            runningBytes += checked.ByteLength!;
             validated.push(checked);
-            if (runningBytes > limits.MaxTotalBytesPerCall) {
-                throw createTotalBytesError(validated, runningBytes, limits.MaxTotalBytesPerCall);
-            }
+            if (runningBytes > limits.MaxTotalBytesPerCall) throw createTotalBytesError(validated, runningBytes, limits.MaxTotalBytesPerCall);
         }
         return this.ValidateSectionMediaBlocks(validated, options);
     }
 
     /** Loads a persisted `MJ: Files` row, checking `GetObjectMetadata` first and enforcing a streaming ceiling via `GetObjectStream` when supported. */
     public async LoadFromFileID(
-        fileID: string,
-        provider: IMetadataProvider,
-        contextUser: UserInfo,
-        options: Omit<LoadMediaOptions, 'FileID'> = {},
-    ): Promise<GraphExtractionMediaBlock> {
+        fileID: string, provider: IMetadataProvider, contextUser: UserInfo, options: Omit<LoadMediaOptions, 'FileID'> = {},
+    ): Promise<ResolvedGraphExtractionMediaBlock> {
         const maxBytes = this.resolveCallLimits(options).MaxBytesPerBlock;
         let pending = this.fileCache.Get(fileID);
         if (!pending) {
@@ -439,12 +454,8 @@ export class ContentMediaLoader {
             });
         }
         return {
-            Type: cached.Type,
-            MimeType: cached.MimeType,
-            Content: cached.Content,
-            ContentSHA256: cached.ContentSHA256,
-            ByteLength: cached.ByteLength,
-            SourceMediaKey: cached.SourceMediaKey,
+            Type: cached.Type, MimeType: cached.MimeType, Content: cached.Content, ContentSHA256: cached.ContentSHA256,
+            ByteLength: cached.ByteLength, SourceMediaKey: cached.SourceMediaKey,
             ...(cached.FileName ? { FileName: cached.FileName } : {}),
             ...(cached.ETag ? { ETag: cached.ETag } : {}),
             ...(options.StartMs != null ? { StartMs: options.StartMs } : {}),
@@ -454,34 +465,44 @@ export class ContentMediaLoader {
     }
 
     /** Validates an already-constructed {@link GraphExtractionMediaBlock} against the inline size guard synchronously. */
-    public ValidateBlock(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'> = {}): GraphExtractionMediaBlock {
+    public ValidateBlock(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'> = {}): ResolvedGraphExtractionMediaBlock {
         return this.validateAndDecorateBlockSync(block, options, this.resolveCallLimits(options).MaxBytesPerBlock);
     }
 
-    /** Validates a block asynchronously, handling remote `http(s)://` URLs with default SSRF-safe reference hashing or opt-in allow-listed fetch. */
-    public async ValidateBlockAsync(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'> = {}): Promise<GraphExtractionMediaBlock> {
+    /** Validates a block asynchronously, handling remote `http(s)://` URLs with default SSRF-safe reference hashing or opt-in allow-listed pinned-IP fetch. */
+    public async ValidateBlockAsync(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'> = {}): Promise<ResolvedGraphExtractionMediaBlock> {
         return this.validateAndDecorateBlockAsync(block, options, this.resolveCallLimits(options).MaxBytesPerBlock);
     }
 
-    /** Enforces per-section block count (`MaxBlocksPerSection`) and per-call combined byte budget (`MaxTotalBytesPerCall`). */
-    public ValidateSectionMediaBlocks(blocks: readonly GraphExtractionMediaBlock[], options: Omit<LoadMediaOptions, 'FileID'> = {}): GraphExtractionMediaBlock[] {
+    /** Enforces per-section block count (`MaxBlocksPerSection`), unknown-size rejection, and combined byte budget (`MaxTotalBytesPerCall`). */
+    public ValidateSectionMediaBlocks(blocks: readonly ResolvedGraphExtractionMediaBlock[], options: Omit<LoadMediaOptions, 'FileID'> = {}): ResolvedGraphExtractionMediaBlock[] {
         const limits = this.resolveCallLimits(options);
-        const totalBytes = blocks.reduce((acc, b) => acc + (b.ByteLength ?? 0), 0);
-        if (blocks.length > limits.MaxBlocksPerSection) {
-            throw createBlockCountError(blocks.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall, totalBytes, blocks);
+        let totalBytes = 0;
+        let unknownSizeCount = 0;
+        for (const block of blocks) {
+            if (isUnknownSizeBlock(block)) unknownSizeCount++;
+            else totalBytes += block.ByteLength!;
         }
-        if (totalBytes > limits.MaxTotalBytesPerCall) {
-            throw createTotalBytesError(blocks, totalBytes, limits.MaxTotalBytesPerCall);
-        }
+        if (blocks.length > limits.MaxBlocksPerSection) throw createBlockCountError(blocks.length, limits.MaxBlocksPerSection, limits.MaxTotalBytesPerCall, totalBytes, blocks);
+        if (unknownSizeCount > 0) throw createUnknownSizeBudgetError(blocks, unknownSizeCount, totalBytes, limits.MaxTotalBytesPerCall);
+        if (totalBytes > limits.MaxTotalBytesPerCall) throw createTotalBytesError(blocks, totalBytes, limits.MaxTotalBytesPerCall);
         return [...blocks];
     }
 
     private resolveCallLimits(options: Omit<LoadMediaOptions, 'FileID'>): ResolvedMediaLoaderLimits {
-        return ResolveMediaLoaderLimits(null, {
-            MaxBytesPerBlock: options.MaxBytes ?? this.defaultLimits.MaxBytesPerBlock,
-            MaxBlocksPerSection: options.MaxBlocksPerSection ?? this.defaultLimits.MaxBlocksPerSection,
-            MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.defaultLimits.MaxTotalBytesPerCall,
+        const detailed = ResolveMediaLoaderLimitsDetailed(null, {
+            MaxBytesPerBlock: options.MaxBytes ?? this.configuredLimits.MaxBytesPerBlock,
+            MaxBlocksPerSection: options.MaxBlocksPerSection ?? this.configuredLimits.MaxBlocksPerSection,
+            MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.configuredLimits.MaxTotalBytesPerCall,
         });
+        if (detailed.UsedFallbackDefaults && !this.loggedFallbackLimitsError) {
+            this.loggedFallbackLimitsError = true;
+            LogError(
+                `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
+                    `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,
+            );
+        }
+        return detailed.Limits;
     }
 
     private effectiveAllowedHosts(options: Omit<LoadMediaOptions, 'FileID'>): readonly string[] {
@@ -496,9 +517,7 @@ export class ContentMediaLoader {
             throw new ContentMediaLoadError(`MJ: Files record '${fileID}' no longer exists`, 'FILE_NOT_FOUND');
         }
         const resolved = await FileStorageEngine.Instance.ResolveFileObject(file, contextUser, 'Read', provider);
-        if (!resolved) {
-            throw new ContentMediaLoadError(`No storage account is configured for provider '${file.ProviderID}', so file '${fileID}' cannot be read`, 'STORAGE_UNAVAILABLE');
-        }
+        if (!resolved) throw new ContentMediaLoadError(`No storage account is configured for provider '${file.ProviderID}', so file '${fileID}' cannot be read`, 'STORAGE_UNAVAILABLE');
 
         const fileName = file.Name || path.posix.basename(resolved.ObjectKey);
         let metadataETag: string | null = null;
@@ -511,14 +530,10 @@ export class ContentMediaLoader {
             if (!metadataUpdatedAt && meta?.lastModified instanceof Date) metadataUpdatedAt = meta.lastModified;
             if (typeof meta?.size === 'number' && Number.isFinite(meta.size) && meta.size >= 0) {
                 metadataSizeKnown = true;
-                if (meta.size > maxBytes) {
-                    throw createOversizedError(fileName, meta.size, maxBytes, { FileID: fileID, FileName: fileName, UpdatedAt: metadataUpdatedAt, ETag: metadataETag });
-                }
+                if (meta.size > maxBytes) throw createOversizedError(fileName, meta.size, maxBytes, { FileID: fileID, FileName: fileName, UpdatedAt: metadataUpdatedAt, ETag: metadataETag });
             }
         }
-        if (!metadataSizeKnown) {
-            LogStatus(`[ContentMediaLoader] Storage metadata size unavailable for '${fileName}' (${fileID}); enforcing hard byte ceiling (${maxBytes} bytes) during read.`);
-        }
+        if (!metadataSizeKnown) LogStatus(`[ContentMediaLoader] Storage metadata size unavailable for '${fileName}' (${fileID}); enforcing hard byte ceiling (${maxBytes} bytes) during read.`);
 
         const tagInput = { FileID: fileID, FileName: fileName, UpdatedAt: metadataUpdatedAt, ETag: metadataETag };
         let bytes: Uint8Array;
@@ -536,9 +551,7 @@ export class ContentMediaLoader {
         }
 
         const mimeType = InferMediaMimeType(file.ContentType, file.Name, resolved.ObjectKey);
-        if (!mimeType) {
-            throw new ContentMediaLoadError(`MJ: Files record '${fileID}' ('${file.Name}') has no recognizable media MIME type`, 'UNSUPPORTED_MIME');
-        }
+        if (!mimeType) throw new ContentMediaLoadError(`MJ: Files record '${fileID}' ('${file.Name}') has no recognizable media MIME type`, 'UNSUPPORTED_MIME');
         const sourceMediaKey = `file:${NormalizeUUID(fileID)}`;
         const built = BuildMediaBlockFromBytes(bytes, mimeType, { FileName: fileName, MaxBytes: maxBytes, ETag: metadataETag, SourceMediaKey: sourceMediaKey });
         return {
@@ -548,11 +561,7 @@ export class ContentMediaLoader {
         };
     }
 
-    private async validateAndDecorateBlockAsync(
-        block: GraphExtractionMediaBlock,
-        options: Omit<LoadMediaOptions, 'FileID'>,
-        maxBytes: number,
-    ): Promise<GraphExtractionMediaBlock> {
+    private async validateAndDecorateBlockAsync(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number): Promise<ResolvedGraphExtractionMediaBlock> {
         if (isHttpUrl(block.Content)) {
             const allowedHosts = this.effectiveAllowedHosts(options);
             if (allowedHosts.length === 0) {
@@ -573,10 +582,11 @@ export class ContentMediaLoader {
         etag: string | null, lastModified: Date | string | null, contentLength: number | null, existingSha256: string | undefined,
         timingSource: Pick<GraphExtractionMediaBlock, 'StartMs' | 'EndMs' | 'PageNumber'>,
         options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number,
-    ): GraphExtractionMediaBlock {
+    ): ResolvedGraphExtractionMediaBlock {
         const trimmedUrl = url.trim();
-        if (contentLength != null && contentLength > maxBytes) {
-            throw createOversizedError(fileName ?? trimmedUrl, contentLength, maxBytes, { SourceURL: trimmedUrl, FileName: fileName, UpdatedAt: lastModified, ETag: etag });
+        const verifiedLength = typeof contentLength === 'number' && Number.isFinite(contentLength) && contentLength >= 0 ? contentLength : null;
+        if (verifiedLength != null && verifiedLength > maxBytes) {
+            throw createOversizedError(fileName ?? trimmedUrl, verifiedLength, maxBytes, { SourceURL: trimmedUrl, FileName: fileName, UpdatedAt: lastModified, ETag: etag });
         }
         if (!this.loggedRemoteFetchDisabledNotice) {
             this.loggedRemoteFetchDisabledNotice = true;
@@ -586,27 +596,19 @@ export class ContentMediaLoader {
             );
         }
         const effectiveMime = declaredMime.trim().toLowerCase();
-        const contentHash =
-            existingSha256 && existingSha256.trim().length > 0
-                ? existingSha256.trim().toLowerCase()
-                : BuildRemoteMediaReferenceHash({ URL: trimmedUrl, ETag: etag, LastModified: lastModified, ContentLength: contentLength });
-        return this.decorateTiming(
-            {
-                Type: MediaBlockTypeForMime(effectiveMime) ?? blockType,
-                MimeType: effectiveMime,
-                Content: trimmedUrl,
-                ContentSHA256: contentHash,
-                SourceMediaKey: `url:${trimmedUrl}`,
-                ...(fileName ? { FileName: fileName } : {}),
-                ...(contentLength != null ? { ByteLength: contentLength } : {}),
-                ...(etag ? { ETag: etag } : {}),
-            },
-            timingSource,
-            options,
-        );
+        const contentHash = existingSha256 && existingSha256.trim().length > 0
+            ? existingSha256.trim().toLowerCase()
+            : BuildRemoteMediaReferenceHash({ URL: trimmedUrl, ETag: etag, LastModified: lastModified, ContentLength: verifiedLength });
+        return this.decorateTiming({
+            Type: MediaBlockTypeForMime(effectiveMime) ?? blockType, MimeType: effectiveMime, Content: trimmedUrl,
+            ContentSHA256: contentHash, SourceMediaKey: `url:${trimmedUrl}`,
+            ...(fileName ? { FileName: fileName } : {}),
+            ...(verifiedLength != null ? { ByteLength: verifiedLength } : { SizeUnknown: true }),
+            ...(etag ? { ETag: etag } : {}),
+        }, timingSource, options);
     }
 
-    private validateAndDecorateBlockSync(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number): GraphExtractionMediaBlock {
+    private validateAndDecorateBlockSync(block: GraphExtractionMediaBlock, options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number): ResolvedGraphExtractionMediaBlock {
         if (block.ByteLength != null && block.ByteLength > maxBytes) {
             throw createOversizedError(block.FileName ?? block.MimeType, block.ByteLength, maxBytes, {
                 FileName: block.FileName ?? block.MimeType, SourceURL: isHttpUrl(block.Content) ? block.Content : null, ETag: block.ETag ?? block.ContentSHA256 ?? null,
@@ -617,41 +619,29 @@ export class ContentMediaLoader {
         const parsedDataUrl = parseBase64DataUrl(block.Content);
         if (parsedDataUrl) {
             const estimatedBytes = estimateBase64Bytes(parsedDataUrl.Base64);
-            if (estimatedBytes > maxBytes) {
-                throw createOversizedError(block.FileName ?? block.MimeType, estimatedBytes, maxBytes, { FileName: block.FileName ?? block.MimeType, ETag: block.ETag ?? null });
-            }
+            if (estimatedBytes > maxBytes) throw createOversizedError(block.FileName ?? block.MimeType, estimatedBytes, maxBytes, { FileName: block.FileName ?? block.MimeType, ETag: block.ETag ?? null });
             if (byteLength == null || !sha256) {
                 const decoded = Buffer.from(parsedDataUrl.Base64, 'base64');
-                if (decoded.byteLength > maxBytes) {
-                    throw createOversizedError(block.FileName ?? block.MimeType, decoded.byteLength, maxBytes, { FileName: block.FileName ?? block.MimeType, ETag: block.ETag ?? null });
-                }
+                if (decoded.byteLength > maxBytes) throw createOversizedError(block.FileName ?? block.MimeType, decoded.byteLength, maxBytes, { FileName: block.FileName ?? block.MimeType, ETag: block.ETag ?? null });
                 byteLength = decoded.byteLength;
                 sha256 = sha256 || createHash('sha256').update(decoded).digest('hex');
             }
         }
-        const sourceMediaKey =
-            block.SourceMediaKey ?? (isHttpUrl(block.Content) ? `url:${block.Content.trim()}` : sha256 ? `sha256:${sha256.trim().toLowerCase()}` : null);
-        return this.decorateTiming(
-            {
-                Type: block.Type,
-                MimeType: block.MimeType.trim().toLowerCase(),
-                Content: block.Content,
-                ContentSHA256: sha256.trim().toLowerCase(),
-                ...(block.FileName ? { FileName: block.FileName } : {}),
-                ...(byteLength != null ? { ByteLength: byteLength } : {}),
-                ...(block.ETag ? { ETag: block.ETag } : {}),
-                ...(sourceMediaKey ? { SourceMediaKey: sourceMediaKey } : {}),
-            },
-            block,
-            options,
-        );
+        const sourceMediaKey = block.SourceMediaKey ?? (isHttpUrl(block.Content) ? `url:${block.Content.trim()}` : sha256 ? `sha256:${sha256.trim().toLowerCase()}` : null);
+        return this.decorateTiming({
+            Type: block.Type, MimeType: block.MimeType.trim().toLowerCase(), Content: block.Content, ContentSHA256: sha256.trim().toLowerCase(),
+            ...(block.FileName ? { FileName: block.FileName } : {}),
+            ...(byteLength != null ? { ByteLength: byteLength } : { SizeUnknown: true }),
+            ...(block.ETag ? { ETag: block.ETag } : {}),
+            ...(sourceMediaKey ? { SourceMediaKey: sourceMediaKey } : {}),
+        }, block, options);
     }
 
     private decorateTiming(
-        target: GraphExtractionMediaBlock,
+        target: ResolvedGraphExtractionMediaBlock,
         source: Pick<GraphExtractionMediaBlock, 'StartMs' | 'EndMs' | 'PageNumber'>,
         options: Omit<LoadMediaOptions, 'FileID'>,
-    ): GraphExtractionMediaBlock {
+    ): ResolvedGraphExtractionMediaBlock {
         const startMs = source.StartMs ?? options.StartMs;
         const endMs = source.EndMs ?? options.EndMs;
         const pageNumber = source.PageNumber ?? options.PageNumber;
@@ -663,7 +653,7 @@ export class ContentMediaLoader {
         };
     }
 
-    private async convertEmbeddingBlockAsync(block: EmbeddingContentBlock, options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number): Promise<GraphExtractionMediaBlock | null> {
+    private async convertEmbeddingBlockAsync(block: EmbeddingContentBlock, options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number): Promise<ResolvedGraphExtractionMediaBlock | null> {
         if (block.type !== 'image_url' && block.type !== 'audio_url' && block.type !== 'video_url' && block.type !== 'file_url') return null;
         if (block.fileSize != null && block.fileSize > maxBytes) {
             throw createOversizedError(block.fileName ?? block.mimeType ?? block.type, block.fileSize, maxBytes, {
@@ -686,9 +676,7 @@ export class ContentMediaLoader {
         const mime = (block.mimeType ?? parsedDataUrl?.MimeType ?? fallbackMime).trim().toLowerCase();
         const b64 = parsedDataUrl ? parsedDataUrl.Base64 : block.content;
         const estimatedBytes = estimateBase64Bytes(b64);
-        if (estimatedBytes > maxBytes) {
-            throw createOversizedError(block.fileName ?? mime, estimatedBytes, maxBytes, { FileName: block.fileName ?? mime });
-        }
+        if (estimatedBytes > maxBytes) throw createOversizedError(block.fileName ?? mime, estimatedBytes, maxBytes, { FileName: block.fileName ?? mime });
         return BuildMediaBlockFromBytes(Buffer.from(b64, 'base64'), mime, {
             FileName: block.fileName, StartMs: options.StartMs, EndMs: options.EndMs, PageNumber: options.PageNumber, MaxBytes: maxBytes,
         });
@@ -697,13 +685,11 @@ export class ContentMediaLoader {
     private async loadAllowListedRemoteMediaUrl(
         url: string, blockType: GraphExtractionMediaBlockType, declaredMime: string, fileName: string | undefined,
         allowedHosts: readonly string[], options: Omit<LoadMediaOptions, 'FileID'>, maxBytes: number,
-    ): Promise<GraphExtractionMediaBlock> {
+    ): Promise<ResolvedGraphExtractionMediaBlock> {
         const trimmedUrl = url.trim();
         let pending = this.remoteUrlCache.get(trimmedUrl);
         if (!pending) {
-            pending = this.fetchAllowListedRemoteMediaBlock(
-                trimmedUrl, blockType, declaredMime, fileName, allowedHosts, options.FetchMedia, options.ResolveDns ?? this.resolveDns, maxBytes,
-            ).catch((err: unknown) => {
+            pending = this.fetchAllowListedRemoteMediaBlock(trimmedUrl, blockType, declaredMime, fileName, allowedHosts, maxBytes).catch((err: unknown) => {
                 this.remoteUrlCache.delete(trimmedUrl);
                 throw err;
             });
@@ -711,46 +697,37 @@ export class ContentMediaLoader {
         }
         const loaded = await pending;
         if (loaded.ByteLength != null && loaded.ByteLength > maxBytes) {
-            throw createOversizedError(loaded.FileName ?? trimmedUrl, loaded.ByteLength, maxBytes, {
-                SourceURL: trimmedUrl, FileName: loaded.FileName, ETag: loaded.ETag ?? null,
-            });
+            throw createOversizedError(loaded.FileName ?? trimmedUrl, loaded.ByteLength, maxBytes, { SourceURL: trimmedUrl, FileName: loaded.FileName, ETag: loaded.ETag ?? null });
         }
         return this.decorateTiming(loaded, loaded, options);
     }
 
     private async fetchAllowListedRemoteMediaBlock(
         initialUrl: string, blockType: GraphExtractionMediaBlockType, declaredMime: string, fileName: string | undefined,
-        allowedHosts: readonly string[], fetchImpl: ((url: string, init?: RequestInit) => Promise<Response>) | undefined,
-        dnsResolver: ((hostname: string) => Promise<readonly RemoteDnsAddress[]>) | undefined, maxBytes: number,
-    ): Promise<GraphExtractionMediaBlock> {
-        const fetcher = fetchImpl ?? globalThis.fetch;
-        if (typeof fetcher !== 'function') {
-            throw new ContentMediaLoadError(`Cannot content-hash remote media URL '${initialUrl}': fetch is unavailable`, 'STORAGE_UNAVAILABLE');
-        }
+        allowedHosts: readonly string[], maxBytes: number,
+    ): Promise<ResolvedGraphExtractionMediaBlock> {
+        const hooks = ContentMediaLoader.testNetworkHooks;
+        const requestPinned = hooks?.RequestPinned ?? performPinnedHttpRequest;
         let currentUrl = initialUrl;
-        let response: Response | null = null;
-        const abortController = new AbortController();
+        let response: PinnedRemoteHttpResponse | null = null;
 
         for (let hop = 0; hop <= MAX_REMOTE_MEDIA_REDIRECTS; hop++) {
-            await validateRemoteTargetUrl(currentUrl, allowedHosts, dnsResolver);
-            let res: Response;
+            const pinned = await validateAndResolveRemoteTarget(currentUrl, allowedHosts, hooks?.ResolveDns);
+            let res: PinnedRemoteHttpResponse;
             try {
-                res = await fetcher(currentUrl, { redirect: 'manual', signal: abortController.signal });
+                res = await requestPinned({ URL: pinned.ParsedUrl, PinnedAddress: pinned.Address, PinnedFamily: pinned.Family });
             } catch (err) {
                 throw new ContentMediaLoadError(`Failed to fetch remote media URL '${currentUrl}': ${err instanceof Error ? err.message : String(err)}`, 'STORAGE_UNAVAILABLE');
             }
-            if (REDIRECT_STATUS_CODES.has(res.status)) {
-                await res.body?.cancel?.().catch(() => undefined);
+            if (REDIRECT_STATUS_CODES.has(res.StatusCode)) {
+                res.DestroyRequest?.();
+                res.Stream.destroy?.();
                 if (hop >= MAX_REMOTE_MEDIA_REDIRECTS) {
                     throw new ContentMediaLoadError(`Remote media URL '${initialUrl}' exceeded maximum ${MAX_REMOTE_MEDIA_REDIRECTS} redirect hops`, 'REMOTE_FETCH_BLOCKED');
                 }
-                const location = res.headers?.get('location')?.trim();
-                if (!location) {
-                    throw new ContentMediaLoadError(`Remote media redirect from '${currentUrl}' omitted Location header`, 'REMOTE_FETCH_BLOCKED');
-                }
-                try {
-                    currentUrl = new URL(location, currentUrl).toString();
-                } catch {
+                const location = readResponseHeader(res.Headers, 'location');
+                if (!location) throw new ContentMediaLoadError(`Remote media redirect from '${currentUrl}' omitted Location header`, 'REMOTE_FETCH_BLOCKED');
+                try { currentUrl = new URL(location, currentUrl).toString(); } catch {
                     throw new ContentMediaLoadError(`Remote media redirect Location '${location}' from '${currentUrl}' is invalid`, 'REMOTE_FETCH_BLOCKED');
                 }
                 continue;
@@ -759,30 +736,28 @@ export class ContentMediaLoader {
             break;
         }
 
-        if (!response || !response.ok) {
-            await response?.body?.cancel?.().catch(() => undefined);
-            throw new ContentMediaLoadError(`Remote media URL '${currentUrl}' returned HTTP ${response?.status ?? 'unknown'}`, 'STORAGE_UNAVAILABLE');
+        if (!response || response.StatusCode < HTTP_STATUS_OK_MIN || response.StatusCode > HTTP_STATUS_OK_MAX) {
+            response?.DestroyRequest?.();
+            response?.Stream.destroy?.();
+            throw new ContentMediaLoadError(`Remote media URL '${currentUrl}' returned HTTP ${response?.StatusCode ?? 'unknown'}`, 'STORAGE_UNAVAILABLE');
         }
-        const etag = response.headers?.get('etag')?.trim() || null;
-        const lastModified = response.headers?.get('last-modified')?.trim() || null;
-        const declaredLength = response.headers?.get('content-length') ? Number(response.headers.get('content-length')) : NaN;
+        const etag = readResponseHeader(response.Headers, 'etag');
+        const lastModified = readResponseHeader(response.Headers, 'last-modified');
+        const rawLength = readResponseHeader(response.Headers, 'content-length');
+        const declaredLength = rawLength ? Number(rawLength) : NaN;
         const tagInput = { SourceURL: initialUrl, FileName: fileName, UpdatedAt: lastModified, ETag: etag };
 
         if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-            await response.body?.cancel?.().catch(() => undefined);
-            abortController.abort();
+            response.DestroyRequest?.();
+            response.Stream.destroy?.();
             throw createOversizedError(fileName ?? initialUrl, declaredLength, maxBytes, tagInput);
         }
 
-        const bytes = await readResponseBytesBounded(response, maxBytes, abortController, tagInput, fileName ?? initialUrl);
-        const effectiveMime = (InferMediaMimeType(response.headers?.get('content-type'), fileName, currentUrl) ?? declaredMime).trim().toLowerCase();
+        const bytes = await readNodeStreamBounded(response.Stream, maxBytes, tagInput, fileName ?? initialUrl, response.DestroyRequest);
+        const effectiveMime = (InferMediaMimeType(readResponseHeader(response.Headers, 'content-type'), fileName, currentUrl) ?? declaredMime).trim().toLowerCase();
         return {
-            Type: MediaBlockTypeForMime(effectiveMime) ?? blockType,
-            MimeType: effectiveMime,
-            Content: initialUrl,
-            ContentSHA256: createHash('sha256').update(bytes).digest('hex'),
-            ByteLength: bytes.byteLength,
-            SourceMediaKey: `url:${initialUrl}`,
+            Type: MediaBlockTypeForMime(effectiveMime) ?? blockType, MimeType: effectiveMime, Content: initialUrl,
+            ContentSHA256: createHash('sha256').update(bytes).digest('hex'), ByteLength: bytes.byteLength, SourceMediaKey: `url:${initialUrl}`,
             ...(fileName ? { FileName: fileName } : {}),
             ...(etag ? { ETag: etag } : {}),
         };
@@ -797,26 +772,39 @@ export class ContentMediaLoader {
     }
 }
 
-async function validateRemoteTargetUrl(
-    rawUrl: string,
-    allowedHosts: readonly string[],
-    dnsResolver?: (hostname: string) => Promise<readonly RemoteDnsAddress[]>,
-): Promise<void> {
+function performPinnedHttpRequest(reqInfo: PinnedRemoteHttpRequest): Promise<PinnedRemoteHttpResponse> {
+    const isHttps = reqInfo.URL.protocol === 'https:';
+    const bareHost = stripBrackets(reqInfo.URL.hostname).replace(/\.$/, '');
+    const pinnedLookup = ContentMediaLoader.CreatePinnedLookup(reqInfo.PinnedAddress, reqInfo.PinnedFamily);
+    return new Promise<PinnedRemoteHttpResponse>((resolve, reject) => {
+        const req = isHttps
+            ? httpsRequest(reqInfo.URL, { method: 'GET', headers: { Host: reqInfo.URL.host }, servername: bareHost, lookup: pinnedLookup })
+            : httpRequest(reqInfo.URL, { method: 'GET', headers: { Host: reqInfo.URL.host }, lookup: pinnedLookup });
+        req.once('error', reject);
+        req.once('response', (res) => resolve({
+            StatusCode: res.statusCode ?? 0, Headers: res.headers, Stream: res,
+            DestroyRequest: () => { res.destroy(); req.destroy(); },
+        }));
+        req.end();
+    });
+}
+
+async function validateAndResolveRemoteTarget(
+    rawUrl: string, allowedHosts: readonly string[], dnsResolver?: (hostname: string) => Promise<readonly RemoteDnsAddress[]>,
+): Promise<{ ParsedUrl: URL; Address: string; Family: 4 | 6 }> {
     if (!IsRemoteMediaHostAllowed(rawUrl, allowedHosts)) {
         throw new ContentMediaLoadError(`Remote media URL '${rawUrl}' is blocked: host is not in AllowedRemoteMediaHosts`, 'REMOTE_FETCH_BLOCKED');
     }
-    const bareHost = stripBrackets(new URL(rawUrl.trim()).hostname.toLowerCase()).replace(/\.$/, '');
-    if (isIP(bareHost) !== 0) {
-        if (IsBlockedRemoteIpAddress(bareHost)) {
-            throw new ContentMediaLoadError(`Remote media URL '${rawUrl}' is blocked: target IP '${bareHost}' is private or reserved`, 'REMOTE_FETCH_BLOCKED');
-        }
-        return;
+    const parsedUrl = new URL(rawUrl.trim());
+    const bareHost = stripBrackets(parsedUrl.hostname.toLowerCase()).replace(/\.$/, '');
+    const ipVersion = isIP(bareHost);
+    if (ipVersion === 4 || ipVersion === 6) {
+        if (IsBlockedRemoteIpAddress(bareHost)) throw new ContentMediaLoadError(`Remote media URL '${rawUrl}' is blocked: target IP '${bareHost}' is private or reserved`, 'REMOTE_FETCH_BLOCKED');
+        return { ParsedUrl: parsedUrl, Address: bareHost, Family: ipVersion };
     }
     const resolve = dnsResolver ?? ((host: string) => dnsLookup(host, { all: true }));
     let addresses: readonly RemoteDnsAddress[];
-    try {
-        addresses = await resolve(bareHost);
-    } catch (err) {
+    try { addresses = await resolve(bareHost); } catch (err) {
         throw new ContentMediaLoadError(`Remote media DNS lookup failed for host '${bareHost}': ${err instanceof Error ? err.message : String(err)}`, 'REMOTE_FETCH_BLOCKED');
     }
     if (!Array.isArray(addresses) || addresses.length === 0) {
@@ -827,49 +815,25 @@ async function validateRemoteTargetUrl(
             throw new ContentMediaLoadError(`Remote media URL '${rawUrl}' is blocked: host '${bareHost}' resolved to disallowed IP '${entry.address}'`, 'REMOTE_FETCH_BLOCKED');
         }
     }
+    const first = addresses[0];
+    return { ParsedUrl: parsedUrl, Address: first.address, Family: first.family === 6 || isIP(first.address) === 6 ? 6 : 4 };
 }
 
-async function readResponseBytesBounded(
-    response: Response, maxBytes: number, abortController: AbortController,
-    tagInput: { SourceURL?: string | null; FileName?: string | null; UpdatedAt?: Date | string | null; ETag?: string | null }, label: string,
-): Promise<Uint8Array> {
-    if (!response.body || typeof response.body.getReader !== 'function') {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.byteLength > maxBytes) throw createOversizedError(label, bytes.byteLength, maxBytes, tagInput);
-        return bytes;
+function readResponseHeader(headers: Readonly<Record<string, string | string[] | undefined>>, name: string): string | null {
+    const target = name.toLowerCase();
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() !== target || value == null) continue;
+        const first = Array.isArray(value) ? value[0] : value;
+        const trimmed = typeof first === 'string' ? first.trim() : '';
+        return trimmed.length > 0 ? trimmed : null;
     }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    try {
-        while (true) {
-            const step = await reader.read();
-            if (step.done) break;
-            if (step.value && step.value.byteLength > 0) {
-                total += step.value.byteLength;
-                if (total > maxBytes) {
-                    await reader.cancel().catch(() => undefined);
-                    abortController.abort();
-                    throw createOversizedError(label, total, maxBytes, tagInput);
-                }
-                chunks.push(step.value);
-            }
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    const combined = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        combined.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return combined;
+    return null;
 }
 
 async function readNodeStreamBounded(
     stream: NodeJS.ReadableStream & { destroy?: (error?: Error) => void }, maxBytes: number,
-    tagInput: { FileID?: string | null; FileName?: string | null; UpdatedAt?: Date | string | null; ETag?: string | null }, label: string,
+    tagInput: { FileID?: string | null; SourceURL?: string | null; FileName?: string | null; UpdatedAt?: Date | string | null; ETag?: string | null },
+    label: string, onAbort?: () => void,
 ): Promise<Uint8Array> {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -877,6 +841,7 @@ async function readNodeStreamBounded(
         const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
         total += buf.byteLength;
         if (total > maxBytes) {
+            onAbort?.();
             stream.destroy?.();
             throw createOversizedError(label, total, maxBytes, tagInput);
         }
@@ -885,48 +850,56 @@ async function readNodeStreamBounded(
     return Buffer.concat(chunks, total);
 }
 
+function isUnknownSizeBlock(block: ResolvedGraphExtractionMediaBlock): boolean {
+    return block.SizeUnknown === true || block.ByteLength == null || !Number.isFinite(block.ByteLength) || block.ByteLength < 0;
+}
+
+function createUnknownSizeBudgetError(blocks: readonly ResolvedGraphExtractionMediaBlock[], unknownCount: number, knownBytes: number, maxTotalBytes: number): ContentMediaLoadError {
+    const unknownLabels = blocks.filter(isUnknownSizeBlock).map((b) => b.FileName ?? b.Content).join('+');
+    const tag = BuildOversizedMediaContentTag({ FileName: `unknown-size:${unknownLabels}`, SizeBytes: knownBytes, ETag: blocks.map((b) => b.ContentSHA256).join(',') });
+    const message = `Section carries ${unknownCount} linked media block(s) with unknown byte size (${unknownLabels || 'unverified'}); cannot bound total payload within MaxTotalBytesPerCall (${maxTotalBytes} bytes)`;
+    LogStatus(`[ContentMediaLoader] ${message}`);
+    return new ContentMediaLoadError(message, 'OVERSIZED_MEDIA', { MediaSizeBytes: knownBytes, MediaContentTag: tag, MaxAllowedBytes: maxTotalBytes, UnknownSizeBlockCount: unknownCount });
+}
+
 function createOversizedError(
     label: string, sizeBytes: number, maxBytes: number,
     tagInput: { FileID?: string | null; SourceURL?: string | null; FileName?: string | null; UpdatedAt?: Date | string | null; ETag?: string | null },
 ): ContentMediaLoadError {
     const tag = BuildOversizedMediaContentTag({ ...tagInput, SizeBytes: sizeBytes });
-    return new ContentMediaLoadError(
-        `Media payload '${label}' (${sizeBytes} bytes) exceeds maximum inline media size of ${maxBytes} bytes`,
-        'OVERSIZED_MEDIA',
-        { MediaSizeBytes: sizeBytes, MediaContentTag: tag, MaxAllowedBytes: maxBytes },
-    );
+    return new ContentMediaLoadError(`Media payload '${label}' (${sizeBytes} bytes) exceeds maximum inline media size of ${maxBytes} bytes`, 'OVERSIZED_MEDIA', {
+        MediaSizeBytes: sizeBytes, MediaContentTag: tag, MaxAllowedBytes: maxBytes,
+    });
 }
 
-function createBlockCountError(
-    count: number, maxBlocks: number, maxTotalBytes: number, totalBytes = 0, blocks: readonly GraphExtractionMediaBlock[] = [],
-): ContentMediaLoadError {
+function createBlockCountError(count: number, maxBlocks: number, maxTotalBytes: number, totalBytes = 0, blocks: readonly GraphExtractionMediaBlock[] = []): ContentMediaLoadError {
     const tag = BuildOversizedMediaContentTag({ FileName: `section-blocks:${count}`, SizeBytes: totalBytes, ETag: blocks.map((b) => b.ContentSHA256).join(',') });
-    return new ContentMediaLoadError(
-        `Section carries ${count} media blocks, exceeding MaxBlocksPerSection limit of ${maxBlocks}`,
-        'OVERSIZED_MEDIA',
-        { MediaSizeBytes: totalBytes, MediaContentTag: tag, MaxAllowedBytes: maxTotalBytes },
-    );
+    return new ContentMediaLoadError(`Section carries ${count} media blocks, exceeding MaxBlocksPerSection limit of ${maxBlocks}`, 'OVERSIZED_MEDIA', {
+        MediaSizeBytes: totalBytes, MediaContentTag: tag, MaxAllowedBytes: maxTotalBytes,
+    });
 }
 
 function createTotalBytesError(blocks: readonly GraphExtractionMediaBlock[], totalBytes: number, maxTotalBytes: number): ContentMediaLoadError {
     const tag = BuildOversizedMediaContentTag({ FileName: blocks.map((b) => b.FileName ?? b.MimeType).join('+'), SizeBytes: totalBytes, ETag: blocks.map((b) => b.ContentSHA256).join(',') });
-    return new ContentMediaLoadError(
-        `Combined section media payload (${totalBytes} bytes across ${blocks.length} block(s)) exceeds MaxTotalBytesPerCall limit of ${maxTotalBytes} bytes`,
-        'OVERSIZED_MEDIA',
-        { MediaSizeBytes: totalBytes, MediaContentTag: tag, MaxAllowedBytes: maxTotalBytes },
-    );
+    return new ContentMediaLoadError(`Combined section media payload (${totalBytes} bytes across ${blocks.length} block(s)) exceeds MaxTotalBytesPerCall limit of ${maxTotalBytes} bytes`, 'OVERSIZED_MEDIA', {
+        MediaSizeBytes: totalBytes, MediaContentTag: tag, MaxAllowedBytes: maxTotalBytes,
+    });
 }
 
 function isBlockedIpv4(ip: string): boolean {
     const octets = ip.split('.').map((part) => Number.parseInt(part, 10));
     if (octets.length !== 4 || octets.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) return true;
-    const [a, b] = octets;
+    const [a, b, c] = octets;
     return (
         a === 0 || a === 10 || a === 127 || // 0.0.0.0/8, 10.0.0.0/8, 127.0.0.0/8
         (a === 100 && b >= 64 && b <= 127) || // 100.64.0.0/10 CGNAT
         (a === 169 && b === 254) || // 169.254.0.0/16 link-local / cloud IMDS
         (a === 172 && b >= 16 && b <= 31) || // 172.16.0.0/12 private
+        (a === 192 && b === 0 && (c === 0 || c === 2)) || // 192.0.0.0/24 IETF + 192.0.2.0/24 TEST-NET-1 documentation
         (a === 192 && b === 168) || // 192.168.0.0/16 private
+        (a === 198 && (b === 18 || b === 19)) || // 198.18.0.0/15 benchmarking
+        (a === 198 && b === 51 && c === 100) || // 198.51.100.0/24 TEST-NET-2 documentation
+        (a === 203 && b === 0 && c === 113) || // 203.0.113.0/24 TEST-NET-3 documentation
         a >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
     );
 }
@@ -935,9 +908,15 @@ function isBlockedIpv6(ip: string): boolean {
     const h = expandIpv6Hextets(ip);
     if (!h) return true;
     const zeroPrefix5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
-    if (zeroPrefix5 && h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true; // :: and ::1
-    if (zeroPrefix5 && h[5] === 0xffff) return true; // ::ffff:0:0/96 IPv4-mapped IPv6
-    return (h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfe80 || (h[0] & 0xff00) === 0xff00; // fc00::/7, fe80::/10, ff00::/8
+    if (zeroPrefix5 && (h[5] === 0 || h[5] === 0xffff)) return true; // ::/96 (unspecified, ::1, IPv4-compatible) and ::ffff:0:0/96 (IPv4-mapped)
+    if (h[0] === 0x0064 && h[1] === 0xff9b && ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 0x0001)) return true; // NAT64 64:ff9b::/96 & 64:ff9b:1::/48
+    if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // 100::/64 discard-only
+    if (h[0] === 0x2001 && (h[1] === 0x0000 || h[1] === 0x0db8)) return true; // Teredo 2001:0000::/32 & documentation 2001:db8::/32
+    if (h[0] === 0x2002) {
+        const embeddedIpv4 = `${(h[1] >> 8) & 0xff}.${h[1] & 0xff}.${(h[2] >> 8) & 0xff}.${h[2] & 0xff}`;
+        return isBlockedIpv4(embeddedIpv4) || true; // 6to4 (2002::/16): validates embedded IPv4 and refuses all 6to4 tunnel addresses
+    }
+    return (h[0] & 0xfe00) === 0xfc00 || (h[0] & 0xffc0) === 0xfe80 || (h[0] & 0xffc0) === 0xfec0 || (h[0] & 0xff00) === 0xff00; // fc00::/7, fe80::/10, fec0::/10, ff00::/8
 }
 
 function expandIpv6Hextets(ip: string): number[] | null {

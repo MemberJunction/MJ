@@ -123,17 +123,6 @@
   {
     "fields": {
       "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
-      "Name": "canon.vector.coverageAmbiguousWeight",
-      "Value": "0.5",
-      "Comments": "D44: Partial-credit multiplier applied to top semantic similarity score when a concept resolution is classified as Ambiguous."
-    },
-    "primaryKey": {
-      "ID": "82A04163-3F58-4691-90EA-EC68B305613A"
-    }
-  },
-  {
-    "fields": {
-      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
       "Name": "canon.search.topK",
       "Value": "15",
       "Comments": "Finding 147: Dedicated question-resolution semantic concept search top-K fan-out, configured independently of extraction prompt candidate cap."

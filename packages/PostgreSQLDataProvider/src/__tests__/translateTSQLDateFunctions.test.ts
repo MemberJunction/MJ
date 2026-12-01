@@ -108,24 +108,111 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
         });
     });
 
-    describe('JSON_VALUE (PostgreSQL 14+ compatible, no pg_input_is_valid)', () => {
-        it('translates single-level dot path without pg_input_is_valid', () => {
-            const out = t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`);
-            expect(out).toBe(`(CASE WHEN ("Configuration") IS NOT NULL AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`);
-            expect(out).not.toContain('pg_input_is_valid');
+    describe('ISJSON and JSON_VALUE on PostgreSQL 16+ (pg_input_is_valid)', () => {
+        const t16 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 16);
+
+        it('translates ISJSON using pg_input_is_valid on PG 16+', () => {
+            const out = t16(`ISJSON("Configuration") = 1`);
+            expect(out).toBe(
+                `(CASE WHEN ("Configuration") IS NULL THEN NULL WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN 1 ELSE 0 END) = 1`,
+            );
         });
 
-        it('translates nested dot path without pg_input_is_valid', () => {
-            const out = t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`);
-            expect(out).toBe(
-                `(CASE WHEN ("Configuration") IS NOT NULL AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
+        it('translates single-level and nested JSON_VALUE with pg_input_is_valid guard on PG 16+', () => {
+            expect(t16(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
+                `(CASE WHEN ("Configuration") IS NOT NULL AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`,
             );
-            expect(out).not.toContain('pg_input_is_valid');
+            expect(t16(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
+                `(CASE WHEN ("Configuration") IS NOT NULL AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
+            );
+        });
+
+        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid so {oops never throws on PG 16+', () => {
+            const out = t16(
+                `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
+            );
+            expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
+            expect(out).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
+            expect(out).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
         });
 
         it('leaves complex unsupported JSON paths verbatim', () => {
-            expect(t(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`))
+            expect(t16(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`))
                 .toBe(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`);
+        });
+    });
+
+    describe('ISJSON and JSON_VALUE on PostgreSQL 14 & 15 (zero pg_input_is_valid, zero ::jsonb cast)', () => {
+        const t14 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 14);
+        const t15 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 15);
+
+        it('defaults conservatively to PG 14/15-safe translation when server version is not confirmed >= 16', () => {
+            const unprobed = new PostgreSQLDataProvider();
+            expect(unprobed.ServerVersionNum).toBeNull();
+            expect(unprobed.ServerMajorVersion).toBe(14);
+            const out = unprobed.TranslateTSQLDateFunctions(
+                `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
+            );
+            expect(out).not.toContain('pg_input_is_valid');
+            expect(out).not.toContain('::jsonb');
+            expect(out).toContain('regexp_match');
+        });
+
+        it('emits zero pg_input_is_valid and zero ::jsonb casts on both PG 14 and PG 15', () => {
+            const clause = `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`;
+            for (const out of [t14(clause), t15(clause)]) {
+                expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
+                expect(out).not.toContain('pg_input_is_valid');
+                expect(out).not.toContain('::jsonb');
+                expect(out).toContain(`left(btrim(("Configuration")::text), 1) = '{' AND right(btrim(("Configuration")::text), 1) = '}'`);
+                expect(out).toContain('regexp_match');
+            }
+        });
+
+        it('extracts expected values and safely returns null on malformed strings ({oops, not-json, {bad}) using the emitted PG 14/15 regex', () => {
+            const out = t14(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled')`);
+            const match = out.match(/regexp_match\(\("Configuration"\)::text, '([^']+)'\)/);
+            expect(match).not.toBeNull();
+            const regex = new RegExp(match![1]);
+            const evalVal = (raw: string): string | null => {
+                const trimmed = raw.trim();
+                if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+                const m = regex.exec(raw);
+                return m ? (m[1] ?? m[2] ?? null) : null;
+            };
+
+            expect(evalVal('{oops')).toBeNull();
+            expect(evalVal('not-json')).toBeNull();
+            expect(evalVal('{bad: json}')).toBeNull();
+            expect(evalVal('{"GraphOverlay":{"Enabled":true')).toBeNull();
+            expect(evalVal('{"OtherFeature":{"Enabled":true}}')).toBeNull();
+            expect(evalVal('{"GraphOverlay":{"Note":"\\"Enabled\\":true"}}')).toBeNull();
+            expect(evalVal('{"GraphOverlay":{"Enabled":false,"EnableGraphOverlay":true}}')).toBe('false');
+            expect(evalVal('{"GraphOverlay":{"Enabled":true}}')).toBe('true');
+            expect(evalVal('{"GraphOverlay":{"TargetGraphs":[{"GraphID":"aaa"}],"Enabled":true}}')).toBe('true');
+            expect(evalVal('{"Other":{"Enabled":false},"GraphOverlay":{"SynthesizerKey":"k","Enabled":true}}')).toBe('true');
+        });
+
+        it('extracts string values like ExtractionPromptName and ignores JSON null via the PG 14/15 regex', () => {
+            const out = t14(`JSON_VALUE(cs."Configuration", '$.GraphOverlay.ExtractionPromptName')`);
+            const match = out.match(/regexp_match\(\(cs\."Configuration"\)::text, '([^']+)'\)/);
+            expect(match).not.toBeNull();
+            const regex = new RegExp(match![1]);
+            const evalVal = (raw: string): string | null => {
+                const m = regex.exec(raw);
+                return m ? (m[1] ?? m[2] ?? null) : null;
+            };
+
+            expect(evalVal('{"GraphOverlay":{"Enabled":true,"ExtractionPromptName":"W1B14 Isolated Prompt abc"}}')).toBe(
+                'W1B14 Isolated Prompt abc',
+            );
+            expect(evalVal('{"GraphOverlay":{"Enabled":true,"ExtractionPromptName":null}}')).toBeNull();
+            expect(evalVal('{oops')).toBeNull();
+        });
+
+        it('ignores ISJSON inside single-quoted string literals', () => {
+            expect(t14(`Note = 'ISJSON(x) = 1' AND ISJSON("Cfg") = 1`))
+                .toContain(`Note = 'ISJSON(x) = 1' AND (CASE WHEN ("Cfg") IS NULL`);
         });
     });
 
@@ -148,43 +235,57 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
     });
 
     describe('combined Content Pipeline — Graph ScopeFilter', () => {
-        it('translates the full PG 14+ ScopeFilter cleanly with zero pg_input_is_valid and zero TRY_CAST', () => {
-            const rawFilter =
-                `(SegmentationStatus = 'Complete') AND (EmbeddingStatus = 'Complete') AND (DeleteStatus IS NULL)` +
-                ` AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') = 'true')` +
-                ` AND ID NOT IN (SELECT a.[ContentItemID] FROM [__mj].[ContentItemAttribute] a` +
-                ` INNER JOIN [__mj].[ContentItem] ci ON ci.[ID] = a.[ContentItemID]` +
-                ` INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID]` +
-                ` WHERE a.[Name] = 'GraphOverlay:State' AND a.[Value] IN ('Complete', 'Fatal', 'Skipped')` +
-                ` AND a.[__mj_UpdatedAt] >= ci.[__mj_UpdatedAt]` +
-                ` AND (a.[__mj_UpdatedAt] >= cs.[__mj_UpdatedAt] OR (EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_cfg WHERE a_cfg.[ContentItemID] = a.[ContentItemID] AND a_cfg.[Name] = 'GraphOverlay:SourceConfiguration' AND a_cfg.[Value] = COALESCE(cs.[Configuration], '')) AND EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_gid WHERE a_gid.[ContentItemID] = a.[ContentItemID] AND a_gid.[Name] = 'GraphOverlay:SourceGraphID' AND LOWER(a_gid.[Value]) = LOWER(COALESCE(CAST(cs.[GraphID] AS VARCHAR(36)), '')))))` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPrompt] p WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND p.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[TemplateContent] tc INNER JOIN [__mj].[AIPrompt] p ON p.[TemplateID] = tc.[TemplateID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND tc.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPromptModel] pm INNER JOIN [__mj].[AIPrompt] p ON p.[ID] = pm.[PromptID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName')) AND pm.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIConfiguration] ac WHERE LOWER(CAST(ac.[ID] AS VARCHAR(36))) = LOWER(JSON_VALUE(cs.[Configuration], '$.GraphOverlay.AIConfigurationID')) AND ac.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationSetting] s WHERE (s.[Name] LIKE 'canon.vector.%' OR s.[Name] IN ('canon.embedding.promptName', 'canon.embedding.vectorIndexId')) AND s.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
-                ` AND NOT EXISTS (SELECT 1 FROM [__mj].[VectorIndex] vi INNER JOIN [__mj].[ApplicationSetting] s_vi ON s_vi.[Name] = 'canon.embedding.vectorIndexId' AND LOWER(CAST(vi.[ID] AS VARCHAR(36))) = LOWER(COALESCE(s_vi.[Value], '')) WHERE vi.[__mj_UpdatedAt] > a.[__mj_UpdatedAt]))` +
-                ` AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute]` +
-                ` WHERE [Name] = 'GraphOverlay:RetryNotBefore' AND [Value] LIKE '____-__-__T__:__:__%'` +
-                ` AND LEFT([Value], 19) > CONVERT(VARCHAR(19), GETUTCDATE(), 126) AND LEFT([Value], 19) <= '9999-12-31T23:59:59')`;
+        const rawFilter =
+            `(SegmentationStatus = 'Complete') AND (EmbeddingStatus = 'Complete') AND (DeleteStatus IS NULL)` +
+            ` AND ContentSourceID IN (SELECT [ID] FROM [__mj].[ContentSource] WHERE CASE WHEN ISJSON([Configuration]) = 1 THEN JSON_VALUE([Configuration], '$.GraphOverlay.Enabled') ELSE NULL END = 'true')` +
+            ` AND ID NOT IN (SELECT a.[ContentItemID] FROM [__mj].[ContentItemAttribute] a` +
+            ` INNER JOIN [__mj].[ContentItem] ci ON ci.[ID] = a.[ContentItemID]` +
+            ` INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID]` +
+            ` WHERE a.[Name] = 'GraphOverlay:State' AND a.[Value] IN ('Complete', 'Fatal', 'Skipped')` +
+            ` AND a.[__mj_UpdatedAt] >= ci.[__mj_UpdatedAt]` +
+            ` AND (a.[__mj_UpdatedAt] >= cs.[__mj_UpdatedAt] OR (EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_cfg WHERE a_cfg.[ContentItemID] = a.[ContentItemID] AND a_cfg.[Name] = 'GraphOverlay:SourceConfiguration' AND a_cfg.[Value] = COALESCE(cs.[Configuration], '')) AND EXISTS (SELECT 1 FROM [__mj].[ContentItemAttribute] a_gid WHERE a_gid.[ContentItemID] = a.[ContentItemID] AND a_gid.[Name] = 'GraphOverlay:SourceGraphID' AND LOWER(a_gid.[Value]) = LOWER(COALESCE(CAST(cs.[GraphID] AS VARCHAR(36)), '')))))` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPrompt] p WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND p.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[TemplateContent] tc INNER JOIN [__mj].[AIPrompt] p ON p.[TemplateID] = tc.[TemplateID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND tc.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIPromptModel] pm INNER JOIN [__mj].[AIPrompt] p ON p.[ID] = pm.[PromptID] WHERE (p.[Name] IN ('Graph Concept Extraction', 'Graph Concept Resolution', 'Canon Embedding') OR p.[Name] = CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.ExtractionPromptName') ELSE NULL END) AND pm.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[AIConfiguration] ac WHERE LOWER(CAST(ac.[ID] AS VARCHAR(36))) = LOWER(CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.GraphOverlay.AIConfigurationID') ELSE NULL END) AND ac.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationSetting] s WHERE (s.[Name] LIKE 'canon.vector.%' OR s.[Name] IN ('canon.embedding.promptName', 'canon.embedding.vectorIndexId')) AND s.[__mj_UpdatedAt] > a.[__mj_UpdatedAt])` +
+            ` AND NOT EXISTS (SELECT 1 FROM [__mj].[VectorIndex] vi INNER JOIN [__mj].[ApplicationSetting] s_vi ON s_vi.[Name] = 'canon.embedding.vectorIndexId' AND LOWER(CAST(vi.[ID] AS VARCHAR(36))) = LOWER(COALESCE(s_vi.[Value], '')) WHERE vi.[__mj_UpdatedAt] > a.[__mj_UpdatedAt]))` +
+            ` AND ID NOT IN (SELECT [ContentItemID] FROM [__mj].[ContentItemAttribute]` +
+            ` WHERE [Name] = 'GraphOverlay:RetryNotBefore' AND [Value] LIKE '____-__-__T__:__:__%'` +
+            ` AND LEFT([Value], 19) > CONVERT(VARCHAR(19), GETUTCDATE(), 126) AND LEFT([Value], 19) <= '9999-12-31T23:59:59')`;
 
-            // Simulate TransformExternalSQLClause: bracket->double-quote then TranslateTSQLDateFunctions
+        it('translates the full ScopeFilter cleanly on PG 16+ using pg_input_is_valid and zero TRY_CAST', () => {
             const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
-            const translated = t(bracketQuoted);
+            const translated = provider.TranslateTSQLDateFunctions(bracketQuoted, 16);
             expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|CONVERT|GETUTCDATE)\b/i);
-            expect(translated).not.toContain('pg_input_is_valid');
+            expect(translated).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'ExtractionPromptName']`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'AIConfigurationID']`);
             expect(translated).toContain(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS')`);
 
-            // AutoQuoteIdentifiers (called by ExecuteSQL) must NOT corrupt ARRAY, CAST, or to_char
             const autoQuoted = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentItems" WHERE ${translated}`);
             expect(autoQuoted).not.toContain('"ARRAY"');
             expect(autoQuoted).not.toContain('"CAST"');
             expect(autoQuoted).not.toContain('"to_char"');
             expect(autoQuoted).not.toContain('"pg_input_is_valid"');
             expect(autoQuoted).toContain(`ARRAY['GraphOverlay', 'Enabled']`);
+        });
+
+        it('translates the full ScopeFilter cleanly on PG 14 & 15 with zero pg_input_is_valid, zero ::jsonb, and zero TRY_CAST', () => {
+            const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
+            const translated = provider.TranslateTSQLDateFunctions(bracketQuoted, 14);
+            expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|CONVERT|GETUTCDATE)\b/i);
+            expect(translated).not.toContain('pg_input_is_valid');
+            expect(translated).not.toContain('::jsonb');
+            expect(translated).toContain('regexp_match');
+            expect(translated).toContain(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS')`);
+
+            const autoQuoted = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentItems" WHERE ${translated}`);
+            expect(autoQuoted).not.toContain('"regexp_match"');
+            expect(autoQuoted).not.toContain('"COALESCE"');
+            expect(autoQuoted).not.toContain('"to_char"');
+            expect(autoQuoted).not.toContain('"pg_input_is_valid"');
         });
     });
 });

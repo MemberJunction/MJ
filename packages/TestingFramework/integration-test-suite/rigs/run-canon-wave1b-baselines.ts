@@ -21,6 +21,7 @@
  *   --max-edges-per-doc=N     Max semantic edges per doc sampled by D49 judge (default: 5)
  *   --sample-seed=<seed>      Explicit deterministic PRNG seed for D49 judge sampling
  *   --raise-audit-request     Raise a D69 MJ: AI Agent Requests blind human spot-audit row for the judged sample
+ *   --audit-for-user-id=<id>  Optional user UUID to assign the raised D69 audit request to (defaults to current user)
  *   --audit-request-id=<id>   Read a D69 MJ: AI Agent Requests row and report person verdicts + judge agreement
  */
 
@@ -68,6 +69,7 @@ interface RunnerCliOptions {
     readonly MaxEdgesPerDoc: number;
     readonly SampleSeed: string | undefined;
     readonly RaiseAuditRequest: boolean;
+    readonly AuditForUserID: string | undefined;
     readonly AuditRequestID: string | undefined;
 }
 
@@ -127,6 +129,7 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
     let maxEdgesPerDoc = DEFAULT_MAX_EDGES_PER_DOC;
     let sampleSeed: string | undefined;
     let raiseAuditRequest = false;
+    let auditForUserID: string | undefined;
     let auditRequestID: string | undefined;
 
     for (const arg of argv) {
@@ -136,6 +139,12 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
             skipJudge = true;
         } else if (arg === '--raise-audit-request') {
             raiseAuditRequest = true;
+        } else if (arg.startsWith('--audit-for-user-id=')) {
+            const val = arg.slice('--audit-for-user-id='.length).trim();
+            if (!UUID_PATTERN.test(val)) {
+                throw new Error(`Invalid UUID '${val}' for --audit-for-user-id`);
+            }
+            auditForUserID = val;
         } else if (arg.startsWith('--audit-request-id=')) {
             auditRequestID = arg.slice('--audit-request-id='.length).trim();
         } else if (arg.startsWith('--tier=')) {
@@ -166,6 +175,7 @@ function parseCliArgs(argv: readonly string[], repoRoot: string): RunnerCliOptio
         MaxEdgesPerDoc: maxEdgesPerDoc,
         SampleSeed: sampleSeed,
         RaiseAuditRequest: raiseAuditRequest,
+        AuditForUserID: auditForUserID,
         AuditRequestID: auditRequestID,
     };
 }
@@ -642,17 +652,28 @@ async function main(): Promise<void> {
             const docTexts = new Map<string, string>();
             const docTitles = new Map<string, string>();
             for (const doc of REAL_DOCS_GOLD_CORPUS.Documents) {
-                const text = tryReadFileUtf8(join(repoRoot, doc.RelativePath)) ?? '';
+                const docPath = join(repoRoot, doc.RepoRelativePath);
+                const text = tryReadFileUtf8(docPath);
+                if (text === null || text.trim().length === 0) {
+                    throw new Error(
+                        `Cannot raise D69 audit request: corpus document '${doc.DocumentID}' is missing or empty at '${docPath}'.`,
+                    );
+                }
                 docTexts.set(doc.DocumentID, text);
                 docTitles.set(doc.DocumentID, doc.Title);
             }
             const raised = await RaiseJudgedPrecisionAuditRequest(
-                { Snapshot: judgedSnapshot, DocumentTextsByID: docTexts, DocumentTitlesByID: docTitles },
+                {
+                    Snapshot: judgedSnapshot,
+                    DocumentTextsByID: docTexts,
+                    DocumentTitlesByID: docTitles,
+                    RequestForUserID: cli.AuditForUserID ?? user.ID,
+                },
                 user,
                 provider,
             );
             console.log(
-                `D69 AUDIT REQUEST RAISED: RequestID=${raised.RequestID} | AgentID=${raised.AgentID} | RequestTypeID=${raised.RequestTypeID} | SampleCount=${raised.SampleCount}`,
+                `D69 AUDIT REQUEST RAISED: RequestID=${raised.RequestID} | AgentID=${raised.AgentID} | RequestTypeID=${raised.RequestTypeID} | RequestForUserID=${raised.RequestForUserID ?? 'null'} | SampleCount=${raised.SampleCount}`,
             );
         }
         if (cli.AuditRequestID) {

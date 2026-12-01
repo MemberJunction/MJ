@@ -208,6 +208,14 @@ export interface JudgedItemVerdict {
     readonly DocumentID: string;
     readonly ItemKind: 'concept' | 'edge';
     readonly Label: string;
+    /** Structured concept name for concept verdicts (Finding 169: avoids parsing `Label`). */
+    readonly ConceptName?: string;
+    /** Structured edge source name for edge verdicts (Finding 169: avoids parsing `Label`). */
+    readonly EdgeSourceName?: string;
+    /** Structured edge type name for edge verdicts (Finding 169: avoids parsing `Label`). */
+    readonly EdgeTypeName?: string;
+    /** Structured edge target name for edge verdicts (Finding 169: avoids parsing `Label`). */
+    readonly EdgeTargetName?: string;
     readonly DetailsSummary: string;
     readonly Supported: boolean;
     readonly Confidence: number;

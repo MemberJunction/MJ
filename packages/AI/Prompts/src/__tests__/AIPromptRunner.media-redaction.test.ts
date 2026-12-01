@@ -345,4 +345,86 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(h.logErrorSpy.mock.calls[0][0]).toContain('BrokenDriverLLM');
     expect(h.logErrorSpy.mock.calls[0][2]).toBe(boom);
   });
+
+  it('(e) redacts raw JPEG base64 starting with /9j/4AAQSkZJRg when OmitMediaPayloadsInRunLog is true and preserves it when false (Finding 167)', async () => {
+    // Raw JPEG magic bytes (FF D8 FF E0 00 10 4A 46 49 46 00 01) encode to base64 starting with "/9j/4AAQSkZJRgAB"
+    const jpegHeaderBytes = Uint8Array.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
+    const rawJpegBase64 = Buffer.from(jpegHeaderBytes).toString('base64');
+    expect(rawJpegBase64.startsWith('/9j/4AAQSkZJRg')).toBe(true);
+
+    const messages: ChatMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'image_url', content: rawJpegBase64, mimeType: 'image/jpeg', fileName: 'photo.jpg' },
+          { type: 'file_url', content: 'file:///tmp/ref.pdf', mimeType: 'application/pdf' },
+          { type: 'file_url', content: 'gemini://files/abc', mimeType: 'application/pdf' },
+          { type: 'file_url', content: 'openai://files/xyz', mimeType: 'application/pdf' },
+          { type: 'file_url', content: 'file_underscore_123', mimeType: 'application/pdf' },
+        ],
+      },
+    ];
+
+    const redacted = AIPromptRunner.RedactMediaPayloadsInMessages(messages);
+    const blocks = redacted[0].content as Array<{ type: string; content: string }>;
+    expect(blocks[0].content).toBe(`[omitted media payload: image/jpeg, ${jpegHeaderBytes.byteLength} bytes]`);
+    expect(blocks[1].content).toBe('file:///tmp/ref.pdf');
+    expect(blocks[2].content).toBe('gemini://files/abc');
+    expect(blocks[3].content).toBe('openai://files/xyz');
+    expect(blocks[4].content).toBe('file_underscore_123');
+
+    const stubLlm = {
+      GetFileCapabilities: (): FileCapabilities => ({
+        SupportedMimeTypes: ['image/jpeg', 'application/pdf'],
+        MaxFileSize: 20 * 1024 * 1024, // 20 MiB test ceiling
+        MaxFilesPerRequest: 10,
+        HasFileAPI: false,
+      }),
+      ChatCompletion: vi.fn(async (): Promise<ChatResult> => ({
+        success: true,
+        statusText: 'OK',
+        startTime: new Date(),
+        endTime: new Date(),
+        timeElapsed: 5,
+        data: {
+          choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop', index: 0 }],
+          usage: { promptTokens: 5, completionTokens: 2, totalTokens: 7 },
+        },
+        exception: null,
+      })),
+    };
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+
+    // Default (OmitMediaPayloadsInRunLog: false) preserves raw /9j/ JPEG base64 untouched
+    const runDefault = new FakePromptRun();
+    const paramsDefault = new AIPromptParams();
+    paramsDefault.prompt = makePrompt();
+    paramsDefault.OmitMediaPayloadsInRunLog = false;
+    paramsDefault.provider = { GetEntityObject: async () => runDefault } as unknown as IMetadataProvider;
+    paramsDefault.conversationMessages = [
+      { role: 'user', content: [{ type: 'image_url', content: rawJpegBase64, mimeType: 'image/jpeg' }] },
+    ];
+    const runner = new AIPromptRunner();
+    const resDefault = await runner.ExecutePrompt<string>(paramsDefault);
+    await runner.FlushPendingSaves();
+    expect(resDefault.success).toBe(true);
+    expect(runDefault.Messages).toContain(rawJpegBase64);
+
+    // Opt-in (OmitMediaPayloadsInRunLog: true) redacts raw /9j/ JPEG base64
+    const runOptIn = new FakePromptRun();
+    const paramsOptIn = new AIPromptParams();
+    paramsOptIn.prompt = makePrompt();
+    paramsOptIn.OmitMediaPayloadsInRunLog = true;
+    paramsOptIn.provider = { GetEntityObject: async () => runOptIn } as unknown as IMetadataProvider;
+    paramsOptIn.conversationMessages = [
+      { role: 'user', content: [{ type: 'image_url', content: rawJpegBase64, mimeType: 'image/jpeg' }] },
+    ];
+    const resOptIn = await runner.ExecutePrompt<string>(paramsOptIn);
+    await runner.FlushPendingSaves();
+    expect(resOptIn.success).toBe(true);
+    expect(runOptIn.Messages).not.toContain(rawJpegBase64);
+    expect(runOptIn.Messages).toContain(`[omitted media payload: image/jpeg, ${jpegHeaderBytes.byteLength} bytes]`);
+  });
 });

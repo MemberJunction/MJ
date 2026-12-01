@@ -722,11 +722,12 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 Assert(await rp.Load(CONTENT_PIPELINE_GRAPH_PROCESS_ID), `Graph Record Process ${CONTENT_PIPELINE_GRAPH_PROCESS_ID} must exist`);
                 const scopeFilter = rp.ScopeFilter ?? '';
                 Assert(
-                    scopeFilter.includes('JSON_VALUE') &&
+                    scopeFilter.includes('ISJSON') &&
+                        scopeFilter.includes('JSON_VALUE') &&
                         scopeFilter.includes('AIPromptModel') &&
                         scopeFilter.includes(GRAPH_RETRY_NOT_BEFORE_ATTRIBUTE) &&
                         !scopeFilter.includes('TRY_CAST'),
-                    `Graph ScopeFilter must use JSON_VALUE, AIPromptModel, and RetryNotBefore without TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
+                    `Graph ScopeFilter must guard JSON_VALUE with ISJSON and use AIPromptModel + RetryNotBefore without TRY_CAST (push metadata/record-processes), got '${scopeFilter}'`,
                 );
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
@@ -780,49 +781,27 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
 
                 const template = await ctx.Provider.GetEntityObject<MJTemplateEntity>('MJ: Templates', ctx.User);
                 template.NewRecord();
-                template.Name = customPromptName;
-                template.Description = `Isolated W1B14 template ${s}`;
-                template.UserID = ctx.User.ID;
-                template.IsActive = true;
+                Object.assign(template, { Name: customPromptName, Description: `Isolated W1B14 template ${s}`, UserID: ctx.User.ID, IsActive: true });
                 Assert(await template.Save(), `Failed saving throwaway template: ${template.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: Templates', `ID = '${EscapeSQLString(template.ID)}'`);
-                });
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Templates', `ID = '${EscapeSQLString(template.ID)}'`));
 
                 const templateContent = await ctx.Provider.GetEntityObject<MJTemplateContentEntity>('MJ: Template Contents', ctx.User);
                 templateContent.NewRecord();
-                templateContent.TemplateID = template.ID;
-                templateContent.TypeID = tctRes.Results[0].ID;
-                templateContent.TemplateText = `W1B14 template body v1 ${s}`;
-                templateContent.Priority = 1;
-                templateContent.IsActive = true;
+                Object.assign(templateContent, { TemplateID: template.ID, TypeID: tctRes.Results[0].ID, TemplateText: `W1B14 template body v1 ${s}`, Priority: 1, IsActive: true });
                 Assert(await templateContent.Save(), `Failed saving throwaway template content: ${templateContent.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: Template Contents', `ID = '${EscapeSQLString(templateContent.ID)}'`);
-                });
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Template Contents', `ID = '${EscapeSQLString(templateContent.ID)}'`));
 
                 const customPrompt = await ctx.Provider.GetEntityObject<MJAIPromptEntity>('MJ: AI Prompts', ctx.User);
                 customPrompt.NewRecord();
-                customPrompt.Name = customPromptName;
-                customPrompt.Description = `Isolated W1B14 prompt ${s}`;
-                customPrompt.TypeID = ptRes.Results[0].ID;
-                customPrompt.TemplateID = template.ID;
-                customPrompt.Status = 'Active';
+                Object.assign(customPrompt, { Name: customPromptName, Description: `Isolated W1B14 prompt ${s}`, TypeID: ptRes.Results[0].ID, TemplateID: template.ID, Status: 'Active' });
                 Assert(await customPrompt.Save(), `Failed saving throwaway prompt: ${customPrompt.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: AI Prompts', `ID = '${EscapeSQLString(customPrompt.ID)}'`);
-                });
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Prompts', `ID = '${EscapeSQLString(customPrompt.ID)}'`));
 
                 const promptModel = await ctx.Provider.GetEntityObject<MJAIPromptModelEntity>('MJ: AI Prompt Models', ctx.User);
                 promptModel.NewRecord();
-                promptModel.PromptID = customPrompt.ID;
-                promptModel.ModelID = modelRes.Results[0].ID;
-                promptModel.Priority = 1;
-                promptModel.Status = 'Active';
+                Object.assign(promptModel, { PromptID: customPrompt.ID, ModelID: modelRes.Results[0].ID, Priority: 1, Status: 'Active' });
                 Assert(await promptModel.Save(), `Failed saving throwaway prompt model: ${promptModel.LatestResult?.CompleteMessage}`);
-                cleanups.push(async () => {
-                    await DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Models', `ID = '${EscapeSQLString(promptModel.ID)}'`);
-                });
+                cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Models', `ID = '${EscapeSQLString(promptModel.ID)}'`));
 
                 // 1. Findings 141 & 155: server entity validation rejects invalid/legacy shapes & Enabled:true without a graph;
                 //    ONLY canonical {"GraphOverlay":{"Enabled":true}} is selected through RecordProcessExecutor.
@@ -853,23 +832,45 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 noFlagFixture.Source.Configuration = null;
                 Assert(await noFlagFixture.Source.Save(), `Failed restoring noFlagFixture.Source.Configuration: ${noFlagFixture.Source.LatestResult?.CompleteMessage}`);
 
+                // Finding 161 (155, 127): malformed ContentSource.Configuration rows ('{oops', 'not-json') written via SQL
+                // MUST NOT fail selection on SQL Server or PostgreSQL 14/15/16+, while valid canonical sources are still selected.
+                const sqlProvider = ctx.Provider as IntegrationCheckContext['Provider'] & { PlatformKey?: string; ExecuteSQL?<T>(query: string): Promise<T[]> };
+                Assert(typeof sqlProvider.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
+                const isPg = sqlProvider.PlatformKey === 'postgresql';
+                const schema = ctx.Schema || '__mj';
+                const csTable = isPg ? `"${schema}"."ContentSource"` : `[${schema}].[ContentSource]`;
+                const cfgCol = isPg ? '"Configuration"' : '[Configuration]';
+                const idCol = isPg ? '"ID"' : '[ID]';
+
+                const malformedBraceFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-oops`, chunkTexts: ['Malformed {oops config.'], sourceConfiguration: null });
+                const malformedTextFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-notjson`, chunkTexts: ['Non-JSON config.'], sourceConfiguration: null });
+                cleanups.push(async () => {
+                    await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = NULL WHERE ${idCol} IN ('${EscapeSQLString(malformedBraceFixture.Source.ID)}', '${EscapeSQLString(malformedTextFixture.Source.ID)}')`);
+                });
+                await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = '{oops' WHERE ${idCol} = '${EscapeSQLString(malformedBraceFixture.Source.ID)}'`);
+                await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = 'not-json' WHERE ${idCol} = '${EscapeSQLString(malformedTextFixture.Source.ID)}'`);
+
                 const enabledFixture = await CreateDbFixture(ctx, cleanups, {
                     suffix: `${s}-on`,
                     chunkTexts: ['Explicit canonical GraphOverlay.Enabled = true document.'],
-                    sourceConfiguration: {
-                        GraphOverlay: { Enabled: true, SynthesizerKey: key, ExtractionPromptName: customPromptName },
-                    },
+                    sourceConfiguration: { GraphOverlay: { Enabled: true, SynthesizerKey: key, ExtractionPromptName: customPromptName } },
                 });
 
-                const f141Run = await runRealGraphSelection([
-                    noFlagFixture.Item.ID,
-                    unrelatedFlagFixture.Item.ID,
-                    enabledFixture.Item.ID,
-                ]);
-                AssertEqual(f141Run.Status, 'Completed', `Finding 141 real pipeline run must complete: ${JSON.stringify(f141Run)}`);
-                AssertEqual(f141Run.Processed, 1, `Finding 141: ONLY the canonical Enabled:true source may be selected, got ${JSON.stringify(f141Run)}`);
-                AssertEqual(f141Run.Success, 1, `Finding 141: canonical source item must succeed: ${JSON.stringify(f141Run)}`);
-                AssertEqual(calls.SectionIDs.length, 1, 'Finding 141: exactly 1 section extracted');
+                const candidateItemIDs = [noFlagFixture.Item.ID, unrelatedFlagFixture.Item.ID, malformedBraceFixture.Item.ID, malformedTextFixture.Item.ID, enabledFixture.Item.ID];
+                const candidateInList = candidateItemIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+                const directViewRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `(${scopeFilter}) AND ID IN (${candidateInList})`, ResultType: 'simple' },
+                    ctx.User,
+                );
+                Assert(directViewRes.Success, `Finding 161: RunView with Graph ScopeFilter must succeed with malformed ContentSource.Configuration ('{oops', 'not-json'): ${directViewRes.ErrorMessage}`);
+                AssertEqual(directViewRes.Results.length, 1, `Finding 161: ScopeFilter must select ONLY enabledFixture despite malformed rows, got ${JSON.stringify(directViewRes.Results.map((r) => r.ID))}`);
+                Assert(UUIDsEqual(directViewRes.Results[0].ID, enabledFixture.Item.ID), `Finding 161: selected item must be enabledFixture, got ${directViewRes.Results[0].ID}`);
+
+                const f141Run = await runRealGraphSelection(candidateItemIDs);
+                AssertEqual(f141Run.Status, 'Completed', `Finding 141/161 real pipeline run must complete: ${JSON.stringify(f141Run)}`);
+                AssertEqual(f141Run.Processed, 1, `Finding 141/161: ONLY the canonical Enabled:true source may be selected, got ${JSON.stringify(f141Run)}`);
+                AssertEqual(f141Run.Success, 1, `Finding 141/161: canonical source item must succeed: ${JSON.stringify(f141Run)}`);
+                AssertEqual(calls.SectionIDs.length, 1, 'Finding 141/161: exactly 1 section extracted');
                 Assert(UUIDsEqual(calls.SectionIDs[0], enabledFixture.Chunks[0].ID), 'Extracted chunk must belong to enabledFixture');
 
                 // Immediate rerun selects 0 items

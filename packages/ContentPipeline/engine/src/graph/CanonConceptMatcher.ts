@@ -43,7 +43,7 @@ import { FilterReadableConcepts } from '../stages/GraphStageSectionPersister.js'
 import type { IGraphOverlayStore } from '../stages/GraphStage.js';
 import { LoadRejectedConceptIDs } from './CanonEmbeddingConfig.js';
 import {
-    RenderConceptEmbeddingText,
+    RenderCanonConceptRecordText,
     type ScoredConceptCandidate,
 } from './CanonVectorStore.js';
 import type { ExtractionRawRecord, ExtractionRawValue } from './ModelExtractionOutputValidator.js';
@@ -387,10 +387,10 @@ export async function MatchSectionConcepts(
             continue;
         }
 
-        // New concept: embed once and find nearest neighbors in Canon's vector space + in-run cache.
+        // New concept: embed once via TemplateEngineServer (Finding 159) and find nearest neighbors.
         const conceptText = params.RenderConceptText
             ? await params.RenderConceptText(candidate)
-            : RenderConceptEmbeddingText(candidate);
+            : await RenderCanonConceptRecordText(candidate, context.ContextUser, context.Provider);
         const candidateVector = await embedConceptText(conceptText);
         conceptVectorsByName.set(nameKey(candidate.Name), candidateVector);
 
@@ -401,12 +401,39 @@ export async function MatchSectionConcepts(
             matchMinScore,
         );
 
+        // D68(b): Check rejected status on ALL scored vector neighbors BEFORE FilterReadableConcepts
+        // so rejection enforcement NEVER depends on readability and NEVER leaks hidden concepts.
+        const allRawSeeds = rawNeighbors.map((n) => n.Seed);
+        const allRejectedNeighbors = allRawSeeds.length > 0
+            ? await loadRejected(
+                  graphID,
+                  allRawSeeds.map((n) => n.ConceptID),
+                  allRawSeeds,
+              )
+            : new UUIDSet();
+
         // Apply readability gate BEFORE any neighbor text can enter the matcher prompt (W1B_6).
         const dbNeighbors = rawNeighbors.filter((n) => !n.FromInRun && !run.CreatedConceptIDs.Has(n.Seed.ConceptID));
         const readableDB = dbNeighbors.length > 0
             ? await FilterReadableConcepts(section, dbNeighbors.map((n) => n.Seed), overlayConfig, run, store, context)
             : [];
         const readableByID = new UUIDMap<ExistingGraphConceptSeed>(readableDB.map((c) => [c.ConceptID, c] as const));
+
+        // D68(b): If ANY rejected neighbor above matchMinScore is unreadable by this item's readers,
+        // NEVER include it in OfferedNeighbors and block the write silently with a generic non-leaking notice.
+        const blockedByUnreadableRejected = rawNeighbors.some(
+            (n) =>
+                n.Score >= matchMinScore &&
+                allRejectedNeighbors.Has(n.Seed.ConceptID) &&
+                !n.FromInRun &&
+                !run.CreatedConceptIDs.Has(n.Seed.ConceptID) &&
+                !readableByID.Has(n.Seed.ConceptID),
+        );
+        if (blockedByUnreadableRejected) {
+            workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
+            notices.push(`concept '${candidate.Name}' was not written`);
+            continue;
+        }
 
         const readableScored: Array<{ Seed: ExistingGraphConceptSeed; Score: number }> = [];
         for (const neighbor of rawNeighbors) {
@@ -456,11 +483,7 @@ export async function MatchSectionConcepts(
         }
 
         const neighborSeeds = readableScored.map((n) => n.Seed);
-        const rejectedNeighbors = await loadRejected(
-            graphID,
-            neighborSeeds.map((n) => n.ConceptID),
-            neighborSeeds,
-        );
+        const rejectedNeighbors = allRejectedNeighbors;
 
         const offeredForMatcher: ConceptMatchCandidateInput[] = readableScored.map(({ Seed, Score }) => ({
             ConceptID: Seed.ConceptID,

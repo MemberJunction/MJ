@@ -82,29 +82,21 @@ export interface ResolvedCanonEntityDocument {
 
 /** Computes cosine similarity in `[-1, 1]` between two equal-length vectors; returns `0` on empty/zero-norm inputs. */
 export function CosineSimilarity(a: readonly number[], b: readonly number[]): number {
-    if (a.length === 0 || a.length !== b.length) {
-        return 0;
-    }
+    if (a.length === 0 || a.length !== b.length) return 0;
     let dot = 0;
     let normA = 0;
     let normB = 0;
     for (let i = 0; i < a.length; i++) {
-        const av = a[i];
-        const bv = b[i];
-        dot += av * bv;
-        normA += av * av;
-        normB += bv * bv;
+        dot += a[i] * b[i];
+        normA += a[i] * a[i];
+        normB += b[i] * b[i];
     }
-    if (normA <= 0 || normB <= 0) {
-        return 0;
-    }
-    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+    return normA <= 0 || normB <= 0 ? 0 : dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 /**
- * @deprecated Synchronous helper retained strictly for external deterministic test fixtures.
- * Production concept & grounding embedding rendering MUST use {@link RenderCanonTemplateText}
- * backed by MJ's {@link TemplateEngineServer} (Findings 147 & 159).
+ * @deprecated Test-only synchronous helper retained strictly for external deterministic integration harnesses.
+ * Production concept & grounding rendering MUST use {@link RenderCanonTemplateText} via `TemplateEngineServer` (Finding 159).
  */
 export function RenderConceptEmbeddingText(concept: {
     readonly Name: string;
@@ -115,7 +107,7 @@ export function RenderConceptEmbeddingText(concept: {
 }): string {
     const lines: string[] = [`${concept.Name} (${concept.ConceptType})`];
     const synonyms = (concept.Synonyms ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
-    if (synonyms.length > 0) lines.push(`Aliases: ${synonyms.join(', ')}`);
+    if (synonyms.length > 0) lines.push(`Aliases: ${JSON.stringify(synonyms)}`);
     if (concept.Description && concept.Description.trim().length > 0) lines.push(concept.Description.trim());
     if (concept.Specification && concept.Specification.trim().length > 0) lines.push(concept.Specification.trim());
     return lines.join('\n');
@@ -129,7 +121,12 @@ export interface ResolvedCanonTemplate {
     readonly TemplateText: string;
 }
 
-/** Builds template context data matching `metadata/entity-documents/templates/mj-graph-concepts-canon.njk`. */
+/**
+ * Builds the raw entity-record template context for `metadata/entity-documents/templates/mj-graph-concepts-canon.njk`
+ * matching `EntityVectorSyncer`'s exact field shape (`Synonyms` passed raw as stored on `MJGraphConceptEntity`,
+ * never pre-formatted) so Canon vector sync, `EntityVectorSyncer`, and concept matching produce byte-for-byte
+ * identical output (Finding 159).
+ */
 export function BuildConceptTemplateData(concept: {
     readonly Name: string;
     readonly ConceptType?: string | null;
@@ -137,23 +134,18 @@ export function BuildConceptTemplateData(concept: {
     readonly Description?: string | null;
     readonly Specification?: string | null;
 }): Record<string, string | null> {
-    let formattedSynonyms: string | null = null;
-    if (Array.isArray(concept.Synonyms)) {
-        const cleaned = concept.Synonyms.map((s) => s.trim()).filter((s) => s.length > 0);
-        formattedSynonyms = cleaned.length > 0 ? cleaned.join(', ') : null;
-    } else if (typeof concept.Synonyms === 'string' && concept.Synonyms.trim().length > 0) {
-        const parsed = SafeJSONParse<string[]>(concept.Synonyms);
-        const list = Array.isArray(parsed)
-            ? parsed.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter((s) => s.length > 0)
-            : concept.Synonyms.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
-        formattedSynonyms = list.length > 0 ? list.join(', ') : null;
+    let rawSynonyms: string | null = null;
+    if (typeof concept.Synonyms === 'string') {
+        rawSynonyms = concept.Synonyms.length > 0 ? concept.Synonyms : null;
+    } else if (Array.isArray(concept.Synonyms)) {
+        rawSynonyms = concept.Synonyms.length > 0 ? JSON.stringify(concept.Synonyms) : null;
     }
     return {
         Name: concept.Name,
-        ConceptType: concept.ConceptType?.trim() || 'Term',
-        Synonyms: formattedSynonyms,
-        Description: concept.Description?.trim() || null,
-        Specification: concept.Specification?.trim() || null,
+        ConceptType: concept.ConceptType ?? null,
+        Synonyms: rawSynonyms,
+        Description: concept.Description ?? null,
+        Specification: concept.Specification ?? null,
     };
 }
 
@@ -199,8 +191,8 @@ export async function ResolveCanonTemplateForEntityDocument(
 }
 
 /**
- * Renders one record against `resolved` using MJ's real `TemplateEngineServer` with `autoescape: false`
- * (mirroring `EntityVectorSyncer`, Findings 147 & 159). Throws on render error.
+ * Renders one record against `resolved` using MJ's `TemplateEngineServer` with the exact same
+ * options and un-trimmed output as `EntityVectorSyncer.renderAndEmbedBatch` (Finding 159).
  */
 export async function RenderCanonTemplateText(
     resolved: ResolvedCanonTemplate,
@@ -216,16 +208,38 @@ export async function RenderCanonTemplateText(
                   data,
                   true,
                   true,
-                  { ContextUser: contextUser, autoescape: false },
+                  { ContextUser: contextUser },
               ))
             : await TemplateEngineServer.Instance.RenderTemplateSimple(resolved.TemplateText, data, {
                   ContextUser: contextUser,
-                  autoescape: false,
               });
     if (!result.Success || typeof result.Output !== 'string') {
         throw new Error(`Canon template render failed (TemplateContentID '${resolved.TemplateContentID}'): ${result.Message ?? 'unknown error'}`);
     }
-    return result.Output.trim();
+    return result.Output;
+}
+
+/**
+ * Resolves `Canon Graph Concepts` Entity Document + template and renders `concept` through
+ * `TemplateEngineServer` using {@link BuildConceptTemplateData} (Finding 159).
+ */
+export async function RenderCanonConceptRecordText(
+    concept: {
+        readonly Name: string;
+        readonly ConceptType?: string | null;
+        readonly Synonyms?: readonly string[] | string | null;
+        readonly Description?: string | null;
+        readonly Specification?: string | null;
+    },
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string> {
+    const doc = await ResolveCanonConceptsEntityDocument(contextUser, provider);
+    if (!doc) {
+        throw new Error(`Active Entity Document '${CANON_CONCEPTS_ENTITY_DOCUMENT_NAME}' was not found in 'MJ: Entity Documents'.`);
+    }
+    const resolved = await ResolveCanonTemplateForEntityDocument(doc, contextUser, provider);
+    return RenderCanonTemplateText(resolved, BuildConceptTemplateData(concept), contextUser);
 }
 
 /**
@@ -459,30 +473,12 @@ export async function CountIndexedGroundingRows(
  * zero matches against an empty grounding index, logs a clear warning and sets `IndexEmpty: true` /
  * `WarningMessage` rather than silently returning an empty list (finding 122).
  */
-export async function QueryGroundingCandidatesByVector(
-    params: QueryGroundingCandidatesParams,
-): Promise<QueryGroundingCandidatesResult> {
-    const {
-        Vector: chunkVector,
-        GroundingMode: groundingMode,
-        TopK: topK,
-        OverfetchFactor: overfetchFactor,
-        MinScore: minScore,
-        Config: config,
-        GroundingDocuments: groundingDocs,
-        ContextUser: contextUser,
-        Provider: provider,
-        LogWarning: logWarning,
-    } = params;
-
-    if (groundingMode === 'none' || topK <= 0 || chunkVector.length === 0) {
-        return { Selected: [], DroppedCount: 0 };
-    }
+export async function QueryGroundingCandidatesByVector(params: QueryGroundingCandidatesParams): Promise<QueryGroundingCandidatesResult> {
+    const { Vector: chunkVector, GroundingMode: groundingMode, TopK: topK, OverfetchFactor: overfetchFactor, MinScore: minScore, Config: config, GroundingDocuments: groundingDocs, ContextUser: contextUser, Provider: provider, LogWarning: logWarning } = params;
+    if (groundingMode === 'none' || topK <= 0 || chunkVector.length === 0) return { Selected: [], DroppedCount: 0 };
 
     if (groundingDocs.length === 0) {
-        const warning =
-            `Canon grounding search returned 0 candidates for mode '${groundingMode}': ` +
-            `no active Canon Grounding Entity Documents were found in 'MJ: Entity Documents'.`;
+        const warning = `Canon grounding search returned 0 candidates for mode '${groundingMode}': no active Canon Grounding Entity Documents were found in 'MJ: Entity Documents'.`;
         LogError(warning);
         logWarning?.(warning);
         return { Selected: [], DroppedCount: 0, IndexEmpty: true, WarningMessage: warning };
@@ -491,44 +487,26 @@ export async function QueryGroundingCandidatesByVector(
     const overfetchK = Math.max(topK, topK * Math.max(1, overfetchFactor));
     const entityNameByDocID = new UUIDMap<SchemaGroundingTarget['EntityName']>();
     for (const doc of groundingDocs) {
-        if (isGroundingEntityName(doc.EntityName)) {
-            entityNameByDocID.Set(doc.ID, doc.EntityName);
-        }
+        if (isGroundingEntityName(doc.EntityName)) entityNameByDocID.Set(doc.ID, doc.EntityName);
     }
 
     const response = await config.VectorDB.MetadataFilteredQuery(
-        {
-            id: config.IndexName,
-            vector: [...chunkVector],
-            topK: overfetchK,
-            includeMetadata: true,
-            includeValues: false,
-            metadataFilter: { EntityDocumentIDs: groundingDocs.map((d) => d.ID) },
-            providerConfig: config.ProviderConfig,
-        },
+        { id: config.IndexName, vector: [...chunkVector], topK: overfetchK, includeMetadata: true, includeValues: false, metadataFilter: { EntityDocumentIDs: groundingDocs.map((d) => d.ID) }, providerConfig: config.ProviderConfig },
         contextUser,
     );
-    if (!response.success) {
-        throw new Error(`QueryGroundingCandidatesByVector failed on index '${config.IndexName}': ${response.message || 'vector query failed'}`);
-    }
+    if (!response.success) throw new Error(`QueryGroundingCandidatesByVector failed on index '${config.IndexName}': ${response.message || 'vector query failed'}`);
 
     const rawMatches = extractQueryMatches(response.data);
     const candidateRefs: GroundingCandidateRef[] = [];
     const seenKeys = new Set<string>();
     for (const match of rawMatches) {
         const score = typeof match.score === 'number' && Number.isFinite(match.score) ? match.score : 0;
-        if (score < minScore) {
-            continue;
-        }
+        if (score < minScore) continue;
         const recordID = extractRecordIDFromMatch(match);
         const entityName = extractGroundingEntityName(match, entityNameByDocID);
-        if (!recordID || !entityName) {
-            continue;
-        }
+        if (!recordID || !entityName) continue;
         const key = `${entityName}::${NormalizeUUID(recordID)}`;
-        if (seenKeys.has(key)) {
-            continue;
-        }
+        if (seenKeys.has(key)) continue;
         seenKeys.add(key);
         candidateRefs.push({ EntityName: entityName, RecordID: recordID, Score: score });
     }
@@ -538,9 +516,7 @@ export async function QueryGroundingCandidatesByVector(
             const indexedCount = await CountIndexedGroundingRows(groundingDocs, config.VectorIndex.ID, contextUser, provider);
             if (indexedCount === 0) {
                 const docNames = groundingDocs.map((d) => d.Name).join(', ');
-                const warning =
-                    `Canon grounding vector index '${config.IndexName}' (${config.VectorIndex.ID}) has 0 indexed grounding rows ` +
-                    `for mode '${groundingMode}' (${docNames}). Sync Canon grounding targets to enable schema/query grounding.`;
+                const warning = `Canon grounding vector index '${config.IndexName}' (${config.VectorIndex.ID}) has 0 indexed grounding rows for mode '${groundingMode}' (${docNames}). Sync Canon grounding targets to enable schema/query grounding.`;
                 LogError(warning);
                 logWarning?.(warning);
                 return { Selected: [], DroppedCount: 0, IndexEmpty: true, WarningMessage: warning };
@@ -549,12 +525,7 @@ export async function QueryGroundingCandidatesByVector(
         return { Selected: [], DroppedCount: 0 };
     }
 
-    const readable = await FilterGroundingTargetsReadableByEveryContentReader(
-        candidateRefs,
-        groundingMode,
-        contextUser,
-        provider,
-    );
+    const readable = await FilterGroundingTargetsReadableByEveryContentReader(candidateRefs, groundingMode, contextUser, provider);
     const selected = readable.slice(0, topK);
     return { Selected: selected, DroppedCount: Math.max(0, readable.length - selected.length) };
 }
@@ -946,9 +917,10 @@ export interface UpsertCanonEntityRecordDocumentParams {
     /** Rendered text for public metadata rows, or `null` for `Canon Graph Concepts` (Finding 147 privacy). */
     readonly DocumentText: string | null;
     readonly VectorID: string;
-    readonly Vector: readonly number[];
+    /** Vector values to persist, or `null` when recording a durable embed-failure marker (Finding 121). */
+    readonly Vector: readonly number[] | null;
     readonly VectorIndexID: string;
-    /** Optional timestamp floor (e.g. `max(record.__mj_UpdatedAt, now)`) so steady-state freshness checks stay true. */
+    /** Optional timestamp floor (e.g. `record.__mj_UpdatedAt`) so steady-state freshness checks stay accurate. */
     readonly EntityRecordUpdatedAt?: Date;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
@@ -977,8 +949,13 @@ export async function UpsertCanonEntityRecordDocument(params: UpsertCanonEntityR
     erd.RecordID = params.RecordID;
     erd.DocumentText = params.DocumentText;
     erd.VectorID = params.VectorID;
-    erd.VectorJSON = JSON.stringify(params.Vector);
-    erd.VectorBinary = Float32VectorToBase64(params.Vector);
+    if (params.Vector && params.Vector.length > 0) {
+        erd.VectorJSON = JSON.stringify(params.Vector);
+        erd.VectorBinary = Float32VectorToBase64(params.Vector);
+    } else {
+        erd.VectorJSON = null;
+        erd.VectorBinary = null;
+    }
     erd.VectorIndexID = params.VectorIndexID;
     erd.EntityRecordUpdatedAt = params.EntityRecordUpdatedAt ?? new Date();
     erd.EntityDocumentID = params.EntityDocumentID;

@@ -29,7 +29,11 @@ import type {
     InRunConceptVectorEntry,
     ScoredConceptCandidate,
 } from '../graph/CanonVectorStore.js';
-import { LoadRejectedConceptIDs, type CanonVectorSettings } from '../graph/CanonEmbeddingConfig.js';
+import {
+    LoadRejectedConceptIDs,
+    LookupRejectedConceptsByNameOrSynonym,
+    type CanonVectorSettings,
+} from '../graph/CanonEmbeddingConfig.js';
 import { EXTRACTION_CONTENT_ITEM_ALIAS, EXTRACTION_SECTION_ALIAS, ValidateModelExtractionOutput } from '../graph/ModelExtractionOutputValidator.js';
 import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js';
 import type { IGraphOverlayStore } from './GraphStage.js';
@@ -198,9 +202,16 @@ export async function ValidateAndPersistSection(
     let bindable: readonly ExistingGraphConceptSeed[] = candidates;
     let validated = validate(bindable);
 
-    // Targeted exact-name lookup for ONLY the <= 20 new concept names returned in this section (zero whole-graph load).
+    // Targeted case-insensitive exact-name lookup AND rejected name/synonym lookup for ONLY the <= 20 new names (D68).
     const newNames = validated.Concepts.filter((c) => !c.ExistingConceptID).map((c) => c.Name);
     const matchedByName = await lookupExactNameMatches(graphID, newNames, run, store, context, persistence.LegacyInMemoryConcepts);
+    const rejectedByNameOrSynonym = await lookupRejectedNameOrSynonymMatches(
+        graphID,
+        newNames,
+        store,
+        context,
+        persistence.LegacyInMemoryConcepts,
+    );
     const rejectedExactIDs =
         matchedByName.length > 0
             ? persistence.VectorAdapter?.LoadRejectedConceptIDs
@@ -217,9 +228,25 @@ export async function ValidateAndPersistSection(
                       matchedByName,
                   )
             : new UUIDSet();
-    const rejectedByNameMap = new Map(
-        matchedByName.filter((c) => rejectedExactIDs.Has(c.ConceptID)).map((c) => [nameKey(c.Name), c]),
-    );
+    const rejectedByTermMap = new Map<string, ExistingGraphConceptSeed>();
+    const indexRejectedTerms = (seed: ExistingGraphConceptSeed): void => {
+        rejectedExactIDs.Add(seed.ConceptID);
+        rejectedByTermMap.set(nameKey(seed.Name), seed);
+        for (const syn of seed.Synonyms ?? []) {
+            const key = nameKey(syn);
+            if (key.length > 0) {
+                rejectedByTermMap.set(key, seed);
+            }
+        }
+    };
+    for (const seed of matchedByName) {
+        if (rejectedExactIDs.Has(seed.ConceptID)) {
+            indexRejectedTerms(seed);
+        }
+    }
+    for (const seed of rejectedByNameOrSynonym) {
+        indexRejectedTerms(seed);
+    }
     const activeMatchedByName = matchedByName.filter((c) => !rejectedExactIDs.Has(c.ConceptID));
     const matchedByNameMap = new Map(activeMatchedByName.map((c) => [nameKey(c.Name), c]));
 
@@ -240,23 +267,22 @@ export async function ValidateAndPersistSection(
         }
     }
 
-    // D68: Any candidate whose exact name matches a Rejected concept is dropped completely along with
-    // ALL edges referencing it (write NOTHING — never re-proposed from the same content).
+    // D68: Any candidate whose name matches a Rejected concept's Name OR any of its Synonyms
+    // (case-insensitively, regardless of readability) is dropped completely along with ALL edges
+    // referencing it (write NOTHING — generic non-leaking notice so hidden concepts never leak).
     const rejectedExactMatched = validated.Concepts.filter(
-        (c) => (!c.ExistingConceptID && rejectedByNameMap.has(nameKey(c.Name))) || (c.ExistingConceptID ? rejectedExactIDs.Has(c.ExistingConceptID) : false),
+        (c) => (!c.ExistingConceptID && rejectedByTermMap.has(nameKey(c.Name))) || (c.ExistingConceptID ? rejectedExactIDs.Has(c.ExistingConceptID) : false),
     );
     const blocked = validated.Concepts.filter(
-        (c) => !c.ExistingConceptID && !rejectedByNameMap.has(nameKey(c.Name)) && matchedByNameMap.has(nameKey(c.Name)),
+        (c) => !c.ExistingConceptID && !rejectedByTermMap.has(nameKey(c.Name)) && matchedByNameMap.has(nameKey(c.Name)),
     );
     const excludedSet = new Set<SynthesizedGraphConcept>([...rejectedExactMatched, ...blocked]);
     let conceptsToWrite = validated.Concepts.filter((c) => !excludedSet.has(c));
     let edgesToWrite = [...validated.Edges];
     for (const rejConcept of rejectedExactMatched) {
-        const rejSeed = rejectedByNameMap.get(nameKey(rejConcept.Name));
+        const rejSeed = rejectedByTermMap.get(nameKey(rejConcept.Name));
         edgesToWrite = dropEdgesTouchingConcept(edgesToWrite, rejConcept.Name, rejSeed?.ConceptID ?? rejConcept.ExistingConceptID);
-        context.Log.Info(
-            `GraphStage: section '${section.SectionID}': concept '${rejConcept.Name}' matched a rejected concept by exact name and was not written`,
-        );
+        context.Log.Info(`GraphStage: section '${section.SectionID}': concept '${rejConcept.Name}' was not written`);
     }
     const boundConceptsByID = new Map(bindable.map((c) => [c.ConceptID.toLowerCase(), c]));
     let conceptVectorsByName = new Map<string, number[]>();
@@ -437,6 +463,83 @@ async function lookupExactNameMatches(
     if (legacyInMemoryConcepts) {
         for (const seed of legacyInMemoryConcepts) {
             if (wanted.has(seed.Name.trim().toLowerCase()) && !seen.Has(seed.ConceptID)) {
+                matches.push(seed);
+                seen.Add(seed.ConceptID);
+            }
+        }
+    }
+    return matches;
+}
+
+interface StoreWithRejectedSynonymLookup extends IGraphOverlayStore {
+    LookupRejectedConceptsByNameOrSynonym?(
+        graphID: string,
+        candidateNames: readonly string[],
+        contextUser: StageContext['ContextUser'],
+        provider: StageContext['Provider'],
+    ): Promise<ExistingGraphConceptSeed[]>;
+}
+
+async function lookupRejectedNameOrSynonymMatches(
+    graphID: string,
+    newNames: readonly string[],
+    store: IGraphOverlayStore | null,
+    context: StageContext,
+    legacyInMemoryConcepts?: readonly ExistingGraphConceptSeed[],
+): Promise<ExistingGraphConceptSeed[]> {
+    if (newNames.length === 0) {
+        return [];
+    }
+    const wanted = new Set(newNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    if (wanted.size === 0) {
+        return [];
+    }
+    const matches: ExistingGraphConceptSeed[] = [];
+    const seen = new UUIDSet();
+    const storeWithLookup = store as StoreWithRejectedSynonymLookup | null;
+
+    if (storeWithLookup?.LookupRejectedConceptsByNameOrSynonym) {
+        const storeMatches = await storeWithLookup.LookupRejectedConceptsByNameOrSynonym(
+            graphID,
+            newNames,
+            context.ContextUser,
+            context.Provider,
+        );
+        for (const seed of storeMatches) {
+            if (!seen.Has(seed.ConceptID)) {
+                matches.push(seed);
+                seen.Add(seed.ConceptID);
+            }
+        }
+    } else {
+        const dbMatches = await LookupRejectedConceptsByNameOrSynonym(
+            graphID,
+            newNames,
+            context.Provider,
+            context.ContextUser,
+        );
+        for (const m of dbMatches) {
+            if (!seen.Has(m.ConceptID)) {
+                matches.push({
+                    ConceptID: m.ConceptID,
+                    Name: m.Name,
+                    ConceptType: 'Term',
+                    Synonyms: [...m.Synonyms],
+                    Status: m.Status,
+                });
+                seen.Add(m.ConceptID);
+            }
+        }
+    }
+
+    if (legacyInMemoryConcepts) {
+        for (const seed of legacyInMemoryConcepts) {
+            if (seed.Status !== 'Rejected' || seen.Has(seed.ConceptID)) {
+                continue;
+            }
+            const nameHit = wanted.has(seed.Name.trim().toLowerCase());
+            const synHit = (seed.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()));
+            if (nameHit || synHit) {
                 matches.push(seed);
                 seen.Add(seed.ConceptID);
             }

@@ -22,12 +22,54 @@ import {
     VectorDBBase,
     VectorRecord,
 } from '@memberjunction/ai-vectordb';
+import { IMetadataProvider } from '@memberjunction/core';
 import { CosineSimilarity } from '@memberjunction/content-pipeline';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { DEFAULT_TEST_EMBEDDING_DIMENSIONS, DEFAULT_TEST_SYNONYM_BUCKETS, DeterministicHashEmbedding, type SemanticSynonymBucket } from './canon-wave1b-extraction-vector-adapter';
 
 export const W1B_V7_EMBEDDING_DRIVER = 'CanonW1BV7DeterministicEmbeddings';
 export const W1B_V7_VECTOR_DB_CLASS = 'CanonW1BV7WritableVectorDB';
+
+/** Result of probing whether the host DB supports colocated native vector storage (Finding 168). */
+export interface ColocatedVectorProbeResult {
+    readonly Supported: boolean;
+    readonly Reason: string | null;
+}
+
+/**
+ * Probes colocated vector DB support BEFORE saving any `MJ: Vector Indexes` row so `W1B_V7` never
+ * races against `MJVectorIndexEntityServer`'s detached `createIndexInProvider()` background hook
+ * on hosts without SQL Server 2025 `VECTOR` or PostgreSQL `pgvector` (Finding 168).
+ */
+export async function ProbeColocatedVectorSupport(
+    classKey: string,
+    provider: IMetadataProvider,
+    probeIndexName: string,
+): Promise<ColocatedVectorProbeResult> {
+    const instance = MJGlobal.Instance.ClassFactory.CreateInstance<VectorDBBase>(VectorDBBase, classKey, 'colocated');
+    if (!instance) {
+        return { Supported: false, Reason: `VectorDBBase driver '${classKey}' is not registered` };
+    }
+    instance.TryWireColocatedHost(provider);
+    const createRes = await instance.CreateIndex({
+        id: probeIndexName,
+        dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS,
+        metric: 'cosine',
+    });
+    if (createRes.success) {
+        try {
+            await instance.DeleteIndex({ id: probeIndexName });
+        } catch {
+            // Best-effort probe cleanup
+        }
+        return { Supported: true, Reason: null };
+    }
+    const msg = createRes.message ?? 'CreateIndex returned failure without message';
+    if (/major version|pgvector|extension|vector type|unavailable/i.test(msg)) {
+        return { Supported: false, Reason: msg };
+    }
+    throw new Error(`Unexpected colocated vector probe failure on '${classKey}': ${msg}`);
+}
 
 /** Per-text deterministic test embedding cost in USD so W1B_V7 exercises non-zero cost tracking. */
 const W1B_V7_COST_PER_TEXT_USD = 0.0001; // Small deterministic per-text fee for cost-tracker verification

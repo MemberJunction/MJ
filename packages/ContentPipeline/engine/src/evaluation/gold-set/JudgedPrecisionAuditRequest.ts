@@ -10,22 +10,27 @@
  *   - The request presents each sampled concept or edge alongside its source document passage
  *     and **STRICTLY OMITS** the AI judge's verdict (`Supported`, `Confidence`, `Rationale`,
  *     `EvidenceQuote`) so the person evaluates independently (blind spot-audit).
- *   - {@link ReadJudgedPrecisionAuditReport} reads the answered request's `ResponseData` against
- *     its `ResponseSchema`, reports person verdicts and person-vs-judge agreement, and until
- *     every sampled item is answered reports judged precision as **"not yet checked by a person"**
- *     and `MeetsTargetEligible: false` (never claiming the D50 target is met before human audit).
+ *   - Every raised request embeds an {@link AuditSampleIdentity} (`SampleSeed`, `ExtractorTier`,
+ *     `EvaluatedAtIso`, SHA-256 `ItemSignature`) in `ResponseSchema` and the request header so
+ *     {@link ReadJudgedPrecisionAuditReport} / {@link EvaluateJudgedPrecisionAuditResponse} refuse
+ *     cross-sample or wrong-agent/request-type mismatches, strictly validate `ResponseData` against
+ *     the stored `ResponseSchema` (`'supported'` | `'unsupported'` only), report terminal statuses
+ *     (`Rejected`, `Canceled`, `Expired`) explicitly, and until every sampled item is validly
+ *     answered report judged precision as **"not yet checked by a person"** with
+ *     `MeetsTargetEligible: false` (never claiming the D50 target is met before human audit).
  *
  * @module @memberjunction/content-pipeline
  */
 
+import { createHash } from 'node:crypto';
 import { CompositeKey, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
-import type { AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
+import type { AgentResponseForm, ChoiceQuestionType, FormQuestion } from '@memberjunction/ai-core-plus';
 import type {
     MJAIAgentEntity,
     MJAIAgentRequestEntity,
     MJAIAgentRequestTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     type JudgedItemVerdict,
     type JudgedPrecisionSnapshot,
@@ -38,6 +43,9 @@ export const CANON_REVIEWER_AGENT_NAME = 'Canon Reviewer';
 /** Metadata name of the D69 audit request type (`metadata/agent-request-types/.canon-audit-request-type.json`). */
 export const CANON_AUDIT_REQUEST_TYPE_NAME = 'Canon Judged Precision Audit';
 
+/** Schema version for the canonical sample identity embedded in D69 audit requests. */
+export const AUDIT_SAMPLE_IDENTITY_SCHEMA_VERSION = 'canon-d69-audit-sample/v1' as const;
+
 /** Maximum characters of source document passage excerpt embedded per audit item in the form help text. */
 const MAX_PASSAGE_EXCERPT_CHARS = 1_200; // Keeps 20-item AgentResponseForm readable in MJ's inbox UI
 
@@ -47,8 +55,56 @@ const MAX_REQUEST_BODY_PASSAGE_CHARS = 2_400; // Provides full surrounding conte
 /** Default request priority for D69 human spot-audit tasks (1–100 scale, 50 = Normal). */
 const DEFAULT_AUDIT_REQUEST_PRIORITY = 50; // Standard normal priority matching MJ: AI Agent Requests default
 
+/** Minimum token length used when searching source text to center a passage excerpt. */
+const MIN_PASSAGE_NEEDLE_CHARS = 3; // Avoids matching 1–2 letter articles or connectors when centering passages
+
 /** Stable answer values stored in `MJAIAgentRequest.ResponseData` for each sampled item. */
 export type AuditAnswerValue = 'supported' | 'unsupported';
+
+const VALID_AUDIT_ANSWER_VALUES: ReadonlySet<string> = new Set<AuditAnswerValue>(['supported', 'unsupported']);
+
+const CHOICE_QUESTION_TYPES: ReadonlySet<ChoiceQuestionType['type']> = new Set<ChoiceQuestionType['type']>([
+    'buttongroup',
+    'radio',
+    'dropdown',
+    'checkbox',
+]);
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+
+/**
+ * Canonical sample identity binding an `MJ: AI Agent Requests` row to one exact
+ * {@link JudgedPrecisionSnapshot} audit sample (without revealing any AI judge verdicts).
+ */
+export interface AuditSampleIdentity {
+    readonly SchemaVersion: typeof AUDIT_SAMPLE_IDENTITY_SCHEMA_VERSION;
+    readonly SampleSeed: string;
+    readonly ExtractorTier: JudgedPrecisionSnapshot['ExtractorTier'];
+    readonly EvaluatedAtIso: string;
+    /** SHA-256 hex digest over ordered `VerdictIndex|DocumentID|ItemKind|Label` entries. */
+    readonly ItemSignature: string;
+    readonly ExpectedAgentName: string;
+    readonly ExpectedRequestTypeName: string;
+}
+
+/** `AgentResponseForm` extended with the serialized D69 {@link AuditSampleIdentity}. */
+export interface AuditAgentResponseForm extends AgentResponseForm {
+    readonly canonAuditIdentity: AuditSampleIdentity;
+}
+
+/** Distinct evaluation states for a D69 human spot-audit report. */
+export type JudgedPrecisionAuditStatus =
+    | 'pending'
+    | 'completed'
+    | 'rejected'
+    | 'canceled'
+    | 'expired'
+    | 'invalid_mismatch'
+    | 'invalid_response';
+
+/** Prefix emitted when no item term appears verbatim in a document longer than the excerpt limit (Finding 169). */
+export const AUDIT_PASSAGE_NOT_FOUND_PREFIX = 'Passage not found:';
 
 /** One blind human spot-audit item (never carries the AI judge's verdict or rationale). */
 export interface BlindAuditSampleItem {
@@ -58,6 +114,8 @@ export interface BlindAuditSampleItem {
     readonly DocumentTitle: string;
     readonly ItemKind: 'concept' | 'edge';
     readonly Label: string;
+    /** Explicit non-parsed item terms (`ConceptName` or `EdgeSourceName`/`EdgeTargetName`/`EdgeTypeName`). */
+    readonly SearchTerms: readonly string[];
     readonly DetailsSummary: string;
     readonly DocumentPassage: string;
 }
@@ -69,7 +127,10 @@ export interface RaiseJudgedPrecisionAuditRequestInput {
     readonly DocumentTextsByID: ReadonlyMap<string, string>;
     /** Optional document title lookup keyed by `DocumentID`. */
     readonly DocumentTitlesByID?: ReadonlyMap<string, string>;
-    /** Optional user ID to assign the request to (`null` leaves it in the general steward inbox). */
+    /**
+     * Optional user ID to assign the request to. Defaults to `contextUser.ID` when omitted;
+     * pass explicit `null` only when intentionally targeting the unassigned steward inbox.
+     */
     readonly RequestForUserID?: string | null;
     /** Optional request priority override (defaults to 50 / Normal). */
     readonly Priority?: number;
@@ -80,10 +141,24 @@ export interface RaisedJudgedPrecisionAuditRequest {
     readonly RequestID: string;
     readonly AgentID: string;
     readonly RequestTypeID: string;
+    readonly RequestForUserID: string | null;
     readonly SampleCount: number;
     readonly QuestionIDs: readonly string[];
+    readonly SampleIdentity: AuditSampleIdentity;
     readonly RequestText: string;
-    readonly ResponseSchema: AgentResponseForm;
+    readonly ResponseSchema: AuditAgentResponseForm;
+}
+
+/** Subset of `MJAIAgentRequestEntity` fields inspected during D69 audit response evaluation. */
+export type AuditRequestRecordView = Pick<
+    MJAIAgentRequestEntity,
+    'ID' | 'AgentID' | 'RequestTypeID' | 'Status' | 'ResponseSchema' | 'ResponseData' | 'ResponseByUserID' | 'RespondedAt'
+>;
+
+/** Optional metadata ID expectations verified when evaluating an `MJ: AI Agent Requests` row. */
+export interface EvaluateJudgedPrecisionAuditOptions {
+    readonly ExpectedAgentID?: string;
+    readonly ExpectedRequestTypeID?: string;
 }
 
 /** Per-item comparison between a person's blind audit verdict and the AI judge's verdict. */
@@ -102,12 +177,12 @@ export interface HumanJudgeItemComparison {
 export interface JudgedPrecisionHumanAuditReport {
     readonly RequestID: string | null;
     readonly RequestStatus: MJAIAgentRequestEntity['Status'] | 'NotRaised';
-    readonly AuditStatus: 'pending' | 'completed';
-    /** True ONLY when a person has answered every item in the seeded audit sample (D69). */
+    readonly AuditStatus: JudgedPrecisionAuditStatus;
+    /** True ONLY when a person has validly answered every item in the seeded audit sample (D69). */
     readonly CheckedByPerson: boolean;
     /** True ONLY when `CheckedByPerson === true` — prevents reporting target-met before human audit. */
     readonly MeetsTargetEligible: boolean;
-    /** Explicit human-readable status message ("not yet checked by a person" when pending). */
+    /** Explicit human-readable status message ("not yet checked by a person" when incomplete/refused). */
     readonly StatusMessage: string;
     readonly RequiredSampleCount: number;
     readonly AnsweredCount: number;
@@ -127,26 +202,79 @@ export function BuildAuditQuestionID(verdictIndex: number): string {
 }
 
 /**
- * Extracts a focused source document passage around a concept/edge label for blind human review.
- * Never inspects or includes any judge fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
+ * Computes the canonical {@link AuditSampleIdentity} for `snapshot` without reading any AI judge
+ * verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
+ */
+export function BuildAuditSampleIdentity(snapshot: JudgedPrecisionSnapshot): AuditSampleIdentity {
+    const signatureEntries: string[] = [];
+    for (const index of snapshot.HumanAuditSampleIndices) {
+        const verdict: JudgedItemVerdict | undefined = snapshot.Verdicts[index];
+        if (!verdict) {
+            throw new Error(
+                `D69 audit sample index ${index} is out of bounds for snapshot with ${snapshot.Verdicts.length} verdict(s).`,
+            );
+        }
+        signatureEntries.push(`${index}|${verdict.DocumentID}|${verdict.ItemKind}|${verdict.Label}`);
+    }
+    const itemSignature = createHash('sha256').update(signatureEntries.join('\n'), 'utf8').digest('hex');
+    return {
+        SchemaVersion: AUDIT_SAMPLE_IDENTITY_SCHEMA_VERSION,
+        SampleSeed: snapshot.SampleSeed,
+        ExtractorTier: snapshot.ExtractorTier,
+        EvaluatedAtIso: snapshot.EvaluatedAtIso,
+        ItemSignature: itemSignature,
+        ExpectedAgentName: CANON_REVIEWER_AGENT_NAME,
+        ExpectedRequestTypeName: CANON_AUDIT_REQUEST_TYPE_NAME,
+    };
+}
+
+/**
+ * Returns explicit verbatim search terms from structured verdict fields without parsing `Label`
+ * (Finding 169). Uses `ConceptName` for concepts and `EdgeSourceName`/`EdgeTargetName`/`EdgeTypeName`
+ * for edges, falling back to unparsed `[Label]` only for legacy snapshots lacking structured parts.
+ */
+export function BuildAuditSearchTerms(
+    verdict: Pick<
+        JudgedItemVerdict,
+        'ItemKind' | 'Label' | 'ConceptName' | 'EdgeSourceName' | 'EdgeTypeName' | 'EdgeTargetName'
+    >,
+): string[] {
+    const rawParts: Array<string | undefined> =
+        verdict.ItemKind === 'edge'
+            ? [verdict.EdgeSourceName, verdict.EdgeTargetName, verdict.EdgeTypeName]
+            : [verdict.ConceptName];
+    const structured = rawParts
+        .map((part) => (typeof part === 'string' ? part.trim() : ''))
+        .filter((part) => part.length >= MIN_PASSAGE_NEEDLE_CHARS);
+    if (structured.length > 0) {
+        return structured;
+    }
+    const fallback = verdict.Label.trim();
+    return fallback.length >= MIN_PASSAGE_NEEDLE_CHARS ? [fallback] : [];
+}
+
+/**
+ * Extracts a focused source document passage around explicit `searchTerms` using linear `indexOf`
+ * scans (zero regex, zero label parsing — Finding 169). Returns the whole document when it fits
+ * within `maxChars`; when longer and no term matches verbatim, returns an explicit
+ * {@link AUDIT_PASSAGE_NOT_FOUND_PREFIX} notice instead of an arbitrary prefix slice.
  */
 export function ExtractSourcePassageForAuditItem(
     documentText: string,
-    label: string,
+    searchTerms: readonly string[],
     maxChars: number,
 ): string {
     const trimmed = documentText.trim();
-    if (trimmed.length <= maxChars) {
+    if (trimmed.length <= maxChars || trimmed.startsWith(AUDIT_PASSAGE_NOT_FOUND_PREFIX)) {
         return trimmed;
     }
     const lowerText = trimmed.toLowerCase();
-    const needles = label
-        .split(/\s*->\s*|\s*\[[^\]]*\]\s*/g)
-        .map((part) => part.trim().toLowerCase())
-        .filter((part) => part.length >= 3);
-
     let hitIndex = -1;
-    for (const needle of needles) {
+    for (const rawTerm of searchTerms) {
+        const needle = rawTerm.trim().toLowerCase();
+        if (needle.length < MIN_PASSAGE_NEEDLE_CHARS) {
+            continue;
+        }
         const idx = lowerText.indexOf(needle);
         if (idx >= 0) {
             hitIndex = idx;
@@ -154,19 +282,18 @@ export function ExtractSourcePassageForAuditItem(
         }
     }
     if (hitIndex < 0) {
-        return `${trimmed.slice(0, maxChars)}…`;
+        return `${AUDIT_PASSAGE_NOT_FOUND_PREFIX} none of the item's terms appeared verbatim in the ${trimmed.length}-character source document. Review the full source document before answering.`;
     }
     const half = Math.floor(maxChars / 2);
     const start = Math.max(0, hitIndex - half);
     const end = Math.min(trimmed.length, start + maxChars);
-    const prefix = start > 0 ? '…' : '';
-    const suffix = end < trimmed.length ? '…' : '';
-    return `${prefix}${trimmed.slice(start, end)}${suffix}`;
+    return `${start > 0 ? '…' : ''}${trimmed.slice(start, end)}${end < trimmed.length ? '…' : ''}`;
 }
 
 /**
  * Builds the blind audit sample items from a {@link JudgedPrecisionSnapshot}.
- * Strictly strips all AI judge verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
+ * Strictly strips all AI judge verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`)
+ * and throws immediately if any sampled document's source passage is missing or empty.
  */
 export function BuildBlindAuditSampleItems(
     snapshot: JudgedPrecisionSnapshot,
@@ -181,7 +308,24 @@ export function BuildBlindAuditSampleItems(
                 `D69 audit sample index ${index} is out of bounds for snapshot with ${snapshot.Verdicts.length} verdict(s).`,
             );
         }
+        if (!documentTextsByID.has(verdict.DocumentID)) {
+            throw new Error(
+                `D69 audit sample item ${index} ('${verdict.Label}') requires source document '${verdict.DocumentID}', which is missing from DocumentTextsByID.`,
+            );
+        }
         const rawDoc = documentTextsByID.get(verdict.DocumentID) ?? '';
+        if (rawDoc.trim().length === 0) {
+            throw new Error(
+                `D69 audit sample item ${index} ('${verdict.Label}') has an empty or whitespace-only source passage for document '${verdict.DocumentID}'.`,
+            );
+        }
+        const searchTerms = BuildAuditSearchTerms(verdict);
+        const passage = ExtractSourcePassageForAuditItem(rawDoc, searchTerms, MAX_REQUEST_BODY_PASSAGE_CHARS);
+        if (passage.trim().length === 0) {
+            throw new Error(
+                `D69 audit sample item ${index} ('${verdict.Label}') produced an empty source passage for document '${verdict.DocumentID}'.`,
+            );
+        }
         const docTitle = documentTitlesByID?.get(verdict.DocumentID) ?? verdict.DocumentID;
         items.push({
             VerdictIndex: index,
@@ -190,8 +334,9 @@ export function BuildBlindAuditSampleItems(
             DocumentTitle: docTitle,
             ItemKind: verdict.ItemKind,
             Label: verdict.Label,
+            SearchTerms: searchTerms,
             DetailsSummary: verdict.DetailsSummary,
-            DocumentPassage: ExtractSourcePassageForAuditItem(rawDoc, verdict.Label, MAX_REQUEST_BODY_PASSAGE_CHARS),
+            DocumentPassage: passage,
         });
     }
     return items;
@@ -199,14 +344,20 @@ export function BuildBlindAuditSampleItems(
 
 /**
  * Builds the `AgentResponseForm` (`ResponseSchema`) and markdown `Request` body for a D69
- * blind human spot-audit request. Strictly omits the AI judge's verdict, confidence, and rationale.
+ * blind human spot-audit request, embedding {@link AuditSampleIdentity} while strictly omitting
+ * the AI judge's verdict, confidence, rationale, and evidence quote.
  */
 export function BuildJudgedPrecisionAuditFormAndRequest(
     snapshot: JudgedPrecisionSnapshot,
     items: readonly BlindAuditSampleItem[],
-): { readonly RequestText: string; readonly ResponseSchema: AgentResponseForm } {
+): {
+    readonly RequestText: string;
+    readonly ResponseSchema: AuditAgentResponseForm;
+    readonly SampleIdentity: AuditSampleIdentity;
+} {
+    const sampleIdentity = BuildAuditSampleIdentity(snapshot);
     const questions: FormQuestion[] = items.map((item, position) => {
-        const excerpt = ExtractSourcePassageForAuditItem(item.DocumentPassage, item.Label, MAX_PASSAGE_EXCERPT_CHARS);
+        const excerpt = ExtractSourcePassageForAuditItem(item.DocumentPassage, item.SearchTerms, MAX_PASSAGE_EXCERPT_CHARS);
         return {
             id: item.QuestionID,
             label: `${position + 1}/${items.length} [${item.ItemKind.toUpperCase()}] ${item.Label} (${item.DocumentTitle})`,
@@ -223,20 +374,24 @@ export function BuildJudgedPrecisionAuditFormAndRequest(
         };
     });
 
-    const responseSchema: AgentResponseForm = {
+    const responseSchema: AuditAgentResponseForm = {
         title: `Canon D49 Blind Spot-Audit (${snapshot.ExtractorTier} — ${items.length} items)`,
         description:
             'Independently verify whether each extracted concept or semantic edge is directly substantiated by its source document passage. AI judge verdicts are intentionally hidden (D69).',
         submitLabel: 'Submit Audit Verdicts',
         questions,
+        canonAuditIdentity: sampleIdentity,
     };
 
     const lines: string[] = [
         `# Canon D49 Blind Human Spot-Audit (${snapshot.ExtractorTier})`,
         '',
-        `- **Evaluated At:** ${snapshot.EvaluatedAtIso}`,
+        `- **Audit Identity Schema:** \`${sampleIdentity.SchemaVersion}\``,
+        `- **Extractor Tier:** ${sampleIdentity.ExtractorTier}`,
+        `- **Evaluated At:** ${sampleIdentity.EvaluatedAtIso}`,
         `- **Extractor:** ${snapshot.ExtractorModelName} (${snapshot.ExtractorVendorName})`,
-        `- **Sample Seed:** \`${snapshot.SampleSeed}\``,
+        `- **Sample Seed:** \`${sampleIdentity.SampleSeed}\``,
+        `- **Item Signature (SHA-256):** \`${sampleIdentity.ItemSignature}\``,
         `- **Sample Size:** ${items.length} item(s) (${Math.round(snapshot.HumanAuditRequiredShare * 100)}% of ${snapshot.TotalEvaluatedCount} judged items)`,
         '',
         '> AI judge verdicts are intentionally omitted (D69). Answer Supported or Not Supported for every item in the response form.',
@@ -260,23 +415,15 @@ export function BuildJudgedPrecisionAuditFormAndRequest(
     return {
         RequestText: lines.join('\n'),
         ResponseSchema: responseSchema,
+        SampleIdentity: sampleIdentity,
     };
 }
 
-/**
- * Raises one `MJ: AI Agent Requests` row for the D69 blind human spot-audit sample, owned by
- * the `Canon Reviewer` agent under request type `Canon Judged Precision Audit`.
- */
-export async function RaiseJudgedPrecisionAuditRequest(
-    input: RaiseJudgedPrecisionAuditRequestInput,
+/** Resolves the required `Canon Reviewer` agent ID and `Canon Judged Precision Audit` request type ID. */
+async function resolveCanonAuditMetadataIDs(
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<RaisedJudgedPrecisionAuditRequest> {
-    const items = BuildBlindAuditSampleItems(input.Snapshot, input.DocumentTextsByID, input.DocumentTitlesByID);
-    if (items.length === 0) {
-        throw new Error('Cannot raise a D69 audit request when HumanAuditSampleIndices is empty.');
-    }
-
+): Promise<{ readonly AgentID: string; readonly RequestTypeID: string }> {
     const rv = RunView.FromMetadataProvider(provider);
     const [agentRes, typeRes] = await Promise.all([
         rv.RunView<Pick<MJAIAgentEntity, 'ID' | 'Name'>>(
@@ -312,9 +459,31 @@ export async function RaiseJudgedPrecisionAuditRequest(
         );
     }
 
-    const agentID = agentRes.Results[0].ID;
-    const requestTypeID = typeRes.Results[0].ID;
-    const { RequestText, ResponseSchema } = BuildJudgedPrecisionAuditFormAndRequest(input.Snapshot, items);
+    return {
+        AgentID: agentRes.Results[0].ID,
+        RequestTypeID: typeRes.Results[0].ID,
+    };
+}
+
+/**
+ * Raises one `MJ: AI Agent Requests` row for the D69 blind human spot-audit sample, owned by
+ * the `Canon Reviewer` agent under request type `Canon Judged Precision Audit`.
+ * Defaults `RequestForUserID` to `contextUser.ID` unless explicitly specified.
+ */
+export async function RaiseJudgedPrecisionAuditRequest(
+    input: RaiseJudgedPrecisionAuditRequestInput,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RaisedJudgedPrecisionAuditRequest> {
+    const items = BuildBlindAuditSampleItems(input.Snapshot, input.DocumentTextsByID, input.DocumentTitlesByID);
+    if (items.length === 0) {
+        throw new Error('Cannot raise a D69 audit request when HumanAuditSampleIndices is empty.');
+    }
+
+    const { AgentID: agentID, RequestTypeID: requestTypeID } = await resolveCanonAuditMetadataIDs(contextUser, provider);
+    const { RequestText, ResponseSchema, SampleIdentity } = BuildJudgedPrecisionAuditFormAndRequest(input.Snapshot, items);
+
+    const resolvedRequestForUserID = resolveRequestForUserID(input.RequestForUserID, contextUser);
 
     const requestEntity = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
     requestEntity.NewRecord();
@@ -323,7 +492,7 @@ export async function RaiseJudgedPrecisionAuditRequest(
     requestEntity.RequestedAt = new Date();
     requestEntity.Status = 'Requested';
     requestEntity.Priority = input.Priority ?? DEFAULT_AUDIT_REQUEST_PRIORITY;
-    requestEntity.RequestForUserID = input.RequestForUserID ?? null;
+    requestEntity.RequestForUserID = resolvedRequestForUserID;
     requestEntity.Request = RequestText;
     requestEntity.ResponseSchema = JSON.stringify(ResponseSchema);
 
@@ -338,8 +507,10 @@ export async function RaiseJudgedPrecisionAuditRequest(
         RequestID: requestEntity.ID,
         AgentID: agentID,
         RequestTypeID: requestTypeID,
+        RequestForUserID: resolvedRequestForUserID,
         SampleCount: items.length,
         QuestionIDs: items.map((item) => item.QuestionID),
+        SampleIdentity,
         RequestText,
         ResponseSchema,
     };
@@ -349,18 +520,17 @@ export async function RaiseJudgedPrecisionAuditRequest(
  * Computes the D69 human audit report from a {@link JudgedPrecisionSnapshot} and an `MJ: AI Agent Requests`
  * record (or `null` if no request has been raised yet).
  *
- * Until the request is answered with valid verdicts for every sampled item, returns:
- *   - `AuditStatus: 'pending'`
- *   - `CheckedByPerson: false`
- *   - `MeetsTargetEligible: false`
- *   - `StatusMessage` containing `"not yet checked by a person"`.
+ * Verifies:
+ *   1. `AgentID` / `RequestTypeID` ownership when expected IDs are provided (`invalid_mismatch`).
+ *   2. Stored `ResponseSchema.canonAuditIdentity` matches `snapshot` (`invalid_mismatch`).
+ *   3. Terminal non-completed statuses (`Rejected`, `Canceled`, `Expired`) are reported explicitly.
+ *   4. `ResponseData` strictly satisfies the stored `ResponseSchema` (`'supported'` | `'unsupported'`
+ *      only, all required questions answered, zero unknown keys — otherwise `invalid_response`).
  */
 export function EvaluateJudgedPrecisionAuditResponse(
     snapshot: JudgedPrecisionSnapshot,
-    request: Pick<
-        MJAIAgentRequestEntity,
-        'ID' | 'Status' | 'ResponseData' | 'ResponseByUserID' | 'RespondedAt'
-    > | null,
+    request: AuditRequestRecordView | null,
+    options?: EvaluateJudgedPrecisionAuditOptions,
 ): JudgedPrecisionHumanAuditReport {
     const requiredCount = snapshot.HumanAuditSampleIndices.length;
     if (!request) {
@@ -384,69 +554,132 @@ export function EvaluateJudgedPrecisionAuditResponse(
         };
     }
 
-    const answeredStatuses: ReadonlySet<MJAIAgentRequestEntity['Status']> = new Set(['Responded', 'Approved']);
-    const parsedResponse = request.ResponseData
-        ? SafeJSONParse<Record<string, string | boolean | null | undefined>>(request.ResponseData)
-        : null;
-
-    const comparisons: HumanJudgeItemComparison[] = [];
-    if (answeredStatuses.has(request.Status) && parsedResponse && typeof parsedResponse === 'object' && !Array.isArray(parsedResponse)) {
-        for (const index of snapshot.HumanAuditSampleIndices) {
-            const verdict = snapshot.Verdicts[index];
-            if (!verdict) {
-                continue;
-            }
-            const questionID = BuildAuditQuestionID(index);
-            const parsedBool = parseAuditAnswerBoolean(parsedResponse[questionID]);
-            if (parsedBool === null) {
-                continue;
-            }
-            comparisons.push({
-                VerdictIndex: index,
-                QuestionID: questionID,
-                DocumentID: verdict.DocumentID,
-                ItemKind: verdict.ItemKind,
-                Label: verdict.Label,
-                PersonSupported: parsedBool,
-                JudgeSupported: verdict.Supported,
-                Agreed: parsedBool === verdict.Supported,
-            });
+    // 1. Verify expected AgentID (`Canon Reviewer`) and RequestTypeID (`Canon Judged Precision Audit`).
+    if (options?.ExpectedAgentID) {
+        if (!request.AgentID || !UUIDsEqual(request.AgentID, options.ExpectedAgentID)) {
+            return buildIncompleteReport(
+                request,
+                'invalid_mismatch',
+                `D69 audit request '${request.ID}' AgentID mismatch: expected '${CANON_REVIEWER_AGENT_NAME}' (${options.ExpectedAgentID}), found '${request.AgentID ?? 'null'}'; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
+        }
+    }
+    if (options?.ExpectedRequestTypeID) {
+        if (!request.RequestTypeID || !UUIDsEqual(request.RequestTypeID, options.ExpectedRequestTypeID)) {
+            return buildIncompleteReport(
+                request,
+                'invalid_mismatch',
+                `D69 audit request '${request.ID}' RequestTypeID mismatch: expected '${CANON_AUDIT_REQUEST_TYPE_NAME}' (${options.ExpectedRequestTypeID}), found '${request.RequestTypeID ?? 'null'}'; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
         }
     }
 
-    const complete = requiredCount > 0 && comparisons.length === requiredCount;
+    // 2. Parse stored ResponseSchema and verify AuditSampleIdentity matches snapshot.
+    const schemaCheck = parseAndVerifyAuditSchema(snapshot, request);
+    if ('ErrorMessage' in schemaCheck) {
+        return buildIncompleteReport(request, 'invalid_mismatch', schemaCheck.ErrorMessage, requiredCount);
+    }
+
+    // 3. Handle terminal non-completed and pending statuses explicitly.
+    switch (request.Status) {
+        case 'Rejected':
+            return buildIncompleteReport(
+                request,
+                'rejected',
+                `D69 audit request '${request.ID}' was Rejected before human verification completed; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
+        case 'Canceled':
+            return buildIncompleteReport(
+                request,
+                'canceled',
+                `D69 audit request '${request.ID}' was Canceled before human verification completed; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
+        case 'Expired':
+            return buildIncompleteReport(
+                request,
+                'expired',
+                `D69 audit request '${request.ID}' Expired before a person responded; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
+        case 'Requested':
+            return buildIncompleteReport(
+                request,
+                'pending',
+                `Judged precision is not yet checked by a person (MJ: AI Agent Requests '${request.ID}' is 'Requested', 0/${requiredCount} audit item(s) answered).`,
+                requiredCount,
+            );
+        case 'Responded':
+        case 'Approved':
+            break;
+        default:
+            return buildIncompleteReport(
+                request,
+                'invalid_response',
+                `D69 audit request '${request.ID}' has unrecognized status '${String(request.Status)}'; judged precision is not yet checked by a person.`,
+                requiredCount,
+            );
+    }
+
+    // 4. Strictly validate ResponseData against stored ResponseSchema.
+    const validation = validateResponseDataAgainstSchema(request, schemaCheck.AllowedOptionsByQuestionID, schemaCheck.RequiredQuestionIDs);
+    if ('ErrorMessage' in validation) {
+        return buildIncompleteReport(request, 'invalid_response', validation.ErrorMessage, requiredCount);
+    }
+
+    const comparisons: HumanJudgeItemComparison[] = [];
+    for (const index of snapshot.HumanAuditSampleIndices) {
+        const verdict = snapshot.Verdicts[index];
+        if (!verdict) {
+            return buildIncompleteReport(
+                request,
+                'invalid_mismatch',
+                `D69 audit sample index ${index} is out of bounds for snapshot with ${snapshot.Verdicts.length} verdict(s).`,
+                requiredCount,
+            );
+        }
+        const questionID = BuildAuditQuestionID(index);
+        const answer = validation.AnswersByQuestionID.get(questionID);
+        if (!answer) {
+            return buildIncompleteReport(
+                request,
+                'invalid_response',
+                `D69 audit request '${request.ID}' failed ResponseSchema validation: missing answer for required question '${questionID}'.`,
+                requiredCount,
+            );
+        }
+        const personSupported = answer === 'supported';
+        comparisons.push({
+            VerdictIndex: index,
+            QuestionID: questionID,
+            DocumentID: verdict.DocumentID,
+            ItemKind: verdict.ItemKind,
+            Label: verdict.Label,
+            PersonSupported: personSupported,
+            JudgeSupported: verdict.Supported,
+            Agreed: personSupported === verdict.Supported,
+        });
+    }
+
+    if (requiredCount === 0 || comparisons.length !== requiredCount) {
+        return buildIncompleteReport(
+            request,
+            'invalid_response',
+            `D69 audit request '${request.ID}' failed ResponseSchema validation: answered ${comparisons.length}/${requiredCount} required audit item(s).`,
+            requiredCount,
+            comparisons,
+        );
+    }
+
     const personSupportedCount = comparisons.filter((c) => c.PersonSupported).length;
     const personUnsupportedCount = comparisons.length - personSupportedCount;
     const judgeAgreementCount = comparisons.filter((c) => c.Agreed).length;
-    const respondedAtIso = request.RespondedAt instanceof Date
-        ? request.RespondedAt.toISOString()
-        : (typeof request.RespondedAt === 'string' ? request.RespondedAt : null);
-
-    if (!complete) {
-        return {
-            RequestID: request.ID,
-            RequestStatus: request.Status,
-            AuditStatus: 'pending',
-            CheckedByPerson: false,
-            MeetsTargetEligible: false,
-            StatusMessage:
-                `Judged precision is not yet checked by a person ` +
-                `(MJ: AI Agent Requests '${request.ID}' is '${request.Status}', ${comparisons.length}/${requiredCount} audit item(s) answered).`,
-            RequiredSampleCount: requiredCount,
-            AnsweredCount: comparisons.length,
-            PersonSupportedCount: personSupportedCount,
-            PersonUnsupportedCount: personUnsupportedCount,
-            PersonJudgedPrecision: null,
-            JudgeAgreementCount: judgeAgreementCount,
-            JudgeAgreementRate: null,
-            RespondedByUserID: request.ResponseByUserID ?? null,
-            RespondedAtIso: respondedAtIso,
-            Comparisons: comparisons,
-        };
-    }
-
     const personPrecision = RoundEvaluationMetric(personSupportedCount / comparisons.length);
     const agreementRate = RoundEvaluationMetric(judgeAgreementCount / comparisons.length);
+
     return {
         RequestID: request.ID,
         RequestStatus: request.Status,
@@ -465,12 +698,16 @@ export function EvaluateJudgedPrecisionAuditResponse(
         JudgeAgreementCount: judgeAgreementCount,
         JudgeAgreementRate: agreementRate,
         RespondedByUserID: request.ResponseByUserID ?? null,
-        RespondedAtIso: respondedAtIso,
+        RespondedAtIso: formatRespondedAtIso(request.RespondedAt),
         Comparisons: comparisons,
     };
 }
 
-/** Loads an `MJ: AI Agent Requests` row by ID and evaluates it against `snapshot` (D69). */
+/**
+ * Loads an `MJ: AI Agent Requests` row by ID, verifies its `Canon Reviewer` agent ownership,
+ * `Canon Judged Precision Audit` request type, sample identity binding, and strict schema
+ * conformance against `snapshot` (D69).
+ */
 export async function ReadJudgedPrecisionAuditReport(
     snapshot: JudgedPrecisionSnapshot,
     requestID: string | null | undefined,
@@ -480,26 +717,249 @@ export async function ReadJudgedPrecisionAuditReport(
     if (!requestID || requestID.trim().length === 0) {
         return EvaluateJudgedPrecisionAuditResponse(snapshot, null);
     }
-    const entity = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
+    const [{ AgentID, RequestTypeID }, entity] = await Promise.all([
+        resolveCanonAuditMetadataIDs(contextUser, provider),
+        provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser),
+    ]);
     const loaded = await entity.InnerLoad(CompositeKey.FromID(requestID)); // first-pk-ok: single PK ID
     if (!loaded) {
         throw new Error(`D69 MJ: AI Agent Requests row '${requestID}' could not be loaded.`);
     }
-    return EvaluateJudgedPrecisionAuditResponse(snapshot, entity);
+    return EvaluateJudgedPrecisionAuditResponse(snapshot, entity, {
+        ExpectedAgentID: AgentID,
+        ExpectedRequestTypeID: RequestTypeID,
+    });
 }
 
-function parseAuditAnswerBoolean(raw: string | boolean | null | undefined): boolean | null {
-    if (typeof raw === 'boolean') {
-        return raw;
+function resolveRequestForUserID(requestedUserID: string | null | undefined, contextUser: UserInfo): string | null {
+    if (requestedUserID === null) {
+        return null;
     }
-    if (typeof raw === 'string') {
-        const normalized = raw.trim().toLowerCase();
-        if (normalized === 'supported' || normalized === 'true' || normalized === 'yes') {
-            return true;
+    if (typeof requestedUserID === 'string') {
+        const trimmed = requestedUserID.trim();
+        return trimmed.length > 0 ? trimmed : contextUser.ID;
+    }
+    return contextUser.ID;
+}
+
+function formatRespondedAtIso(respondedAt: Date | string | null | undefined): string | null {
+    if (respondedAt instanceof Date) {
+        return respondedAt.toISOString();
+    }
+    return typeof respondedAt === 'string' ? respondedAt : null;
+}
+
+function buildIncompleteReport(
+    request: AuditRequestRecordView,
+    auditStatus: Exclude<JudgedPrecisionAuditStatus, 'completed'>,
+    statusMessage: string,
+    requiredCount: number,
+    comparisons: readonly HumanJudgeItemComparison[] = [],
+): JudgedPrecisionHumanAuditReport {
+    const personSupportedCount = comparisons.filter((c) => c.PersonSupported).length;
+    const personUnsupportedCount = comparisons.length - personSupportedCount;
+    const judgeAgreementCount = comparisons.filter((c) => c.Agreed).length;
+    return {
+        RequestID: request.ID,
+        RequestStatus: request.Status,
+        AuditStatus: auditStatus,
+        CheckedByPerson: false,
+        MeetsTargetEligible: false,
+        StatusMessage: statusMessage,
+        RequiredSampleCount: requiredCount,
+        AnsweredCount: comparisons.length,
+        PersonSupportedCount: personSupportedCount,
+        PersonUnsupportedCount: personUnsupportedCount,
+        PersonJudgedPrecision: null,
+        JudgeAgreementCount: judgeAgreementCount,
+        JudgeAgreementRate: null,
+        RespondedByUserID: request.ResponseByUserID ?? null,
+        RespondedAtIso: formatRespondedAtIso(request.RespondedAt),
+        Comparisons: comparisons,
+    };
+}
+
+type SchemaVerificationResult =
+    | {
+          readonly Ok: true;
+          readonly AllowedOptionsByQuestionID: ReadonlyMap<string, ReadonlySet<AuditAnswerValue>>;
+          readonly RequiredQuestionIDs: readonly string[];
+      }
+    | {
+          readonly Ok: false;
+          readonly ErrorMessage: string;
+      };
+
+function parseAndVerifyAuditSchema(
+    snapshot: JudgedPrecisionSnapshot,
+    request: AuditRequestRecordView,
+): SchemaVerificationResult {
+    if (!request.ResponseSchema || request.ResponseSchema.trim().length === 0) {
+        return {
+            Ok: false,
+            ErrorMessage: `D69 audit request '${request.ID}' is missing ResponseSchema (cannot verify sample identity or response schema); judged precision is not yet checked by a person.`,
+        };
+    }
+
+    const parsedSchema = SafeJSONParse<Partial<AuditAgentResponseForm>>(request.ResponseSchema);
+    if (!parsedSchema || typeof parsedSchema !== 'object' || Array.isArray(parsedSchema)) {
+        return {
+            Ok: false,
+            ErrorMessage: `D69 audit request '${request.ID}' has an unparseable ResponseSchema JSON payload; judged precision is not yet checked by a person.`,
+        };
+    }
+
+    const storedIdentity = parsedSchema.canonAuditIdentity;
+    if (!storedIdentity || typeof storedIdentity !== 'object' || Array.isArray(storedIdentity)) {
+        return {
+            Ok: false,
+            ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema is missing canonAuditIdentity metadata; judged precision is not yet checked by a person.`,
+        };
+    }
+
+    const expectedIdentity = BuildAuditSampleIdentity(snapshot);
+    const mismatches: string[] = [];
+    if (storedIdentity.SchemaVersion !== expectedIdentity.SchemaVersion) {
+        mismatches.push(`SchemaVersion ('${String(storedIdentity.SchemaVersion)}' !== '${expectedIdentity.SchemaVersion}')`);
+    }
+    if (storedIdentity.SampleSeed !== expectedIdentity.SampleSeed) {
+        mismatches.push(`SampleSeed ('${String(storedIdentity.SampleSeed)}' !== '${expectedIdentity.SampleSeed}')`);
+    }
+    if (storedIdentity.ExtractorTier !== expectedIdentity.ExtractorTier) {
+        mismatches.push(`ExtractorTier ('${String(storedIdentity.ExtractorTier)}' !== '${expectedIdentity.ExtractorTier}')`);
+    }
+    if (storedIdentity.EvaluatedAtIso !== expectedIdentity.EvaluatedAtIso) {
+        mismatches.push(`EvaluatedAtIso ('${String(storedIdentity.EvaluatedAtIso)}' !== '${expectedIdentity.EvaluatedAtIso}')`);
+    }
+    if (storedIdentity.ItemSignature !== expectedIdentity.ItemSignature) {
+        mismatches.push(`ItemSignature ('${String(storedIdentity.ItemSignature)}' !== '${expectedIdentity.ItemSignature}')`);
+    }
+    if (storedIdentity.ExpectedAgentName !== expectedIdentity.ExpectedAgentName) {
+        mismatches.push(`ExpectedAgentName ('${String(storedIdentity.ExpectedAgentName)}' !== '${expectedIdentity.ExpectedAgentName}')`);
+    }
+    if (storedIdentity.ExpectedRequestTypeName !== expectedIdentity.ExpectedRequestTypeName) {
+        mismatches.push(`ExpectedRequestTypeName ('${String(storedIdentity.ExpectedRequestTypeName)}' !== '${expectedIdentity.ExpectedRequestTypeName}')`);
+    }
+
+    if (mismatches.length > 0) {
+        return {
+            Ok: false,
+            ErrorMessage: `D69 audit request '${request.ID}' sample identity mismatch against snapshot: ${mismatches.join(', ')}; judged precision is not yet checked by a person.`,
+        };
+    }
+
+    if (!Array.isArray(parsedSchema.questions) || parsedSchema.questions.length === 0) {
+        return {
+            Ok: false,
+            ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema has no questions; judged precision is not yet checked by a person.`,
+        };
+    }
+
+    const expectedQuestionIDs = snapshot.HumanAuditSampleIndices.map((idx) => BuildAuditQuestionID(idx));
+    const expectedQuestionIDSet = new Set<string>(expectedQuestionIDs);
+    const allowedOptionsByQuestionID = new Map<string, ReadonlySet<AuditAnswerValue>>();
+    const requiredQuestionIDs: string[] = [];
+
+    for (const question of parsedSchema.questions) {
+        if (!question || typeof question !== 'object' || typeof question.id !== 'string' || question.id.trim().length === 0) {
+            return {
+                Ok: false,
+                ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema contains a malformed question entry; judged precision is not yet checked by a person.`,
+            };
         }
-        if (normalized === 'unsupported' || normalized === 'not supported' || normalized === 'false' || normalized === 'no') {
-            return false;
+        if (allowedOptionsByQuestionID.has(question.id)) {
+            return {
+                Ok: false,
+                ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema contains duplicate question ID '${question.id}'; judged precision is not yet checked by a person.`,
+            };
+        }
+        if (!expectedQuestionIDSet.has(question.id)) {
+            return {
+                Ok: false,
+                ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema declares unexpected question ID '${question.id}' not in snapshot sample; judged precision is not yet checked by a person.`,
+            };
+        }
+        const allowedOptions = extractChoiceOptionValues(question);
+        if (!allowedOptions || allowedOptions.size === 0) {
+            return {
+                Ok: false,
+                ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema question '${question.id}' does not declare valid 'supported'/'unsupported' choice options; judged precision is not yet checked by a person.`,
+            };
+        }
+        allowedOptionsByQuestionID.set(question.id, allowedOptions);
+        if (question.required !== false) {
+            requiredQuestionIDs.push(question.id);
         }
     }
-    return null;
+
+    for (const expectedID of expectedQuestionIDs) {
+        if (!allowedOptionsByQuestionID.has(expectedID)) {
+            return {
+                Ok: false,
+                ErrorMessage: `D69 audit request '${request.ID}' ResponseSchema is missing expected question '${expectedID}' for snapshot sample; judged precision is not yet checked by a person.`,
+            };
+        }
+    }
+
+    return { Ok: true, AllowedOptionsByQuestionID: allowedOptionsByQuestionID, RequiredQuestionIDs: requiredQuestionIDs };
+}
+
+function extractChoiceOptionValues(question: FormQuestion): ReadonlySet<AuditAnswerValue> | null {
+    const qType = question.type;
+    if (!qType || typeof qType !== 'object' || !CHOICE_QUESTION_TYPES.has(qType.type as ChoiceQuestionType['type'])) return null;
+    const choiceType = qType as ChoiceQuestionType;
+    if (!Array.isArray(choiceType.options) || choiceType.options.length === 0) return null;
+    const values = new Set<AuditAnswerValue>();
+    for (const opt of choiceType.options) {
+        if (!opt || typeof opt !== 'object' || typeof opt.value !== 'string' || !VALID_AUDIT_ANSWER_VALUES.has(opt.value)) return null;
+        values.add(opt.value as AuditAnswerValue);
+    }
+    return values;
+}
+
+type ResponseDataValidationResult =
+    | { readonly Ok: true; readonly AnswersByQuestionID: ReadonlyMap<string, AuditAnswerValue> }
+    | { readonly Ok: false; readonly ErrorMessage: string };
+
+function validateResponseDataAgainstSchema(
+    request: AuditRequestRecordView,
+    allowedOptionsByQuestionID: ReadonlyMap<string, ReadonlySet<AuditAnswerValue>>,
+    requiredQuestionIDs: readonly string[],
+): ResponseDataValidationResult {
+    if (!request.ResponseData || request.ResponseData.trim().length === 0) {
+        return { Ok: false, ErrorMessage: `D69 audit request '${request.ID}' (${request.Status}) failed ResponseSchema validation: ResponseData is empty; judged precision is not yet checked by a person.` };
+    }
+    const parsed = SafeJSONParse<JsonValue>(request.ResponseData);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { Ok: false, ErrorMessage: `D69 audit request '${request.ID}' (${request.Status}) failed ResponseSchema validation: ResponseData must be a JSON object; judged precision is not yet checked by a person.` };
+    }
+
+    const record = parsed as Readonly<Record<string, JsonValue>>;
+    const errors: string[] = [];
+    const answersByQuestionID = new Map<string, AuditAnswerValue>();
+
+    for (const key of Object.keys(record)) {
+        if (!allowedOptionsByQuestionID.has(key)) errors.push(`unexpected key '${key}' not declared in ResponseSchema`);
+    }
+    for (const questionID of requiredQuestionIDs) {
+        if (!Object.prototype.hasOwnProperty.call(record, questionID)) errors.push(`missing required answer for '${questionID}'`);
+    }
+    for (const [questionID, allowedOptions] of allowedOptionsByQuestionID.entries()) {
+        if (!Object.prototype.hasOwnProperty.call(record, questionID)) continue;
+        const rawValue = record[questionID];
+        if (typeof rawValue !== 'string') {
+            errors.push(`invalid non-string answer for '${questionID}' (got ${rawValue === null ? 'null' : typeof rawValue}; expected one of ${[...allowedOptions].map((v) => `'${v}'`).join(', ')})`);
+            continue;
+        }
+        if (!VALID_AUDIT_ANSWER_VALUES.has(rawValue) || !allowedOptions.has(rawValue as AuditAnswerValue)) {
+            errors.push(`invalid answer '${rawValue}' for '${questionID}' (expected exact schema option ${[...allowedOptions].map((v) => `'${v}'`).join(' | ')})`);
+            continue;
+        }
+        answersByQuestionID.set(questionID, rawValue as AuditAnswerValue);
+    }
+
+    if (errors.length > 0) {
+        return { Ok: false, ErrorMessage: `D69 audit request '${request.ID}' failed ResponseSchema validation: ${errors.join('; ')}; judged precision is not yet checked by a person.` };
+    }
+    return { Ok: true, AnswersByQuestionID: answersByQuestionID };
 }

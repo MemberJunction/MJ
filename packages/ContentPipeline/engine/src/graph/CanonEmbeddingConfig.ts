@@ -30,7 +30,7 @@ import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure, ParseProviderConfig } from '@memberjunction/content-autotagging';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { GetGlobalObjectStore, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ExistingGraphConceptSeed, StageContext } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
 
@@ -65,7 +65,6 @@ export const CANON_VECTOR_SETTING_KEYS = {
     PromptGroundingMinScore: 'canon.vector.promptGroundingMinScore',
     ConceptMatchTopK: 'canon.vector.conceptMatchTopK',
     ConceptMatchMinScore: 'canon.vector.conceptMatchMinScore',
-    CoverageAmbiguousWeight: 'canon.vector.coverageAmbiguousWeight',
     SearchTopK: CANON_SEARCH_SETTING_KEYS.TopK,
     SearchMinScore: CANON_SEARCH_SETTING_KEYS.MinScore,
     SearchAmbiguousWeight: CANON_SEARCH_SETTING_KEYS.AmbiguousWeight,
@@ -84,7 +83,6 @@ export interface CanonVectorSettings {
     readonly PromptGroundingMinScore: number;
     readonly ConceptMatchTopK: number;
     readonly ConceptMatchMinScore: number;
-    readonly CoverageAmbiguousWeight: number;
     readonly SearchTopK: number;
     readonly SearchMinScore: number;
     readonly SearchAmbiguousWeight: number;
@@ -103,7 +101,6 @@ export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
     PromptGroundingMinScore: 0.35, // Suppresses irrelevant schema targets on non-technical prose
     ConceptMatchTopK: 8, // Gives post-extraction resolution enough nearest neighbors for synonyms/conflicts
     ConceptMatchMinScore: 0.50, // Candidate floor before LLM verdict; similarity narrows, never decides (D63)
-    CoverageAmbiguousWeight: 0.5, // Partial credit for ambiguous matches in D44 coverage score
     SearchTopK: DEFAULT_CANON_SEARCH_SETTINGS.TopK,
     SearchMinScore: DEFAULT_CANON_SEARCH_SETTINGS.MinScore,
     SearchAmbiguousWeight: DEFAULT_CANON_SEARCH_SETTINGS.AmbiguousWeight,
@@ -111,6 +108,9 @@ export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
 
 /** Maximum concept IDs per batched `IN (...)` query in {@link LoadRejectedConceptIDs}. */
 const REJECTED_CONCEPT_LOOKUP_BATCH_SIZE = 200; // Stays inside SQL IN parameter limits across SQL Server and PostgreSQL
+
+/** Maximum rejected concepts scanned per graph by {@link LookupRejectedConceptsByNameOrSynonym} (D68). */
+const REJECTED_SYNONYM_LOOKUP_MAX_ROWS = 1_000; // Bounded cap; rejected concepts per graph are a small curated set
 
 /** Parameter name on the active default `MJ: AI Configurations` row naming the fallback vector index. */
 const DEFAULT_VECTOR_INDEX_CONFIG_PARAM = 'contentpipeline.defaultvectorindexid';
@@ -269,12 +269,6 @@ export async function ReadCanonVectorSettings(
         ConceptMatchMinScore: rawNumber(
             CANON_VECTOR_SETTING_KEYS.ConceptMatchMinScore,
             DEFAULT_CANON_VECTOR_SETTINGS.ConceptMatchMinScore,
-            0,
-            1,
-        ),
-        CoverageAmbiguousWeight: rawNumber(
-            CANON_VECTOR_SETTING_KEYS.CoverageAmbiguousWeight,
-            DEFAULT_CANON_VECTOR_SETTINGS.CoverageAmbiguousWeight,
             0,
             1,
         ),
@@ -530,12 +524,14 @@ export function ResetCanonAdminNoticeThrottleForTests(): void {
 }
 
 /**
- * Single isolated rejected-concept check (D68).
+ * Single isolated rejected-concept check (D68, Finding 167).
  *
- * Inspects provided `concepts` with a defined `Status` first (zero DB queries when every ID is
- * already hydrated) and queries `MJ: Graph Concepts` (`Status = 'Rejected'`) strictly for any
- * remaining `conceptIDs` not covered by provided `concepts` with a defined `Status`.
- * `'Deprecated'` is NEVER treated as rejected. Throws on DB read failure (fail closed).
+ * When `provider` supports `RunView` (real DB or mock DB provider), ALWAYS queries
+ * `MJ: Graph Concepts` (`GraphID = '...' AND Status = 'Rejected' AND ID IN (...)`) as the
+ * authoritative DB source of truth instead of blindly trusting caller-supplied `concepts[].Status`.
+ * Falls back to `concepts[].Status === 'Rejected'` ONLY when `provider` has no `RunView`
+ * (in-memory test harness with no DB). `'Deprecated'` is NEVER treated as rejected. Throws on DB
+ * read failure (fail closed).
  */
 export async function LoadRejectedConceptIDs(
     graphID: string,
@@ -545,32 +541,28 @@ export async function LoadRejectedConceptIDs(
     concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
 ): Promise<UUIDSet> {
     const rejected = new UUIDSet();
-    const knownStatusIDs = new UUIDSet();
-
-    for (const c of concepts ?? []) {
-        if (!c.ConceptID) {
+    const requestedIDs: string[] = [];
+    const requestedSet = new UUIDSet();
+    for (const id of conceptIDs) {
+        const trimmed = id?.trim();
+        if (!trimmed || requestedSet.Has(trimmed)) {
             continue;
         }
-        if (c.Status !== undefined) {
-            knownStatusIDs.Add(c.ConceptID);
-            if (c.Status === 'Rejected') {
+        requestedSet.Add(trimmed);
+        requestedIDs.push(trimmed);
+    }
+
+    if (requestedIDs.length === 0) {
+        return rejected;
+    }
+
+    // In-memory test harness with no RunView provider: fall back to caller-supplied Status.
+    if (!hasRunViewProvider(provider)) {
+        for (const c of concepts ?? []) {
+            if (c.ConceptID && requestedSet.Has(c.ConceptID) && c.Status === 'Rejected') {
                 rejected.Add(c.ConceptID);
             }
         }
-    }
-
-    const unresolvedIDs: string[] = [];
-    const seenUnresolved = new UUIDSet();
-    for (const id of conceptIDs) {
-        const trimmed = id?.trim();
-        if (!trimmed || knownStatusIDs.Has(trimmed) || seenUnresolved.Has(trimmed)) {
-            continue;
-        }
-        seenUnresolved.Add(trimmed);
-        unresolvedIDs.push(trimmed);
-    }
-
-    if (unresolvedIDs.length === 0) {
         return rejected;
     }
 
@@ -580,8 +572,8 @@ export async function LoadRejectedConceptIDs(
         ? WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' })
         : WhereEqual({ Status: 'Rejected' });
 
-    for (let i = 0; i < unresolvedIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
-        const batch = unresolvedIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
+    for (let i = 0; i < requestedIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
+        const batch = requestedIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
         const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
             {
                 EntityName: 'MJ: Graph Concepts',
@@ -608,20 +600,83 @@ export async function LoadRejectedConceptIDs(
     return rejected;
 }
 
-/** Single-concept convenience wrapper delegating directly to {@link LoadRejectedConceptIDs}. */
-export async function IsConceptRejected(
-    concept: Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'> & { GraphID?: string },
+/** Rejected concept matched by name or synonym via {@link LookupRejectedConceptsByNameOrSynonym} (D68). */
+export interface RejectedConceptNameMatch {
+    readonly ConceptID: string;
+    readonly Name: string;
+    readonly Synonyms: readonly string[];
+    readonly Status: MJGraphConceptEntity['Status'];
+}
+
+/**
+ * Queries `Status = 'Rejected'` concepts in `graphID` (bounded to {@link REJECTED_SYNONYM_LOOKUP_MAX_ROWS}
+ * rows, never `IgnoreMaxRows: true`) and returns every rejected concept whose `Name` OR any entry in
+ * its `Synonyms` JSON array matches any entry in `candidateNames` case-insensitively (D68).
+ * Throws on DB read failure (fail closed).
+ */
+export async function LookupRejectedConceptsByNameOrSynonym(
+    graphID: string,
+    candidateNames: readonly string[],
     provider: IMetadataProvider,
     contextUser: UserInfo,
-): Promise<boolean> {
-    const rejected = await LoadRejectedConceptIDs(
-        concept.GraphID ?? '',
-        [concept.ConceptID],
-        provider,
+): Promise<RejectedConceptNameMatch[]> {
+    const wanted = new Set(candidateNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    if (wanted.size === 0 || !graphID?.trim() || !hasRunViewProvider(provider)) {
+        return [];
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Synonyms' | 'Status'>>(
+        {
+            EntityName: 'MJ: Graph Concepts',
+            Fields: ['ID', 'Name', 'Synonyms', 'Status'],
+            ExtraFilter: WhereEqual({ GraphID: graphID.trim(), Status: 'Rejected' }),
+            MaxRows: REJECTED_SYNONYM_LOOKUP_MAX_ROWS,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
         contextUser,
-        [concept],
     );
-    return rejected.Has(concept.ConceptID);
+    if (!res.Success) {
+        const msg = `LookupRejectedConceptsByNameOrSynonym: failed querying MJ: Graph Concepts for GraphID '${graphID}': ${res.ErrorMessage}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+
+    const matches: RejectedConceptNameMatch[] = [];
+    const seen = new UUIDSet();
+    for (const row of res.Results ?? []) {
+        if (!row.ID || seen.Has(row.ID)) {
+            continue;
+        }
+        const synonyms = parseRejectedSynonyms(row.Synonyms);
+        const nameMatched = typeof row.Name === 'string' && wanted.has(row.Name.trim().toLowerCase());
+        const synonymMatched = synonyms.some((syn) => wanted.has(syn.trim().toLowerCase()));
+        if (nameMatched || synonymMatched) {
+            seen.Add(row.ID);
+            matches.push({
+                ConceptID: row.ID,
+                Name: row.Name,
+                Synonyms: synonyms,
+                Status: row.Status,
+            });
+        }
+    }
+    return matches;
+}
+
+function hasRunViewProvider(provider: IMetadataProvider | null | undefined): boolean {
+    return typeof (provider as { RunView?: unknown } | null | undefined)?.RunView === 'function';
+}
+
+function parseRejectedSynonyms(raw: string | null | undefined): string[] {
+    if (!raw || raw.trim().length === 0) {
+        return [];
+    }
+    const parsed = SafeJSONParse<unknown>(raw);
+    if (!Array.isArray(parsed)) {
+        return [];
+    }
+    return parsed.filter((s): s is string => typeof s === 'string').map((s) => s.trim()).filter((s) => s.length > 0);
 }
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────

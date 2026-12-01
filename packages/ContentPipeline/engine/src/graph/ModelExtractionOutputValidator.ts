@@ -10,6 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { LogStatus } from '@memberjunction/core';
 import { SafeJSONParse } from '@memberjunction/global';
 import {
     GraphConceptTypeDescriptor,
@@ -27,6 +28,9 @@ export const EXTRACTION_SECTION_ALIAS = 'section:current';
 
 /** Opaque stable alias representing the owning content item inside model extraction prompts. */
 export const EXTRACTION_CONTENT_ITEM_ALIAS = 'item:current';
+
+/** Prefix for opaque timed chunk aliases (`chunk-0`, `chunk-1`, ...) exposed in extraction prompts (Finding 167). */
+export const EXTRACTION_TIMED_CHUNK_ALIAS_PREFIX = 'chunk-';
 
 /** Maximum characters accepted for an extracted concept name; a longer name rejects the entry. */
 export const MAX_CONCEPT_NAME_LENGTH = 250; // Matches GraphConcept.Name column width and rejects text dumps
@@ -74,13 +78,17 @@ export interface ModelExtractionValidationContext {
     readonly ContentItemAlias?: string;
     /**
      * Additional valid `MJ: Content Item Chunks` IDs belonging to this section (e.g. from collapsed
-     * `MediaChunkRanges` on timed audio/video recordings, Finding 153). Edges targeting `chunk:<id>`
-     * or `<id>` resolve to that exact chunk ID instead of collapsing to `SectionID`.
+     * `MediaChunkRanges` on timed audio/video recordings, Finding 153).
      */
     readonly AllowedChunkIDs?: readonly string[];
     /**
-     * Optional timed chunk ranges for this section so edges targeting `section:current` with an
-     * explicit `startMs`/`endMs` range resolve to the matching timed chunk (Finding 153).
+     * Explicit map from opaque prompt chunk aliases (`chunk-0`, `chunk-1`, ...) back to their real
+     * `MJ: Content Item Chunks` IDs so raw database UUIDs never leak into prompts (Finding 167).
+     */
+    readonly ChunkAliasToID?: Readonly<Record<string, string>>;
+    /**
+     * Optional timed chunk ranges for this section so edges targeting `chunk-N` or `section:current`
+     * with an explicit `startMs`/`endMs` range resolve to the matching timed chunk (Findings 153, 167).
      */
     readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs'>[];
     readonly HeadingPath: string | null;
@@ -239,6 +247,7 @@ export function ValidateModelExtractionOutput(
             acceptedConceptNames,
             existingByNormalizedName,
             groundingByEntityAndID,
+            notices,
         );
         if (typeof result === 'string') {
             rejected.push({ Kind: 'edge', Summary: summarizeRaw(entry), Reason: result });
@@ -453,6 +462,7 @@ function validateSingleEdge(
     acceptedConceptNames: ReadonlySet<string>,
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
     groundingLookup: ReturnType<typeof buildGroundingLookup>,
+    notices: string[],
 ): SynthesizedGraphEdge | string {
     if (!isPlainObject(raw)) {
         return 'Edge entry is not an object';
@@ -485,6 +495,8 @@ function validateSingleEdge(
         existingLookup,
         groundingLookup,
         edgeTimeRange,
+        edgeTypeName,
+        notices,
     );
     if (typeof sourceEndpoint === 'string') {
         return `Invalid source endpoint on '${edgeTypeName}': ${sourceEndpoint}`;
@@ -499,6 +511,8 @@ function validateSingleEdge(
         existingLookup,
         groundingLookup,
         edgeTimeRange,
+        edgeTypeName,
+        notices,
     );
     if (typeof targetEndpoint === 'string') {
         return `Invalid target endpoint on '${edgeTypeName}': ${targetEndpoint}`;
@@ -548,6 +562,8 @@ function resolveEdgeEndpoint(
     existingLookup: ReadonlyMap<string, ExistingConceptValidationRef>,
     groundingLookup: ReturnType<typeof buildGroundingLookup>,
     edgeTimeRange: { StartMs: number | null; EndMs: number | null } | null = null,
+    edgeTypeName = 'edge',
+    notices: string[] = [],
 ): ResolvedEndpoint | string {
     const entityName = readString(rawEntityName) ?? GRAPH_CONCEPTS_ENTITY_NAME;
     const displayName = readString(rawName);
@@ -621,11 +637,21 @@ function resolveEdgeEndpoint(
                     normalizeLabel(recordID) === sectionPrefixed)) ||
             (!recordID && displayName && normalizeLabel(displayName) === sectionAlias);
         if (matchesSection) {
-            const timedChunkID = resolveChunkIDByTimeRange(context.MediaChunkRanges, edgeTimeRange) ?? context.SectionID;
+            const timedChunkID = resolveChunkIDByTimeRange(context.MediaChunkRanges, edgeTimeRange);
+            if (!timedChunkID && context.MediaChunkRanges && context.MediaChunkRanges.length > 1) {
+                const lastAlias = `${EXTRACTION_TIMED_CHUNK_ALIAS_PREFIX}${context.MediaChunkRanges.length - 1}`;
+                const reason = edgeTimeRange
+                    ? `time range [${edgeTimeRange.StartMs ?? '?'}ms-${edgeTimeRange.EndMs ?? '?'}ms] did not match any of ${context.MediaChunkRanges.length} timed chunks`
+                    : `omitted chunk alias (${EXTRACTION_TIMED_CHUNK_ALIAS_PREFIX}0..${lastAlias}) and startMs/endMs on a ${context.MediaChunkRanges.length}-chunk recording`;
+                const warning = `Edge '${edgeTypeName}': defaulted to first chunk '${context.SectionID}' because target ${reason}`;
+                notices.push(warning);
+                LogStatus(`[ModelExtractionOutputValidator] ${warning}`);
+            }
+            const resolvedChunkID = timedChunkID ?? context.SectionID;
             return {
                 EntityName: 'MJ: Content Item Chunks',
-                RecordID: timedChunkID,
-                DisplayName: displayName ?? timedChunkID,
+                RecordID: resolvedChunkID,
+                DisplayName: displayName ?? resolvedChunkID,
             };
         }
     }
@@ -774,15 +800,32 @@ function stripChunkPrefix(id: string): string | null {
 
 function buildAllowedChunkLookup(context: ModelExtractionValidationContext): Map<string, string> {
     const map = new Map<string, string>();
+    if (context.ChunkAliasToID) {
+        for (const [alias, id] of Object.entries(context.ChunkAliasToID)) {
+            const trimmedAlias = alias.trim();
+            const trimmedID = id.trim();
+            if (trimmedAlias.length > 0 && trimmedID.length > 0) {
+                map.set(normalizeLabel(trimmedAlias), trimmedID);
+            }
+        }
+    }
     for (const id of context.AllowedChunkIDs ?? []) {
         const trimmed = id.trim();
-        if (trimmed.length > 0) {
+        if (trimmed.length > 0 && !map.has(normalizeLabel(trimmed))) {
             map.set(normalizeLabel(trimmed), trimmed);
         }
     }
-    for (const range of context.MediaChunkRanges ?? []) {
-        const trimmed = range.ChunkID.trim();
-        if (trimmed.length > 0 && !map.has(normalizeLabel(trimmed))) {
+    const ranges = context.MediaChunkRanges ?? [];
+    for (let idx = 0; idx < ranges.length; idx++) {
+        const trimmed = ranges[idx].ChunkID.trim();
+        if (trimmed.length === 0) {
+            continue;
+        }
+        const opaqueAlias = `${EXTRACTION_TIMED_CHUNK_ALIAS_PREFIX}${idx}`;
+        if (!map.has(opaqueAlias)) {
+            map.set(opaqueAlias, trimmed);
+        }
+        if (!map.has(normalizeLabel(trimmed))) {
             map.set(normalizeLabel(trimmed), trimmed);
         }
     }

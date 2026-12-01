@@ -66,6 +66,12 @@ const SYNC_FRESHNESS_TTL_MS = 30_000; // 30s collapses back-to-back batch items;
 /** Cooldown preventing an unembeddable concept from being retried & paid for every 30s until edited (Finding 121). */
 export const CONCEPT_EMBED_FAILURE_COOLDOWN_MS = 15 * 60_000; // 15m retry backoff per (ConceptID, UpdatedAtMs)
 
+/** Durable `VectorID` prefix stored in `MJ: Entity Record Documents` when a concept fails embedding (Finding 121). */
+export const EMBED_FAILED_VECTOR_ID_PREFIX = 'embed-failed:';
+
+/** Maximum character length of `MJ: Entity Record Documents.VectorID` (`nvarchar(50)`). */
+const MAX_ERD_VECTOR_ID_LENGTH = 50; // Matches MJ: Entity Record Documents.VectorID column width (13 + 36 UUID = 49)
+
 /** Maximum entries retained in the process-wide concept embed failure cooldown map. */
 const MAX_CONCEPT_EMBED_FAILURE_ENTRIES = 1_000; // Bounds memory on long-lived server processes
 
@@ -323,7 +329,29 @@ export async function EnsureCanonConceptsIndexedForGraph(
                         processed.Add(row.ID);
                         excludedIDs.Add(row.ID);
                         recordConceptEmbedFailure(row.ID, row.__mj_UpdatedAt, Date.now(), failureCooldownMs);
-                        LogError(`EnsureCanonConceptsIndexedForGraph: skipping unembeddable concept '${row.ID}' ('${row.Name}') in GraphID '${graphID}' for ${Math.round(failureCooldownMs / 1000)}s: ${singleErr instanceof Error ? singleErr.message : String(singleErr)}`);
+                        // Finding 121: persist a durable row-side failure marker in MJ: Entity Record Documents
+                        // (VectorJSON = null, DocumentText = null, EntityRecordUpdatedAt = row.__mj_UpdatedAt)
+                        // so subsequent runs across process restarts skip this concept until the row is edited.
+                        try {
+                            await UpsertCanonEntityRecordDocument({
+                                EntityID: conceptsDoc.EntityID,
+                                EntityDocumentID: conceptsDoc.ID,
+                                RecordID: row.ID,
+                                DocumentText: null,
+                                VectorID: buildEmbedFailedVectorID(row.ID),
+                                Vector: null,
+                                VectorIndexID: config.VectorIndex.ID,
+                                EntityRecordUpdatedAt: toDateOrNow(row.__mj_UpdatedAt),
+                                ContextUser: contextUser,
+                                Provider: provider,
+                            });
+                        } catch (markerErr) {
+                            LogError(
+                                `EnsureCanonConceptsIndexedForGraph: failed persisting durable embed-failure marker for concept '${row.ID}': ` +
+                                    `${markerErr instanceof Error ? markerErr.message : String(markerErr)}`,
+                            );
+                        }
+                        LogError(`EnsureCanonConceptsIndexedForGraph: skipping unembeddable concept '${row.ID}' ('${row.Name}') in GraphID '${graphID}' until edited: ${singleErr instanceof Error ? singleErr.message : String(singleErr)}`);
                     }
                 }
             }
@@ -746,7 +774,7 @@ async function upsertSyncedVectorBatch(params: UpsertSyncedVectorBatchParams): P
             VectorID: p.VectorID,
             Vector: p.Vector,
             VectorIndexID: config.VectorIndex.ID,
-            EntityRecordUpdatedAt: maxDate(p.UpdatedAt, writeTimestamp),
+            EntityRecordUpdatedAt: toDateOrNow(p.UpdatedAt, writeTimestamp),
             ContextUser: contextUser,
             Provider: provider,
         });
@@ -812,10 +840,10 @@ function buildMissingOrStaleEntityFilter(
     const safeIndexID = EscapeSQLString(vectorIndexID);
     if (isPostgresProvider(provider)) {
         const idTxt = `LOWER(CAST("${outerView}"."ID" AS TEXT))`;
-        return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM "${erdSchema}"."${erdView}" erd WHERE erd."EntityDocumentID" = '${safeDocID}' AND erd."VectorIndexID" = '${safeIndexID}' AND LOWER(erd."RecordID") IN (${idTxt}, 'id|' || ${idTxt}) AND erd."__mj_UpdatedAt" >= "${outerView}"."__mj_UpdatedAt"))`;
+        return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM "${erdSchema}"."${erdView}" erd WHERE erd."EntityDocumentID" = '${safeDocID}' AND erd."VectorIndexID" = '${safeIndexID}' AND LOWER(erd."RecordID") IN (${idTxt}, 'id|' || ${idTxt}) AND erd."EntityRecordUpdatedAt" >= "${outerView}"."__mj_UpdatedAt"))`;
     }
     const idTxt = `LOWER(CAST([${outerView}].[ID] AS NVARCHAR(100)))`;
-    return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM [${erdSchema}].[${erdView}] erd WHERE erd.[EntityDocumentID] = '${safeDocID}' AND erd.[VectorIndexID] = '${safeIndexID}' AND LOWER(erd.[RecordID]) IN (${idTxt}, 'id|' + ${idTxt}) AND erd.[__mj_UpdatedAt] >= [${outerView}].[__mj_UpdatedAt]))`;
+    return `(${baseFilter}) AND (NOT EXISTS (SELECT 1 FROM [${erdSchema}].[${erdView}] erd WHERE erd.[EntityDocumentID] = '${safeDocID}' AND erd.[VectorIndexID] = '${safeIndexID}' AND LOWER(erd.[RecordID]) IN (${idTxt}, 'id|' + ${idTxt}) AND erd.[EntityRecordUpdatedAt] >= [${outerView}].[__mj_UpdatedAt]))`;
 }
 
 const FALLBACK_BASE_VIEWS: Readonly<Record<string, string>> = {
@@ -826,6 +854,11 @@ const FALLBACK_BASE_VIEWS: Readonly<Record<string, string>> = {
     'MJ: Actions': 'vwActions',
     'MJ: AI Skills': 'vwAISkills',
 };
+
+function buildEmbedFailedVectorID(conceptID: string): string {
+    const raw = `${EMBED_FAILED_VECTOR_ID_PREFIX}${conceptID.trim()}`;
+    return raw.length <= MAX_ERD_VECTOR_ID_LENGTH ? raw : raw.slice(0, MAX_ERD_VECTOR_ID_LENGTH);
+}
 
 async function resolveConceptTypeName(concept: SyncableGraphConceptRecord, contextUser: UserInfo, provider: IMetadataProvider): Promise<string> {
     if (concept.ConceptType && concept.ConceptType.trim().length > 0) return concept.ConceptType.trim();
@@ -845,9 +878,9 @@ function updatedAtMillis(updatedAt: Date | string | null | undefined): number {
     return Number.isFinite(ms) ? ms : 0;
 }
 
-function maxDate(recordUpdatedAt: Date | string | null | undefined, fallback: Date): Date {
+function toDateOrNow(recordUpdatedAt: Date | string | null | undefined, fallback: Date = new Date()): Date {
     const ms = updatedAtMillis(recordUpdatedAt);
-    return ms > fallback.getTime() ? new Date(ms) : fallback;
+    return ms > 0 ? new Date(ms) : fallback;
 }
 
 function conceptSyncCacheKey(graphID: string, vectorIndexID: string): string {

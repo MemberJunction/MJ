@@ -16,6 +16,8 @@ import {
     KnowledgeHubMetadataEngine,
     type MJEntityDocumentEntity,
     type MJGraphConceptEntity,
+    type MJTemplateContentEntity,
+    type MJTemplateEntityExtended,
     type MJVectorDatabaseEntity,
     type MJVectorIndexEntity,
 } from '@memberjunction/core-entities';
@@ -23,7 +25,11 @@ import { TemplateEngineServer } from '@memberjunction/templates';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import type { VectorDBBase, VectorRecord } from '@memberjunction/ai-vectordb';
-import { GetGlobalObjectStore } from '@memberjunction/global';
+import { GetGlobalObjectStore, NormalizeUUID } from '@memberjunction/global';
+import {
+    ContentPipelineStartup,
+    GetPostSaveConceptVectorSyncCostTracker,
+} from '../ContentPipelineStartup.js';
 import {
     CANON_CONCEPTS_ENTITY_DOCUMENT_NAME,
     CANON_GROUNDING_ENTITY_DOCUMENT_NAMES,
@@ -33,6 +39,7 @@ import {
 } from '../graph/CanonEmbeddingConfig.js';
 import {
     DeleteCanonConceptVector,
+    EMBED_FAILED_VECTOR_ID_PREFIX,
     EnsureCanonConceptsIndexedForGraph,
     EnsureCanonGroundingTargetsIndexed,
     GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY,
@@ -44,6 +51,7 @@ import {
     type SyncableGraphConceptRecord,
 } from '../graph/CanonVectorSyncService.js';
 import {
+    BuildConceptTemplateData,
     EmbedSingleTextForCanon,
     QueryGroundingCandidatesByVector,
     RenderCanonTemplateText,
@@ -108,6 +116,8 @@ interface SavedERDRecord {
     RecordID: string;
     DocumentText: string | null;
     VectorID: string;
+    VectorJSON: string | null;
+    VectorBinary: string | null;
     VectorIndexID: string;
     EntityRecordUpdatedAt: Date;
 }
@@ -179,8 +189,8 @@ function makeSyncProvider(options: {
                 set RecordID(v: string) { draft.RecordID = v; },
                 set DocumentText(v: string | null) { draft.DocumentText = v; },
                 set VectorID(v: string) { draft.VectorID = v; },
-                set VectorJSON(v: string) { draft.VectorJSON = v; },
-                set VectorBinary(v: string) { draft.VectorBinary = v; },
+                set VectorJSON(v: string | null) { draft.VectorJSON = v; },
+                set VectorBinary(v: string | null) { draft.VectorBinary = v; },
                 set VectorIndexID(v: string) { draft.VectorIndexID = v; },
                 set EntityRecordUpdatedAt(v: Date) { draft.EntityRecordUpdatedAt = v; },
                 set EntityDocumentID(v: string) { draft.EntityDocumentID = v; },
@@ -277,8 +287,8 @@ describe('CanonVectorSyncService', () => {
         });
         expect(embedSpy).toHaveBeenCalledTimes(1);
         expect(embedSpy).toHaveBeenCalledWith(expect.objectContaining({ ModelID: MODEL_ID, Dimensions: 4 }));
-        // autoescape: false preserves '&' without HTML-entity corruption
-        expect(embeddedTexts[0]).toBe('Dues & Grace Period (Policy)\nAliases: Grace Window\n60-day renewal grace period.');
+        // Finding 159: matches EntityVectorSyncer byte-for-byte (raw JSON Synonyms + default TemplateEngineServer escaping + exact output)
+        expect(embeddedTexts[0]).toBe('Dues &amp; Grace Period (Policy)\nAliases: [&quot;Grace Window&quot;]\n60-day renewal grace period.\n');
         expect(upsertedBatches).toHaveLength(1);
         expect(upsertedBatches[0][0].metadata?.['GraphID']).toBe(GRAPH_ID.toLowerCase());
         expect(savedERDs).toHaveLength(1);
@@ -289,6 +299,7 @@ describe('CanonVectorSyncService', () => {
         expect(conceptQuery?.IgnoreMaxRows).not.toBe(true);
         expect(conceptQuery?.ExtraFilter).toContain('NOT EXISTS');
         expect(conceptQuery?.ExtraFilter).toContain('"__mj"."vwEntityRecordDocuments"');
+        expect(conceptQuery?.ExtraFilter).toContain('erd."EntityRecordUpdatedAt" >= "vwGraphConcepts"."__mj_UpdatedAt"');
 
         const cached = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider);
         expect(cached).toEqual({
@@ -416,17 +427,17 @@ describe('CanonVectorSyncService', () => {
         });
         expect(embedSpy).toHaveBeenCalledTimes(2);
         expect(savedERDs.map((e) => e.DocumentText)).toEqual([
-            'Entity: __mj.MJ: Users\nApplication users.',
-            'Query: Active Members (Category: Membership)\nQuestion: Who is active?\nLists active members.',
+            'Entity: __mj.MJ: Users\nApplication users.\n',
+            'Query: Active Members (Category: Membership)\nQuestion: Who is active?\nLists active members.\n',
         ]);
 
         // Verify all 5 shipped grounding .njk templates render cleanly through MJ's real TemplateEngineServer
         const cases: Array<{ File: string; Row: Record<string, string | null>; Expected: string }> = [
-            { File: 'mj-entities-canon.njk', Row: { SchemaName: '__mj', Name: 'MJ: Users', Description: 'User & role rows.' }, Expected: 'Entity: __mj.MJ: Users\nUser & role rows.' },
-            { File: 'mj-abv-canon.njk', Row: { Entity: 'Members', DisplayName: 'Active Members', Name: 'vwAct', SchemaName: 'dbo', ViewName: 'vwActiveMembers', Description: 'Filtered.' }, Expected: 'Alternate Base View: Members — Active Members (dbo.vwActiveMembers)\nFiltered.' },
-            { File: 'mj-queries-canon.njk', Row: { Name: 'Open AR', Category: 'Finance', UserQuestion: 'What is open AR?', Description: 'Open receivables.' }, Expected: 'Query: Open AR (Category: Finance)\nQuestion: What is open AR?\nOpen receivables.' },
-            { File: 'mj-actions-canon.njk', Row: { Name: 'Send Invoice', Category: 'Billing', Description: 'Dispatches invoice.' }, Expected: 'Action: Send Invoice (Category: Billing)\nDispatches invoice.' },
-            { File: 'mj-ai-skills-canon.njk', Row: { Name: 'SQL Audit', Category: 'Data', Description: 'Audits SQL.' }, Expected: 'AI Skill: SQL Audit (Category: Data)\nAudits SQL.' },
+            { File: 'mj-entities-canon.njk', Row: { SchemaName: '__mj', Name: 'MJ: Users', Description: 'User & role rows.' }, Expected: 'Entity: __mj.MJ: Users\nUser &amp; role rows.\n' },
+            { File: 'mj-abv-canon.njk', Row: { Entity: 'Members', DisplayName: 'Active Members', Name: 'vwAct', SchemaName: 'dbo', ViewName: 'vwActiveMembers', Description: 'Filtered.' }, Expected: 'Alternate Base View: Members — Active Members (dbo.vwActiveMembers)\nFiltered.\n' },
+            { File: 'mj-queries-canon.njk', Row: { Name: 'Open AR', Category: 'Finance', UserQuestion: 'What is open AR?', Description: 'Open receivables.' }, Expected: 'Query: Open AR (Category: Finance)\nQuestion: What is open AR?\nOpen receivables.\n' },
+            { File: 'mj-actions-canon.njk', Row: { Name: 'Send Invoice', Category: 'Billing', Description: 'Dispatches invoice.' }, Expected: 'Action: Send Invoice (Category: Billing)\nDispatches invoice.\n' },
+            { File: 'mj-ai-skills-canon.njk', Row: { Name: 'SQL Audit', Category: 'Data', Description: 'Audits SQL.' }, Expected: 'AI Skill: SQL Audit (Category: Data)\nAudits SQL.\n' },
         ];
         for (const c of cases) {
             const njk = readFileSync(resolve(TEMPLATES_DIR, c.File), 'utf8');
@@ -493,7 +504,7 @@ describe('CanonVectorSyncService', () => {
         expect(embedSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('backs off unembeddable concepts per (ConceptID, UpdatedAtMs) until __mj_UpdatedAt changes (Finding 121)', async () => {
+    it('persists durable row-side embed-failure marker in MJ: Entity Record Documents across process restarts and automatically retries when __mj_UpdatedAt advances (Finding 121)', async () => {
         mockEntityDocuments([
             { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: CONCEPTS_TEMPLATE_ID, Configuration: null },
         ]);
@@ -530,37 +541,210 @@ describe('CanonVectorSyncService', () => {
             __mj_UpdatedAt: updatedAtV1,
         };
 
-        const config = makeResolvedConfig([]);
-        const { provider, savedERDs } = makeSyncProvider({ staleConcepts: [badConcept, healthyConcept] });
+        // Stateful ERD table simulating the SQL NOT EXISTS (... AND erd.EntityRecordUpdatedAt >= c.__mj_UpdatedAt) predicate.
+        const erdTable = new Map<string, SavedERDRecord>();
+        let liveConcepts: SyncableGraphConceptRecord[] = [badConcept, healthyConcept];
+        const base = makeSyncProvider({});
+        const statefulProvider = {
+            ...base.provider,
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Template Contents') {
+                    return ok([{ ID: 'tc-concepts', IsActive: true, Priority: 1, TemplateText: SHIPPED_TEMPLATES[CONCEPTS_TEMPLATE_ID] }] as unknown as T[]);
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    const stale = liveConcepts.filter((c) => {
+                        const existing = erdTable.get(c.ID);
+                        if (!existing) return true;
+                        const cMs = c.__mj_UpdatedAt instanceof Date ? c.__mj_UpdatedAt.getTime() : Date.parse(String(c.__mj_UpdatedAt));
+                        return existing.EntityRecordUpdatedAt.getTime() < cMs;
+                    });
+                    return ok(stale as unknown as T[]);
+                }
+                if (params.EntityName === 'MJ: Entity Record Documents') {
+                    const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                    const found = [...erdTable.values()].find((r) => filter.toLowerCase().includes(r.RecordID.toLowerCase()));
+                    if (found && params.ResultType === 'entity_object') {
+                        const draft = { ...found };
+                        return ok([{
+                            set EntityID(v: string) { draft.EntityID = v; },
+                            set RecordID(v: string) { draft.RecordID = v; },
+                            set DocumentText(v: string | null) { draft.DocumentText = v; },
+                            set VectorID(v: string) { draft.VectorID = v; },
+                            set VectorJSON(v: string | null) { draft.VectorJSON = v; },
+                            set VectorBinary(v: string | null) { draft.VectorBinary = v; },
+                            set VectorIndexID(v: string) { draft.VectorIndexID = v; },
+                            set EntityRecordUpdatedAt(v: Date) { draft.EntityRecordUpdatedAt = v; },
+                            set EntityDocumentID(v: string) { draft.EntityDocumentID = v; },
+                            Save: async () => { erdTable.set(draft.RecordID, draft); return true; },
+                            LatestResult: { CompleteMessage: 'ok' },
+                        }] as unknown as T[]);
+                    }
+                    return ok([] as T[]);
+                }
+                return ok([] as T[]);
+            },
+            GetEntityObject: async () => {
+                const draft: Partial<SavedERDRecord> = {};
+                return {
+                    NewRecord: () => {},
+                    set EntityID(v: string) { draft.EntityID = v; },
+                    set RecordID(v: string) { draft.RecordID = v; },
+                    set DocumentText(v: string | null) { draft.DocumentText = v; },
+                    set VectorID(v: string) { draft.VectorID = v; },
+                    set VectorJSON(v: string | null) { draft.VectorJSON = v; },
+                    set VectorBinary(v: string | null) { draft.VectorBinary = v; },
+                    set VectorIndexID(v: string) { draft.VectorIndexID = v; },
+                    set EntityRecordUpdatedAt(v: Date) { draft.EntityRecordUpdatedAt = v; },
+                    set EntityDocumentID(v: string) { draft.EntityDocumentID = v; },
+                    Save: async () => { erdTable.set(draft.RecordID!, draft as SavedERDRecord); return true; },
+                    LatestResult: { CompleteMessage: 'ok' },
+                };
+            },
+        } as unknown as IMetadataProvider;
 
-        // Call 1: batch fails -> per-concept fallback skips badConcept (enters cooldown) and syncs healthyConcept
-        const res1 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, provider);
+        const config = makeResolvedConfig([]);
+
+        // Call 1: batch fails -> per-concept fallback writes durable ERD failure marker for badConcept and syncs healthyConcept!
+        const res1 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, statefulProvider);
         expect(res1.SyncedCount).toBe(1);
         expect(res1.FailedCount).toBe(1);
         expect(res1.CostUSD).toBeCloseTo(0.0004, 6);
-        expect(savedERDs.map((e) => e.RecordID)).toEqual([healthyConcept.ID]);
+
+        const failedMarker = erdTable.get(badConcept.ID);
+        expect(failedMarker).toBeDefined();
+        expect(failedMarker?.VectorJSON).toBeNull();
+        expect(failedMarker?.VectorBinary).toBeNull();
+        expect(failedMarker?.DocumentText).toBeNull();
+        expect(failedMarker?.VectorID).toBe(`${EMBED_FAILED_VECTOR_ID_PREFIX}${badConcept.ID}`);
+        expect(failedMarker?.EntityRecordUpdatedAt.getTime()).toBe(updatedAtV1.getTime());
+
+        const healthyMarker = erdTable.get(healthyConcept.ID);
+        expect(healthyMarker?.VectorJSON).not.toBeNull();
         const callsAfterFirst = embedSpy.mock.calls.length;
 
-        // Call 2: simulate 30s freshness TTL expiry; badConcept has SAME __mj_UpdatedAt -> ZERO embed calls!
+        // Call 2: simulate FULL PROCESS RESTART (clear BOTH freshness cache AND in-process cooldown map) ->
+        // durable ERD marker prevents re-embedding/re-paying for badConcept until its row is edited!
         InvalidateCanonVectorSyncCache(GRAPH_ID);
-        const { provider: retrySameProvider } = makeSyncProvider({ staleConcepts: [badConcept] });
-        const res2 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, retrySameProvider);
+        ResetCanonConceptEmbedFailureCooldownForTests();
+        const res2 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, statefulProvider);
         expect(res2.SyncedCount).toBe(0);
         expect(res2.FailedCount).toBe(0);
         expect(embedSpy.mock.calls.length).toBe(callsAfterFirst);
 
-        // Call 3: concept is edited (new __mj_UpdatedAt + clean description) -> retries immediately and succeeds!
+        // Call 3: concept is edited (__mj_UpdatedAt advances + clean description) -> automatically retried & succeeds!
         InvalidateCanonVectorSyncCache(GRAPH_ID);
-        const fixedConcept: SyncableGraphConceptRecord = {
-            ...badConcept,
-            Description: 'Cleaned description.',
-            __mj_UpdatedAt: new Date('2026-01-01T00:05:00Z'),
-        };
-        const { provider: retryEditedProvider, savedERDs: editedERDs } = makeSyncProvider({ staleConcepts: [fixedConcept] });
-        const res3 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, retryEditedProvider);
+        ResetCanonConceptEmbedFailureCooldownForTests();
+        const updatedAtV2 = new Date('2026-01-01T00:05:00Z');
+        liveConcepts = [
+            { ...badConcept, Description: 'Cleaned description.', __mj_UpdatedAt: updatedAtV2 },
+            healthyConcept,
+        ];
+        const res3 = await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, config, USER, statefulProvider);
         expect(res3.SyncedCount).toBe(1);
         expect(res3.FailedCount).toBe(0);
-        expect(editedERDs.map((e) => e.RecordID)).toEqual([badConcept.ID]);
+        const recoveredERD = erdTable.get(badConcept.ID);
+        expect(recoveredERD?.VectorJSON).toBe(JSON.stringify([0.5, 0.5, 0, 0]));
+        expect(recoveredERD?.VectorBinary).not.toBeNull();
+        expect(recoveredERD?.VectorID).not.toContain(EMBED_FAILED_VECTOR_ID_PREFIX);
+        expect(recoveredERD?.EntityRecordUpdatedAt.getTime()).toBe(updatedAtV2.getTime());
+    });
+
+    it('renders concept text byte-for-byte identically to EntityVectorSyncer across raw entity rows and unsaved candidate concepts (Finding 159)', async () => {
+        const conceptTemplateText = SHIPPED_TEMPLATES[CONCEPTS_TEMPLATE_ID];
+        const rawRow = {
+            ID: 'c0000000-0000-4000-8000-000000000099',
+            GraphID: GRAPH_ID,
+            Name: 'Dues & Renewal <Grace> Period',
+            ConceptType: 'Policy',
+            ConceptTypeID: 'ct-1',
+            Synonyms: JSON.stringify(['Grace Window', 'Late "Dues" Buffer']),
+            Description: 'Applies for 60 days after billing & before suspension.',
+            Specification: 'Section 4.2: days <= 60',
+            Status: 'Approved' as const,
+            __mj_UpdatedAt: new Date('2026-01-01T00:00:00Z'),
+        };
+
+        // 1. EntityVectorSyncer exact render path (RenderTemplate with raw entity row and default options)
+        const fakeContent = { ID: 'tc-canon-concepts', TemplateText: conceptTemplateText, IsActive: true } as unknown as MJTemplateContentEntity;
+        const fakeTemplate = {
+            ID: CONCEPTS_TEMPLATE_ID,
+            Name: 'Canon Graph Concepts',
+            Params: [],
+            Content: [fakeContent],
+            GetParametersForContent: () => [],
+        } as unknown as MJTemplateEntityExtended;
+        TemplateEngineServer.Instance.SetupNunjucks();
+        const evsRender = await TemplateEngineServer.Instance.RenderTemplate(fakeTemplate, fakeContent, rawRow, true, true, { ContextUser: USER });
+        expect(evsRender.Success).toBe(true);
+
+        // 2. CanonVectorSyncService render path (EnsureCanonConceptsIndexedForGraph)
+        mockEntityDocuments([
+            { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: CONCEPTS_TEMPLATE_ID, Configuration: null },
+        ]);
+        const canonSyncedTexts: string[] = [];
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => {
+            canonSyncedTexts.push(...(params.Texts ?? []));
+            return { Success: true, Vectors: (params.Texts ?? []).map(() => [0.5, 0.5, 0, 0]), PromptRunID: null, TokensUsed: 5, Cost: 0.0001, ErrorMessage: null, ExecutionTimeMs: 1 };
+        });
+        const { provider } = makeSyncProvider({ staleConcepts: [rawRow] });
+        await EnsureCanonConceptsIndexedForGraph(GRAPH_ID, makeResolvedConfig([]), USER, provider, undefined, { Force: true });
+        expect(canonSyncedTexts).toHaveLength(1);
+        expect(canonSyncedTexts[0]).toBe(evsRender.Output);
+
+        // 3. Unsaved candidate concept path (array Synonyms -> BuildConceptTemplateData -> RenderCanonTemplateText)
+        const candidateRendered = await RenderCanonTemplateText(
+            { Template: null, TemplateContent: null, TemplateContentID: 'tc-canon-concepts', TemplateText: conceptTemplateText },
+            BuildConceptTemplateData({
+                Name: rawRow.Name,
+                ConceptType: rawRow.ConceptType,
+                Synonyms: ['Grace Window', 'Late "Dues" Buffer'],
+                Description: rawRow.Description,
+                Specification: rawRow.Specification,
+            }),
+            USER,
+        );
+        expect(candidateRendered).toBe(evsRender.Output);
+    });
+
+    it('ContentPipelineStartup wires RegisterPostSaveConceptVectorSyncSpendReporter into shared production cost tracker (Finding 142)', async () => {
+        const concept: SyncableGraphConceptRecord = {
+            ID: 'c0000000-0000-4000-8000-000000000142',
+            GraphID: GRAPH_ID,
+            Name: 'Startup Tracked Concept',
+            ConceptType: 'Policy',
+            ConceptTypeID: 'ct-1',
+            Synonyms: null,
+            Description: 'Tracked post-save spend.',
+            Specification: null,
+            Status: 'Approved',
+            __mj_UpdatedAt: new Date(),
+        };
+        mockEntityDocuments([
+            { ID: CONCEPTS_DOC_ID, Name: CANON_CONCEPTS_ENTITY_DOCUMENT_NAME, EntityID: 'ent-concepts', Entity: 'MJ: Graph Concepts', Status: 'Active', TemplateID: CONCEPTS_TEMPLATE_ID, Configuration: null },
+        ]);
+        const config = makeResolvedConfig([]);
+        vi.spyOn(CanonEmbeddingConfigResolver, 'Resolve').mockResolvedValue(config);
+        vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[0.5, 0.5, 0, 0]],
+            PromptRunID: null,
+            TokensUsed: 4,
+            Cost: 0.0007,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+        });
+        const logStatusSpy = vi.spyOn(MJCore, 'LogStatus').mockImplementation(() => {});
+
+        await ContentPipelineStartup.Instance.HandleStartup();
+        const tracker = GetPostSaveConceptVectorSyncCostTracker();
+        const beforeSpend = tracker.GetSpend(NormalizeUUID(GRAPH_ID));
+
+        const { provider } = makeSyncProvider({});
+        const hook = GetGlobalObjectStore()[GRAPH_CONCEPT_VECTOR_SYNC_HOOK_KEY] as (c: MJGraphConceptEntity, u: UserInfo, p: IMetadataProvider) => Promise<void>;
+        await hook(concept as MJGraphConceptEntity, USER, provider);
+
+        expect(tracker.GetSpend(NormalizeUUID(GRAPH_ID)) - beforeSpend).toBeCloseTo(0.0007, 6);
+        expect(logStatusSpy).toHaveBeenCalledWith(expect.stringContaining('[CanonPostSaveVectorSpend]'));
     });
 
     it('QueryGroundingCandidatesByVector reports non-silent IndexEmpty warning when grounding index has 0 rows (finding 122)', async () => {
