@@ -120,26 +120,187 @@ export function HandlePaste(host: ClipboardHost, event: ClipboardEventLike, asPl
     return true;
 }
 
+const SKIPPED_HTML_BLOCKS: ReadonlySet<string> = new Set([
+    'head',
+    'style',
+    'script',
+    'title',
+    'xml',
+    'noscript',
+]);
+
 /**
  * Office apps (Word, Excel, PowerPoint, Preview) copy images with both a binary `File` and an
  * HTML wrapper pointing at a local `file:///` or `webkit-fake-url:` path. Sanitizing that HTML
  * strips the local `src` and drops the image bytes entirely; detect that shape so the host's
  * image pipeline receives the file instead.
+ *
+ * Uses a single-pass linear scanner (no DOM parsing of untrusted HTML and no regex stripping) so
+ * realistic Word payloads (`<head>`, `<style>`, conditional comments, VML, `<o:p>`) are handled
+ * safely and deterministically.
  */
 function isLocalImageOnlyHtml(html: string, plainText: string): boolean {
     if (plainText.trim() !== '') {
         return false;
     }
-    if (!/<img\b[^>]*\bsrc\s*=\s*["']?\s*(?:file:|webkit-fake-url:)/i.test(html)) {
-        return false;
+    const lower = html.toLowerCase();
+    const len = html.length;
+    let hasLocalImg = false;
+    let i = 0;
+
+    while (i < len) {
+        const ch = html.charCodeAt(i);
+        if (ch === 60) { // '<'
+            if (lower.startsWith('<!--', i)) {
+                const endComment = lower.indexOf('-->', i + 4);
+                i = endComment >= 0 ? endComment + 3 : len;
+                continue;
+            }
+            const tagEnd = findHtmlTagEnd(html, i + 1);
+            if (tagEnd < 0) {
+                break;
+            }
+            const rawTag = html.slice(i + 1, tagEnd);
+            const tagName = readHtmlTagName(rawTag);
+            if (tagName === 'img') {
+                const src = readHtmlAttribute(rawTag, 'src');
+                if (src !== null) {
+                    const normalized = src.trim().toLowerCase();
+                    if (normalized.startsWith('file:') || normalized.startsWith('webkit-fake-url:')) {
+                        hasLocalImg = true;
+                    } else {
+                        return false;
+                    }
+                }
+                i = tagEnd + 1;
+                continue;
+            }
+            if (SKIPPED_HTML_BLOCKS.has(tagName) && !rawTag.trimEnd().endsWith('/')) {
+                const closeToken = `</${tagName}`;
+                const closeStart = lower.indexOf(closeToken, tagEnd + 1);
+                if (closeStart < 0) {
+                    i = len;
+                } else {
+                    const closeEnd = html.indexOf('>', closeStart + closeToken.length);
+                    i = closeEnd >= 0 ? closeEnd + 1 : len;
+                }
+                continue;
+            }
+            i = tagEnd + 1;
+            continue;
+        }
+        if (ch === 38) { // '&'
+            if (lower.startsWith('&nbsp;', i) || lower.startsWith('&#160;', i) || lower.startsWith('&#xa0;', i)) {
+                i += 6;
+                continue;
+            }
+        }
+        if (ch > 32 && ch !== 160 && ch !== 0xfeff && ch !== 0x200b) {
+            return false;
+        }
+        i += 1;
     }
-    const strippedText = html
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&nbsp;/gi, ' ')
-        .trim();
-    return strippedText === '';
+    return hasLocalImg;
+}
+
+/** Find the closing `>` of a tag starting at `start`, ignoring `>` inside quoted attribute values. */
+function findHtmlTagEnd(html: string, start: number): number {
+    let quote = 0;
+    for (let i = start; i < html.length; i += 1) {
+        const ch = html.charCodeAt(i);
+        if (quote !== 0) {
+            if (ch === quote) {
+                quote = 0;
+            }
+        } else if (ch === 34 || ch === 39) { // '"' or "'"
+            quote = ch;
+        } else if (ch === 62) { // '>'
+            return i;
+        }
+    }
+    return -1;
+}
+
+/** Extract the lowercase tag name from the interior of `<...>` (empty string for closing/special tags). */
+function readHtmlTagName(rawTag: string): string {
+    let i = 0;
+    while (i < rawTag.length && rawTag.charCodeAt(i) <= 32) {
+        i += 1;
+    }
+    const start = i;
+    while (i < rawTag.length) {
+        const ch = rawTag.charCodeAt(i);
+        const isAlphaNum =
+            (ch >= 65 && ch <= 90) ||
+            (ch >= 97 && ch <= 122) ||
+            (ch >= 48 && ch <= 57) ||
+            ch === 58 || // ':'
+            ch === 45; // '-'
+        if (!isAlphaNum) {
+            break;
+        }
+        i += 1;
+    }
+    return rawTag.slice(start, i).toLowerCase();
+}
+
+/** Read a single attribute value from the interior of an HTML start tag without regexes. */
+function readHtmlAttribute(rawTag: string, targetName: string): string | null {
+    const len = rawTag.length;
+    let i = 0;
+    // Skip tag name.
+    while (i < len && rawTag.charCodeAt(i) <= 32) {
+        i += 1;
+    }
+    while (i < len && rawTag.charCodeAt(i) > 32 && rawTag.charCodeAt(i) !== 47) {
+        i += 1;
+    }
+    while (i < len) {
+        while (i < len && (rawTag.charCodeAt(i) <= 32 || rawTag.charCodeAt(i) === 47)) {
+            i += 1;
+        }
+        const nameStart = i;
+        while (i < len) {
+            const ch = rawTag.charCodeAt(i);
+            if (ch <= 32 || ch === 61 || ch === 47) { // whitespace, '=', '/'
+                break;
+            }
+            i += 1;
+        }
+        const attrName = rawTag.slice(nameStart, i).toLowerCase();
+        while (i < len && rawTag.charCodeAt(i) <= 32) {
+            i += 1;
+        }
+        let value = '';
+        if (i < len && rawTag.charCodeAt(i) === 61) { // '='
+            i += 1;
+            while (i < len && rawTag.charCodeAt(i) <= 32) {
+                i += 1;
+            }
+            if (i < len && (rawTag.charCodeAt(i) === 34 || rawTag.charCodeAt(i) === 39)) {
+                const quote = rawTag.charCodeAt(i);
+                i += 1;
+                const valStart = i;
+                while (i < len && rawTag.charCodeAt(i) !== quote) {
+                    i += 1;
+                }
+                value = rawTag.slice(valStart, i);
+                if (i < len) {
+                    i += 1;
+                }
+            } else {
+                const valStart = i;
+                while (i < len && rawTag.charCodeAt(i) > 32) {
+                    i += 1;
+                }
+                value = rawTag.slice(valStart, i);
+            }
+        }
+        if (attrName === targetName) {
+            return value;
+        }
+    }
+    return null;
 }
 
 /**

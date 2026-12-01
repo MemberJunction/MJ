@@ -25,16 +25,21 @@ async function main(): Promise<void> {
         sourcemap: 'inline',
         logLevel: 'info',
     });
+    const routes: Readonly<Record<string, { File: string; ContentType: string }>> = {
+        '/': { File: path.resolve(PLAYGROUND, 'index.html'), ContentType: 'text/html; charset=utf-8' },
+        '/index.html': { File: path.resolve(PLAYGROUND, 'index.html'), ContentType: 'text/html; charset=utf-8' },
+        '/engine.bundle.js': { File: path.resolve(HARNESS, 'engine.bundle.js'), ContentType: 'text/javascript' },
+    };
     const server = createServer((request, response) => {
         const url = (request.url ?? '/').split('?')[0];
-        const file = url === '/engine.bundle.js' ? path.resolve(HARNESS, 'engine.bundle.js') : path.resolve(PLAYGROUND, url === '/' ? 'index.html' : url.slice(1));
-        if (!existsSync(file) || !file.startsWith(url === '/engine.bundle.js' ? HARNESS : PLAYGROUND)) {
+        const entry = Object.prototype.hasOwnProperty.call(routes, url) ? routes[url] : null;
+        if (!entry || !existsSync(entry.File)) {
             response.writeHead(404);
             response.end('not found');
             return;
         }
-        response.writeHead(200, { 'content-type': file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8' });
-        response.end(readFileSync(file));
+        response.writeHead(200, { 'content-type': entry.ContentType });
+        response.end(readFileSync(entry.File));
     });
     server.listen(PORT, () => {
         console.log(`\n  mj-html-editor playground → http://localhost:${PORT}\n`);

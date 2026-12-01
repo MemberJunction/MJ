@@ -261,5 +261,60 @@ describe('clipboard', () => {
             root.dispatchEvent(clipboardEvent('copy', data));
             expect(data.written.get('text/plain')).toBe('ab');
         });
+
+        it('routes realistic Word local-image clipboard HTML (head, style, conditional comments, VML) to PasteImage', () => {
+            const root = createRoot();
+            const engine = new HtmlEditorEngine(root);
+            engine.SetHTML('<div>|</div>');
+            const received: File[] = [];
+            engine.On('pasteImage', (e) => received.push(e.File));
+
+            const wordHtml = [
+                '<html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">',
+                '<head><meta charset="utf-8"><title>Word Clipboard</title>',
+                '<style>p.MsoNormal { margin: 0; }</style>',
+                '<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/></o:OfficeDocumentSettings></xml><![endif]-->',
+                '</head><body><!--StartFragment--><p class="MsoNormal">',
+                '<!--[if gte vml 1]><v:shape id="Picture_x0020_1"><v:imagedata src="file:///C:/Users/me/AppData/Local/Temp/clip_image001.png"/></v:shape><![endif]-->',
+                '<![if !vml]><img width="120" height="80" alt="a > b" src="file:///C:/Users/me/AppData/Local/Temp/clip_image001.png"><![endif]>',
+                '&nbsp;<o:p></o:p></p><!--EndFragment--></body></html>',
+            ].join('');
+            const file = new File(['png'], 'clip_image001.png', { type: 'image/png' });
+            const data = new FakeClipboardData({ 'text/html': wordHtml, 'text/plain': '' });
+            data.files = [file];
+            root.dispatchEvent(clipboardEvent('paste', data));
+
+            expect(received).toHaveLength(1);
+            expect(received[0].name).toBe('clip_image001.png');
+            engine.Destroy();
+        });
+
+        it('keeps HTML paste when local image wrapper also contains real text or an https image', () => {
+            const root = createRoot();
+            const engine = new HtmlEditorEngine(root);
+            const range = loadWithSelection(root, '<div>|</div>');
+            engine.SetSelection(range);
+            const received: File[] = [];
+            engine.On('pasteImage', (e) => received.push(e.File));
+
+            const file = new File(['png'], 'img.png', { type: 'image/png' });
+            const withCaption = new FakeClipboardData({
+                'text/html': '<p><img src="file:///tmp/a.png">Figure 1</p>',
+                'text/plain': '',
+            });
+            withCaption.files = [file];
+            root.dispatchEvent(clipboardEvent('paste', withCaption));
+            expect(received).toHaveLength(0);
+            expect(root.textContent).toContain('Figure 1');
+
+            const withWebImg = new FakeClipboardData({
+                'text/html': '<img src="https://example.com/a.png">',
+                'text/plain': '',
+            });
+            withWebImg.files = [file];
+            root.dispatchEvent(clipboardEvent('paste', withWebImg));
+            expect(received).toHaveLength(0);
+            engine.Destroy();
+        });
     });
 });

@@ -116,8 +116,27 @@ export function NormalizeHref(input: string): string {
     if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
         return IsSafeHref(value) ? value : '';
     }
-    if (/^[^\s/@]+@[^\s/@]+\.[^\s/@]+$/.test(value)) {
+    if (isBareEmailAddress(value)) {
         return `mailto:${value}`;
     }
     return `https://${value}`;
+}
+
+/** Linear-time check for a bare email address (`local@domain.tld`) with no whitespace or `/`. */
+function isBareEmailAddress(value: string): boolean {
+    const at = value.indexOf('@');
+    if (at <= 0 || at !== value.lastIndexOf('@')) {
+        return false;
+    }
+    const domain = value.slice(at + 1);
+    if (domain.length < 3 || domain.startsWith('.') || domain.endsWith('.') || !domain.includes('.') || domain.includes('..')) {
+        return false;
+    }
+    for (let i = 0; i < value.length; i += 1) {
+        const ch = value.charCodeAt(i);
+        if (ch <= 32 || ch === 47) {
+            return false;
+        }
+    }
+    return true;
 }

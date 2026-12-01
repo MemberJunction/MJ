@@ -55,4 +55,14 @@ describe('toolbar-config', () => {
         expect(NormalizeHref('data:text/html,<script>alert(1)</script>')).toBe('');
         expect(NormalizeHref('vbscript:msgbox(1)')).toBe('');
     });
+
+    it('handles bare email edge cases and pathological inputs linearly', () => {
+        expect(NormalizeHref('a.b+c@sub.example.co.uk')).toBe('mailto:a.b+c@sub.example.co.uk');
+        expect(NormalizeHref('user@localhost')).toBe('https://user@localhost');
+        expect(NormalizeHref('user@.example.com')).toBe('https://user@.example.com');
+        expect(NormalizeHref('user@example..com')).toBe('https://user@example..com');
+        expect(NormalizeHref('user@a@b.com')).toBe('https://user@a@b.com');
+        const pathological = `!@${'!.'.repeat(5000)}!`;
+        expect(NormalizeHref(pathological)).toBe(`mailto:${pathological}`);
+    });
 });

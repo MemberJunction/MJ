@@ -139,6 +139,21 @@
   $('loadCustom').addEventListener('click', () => create($('input').value, $('profile').value));
   // The capture box intercepts paste so the clipboard's text/html survives; a textarea would
   // only ever receive text/plain, which is not what the editor has to preserve.
+  function extractBodyHtml(raw) {
+    const lower = raw.toLowerCase();
+    const bodyStart = lower.indexOf('<body');
+    if (bodyStart < 0) return raw;
+    const openEnd = raw.indexOf('>', bodyStart);
+    if (openEnd < 0) return raw;
+    const bodyEnd = lower.lastIndexOf('</body>');
+    return bodyEnd > openEnd ? raw.slice(openEnd + 1, bodyEnd) : raw.slice(openEnd + 1);
+  }
+  function setCaptureStatus(className, message) {
+    const span = document.createElement('span');
+    span.className = className;
+    span.textContent = message;
+    $('captureStatus').replaceChildren(span);
+  }
   $('capture').addEventListener('paste', (e) => {
     e.preventDefault();
     const data = e.clipboardData;
@@ -147,12 +162,11 @@
     const types = data ? Array.from(data.types).join(', ') : '(none)';
     if (html) {
       // Browsers wrap clipboard HTML in a document; keep the body's inner markup.
-      const doc = new DOMParser().parseFromString(html, 'text/html');
-      $('input').value = doc.body ? doc.body.innerHTML : html;
-      $('captureStatus').innerHTML = `<span class="ok">captured text/html (${html.length} chars; types: ${types}) — now load it</span>`;
+      $('input').value = extractBodyHtml(html);
+      setCaptureStatus('ok', `captured text/html (${html.length} chars; types: ${types}) — now load it`);
     } else {
       $('input').value = text;
-      $('captureStatus').innerHTML = `<span class="bad">clipboard had no text/html (types: ${types}); captured plain text instead</span>`;
+      setCaptureStatus('bad', `clipboard had no text/html (types: ${types}); captured plain text instead`);
     }
     $('capture').textContent = 'Captured. Paste again to replace.';
     log('captured clipboard: ' + types);

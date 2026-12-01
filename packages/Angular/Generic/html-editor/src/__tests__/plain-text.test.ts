@@ -27,6 +27,12 @@ describe('plain text', () => {
         it('handles nested containers', () => {
             expect(FragmentToPlainText(element('<blockquote><div>q</div></blockquote><ul><li>x</li><li>y</li></ul>'))).toBe('q\nx\ny');
         });
+
+        it('trims leading/trailing newlines and collapses long newline runs in linear time', () => {
+            const manyBreaks = '<br>'.repeat(200);
+            expect(FragmentToPlainText(element(`<div>${manyBreaks}a${manyBreaks}b${manyBreaks}</div>`))).toBe('a\n\nb');
+            expect(FragmentToPlainText(element(`<div>${manyBreaks}</div>`))).toBe('');
+        });
     });
 
     describe('plainTextToHtml', () => {

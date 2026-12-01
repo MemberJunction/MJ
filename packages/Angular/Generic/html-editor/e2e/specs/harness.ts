@@ -23,9 +23,15 @@ export async function OpenEditor(page: Page, html: string, config: HtmlEditorCon
             // which pins the position exactly (a character count would be ambiguous at the seam
             // between two text nodes). It is removed once the caret is placed.
             const MARK = '\uE000';
-            engine.SetHTML(html.replace('|', () => MARK));
+            // Only the first `|` places the initial caret; any later `|` in the fixture stays literal text.
+            const caretIndex = html.indexOf('|');
+            const markedHtml =
+                caretIndex >= 0
+                    ? `${html.slice(0, caretIndex)}${MARK}${html.slice(caretIndex + 1)}`
+                    : html;
+            engine.SetHTML(markedHtml);
             engine.Focus();
-            if (!html.includes('|')) {
+            if (caretIndex < 0) {
                 return;
             }
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);

@@ -17,7 +17,34 @@ import { IsElement, IsTextNode } from '../node/utils';
 export function FragmentToPlainText(node: Node): string {
     const out: string[] = [];
     appendPlainText(node, out);
-    return out.join('').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+    const joined = out.join('');
+    let start = 0;
+    while (start < joined.length && joined.charCodeAt(start) === 10) {
+        start += 1;
+    }
+    let end = joined.length;
+    while (end > start && joined.charCodeAt(end - 1) === 10) {
+        end -= 1;
+    }
+    return collapseConsecutiveNewlines(joined.slice(start, end));
+}
+
+/** Collapse runs of three or more newlines into a single blank line (`\n\n`) in linear time. */
+function collapseConsecutiveNewlines(text: string): string {
+    let result = '';
+    let run = 0;
+    for (let i = 0; i < text.length; i += 1) {
+        if (text.charCodeAt(i) === 10) {
+            run += 1;
+            if (run <= 2) {
+                result += '\n';
+            }
+        } else {
+            run = 0;
+            result += text[i];
+        }
+    }
+    return result;
 }
 
 function appendPlainText(node: Node, out: string[]): void {
