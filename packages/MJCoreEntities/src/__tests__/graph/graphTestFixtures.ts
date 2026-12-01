@@ -567,7 +567,10 @@ export class FakeGraphProvider implements IMetadataProvider, IRunViewProvider, I
             rows = rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !denied.has(k.toLowerCase()))));
         }
         if (params.MaxRows && params.MaxRows > 0) {
-            rows = rows.slice(0, params.MaxRows);
+            const start = params.StartRow && params.StartRow > 0 ? params.StartRow : 0;
+            rows = rows.slice(start, start + params.MaxRows);
+        } else if (params.StartRow && params.StartRow > 0) {
+            rows = rows.slice(params.StartRow);
         }
         return Result<T>(rows as T[], true, '');
     }
@@ -640,6 +643,11 @@ function ApplyKnownFilters(rows: FakeRow[], filter: string): FakeRow[] {
     const statusEq = /\[Status\] = '([^']+)'/.exec(filter);
     if (statusEq) {
         result = result.filter((r) => String(r['Status']) === statusEq[1]);
+    }
+    const edgeTypeIn = /\[EdgeTypeID\] IN \(([^)]*)\)/.exec(filter);
+    if (edgeTypeIn) {
+        const ids = ListValues(edgeTypeIn[1]).map((v) => NormalizeUUID(v));
+        result = result.filter((r) => ids.includes(NormalizeUUID(String(r['EdgeTypeID']))));
     }
     const pkIn = /^\[(\w+)\] IN \(([^)]*)\)$/.exec(filter.trim());
     if (pkIn) {

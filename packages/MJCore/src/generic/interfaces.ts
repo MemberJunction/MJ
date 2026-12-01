@@ -1108,6 +1108,18 @@ export interface IMetadataProvider {
     LocalMetadataObsolete(type?: string): boolean
 
     /**
+     * True when `EntityInfo.Indexes` / `EntityInfo.ActiveIndexes` have been hydrated for the
+     * current metadata generation via {@link EnsureEntityIndexesLoaded}.
+     */
+    readonly EntityIndexesLoaded?: boolean
+
+    /**
+     * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
+     * and attaches them to each {@link EntityInfo}. Single-flight and no-op once loaded.
+     */
+    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<void>
+
+    /**
      * Creates a new instance of a BaseEntity subclass for the specified entity and calls NewRecord() to initialize it.
      * The UUID will be automatically generated for non-auto-increment uniqueidentifier primary keys.
      * @param entityName - The name of the entity to create (e.g., "Users", "Customers")

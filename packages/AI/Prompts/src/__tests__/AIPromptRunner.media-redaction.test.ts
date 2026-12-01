@@ -95,6 +95,8 @@ import { MJGlobal } from '@memberjunction/global';
 import { BaseLLM, type ChatMessage, type ChatParams, type ChatResult, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from './__fixtures__/ai-metadata.fixtures';
+import { GeminiLLM } from '@memberjunction/ai-gemini';
+import { VertexLLM } from '@memberjunction/ai-vertex';
 
 class FakePromptRun {
   public ID = 'pr-media-1';
@@ -572,5 +574,95 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(snap.SupportsFiles).toBe(true);
     expect(snap.SupportedMimeTypes).toEqual(['image/png', 'application/pdf']);
     expect(snap.HasFileAPI).toBe(true);
+  });
+
+  it('(h) InspectDriverFileCapabilities uses static GetFileCapabilities() directly without calling TryCreateInstance or constructors (Finding 195)', () => {
+    let baseCtorCalls = 0;
+    let subCtorCalls = 0;
+    class StaticCapBaseLLM extends BaseLLM {
+      constructor(apiKey: string) {
+        baseCtorCalls++;
+        super(apiKey);
+      }
+      public static GetFileCapabilities(): FileCapabilities {
+        return {
+          SupportedMimeTypes: ['application/pdf', 'audio/mpeg', 'image/png'],
+          MaxFileSize: 20 * 1024 * 1024,
+          MaxFilesPerRequest: 10,
+          HasFileAPI: true,
+        };
+      }
+      public override GetFileCapabilities(): FileCapabilities {
+        return StaticCapBaseLLM.GetFileCapabilities();
+      }
+      protected nonStreamingChatCompletion(): Promise<ChatResult> {
+        throw new Error('not implemented');
+      }
+      public SummarizeText(): Promise<SummarizeResult> {
+        throw new Error('not implemented');
+      }
+      public ClassifyText(): Promise<ClassifyResult> {
+        throw new Error('not implemented');
+      }
+    }
+
+    class StaticCapSubclassLLM extends StaticCapBaseLLM {
+      constructor(credentialsJson: string) {
+        subCtorCalls++;
+        JSON.parse(credentialsJson);
+        super(credentialsJson);
+      }
+    }
+
+    const getRegSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration');
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
+
+    getRegSpy.mockReturnValueOnce({ SubClass: StaticCapBaseLLM, Key: 'StaticCapBaseLLM' } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    const baseSnap = AIPromptRunner.InspectDriverFileCapabilities('StaticCapBaseLLM');
+    expect(baseSnap.DriverResolved).toBe(true);
+    expect(baseSnap.SupportsFiles).toBe(true);
+    expect(baseSnap.SupportedMimeTypes).toEqual(['application/pdf', 'audio/mpeg', 'image/png']);
+    expect(baseSnap.MaxFileSize).toBe(20 * 1024 * 1024);
+    expect(baseSnap.MaxFilesPerRequest).toBe(10);
+    expect(baseSnap.HasFileAPI).toBe(true);
+
+    getRegSpy.mockReturnValueOnce({ SubClass: StaticCapSubclassLLM, Key: 'StaticCapSubclassLLM' } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    const subSnap = AIPromptRunner.InspectDriverFileCapabilities('StaticCapSubclassLLM');
+    expect(subSnap.DriverResolved).toBe(true);
+    expect(subSnap.SupportsFiles).toBe(true);
+    expect(subSnap.SupportedMimeTypes).toEqual(['application/pdf', 'audio/mpeg', 'image/png']);
+
+    expect(baseCtorCalls).toBe(0);
+    expect(subCtorCalls).toBe(0);
+    expect(tryCreateSpy).not.toHaveBeenCalled();
+    expect(h.logErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('(i) InspectDriverFileCapabilities resolves real GeminiLLM and VertexLLM ClassFactory registrations without constructing them (Finding 195)', () => {
+    // Reference both real driver classes so tree-shaking cannot drop their @RegisterClass decorators.
+    expect(typeof GeminiLLM.GetFileCapabilities).toBe('function');
+    expect(typeof VertexLLM.GetFileCapabilities).toBe('function');
+
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
+
+    const geminiSnap = AIPromptRunner.InspectDriverFileCapabilities('GeminiLLM');
+    expect(geminiSnap.DriverResolved).toBe(true);
+    expect(geminiSnap.SupportsFiles).toBe(true);
+    expect(geminiSnap.SupportedMimeTypes).toEqual(
+      expect.arrayContaining(['application/pdf', 'image/png', 'audio/mpeg', 'video/mp4']),
+    );
+    expect(geminiSnap.MaxFileSize).toBeGreaterThan(0);
+    expect(geminiSnap.MaxFilesPerRequest).toBeGreaterThan(0);
+
+    const vertexSnap = AIPromptRunner.InspectDriverFileCapabilities('VertexLLM');
+    expect(vertexSnap.DriverResolved).toBe(true);
+    expect(vertexSnap.SupportsFiles).toBe(true);
+    expect(vertexSnap.SupportedMimeTypes).toEqual(geminiSnap.SupportedMimeTypes);
+    expect(vertexSnap.MaxFileSize).toBe(geminiSnap.MaxFileSize);
+    expect(vertexSnap.MaxFilesPerRequest).toBe(geminiSnap.MaxFilesPerRequest);
+
+    // Neither real driver should have been instantiated (VertexLLM would throw on non-JSON probe key if constructed).
+    expect(tryCreateSpy).not.toHaveBeenCalled();
+    expect(h.logErrorSpy).not.toHaveBeenCalled();
   });
 });

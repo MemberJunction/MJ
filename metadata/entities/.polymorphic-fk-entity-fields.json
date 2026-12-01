@@ -1639,5 +1639,30 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Graph Links (D70, Finding 264): RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Graph Links"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityID": "@parent:ID",
+            "Name": "RecordID",
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graph Links"
+    }
   }
 ]
