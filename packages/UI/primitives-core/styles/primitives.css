@@ -482,7 +482,7 @@
   }
 
   .mj-metric-md {
-    --_mj-metric-value-size: var(--mj-metric-value-font-size, var(--mj-text-2xl));
+    --_mj-metric-value-size: var(--mj-metric-font-size, var(--mj-text-2xl));
   }
 
   .mj-metric-lg {
@@ -518,7 +518,7 @@
     align-items: baseline;
     gap: var(--mj-space-1);
     font-family: var(--mj-font-family-display, var(--mj-font-family));
-    font-size: var(--_mj-metric-value-size, var(--mj-metric-value-font-size, var(--mj-text-2xl)));
+    font-size: var(--_mj-metric-value-size, var(--mj-metric-font-size, var(--mj-text-2xl)));
     font-weight: var(--mj-font-bold);
     line-height: var(--mj-leading-tight);
     font-variant-numeric: tabular-nums;

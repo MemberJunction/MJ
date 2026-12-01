@@ -99,7 +99,7 @@ export interface MJMetricContract {
   VisualRole?: 'metric' | (string & Record<never, never>);
 }
 export type MJMetricParts = 'delta' | 'label' | 'unit' | 'value';
-export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-value-font-size' | '--mj-metric-xs-font-size';
+export type MJMetricTokens = '--mj-metric-bg' | '--mj-metric-border' | '--mj-metric-delta-text' | '--mj-metric-font-size' | '--mj-metric-gap' | '--mj-metric-label-text' | '--mj-metric-lg-font-size' | '--mj-metric-min-height' | '--mj-metric-sm-font-size' | '--mj-metric-text' | '--mj-metric-xs-font-size';
 
 /** Horizontal flex item primitive for list rows, nav rows, menu items, and picker options. */
 export interface MJRowContract {
