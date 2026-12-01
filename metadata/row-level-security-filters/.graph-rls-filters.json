@@ -9,5 +9,16 @@
     "primaryKey": {
       "ID": "462D8750-FF1F-4FEC-BF4B-074F1B451481"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: Accessible Graph Links",
+      "Description": "D70 graph link visibility filter for the UI role (Finding 265). Allows Owner/Admin roles or any link whose GraphID grants Read, Use, or Approve to the caller or one of their roles with no explicit user-direct None deny on that graph, ensuring a reader of a linked record learns nothing of a graph they cannot read.",
+      "FilterText": "(([GraphID] IN (SELECT [gp].[GraphID] FROM [__mj].[GraphPermission] [gp] WHERE [gp].[PermissionLevel] IN ('Read', 'Use', 'Approve') AND ([gp].[UserID] = '{{UserID}}' OR [gp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}'))) AND [GraphID] NOT IN (SELECT [deny].[GraphID] FROM [__mj].[GraphPermission] [deny] WHERE [deny].[UserID] = '{{UserID}}' AND [deny].[PermissionLevel] = 'None')) OR '{{UserID}}' IN (SELECT [u].[ID] FROM [__mj].[User] [u] LEFT JOIN [__mj].[UserRole] [ur] ON [ur].[UserID] = [u].[ID] LEFT JOIN [__mj].[Role] [r] ON [r].[ID] = [ur].[RoleID] WHERE [u].[ID] = '{{UserID}}' AND (LTRIM(RTRIM([u].[Type])) = 'Owner' OR [r].[Name] IN ('System Administrator', 'Administrator', 'Admin', 'Administration'))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"GraphID\\\" IN (SELECT gp.\\\"GraphID\\\" FROM \\\"__mj\\\".\\\"GraphPermission\\\" gp WHERE gp.\\\"PermissionLevel\\\" IN ('Read', 'Use', 'Approve') AND (gp.\\\"UserID\\\" = '{{UserID}}' OR gp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}'))) AND \\\"GraphID\\\" NOT IN (SELECT d.\\\"GraphID\\\" FROM \\\"__mj\\\".\\\"GraphPermission\\\" d WHERE d.\\\"UserID\\\" = '{{UserID}}' AND d.\\\"PermissionLevel\\\" = 'None')) OR '{{UserID}}' IN (SELECT u.\\\"ID\\\" FROM \\\"__mj\\\".\\\"User\\\" u LEFT JOIN \\\"__mj\\\".\\\"UserRole\\\" ur ON ur.\\\"UserID\\\" = u.\\\"ID\\\" LEFT JOIN \\\"__mj\\\".\\\"Role\\\" r ON r.\\\"ID\\\" = ur.\\\"RoleID\\\" WHERE u.\\\"ID\\\" = '{{UserID}}' AND (BTRIM(u.\\\"Type\\\") = 'Owner' OR r.\\\"Name\\\" IN ('System Administrator', 'Administrator', 'Admin', 'Administration'))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D7000001-0000-4000-B000-000000000001"
+    }
   }
 ]

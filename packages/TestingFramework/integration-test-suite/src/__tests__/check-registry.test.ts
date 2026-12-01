@@ -153,6 +153,7 @@ import { CanonWave2U2Checks } from '../checks/canon-wave2-u2.checks';
 import { CanonWave2AuthorityChecks } from '../checks/canon-wave2-authority.checks';
 import { CanonWave2EffectiveDatesChecks } from '../checks/canon-wave2-effective-dates.checks';
 import { CanonWave2PathRankingChecks } from '../checks/canon-wave2-path-ranking.checks';
+import { CanonWave2GraphLinksChecks } from '../checks/canon-wave2-graph-links.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -370,6 +371,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-authority', CanonWave2AuthorityChecks, 3], // W2A1-W2A3 per-concept AuthoritativeFor and AuthorityTierID overrides (IT207)
         ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
+        ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -473,6 +475,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1b-per-source-graphs': 3,
         'canon-wave2-authority': 3,
         'canon-wave2-effective-dates': 3,
+        'canon-wave2-graph-links': 4,
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
         'chief-of-staff': 14,
@@ -749,7 +752,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(309);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(310);
     });
 });
 
