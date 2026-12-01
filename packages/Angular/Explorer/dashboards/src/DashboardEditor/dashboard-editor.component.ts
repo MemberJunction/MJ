@@ -13,23 +13,30 @@ import { DashboardFavoritesService, HomeAppPinService, SafeDetectChanges } from 
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import {
+    AddCardGridUserPart,
     AddCardGridUserWidget,
     ApplyCardGridPlacementOverride,
     ApplyCardGridReorderOrder,
     BaseDashboardPart,
     CleanupPlacementsUserState,
     CleanupPlacementUserState,
+    DEFAULT_CARD_GRID_LAYOUT_WIDTH,
     DiscoverCompiledWidgets,
     DiscoverPluggableWidgets,
     ExtractPanelsFromLayout,
+    IsCardGridLayoutWidth,
     RemoveCardGridUserWidget,
     RemovePartConfirmOptions,
     ResetCardGridToDefault,
     ResolveDashboardLayoutMode,
     ResolveLayeredCardGridLayout,
+    SetCardGridUserLayoutWidth,
+    UpdateCardGridUserPlacementConfig,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridLayoutConfig,
+    CardGridLayoutWidth,
+    CardGridPlacementConfig,
     CardGridUserOverrides,
     DashboardConfig,
     DashboardLayoutMode,
@@ -41,6 +48,7 @@ import type {
     DashboardProperty,
     DashboardViewerComponent,
     DashboardWire,
+    PanelConfig,
     PanelInteractionEvent,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
@@ -48,6 +56,7 @@ import { DashboardViewerFactory } from './dashboard-viewer-factory';
 import { DASHBOARD_SAVE_IN_PROGRESS } from './dashboard-editor.types';
 import type { DashboardEditorBodyStyle, DashboardEditorLoadError, DashboardEditorTitleContext, DashboardSaveOverrides } from './dashboard-editor.types';
 import {
+    AddPartToBaseLayout,
     AddWidgetToBaseLayout,
     BuildDashboardRoleOptions,
     BuildDefaultCardGridConfig,
@@ -63,8 +72,11 @@ import {
     RemoveBasePlacement,
     ReorderBasePlacements,
     ResizeBasePlacement,
+    ResolveTargetLayerLayoutWidth,
     ResolveWinningRoleName,
+    SetBaseLayerLayoutWidth,
     ToggleBasePlacementLock,
+    UpdateBasePlacementConfig,
     UpdateRoleLayoutPriority,
 } from './dashboard-layer-state';
 import type {
@@ -88,6 +100,20 @@ import {
     SaveDashboardLastRenderThumbnail,
 } from './dashboard-user-state-storage';
 import type { DashboardLayoutVersion } from './dashboard-user-state-storage';
+import {
+    BuildBuiltInDataViewGalleryItems,
+    BuildComponentPanelConfigFromWidget,
+    BuildPartGalleryAppPills,
+    HasRequiredPropsWithoutDefaults,
+    MatchesDataViewGalleryFilters,
+    MatchesPartGalleryFilters,
+    PART_GALLERY_APP_ALL,
+    PartGalleryAppPill,
+    PartGalleryBuiltInPartItem,
+    ResolvePartGalleryAppIcon,
+    ResolvePartGalleryAppKey,
+    ResolvePartGalleryAppLabel,
+} from '../shared/part-gallery-helpers';
 import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 
 /** The entity of the dashboard records DashboardEngine caches. */
@@ -232,6 +258,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public Permissions: DashboardUserPermissions = NO_PERMISSIONS;
     /** Whether the part dialog is open to add a part or to edit one. Null while it is closed. */
     public PartDialogMode: DashboardPartDialogMode | null = null;
+    /** Optional initial part type name (`'View' | 'Query' | 'Artifact' | 'WebURL'`) pre-selected when opening `<mj-dashboard-part-dialog Mode="add">`. */
+    public InitialPartDialogTypeName: string | null = null;
     /** The part the part dialog edits in edit mode. */
     public EditPartPanel: DashboardPanel | null = null;
     /** True while the dashboard's Properties and wires dialog is open. */
@@ -268,24 +296,34 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public SavedVersions: DashboardLayoutVersion[] = [];
     /** ID of the currently restored/saved personal layout snapshot, if any. */
     public ActiveVersionId: string | null = null;
+    /** Effective horizontal container width (`'standard' | 'full'`) for the active Card Grid editing target. */
+    public ActiveLayoutWidth: CardGridLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
 
-    // ── Inline Card Grid Widget Gallery State ─────────────────
-    /** True while the Card Grid Widget Gallery drawer is open. */
+    // ── Inline Card Grid Part Gallery State ──────────────────
+    /** True while the Card Grid Part Gallery modal is open. */
     public WidgetGalleryOpen = false;
-    /** True while discovering pluggable widgets for the Widget Gallery. */
+    /** True while discovering pluggable parts for the Part Gallery. */
     public WidgetGalleryLoading = false;
-    /** Search filter text inside the Card Grid Widget Gallery. */
+    /** Search filter text inside the Card Grid Part Gallery. */
     public WidgetGallerySearch = '';
-    /** Kind filter tab inside the Card Grid Widget Gallery. */
+    /** Active owning-application filter pill key (`PART_GALLERY_APP_ALL`, app key, or `PART_GALLERY_APP_CUSTOM`). */
+    public WidgetGalleryAppFilter: string = PART_GALLERY_APP_ALL;
+    /** True when the subtle Advanced Filters secondary row (All Types / Compiled / Runtime) is expanded. */
+    public WidgetGalleryAdvancedOpen = false;
+    /** Execution-type filter inside the collapsed Advanced Filters row. */
     public WidgetGalleryFilter: EditorWidgetGalleryFilter = 'all';
-    /** Discovered pluggable widgets available for the `'dashboard'` surface. */
+    /** Discovered pluggable parts available for the `'dashboard'` surface. */
     public DiscoveredWidgets: WidgetDiscoveryMetadata[] = [];
 
     private _dashboard: MJDashboardEntity | null = null;
     private viewer: DashboardViewerComponent | null = null;
     private viewerRef: ComponentRef<DashboardViewerComponent> | null = null;
-    /** Per-user Card Grid overrides persisted in `UserInfoEngine` (never `localStorage`). */
+    /** Per-user Card Grid overrides persisted in `MJ: Dashboard User States` (never `localStorage`). */
     private personalOverrides: CardGridUserOverrides = { placements: {} };
+    /** Optional per-user properties persisted in `MJ: Dashboard User States` when customized on the personal layer. */
+    private personalProperties: DashboardProperty[] | undefined;
+    /** Optional per-user event wires persisted in `MJ: Dashboard User States` when customized on the personal layer. */
+    private personalWires: DashboardWire[] | undefined;
     /** In-memory Card Grid draft mutated during admin Org Default / Role Layout edits. */
     private draftCardGrid: CardGridLayoutConfig | null = null;
     /** Cached `MJ: Roles` lookup rows for the Role Layout switcher. */
@@ -335,15 +373,29 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
         return 'Customize layout';
     }
-    /** Filtered widgets for the inline Card Grid Widget Gallery. */
+    /** Built-in `Data & Views` part cards (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`). */
+    public get BuiltInDataViewItems(): PartGalleryBuiltInPartItem[] {
+        return BuildBuiltInDataViewGalleryItems(this.PartTypes);
+    }
+    /** Filtered built-in `Data & Views` part cards for the Unified Part Gallery. */
+    public get FilteredDataViewItems(): PartGalleryBuiltInPartItem[] {
+        return this.BuiltInDataViewItems.filter(item =>
+            MatchesDataViewGalleryFilters(item, this.WidgetGalleryAppFilter, this.WidgetGalleryFilter, this.WidgetGallerySearch),
+        );
+    }
+    /** Dynamic owning-application filter pills (`All`, `Data & Views`, each app with real icon + count, plus `Custom`). */
+    public get GalleryAppPills(): PartGalleryAppPill[] {
+        return BuildPartGalleryAppPills(this.DiscoveredWidgets, this.BuiltInDataViewItems.length);
+    }
+    /** Filtered App/Custom component parts for the Unified Part Gallery. */
     public get FilteredGalleryWidgets(): WidgetDiscoveryMetadata[] {
-        const query = this.WidgetGallerySearch.trim().toLowerCase();
-        return this.DiscoveredWidgets.filter(w => {
-            if (this.WidgetGalleryFilter !== 'all' && w.Kind !== this.WidgetGalleryFilter) return false;
-            if (!query) return true;
-            const hay = `${w.Title} ${w.Name} ${w.Description ?? ''} ${w.Namespace ?? ''}`.toLowerCase();
-            return hay.includes(query);
-        });
+        return this.DiscoveredWidgets.filter(w =>
+            MatchesPartGalleryFilters(w, this.WidgetGalleryAppFilter, this.WidgetGalleryFilter, this.WidgetGallerySearch),
+        );
+    }
+    /** Total matching parts shown in the Unified Part Gallery (`Data & Views` + App/Custom parts). */
+    public get TotalFilteredGalleryCount(): number {
+        return this.FilteredDataViewItems.length + this.FilteredGalleryWidgets.length;
     }
     /** The part types the part dialog offers: the viewer's part types. */
     public get PartTypes(): MJDashboardPartTypeEntity[] { return this.viewer?.GetPartTypes() ?? NO_PART_TYPES; }
@@ -459,13 +511,22 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         if (this.CurrentLayoutMode === 'card-grid') {
             const state = await LoadDashboardCardGridUserState(dashboard.ID, this.ProviderToUse);
             this.personalOverrides = state.overlay;
+            this.personalProperties = state.properties;
+            this.personalWires = state.wires;
             this.SavedVersions = state.versions;
             this.ActiveVersionId = state.activeVersionId;
+            if ((state.properties && state.properties.length > 0) || (state.wires && state.wires.length > 0)) {
+                await viewer.SetPropertiesAndWires(
+                    state.properties ?? viewer.GetDashboardProperties(),
+                    state.wires ?? viewer.GetWires(),
+                );
+                viewer.HasUnsavedChanges = false;
+            }
             this.syncViewerCardGridBindings(viewer, true);
         } else {
             this.personalOverrides = { placements: {} };
-        this.SavedVersions = [];
-        this.ActiveVersionId = null;
+            this.personalProperties = undefined;
+            this.personalWires = undefined;
             this.SavedVersions = [];
             this.ActiveVersionId = null;
         }
@@ -522,6 +583,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         viewer.CardGridWidgetDropped?.pipe(takeUntil(this.viewerChanged$)).subscribe(event => {
             void this.OnCardGridWidgetDropped(event);
         });
+        viewer.CardGridPropertiesRequested?.pipe(takeUntil(this.viewerChanged$)).subscribe(() => {
+            this.OpenPropertiesDialog();
+        });
     }
 
     /** Destroys the viewer and forgets the dashboard. An edit in progress is dropped, and EditingChange says so. */
@@ -549,6 +613,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.SelectedRoleName = null;
         this.SelectedRoleHasLayout = false;
         this.personalOverrides = { placements: {} };
+        this.personalProperties = undefined;
+        this.personalWires = undefined;
         this.SavedVersions = [];
         this.ActiveVersionId = null;
         this.draftCardGrid = null;
@@ -817,6 +883,33 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.commitBaseCardGridDraft(nextCardGrid);
     }
 
+    /** True when the Card Grid layout width toggle should be disabled (role selected without a custom layout yet). */
+    public get IsLayoutWidthDisabled(): boolean {
+        return this.IsEditing && this.CanEdit && this.EditTarget === 'role' && !this.SelectedRoleHasLayout;
+    }
+
+    /** Updates the Card Grid horizontal container width (`'standard' | 'full'`) on the active editing layer. */
+    public async OnLayoutWidthChange(layoutWidth: CardGridLayoutWidth): Promise<void> {
+        if (!this.IsCardGridMode || this.IsSaving) return;
+        const cardGrid = this.activeCardGridConfig();
+        if (!cardGrid) return;
+
+        if (this.isEditingAdminBaseLayer()) {
+            const target = this.EditTarget === 'role' ? 'role' : 'global';
+            const nextCardGrid = SetBaseLayerLayoutWidth(cardGrid, target, this.SelectedRoleId, layoutWidth);
+            this.commitBaseCardGridDraft(nextCardGrid);
+            return;
+        }
+
+        const nextOverrides = SetCardGridUserLayoutWidth(
+            cardGrid,
+            this.personalOverrides,
+            layoutWidth,
+            this.currentUserRoleIds(),
+        );
+        await this.persistPersonalOverrides(nextOverrides);
+    }
+
     /** Toggles `locked` on a base placement inside Org Default or the selected Role Layout. */
     public OnTogglePlacementLock(placementId: string): void {
         if (!this.IsCardGridMode || !this.CanEdit || !this.IsEditing || this.IsSaving) return;
@@ -1080,11 +1173,15 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** Opens or closes the Card Grid Widget Gallery modal and discovers widgets when opened. */
+    /** Opens or closes the Unified Part Gallery modal (for BOTH Card Grid and Golden Layout) and discovers parts when opened. */
     public async ToggleWidgetGallery(open?: boolean): Promise<void> {
-        if (!this.IsCardGridMode || this.IsSaving) return;
-        if (!this.IsEditing && !this.IsCustomizingPersonal) {
-            this.TogglePersonalCustomizeMode();
+        if (this.IsSaving) return;
+        if (this.IsCardGridMode) {
+            if (!this.IsEditing && !this.IsCustomizingPersonal) {
+                this.TogglePersonalCustomizeMode();
+            }
+        } else if (!this.IsEditing) {
+            if (!this.EnterEditMode()) return;
         }
         const next = open !== undefined ? open : !this.WidgetGalleryOpen;
         this.WidgetGalleryOpen = next;
@@ -1098,7 +1195,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             return;
         }
 
-        // Synchronously seed compiled Angular widgets so the gallery is never empty/0 available.
+        // Synchronously seed compiled Angular parts so the gallery is never empty/0 available.
         if (this.DiscoveredWidgets.length === 0) {
             const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
                 .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
@@ -1127,7 +1224,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                     .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
             }
         } catch (err) {
-            LogError(`Dashboard Widget Gallery discovery failed: ${err instanceof Error ? err.message : String(err)}`);
+            LogError(`Dashboard Part Gallery discovery failed: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             if (timeoutHandle !== null) {
                 clearTimeout(timeoutHandle);
@@ -1139,18 +1236,31 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** True when the widget is already present in the currently active Card Grid target layer. */
+    /** True when the component part is already present on the active canvas (Card Grid active layer or Golden Layout). */
     public IsWidgetAddedInActiveLayer(widget: WidgetDiscoveryMetadata): boolean {
-        const cardGrid = this.activeCardGridConfig();
-        if (!cardGrid) return false;
-        const matchesWidget = (ref: { compiledWidgetClassName?: string; componentName?: string; componentNamespace?: string | null }): boolean => {
+        const matchesWidget = (ref: { compiledWidgetClassName?: string; driverClass?: string; componentName?: string; componentNamespace?: string | null }): boolean => {
             if (widget.Kind === 'compiled-angular') {
-                return Boolean(widget.CompiledWidgetClassName && ref.compiledWidgetClassName === widget.CompiledWidgetClassName);
+                const target = widget.CompiledWidgetClassName?.trim().toLowerCase();
+                if (!target) return false;
+                const candidate = (ref.compiledWidgetClassName ?? ref.driverClass ?? '').trim().toLowerCase();
+                return candidate === target;
             }
             return ref.componentName === widget.Name
                 && (ref.componentNamespace ?? null) === (widget.Namespace ?? null);
         };
 
+        if (!this.IsCardGridMode) {
+            const panels = this.viewer?.GetAllPanels() ?? [];
+            return panels.some(panel => panel.config?.type === 'Component' && matchesWidget({
+                compiledWidgetClassName: typeof panel.config['compiledWidgetClassName'] === 'string' ? panel.config['compiledWidgetClassName'] : undefined,
+                driverClass: typeof panel.config['driverClass'] === 'string' ? panel.config['driverClass'] : undefined,
+                componentName: typeof panel.config['componentName'] === 'string' ? panel.config['componentName'] : undefined,
+                componentNamespace: typeof panel.config['componentNamespace'] === 'string' ? panel.config['componentNamespace'] : null,
+            }));
+        }
+
+        const cardGrid = this.activeCardGridConfig();
+        if (!cardGrid) return false;
         if (this.isEditingAdminBaseLayer()) {
             const placements = this.EditTarget === 'role'
                 ? (cardGrid.roleLayouts?.find(rl => UUIDsEqual(rl.roleId, this.SelectedRoleId))?.placements ?? [])
@@ -1161,16 +1271,43 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         return (this.personalOverrides.addedPlacements ?? []).some(p => matchesWidget(p.widgetRef));
     }
 
-    /** Updates the search query in the Card Grid Widget Gallery. */
+    /** Updates the search query in the Card Grid Part Gallery. */
     public OnWidgetGallerySearchChange(query: string): void {
         this.WidgetGallerySearch = query;
         SafeDetectChanges(this.cdr);
     }
 
-    /** Switches the kind filter tab in the Card Grid Widget Gallery. */
+    /** Switches the owning-application filter pill in the Card Grid Part Gallery. */
+    public SetWidgetGalleryAppFilter(appKey: string): void {
+        this.WidgetGalleryAppFilter = appKey;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Toggles the collapsed-by-default Advanced Filters row in the Card Grid Part Gallery. */
+    public ToggleWidgetGalleryAdvanced(): void {
+        this.WidgetGalleryAdvancedOpen = !this.WidgetGalleryAdvancedOpen;
+        SafeDetectChanges(this.cdr);
+    }
+
+    /** Switches the execution-type filter inside the Advanced Filters row. */
     public SetWidgetGalleryFilter(filterKind: EditorWidgetGalleryFilter): void {
         this.WidgetGalleryFilter = filterKind;
         SafeDetectChanges(this.cdr);
+    }
+
+    /** Resolves the display label (`ApplicationName` or `'Custom'`) for a Part Gallery card badge. */
+    public GetGalleryPartAppLabel(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppLabel(widget);
+    }
+
+    /** Resolves the Font Awesome icon class for a Part Gallery card's application badge. */
+    public GetGalleryPartAppIcon(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppIcon(widget);
+    }
+
+    /** Resolves the normalized application pill key for a Part Gallery card. */
+    public GetGalleryPartAppKey(widget: WidgetDiscoveryMetadata): string {
+        return ResolvePartGalleryAppKey(widget);
     }
 
     /** Starts dragging a widget card from the Widget Gallery onto the canvas. */
@@ -1182,15 +1319,60 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** Adds a discovered widget to the currently active target layer (Personal, Org Default, or Role Layout). */
+    /**
+     * Routes a `Data & Views` card click (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`) from
+     * the Unified Part Gallery smoothly into `<mj-dashboard-part-dialog Mode="add">` pre-selected to that
+     * part type — works identically for BOTH Card Grid and Golden Layout canvases.
+     */
+    public AddDataViewPartFromGallery(item: PartGalleryBuiltInPartItem): void {
+        if (this.IsSaving) return;
+        this.WidgetGalleryOpen = false;
+        if (this.viewer) {
+            this.viewer.CardGridCatalogOpen = false;
+        }
+        this.OpenAddPartDialog(item.PartTypeName);
+    }
+
+    /** Adds a discovered App/Custom component part to whichever canvas is active (Card Grid OR Golden Layout). */
     public async AddWidgetFromGallery(widget: WidgetDiscoveryMetadata): Promise<void> {
-        if (!this.IsCardGridMode || this.IsSaving) return;
+        if (this.IsSaving) return;
+        const needsImmediateConfig = HasRequiredPropsWithoutDefaults(widget);
+
+        if (!this.IsCardGridMode) {
+            const componentPartType = this.PartTypes.find(pt => pt.Name.trim().toLowerCase() === 'component');
+            if (!componentPartType) {
+                MJNotificationService.Instance.CreateSimpleNotification(
+                    'The Component part type is not registered in this environment.',
+                    'error',
+                    3000,
+                );
+                return;
+            }
+            const panelConfig = BuildComponentPanelConfigFromWidget(widget);
+            let addedPanelId: string | null = null;
+            await this.applyPartChange('Could not add the part', async v => {
+                addedPanelId = await v.AddPanel(
+                    componentPartType.ID,
+                    panelConfig,
+                    widget.Title || widget.Name,
+                    widget.Icon || componentPartType.Icon || undefined,
+                );
+            });
+            if (addedPanelId && needsImmediateConfig) {
+                this.WidgetGalleryOpen = false;
+                this.openEditPartDialog(addedPanelId);
+            } else {
+                SafeDetectChanges(this.cdr);
+            }
+            return;
+        }
+
         const cardGrid = this.activeCardGridConfig();
         if (!cardGrid) return;
 
         if (this.IsEditing && this.CanEdit && this.EditTarget === 'role' && !this.SelectedRoleHasLayout) {
             MJNotificationService.Instance.CreateSimpleNotification(
-                'Create the role layout first before adding widgets to it.',
+                'Create the role layout first before adding parts to it.',
                 'info',
                 3000,
             );
@@ -1202,6 +1384,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             const res = AddWidgetToBaseLayout(cardGrid, target, this.SelectedRoleId, widget);
             if (res.Placement) {
                 this.commitBaseCardGridDraft(res.CardGrid);
+                if (needsImmediateConfig) {
+                    this.WidgetGalleryOpen = false;
+                    if (this.viewer) this.viewer.CardGridCatalogOpen = false;
+                    this.openEditPartDialog(res.Placement.placementId);
+                }
             }
             return;
         }
@@ -1212,6 +1399,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         });
         if (res.Applied) {
             await this.persistPersonalOverrides(res.Overrides);
+            if (res.Placement && needsImmediateConfig) {
+                this.WidgetGalleryOpen = false;
+                if (this.viewer) this.viewer.CardGridCatalogOpen = false;
+                this.openEditPartDialog(res.Placement.placementId);
+            }
         }
     }
 
@@ -1646,15 +1838,22 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     }
 
     // ── Parts ─────────────────────────────────────────────────
-    /** Routes the viewer's part requests. Outside edit mode, only Add part on an empty dashboard counts: it enters edit mode first. */
+    /** Routes the viewer's part requests across BOTH Card Grid and Golden Layout canvases. */
     private onPanelInteraction(event: PanelInteractionEvent): void {
         if (event.interactionType !== 'custom' || this.IsSaving) return;
         const action = event.payload?.['action'];
 
-        // Card Grid placement removal/hiding and add-widget routing
+        // Card Grid placement add, configure, and removal routing
         if (this.IsCardGridMode) {
             if (action === 'add-panel-requested') {
                 void this.ToggleWidgetGallery(true);
+                return;
+            }
+            if (action === 'configure-part-requested' && event.panelId) {
+                if (!this.IsEditing && !this.IsCustomizingPersonal) {
+                    this.TogglePersonalCustomizeMode();
+                }
+                this.openEditPartDialog(event.panelId);
                 return;
             }
             if (action === 'remove-part-requested' && event.panelId) {
@@ -1667,7 +1866,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         if (!this.IsEditing && (action !== 'add-panel-requested' || !this.EnterEditMode())) return;
         switch (action) {
             case 'add-panel-requested':
-                this.OpenAddPartDialog();
+                void this.ToggleWidgetGallery(true);
                 break;
             case 'configure-part-requested':
                 this.openEditPartDialog(event.panelId);
@@ -1711,32 +1910,106 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** Opens the part dialog to add a part. Only while editing and not saving. */
-    public OpenAddPartDialog(): void {
-        if (!this.IsEditing || this.IsSaving) return;
+    /** Opens the part dialog to add a part (optionally pre-selected to `initialPartTypeName`). Works on BOTH canvases. */
+    public OpenAddPartDialog(initialPartTypeName: string | null = null): void {
+        if ((!this.IsEditing && !this.IsCustomizingPersonal) || this.IsSaving) return;
         this.EditPartPanel = null;
+        this.InitialPartDialogTypeName = initialPartTypeName;
         this.PartDialogMode = 'add';
         SafeDetectChanges(this.cdr);
     }
 
-    /** Opens the part dialog to edit the part with this panel ID. */
+    /** Opens the part dialog to edit the part with this panel/placement ID on EITHER canvas. */
     private openEditPartDialog(panelId: string): void {
         const panel = this.viewer?.GetPanel(panelId) ?? null;
         if (!panel) return;
+        this.InitialPartDialogTypeName = null;
         this.EditPartPanel = panel;
         this.PartDialogMode = 'edit';
         SafeDetectChanges(this.cdr);
     }
 
-    /** Adds the part, or applies the edited part, from the part dialog. */
+    /** Adds the part, or applies the edited part, from `<mj-dashboard-part-dialog>` onto whichever canvas & layer is active. */
     public async OnPartDialogSaved(result: DashboardPartDialogResult): Promise<void> {
         const mode = this.PartDialogMode;
         const panel = this.EditPartPanel;
         this.closePartDialogs();
+
+        if (this.IsCardGridMode) {
+            await this.applyCardGridPartDialogResult(mode, panel, result);
+            return;
+        }
+
         if (mode === 'add') {
             await this.applyPartChange('Could not add the part', async v => { await v.AddPanel(result.PartType.ID, result.Config, result.Title, result.Icon); });
         } else if (mode === 'edit' && panel) {
             await this.applyPartChange('Could not update the part', v => v.UpdatePanelConfig(panel.id, result.Config, result.Title, result.Icon));
+        }
+    }
+
+    /** Persists a Card Grid part add or edit into Org/Role draft (`UIConfigDetails`) or Personal layer (`MJ: Dashboard User States`). */
+    private async applyCardGridPartDialogResult(
+        mode: DashboardPartDialogMode | null,
+        panel: DashboardPanel | null,
+        result: DashboardPartDialogResult,
+    ): Promise<void> {
+        const cardGrid = this.activeCardGridConfig();
+        if (!cardGrid) return;
+        const placementConfig = toCardGridPlacementConfig(result.Config);
+
+        if (mode === 'add') {
+            if (this.isEditingAdminBaseLayer()) {
+                const target = this.EditTarget === 'role' ? 'role' : 'global';
+                const added = AddPartToBaseLayout(cardGrid, target, this.SelectedRoleId, {
+                    PartTypeName: result.PartType.Name,
+                    Title: result.Title,
+                    Icon: result.Icon,
+                    Config: placementConfig,
+                });
+                if (added.Placement) {
+                    this.commitBaseCardGridDraft(added.CardGrid);
+                }
+                return;
+            }
+            const added = AddCardGridUserPart(cardGrid, this.personalOverrides, {
+                PartTypeName: result.PartType.Name,
+                Title: result.Title,
+                Icon: result.Icon,
+                Config: placementConfig,
+                UserRoleIds: this.currentUserRoleIds(),
+                Surface: cardGrid.surface ?? 'dashboard',
+            });
+            if (added.Applied) {
+                await this.persistPersonalOverrides(added.Overrides);
+            }
+            return;
+        }
+
+        if (mode === 'edit' && panel) {
+            if (this.isEditingAdminBaseLayer()) {
+                const target = this.EditTarget === 'role' ? 'role' : 'global';
+                const nextCardGrid = UpdateBasePlacementConfig(cardGrid, target, this.SelectedRoleId, panel.id, {
+                    Config: placementConfig,
+                    Title: result.Title,
+                    Icon: result.Icon,
+                });
+                this.commitBaseCardGridDraft(nextCardGrid);
+                return;
+            }
+            const updated = UpdateCardGridUserPlacementConfig(
+                cardGrid,
+                this.personalOverrides,
+                panel.id,
+                {
+                    Config: placementConfig,
+                    Title: result.Title,
+                    Icon: result.Icon,
+                },
+                this.currentUserRoleIds(),
+            );
+            if (updated.Applied) {
+                await this.persistPersonalOverrides(updated.Overrides);
+            }
         }
     }
 
@@ -1749,23 +2022,55 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Closes every part dialog. A part dialog belongs to one edit session. */
     private closePartDialogs(): void {
         this.PartDialogMode = null;
+        this.InitialPartDialogTypeName = null;
         this.EditPartPanel = null;
         this.PropertiesDialogOpen = false;
         this.PropertiesDialogPanels = [];
     }
 
     // ── Properties and wires ──────────────────────────────────
-    /** Opens the dashboard's Properties and wires dialog. Only while editing and not saving. */
+    /** Opens the dashboard's Properties and wires dialog on EITHER canvas (Admin Edit or Personal Customize mode). */
     public OpenPropertiesDialog(): void {
-        if (!this.IsEditing || this.IsSaving || !this.viewer) return;
-        this.PropertiesDialogPanels = ExtractPanelsFromLayout(this.viewer.getConfig()?.layout ?? null);
+        if ((!this.IsEditing && !this.IsCustomizingPersonal) || this.IsSaving || !this.viewer) return;
+        this.PropertiesDialogPanels = typeof this.viewer.GetAllPanels === 'function'
+            ? this.viewer.GetAllPanels()
+            : ExtractPanelsFromLayout(this.viewer.getConfig()?.layout ?? null);
         this.PropertiesDialogOpen = true;
         SafeDetectChanges(this.cdr);
     }
 
-    /** Applies the dialog's properties and wires to the viewer. They are saved with the dashboard's Save. */
+    /**
+     * Applies the dialog's properties and wires to the viewer immediately:
+     * - Admin Edit mode: updates `UIConfigDetails` draft (saved with dashboard Save).
+     * - Personal Customize mode (Card Grid): updates live `DashboardPropertyResolver` and persists
+     *   to `MJ: Dashboard User States` without mutating shared `MJ: Dashboards.UIConfigDetails`.
+     */
     public async OnPropertiesDialogSaved(result: DashboardPropertiesDialogResult): Promise<void> {
         this.closePartDialogs();
+        if (this.IsCardGridMode && !this.isEditingAdminBaseLayer()) {
+            this.personalProperties = result.Properties;
+            this.personalWires = result.Wires;
+            if (this.viewer) {
+                await this.viewer.SetPropertiesAndWires(result.Properties, result.Wires);
+                this.viewer.HasUnsavedChanges = false;
+            }
+            if (this._dashboard) {
+                await SaveDashboardCardGridUserState(
+                    this._dashboard.ID,
+                    {
+                        overlay: this.personalOverrides,
+                        versions: this.SavedVersions,
+                        activeVersionId: this.ActiveVersionId,
+                        updatedAt: new Date().toISOString(),
+                        ...(this.personalProperties && this.personalProperties.length > 0 ? { properties: this.personalProperties } : {}),
+                        ...(this.personalWires && this.personalWires.length > 0 ? { wires: this.personalWires } : {}),
+                    },
+                    this.ProviderToUse,
+                );
+            }
+            SafeDetectChanges(this.cdr);
+            return;
+        }
         await this.applyPartChange('Could not update the properties', v => v.SetPropertiesAndWires(result.Properties, result.Wires));
     }
 
@@ -1876,6 +2181,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                     versions: this.SavedVersions,
                     activeVersionId: this.ActiveVersionId,
                     updatedAt: new Date().toISOString(),
+                    ...(this.personalProperties && this.personalProperties.length > 0 ? { properties: this.personalProperties } : {}),
+                    ...(this.personalWires && this.personalWires.length > 0 ? { wires: this.personalWires } : {}),
                 },
                 this.ProviderToUse,
             );
@@ -1918,6 +2225,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                     ...(this.personalOverrides.addedPlacements
                         ? { addedPlacements: [...this.personalOverrides.addedPlacements] }
                         : {}),
+                    ...(IsCardGridLayoutWidth(this.personalOverrides.layoutWidth)
+                        ? { layoutWidth: this.personalOverrides.layoutWidth }
+                        : {}),
                 };
             }
         }
@@ -1928,6 +2238,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.currentUserRoleIds(),
         );
         viewer.ShowCardGridFloatingBar = true;
+        viewer.ShowCardGridPropertiesButton = true;
         viewer.HideFloatingBarOnMobile = true;
         viewer.CardGridHasOverrides = this.EditTarget === 'personal' ? breakdown.HasCustomizations : false;
         viewer.CardGridHiddenCount = this.EditTarget === 'personal' ? breakdown.HiddenCount : 0;
@@ -1946,6 +2257,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.SelectedRoleHasLayout = false;
             this.SelectedRolePriority = DEFAULT_ROLE_LAYOUT_PRIORITY;
             this.LayerPlacements = [];
+            this.ActiveLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
             return;
         }
 
@@ -1968,13 +2280,21 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.SelectedRoleHasLayout = selectedOption?.HasCustomLayout ?? false;
         this.SelectedRolePriority = selectedOption?.Priority ?? DEFAULT_ROLE_LAYOUT_PRIORITY;
 
+        const activeTarget = this.IsEditing && this.CanEdit ? this.EditTarget : 'personal';
         this.LayerPlacements = ListLayerPlacements(
             cardGrid,
-            this.IsEditing && this.CanEdit ? this.EditTarget : 'personal',
+            activeTarget,
             this.SelectedRoleId,
             this.personalOverrides,
             userRoles,
             cardGrid.surface ?? 'dashboard',
+        );
+        this.ActiveLayoutWidth = ResolveTargetLayerLayoutWidth(
+            cardGrid,
+            activeTarget,
+            this.SelectedRoleId,
+            this.personalOverrides,
+            userRoles,
         );
     }
 
@@ -2016,4 +2336,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
 
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+}
+
+/** Converts a `PanelConfig` from `<mj-dashboard-part-dialog>` into a `CardGridPlacementConfig` cleanly. */
+function toCardGridPlacementConfig(panelConfig: PanelConfig): CardGridPlacementConfig {
+    return JSON.parse(JSON.stringify(panelConfig)) as CardGridPlacementConfig;
 }

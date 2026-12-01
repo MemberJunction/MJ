@@ -9,7 +9,7 @@
     "/dist"
   ],
   "scripts": {
-    "build": "tsc && tsc-alias -f",
+    "build": "tsc && tsc-alias -f && node -e \"const fs=require('fs'); fs.cpSync('src/evaluation/gold-set/fixtures','dist/evaluation/gold-set/fixtures',{recursive:true})\"",
     "watch": "tsc --watch",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -31,13 +31,16 @@
     "@memberjunction/document-parsing": "6.3.0-edge.2",
     "@memberjunction/global": "6.3.0-edge.2",
     "@memberjunction/network-utils": "6.3.0-edge.2",
+    "@memberjunction/notifications": "6.3.0-edge.2",
     "@memberjunction/record-set-processor": "6.3.0-edge.2",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.2",
     "@memberjunction/storage": "6.3.0-edge.2",
     "@memberjunction/tag-engine": "6.3.0-edge.2",
+    "@memberjunction/templates": "6.3.0-edge.2",
     "jszip": "^3.10.1"
   },
   "devDependencies": {
+    "@memberjunction/ai": "6.3.0-edge.2",
     "@types/node": "24.10.11",
     "typescript": "^5.9.3",
     "vitest": "^3.1.1"

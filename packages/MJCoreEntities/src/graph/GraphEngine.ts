@@ -3,6 +3,7 @@ import {
     BaseEngine,
     BaseEnginePropertyConfig,
     BaseEntityEvent,
+    CompositeKey,
     EntityAlternateBaseViewInfo,
     EntityFieldInfo,
     EntityInfo,
@@ -16,6 +17,17 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
+import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
+import {
+    IsCanonStateAdmitted,
+    ResolveStaleMemberPolicy,
+    type BaseCanonMemberAdapter,
+    type CanonMemberEvaluation,
+    type StaleMemberPolicy,
+} from './canon-members/BaseCanonMemberAdapter';
+import { CanonFingerprintRecording } from './canon-members/CanonFingerprintRecording';
+import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
+import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
 import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -48,6 +60,8 @@ import {
     type GraphNodeRef,
     type GraphNodeView,
     type GraphPath,
+    type GraphSnapshotRecord,
+    type GraphSnapshotValue,
     type GraphSubgraph,
     type GraphTraversalOptions,
     GRAPH_DEFAULT_EDGE_TYPE,
@@ -103,6 +117,17 @@ const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_TYPES_ENTITY = 'MJ: Graph Types';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
+const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
+const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
+
+interface RecordChangeSnapshotRow {
+    ID: string;
+    EntityID: string;
+    RecordID: string;
+    FullRecordJSON: string | null;
+    Status: string | null;
+    ChangedAt: Date | string | null;
+}
 
 type GraphProbeRow = Pick<MJGraphEntityType, 'ID' | 'Name' | 'GraphTypeID' | 'Status'>;
 type GraphTypeProbeRow = Pick<MJGraphTypeEntityType, 'ID' | 'IsCanon'>;
@@ -194,8 +219,18 @@ interface StoredEdgeTextReadability {
 
 /** Options for {@link GraphEngine.FilterNodesForUser}. */
 export interface GraphNodeFilterOptions {
-    /** When `true`, `Proposed` concepts are visible alongside `Approved` ones (`false` by default). */
+    /** When `true`, `Proposed` members are visible alongside `Approved` ones (`false` by default). */
     IncludeProposed?: boolean;
+    /**
+     * Optional graph (or graph name/ID) whose `StaleMemberPolicy` sets the D20 ceiling.
+     * Defaults to `'Hide'` when omitted.
+     */
+    Graph?: MJGraphEntity | string;
+    /**
+     * Caller D20 stale-member preference; may tighten `'Show With Warning'` -> `'Hide'`,
+     * never loosen `'Hide'` -> `'Show With Warning'`.
+     */
+    StaleMemberPolicy?: StaleMemberPolicy;
     /** Provider for the visibility reads (the engine's own when omitted). */
     Provider?: IMetadataProvider;
 }
@@ -305,6 +340,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private activeCanonProbeGeneration = 0;
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        LoadCoreCanonMemberAdapters();
         const configs: Partial<BaseEnginePropertyConfig>[] = [
             { Type: 'entity', EntityName: 'MJ: Graphs', PropertyName: '_graphs', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Types', PropertyName: '_graphTypes', CacheLocal: true },
@@ -544,7 +580,25 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return new Map<string, GraphNodeView>();
         }
         const provider = this.graphProvider(options.Provider);
-        return this.resolveVisibleNodes(nodes, this.principals(user, audienceReaders), provider, options.IncludeProposed === true);
+        const graphCeiling = this.resolveFilterGraphPolicy(options.Graph);
+        const stalePolicy = ResolveStaleMemberPolicy(graphCeiling, options.StaleMemberPolicy);
+        return this.resolveVisibleNodes(
+            nodes,
+            this.principals(user, audienceReaders),
+            provider,
+            options.IncludeProposed === true,
+            stalePolicy,
+        );
+    }
+
+    private resolveFilterGraphPolicy(graphOrName: MJGraphEntity | string | undefined): StaleMemberPolicy | undefined {
+        if (!graphOrName) {
+            return undefined;
+        }
+        if (typeof graphOrName === 'string') {
+            return this.GetGraph(graphOrName)?.StaleMemberPolicy;
+        }
+        return graphOrName.StaleMemberPolicy;
     }
 
     /**
@@ -562,7 +616,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return [];
         }
         const provider = this.graphProvider(options.Provider);
-        return this.applyEdgePolicies(edges, this.principals(user, audienceReaders), provider, options.IncludeProposed === true);
+        const stalePolicy = ResolveStaleMemberPolicy(this.resolveFilterGraphPolicy(options.Graph), options.StaleMemberPolicy);
+        return this.applyEdgePolicies(edges, this.principals(user, audienceReaders), provider, options.IncludeProposed === true, stalePolicy);
     }
 
     /**
@@ -583,6 +638,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const dataProvider = this.graphProvider(provider);
         const principals = this.principals(user, options.AudienceReaders);
+        const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
         const start = this.normalizeNodeRef(node, dataProvider);
         const rawEdges = await this.getEdgesForFrontier(graph, [start], options, principals, dataProvider);
         if (rawEdges.length === 0) {
@@ -592,7 +648,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         for (const edge of rawEdges) {
             endpoints.push(edge.Source, edge.Target);
         }
-        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true);
+        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy);
         return rawEdges.filter(
             (edge) => visible.has(this.nodeKey(edge.Source, dataProvider)) && visible.has(this.nodeKey(edge.Target, dataProvider)),
         );
@@ -746,17 +802,18 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const principals = this.principals(user, options.AudienceReaders);
         const minWeight = options.MinWeight ?? 0;
         const includeProposed = options.IncludeProposed === true;
+        const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
         const discovered = new Map<string, DiscoveredNode>();
         const visibleByKey = new Map<string, GraphNodeView>();
         const maxNodes = limits.MaxNodes;
-        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, discovered, visibleByKey);
+        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey);
         let capped = false;
         const reachedStop = (): boolean => limits.StopAtKey != null && discovered.has(limits.StopAtKey);
 
         for (let hop = 1; hop <= limits.MaxDepth && frontier.length > 0 && !reachedStop(); hop++) {
             const stepEdges = await this.getEdgesForFrontier(graph, frontier.map((f) => f.Node), options, principals, dataProvider);
             const candidates = this.rankCandidates(stepEdges, frontier, discovered, minWeight, hop, dataProvider);
-            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed);
+            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy);
             const admitted = this.admitCandidates(candidates, visible, maxNodes, hop, discovered, visibleByKey);
             capped = capped || admitted.Capped;
             frontier = admitted.Next;
@@ -801,7 +858,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             lines.push('**Nodes:**');
             for (const n of subgraph.Nodes) {
                 const descSuffix = n.Description ? ` — ${n.Description}` : '';
-                lines.push(`- **[${n.EntityName}] ${n.Label}** (\`${n.RecordID}\`)${descSuffix}`);
+                const staleSuffix = n.CanonState === 'Stale' && n.StaleWarning ? ` — [STALE: ${n.StaleWarning}]` : '';
+                lines.push(`- **[${n.EntityName}] ${n.Label}** (\`${n.RecordID}\`)${descSuffix}${staleSuffix}`);
             }
         }
         if (subgraph.Edges.length > 0) {
@@ -862,11 +920,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         maxNodes: number,
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
         discovered: Map<string, DiscoveredNode>,
         visibleByKey: Map<string, GraphNodeView>,
     ): Promise<DiscoveredNode[]> {
         const normalized = seeds.map((s) => this.normalizeNodeRef(s, provider));
-        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed);
+        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy);
         const frontier: DiscoveredNode[] = [];
         for (const seed of normalized) {
             const key = this.nodeKey(seed, provider);
@@ -1014,7 +1073,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             }
         }
 
-        const allowed = await this.applyEdgePolicies(Array.from(results.values()), principals, provider, options.IncludeProposed === true);
+        const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
+        const allowed = await this.applyEdgePolicies(Array.from(results.values()), principals, provider, options.IncludeProposed === true, stalePolicy);
         return allowed.sort((a, b) => compareStrings(a.ID, b.ID));
     }
 
@@ -1028,6 +1088,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principals: UserInfo[],
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
     ): Promise<GraphEdgeView[]> {
         const byType = new Map<string, GraphEdgeView[]>();
         for (const edge of edges) {
@@ -1042,7 +1103,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 continue;
             }
             for (const principal of principals) {
-                const allowed = await this.allowedEdges(typeName, policy, typeEdges, principal, provider, includeProposed);
+                const allowed = await this.allowedEdges(typeName, policy, typeEdges, principal, provider, includeProposed, stalePolicy);
                 for (const e of typeEdges) {
                     if (!allowed.has(e.ID)) {
                         hidden.add(e.ID);
@@ -1060,9 +1121,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principal: UserInfo,
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
     ): Promise<Set<string>> {
         try {
-            return await policy.FilterEdges(edges, this.policyContext(principal, provider, includeProposed, 0));
+            return await policy.FilterEdges(edges, this.policyContext(principal, provider, includeProposed, stalePolicy, 0));
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`GraphEngine: the access policy for edge type '${typeName}' failed; hiding its edges: ${msg}`);
@@ -1376,11 +1438,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const active = this.EdgeProviders.filter((ep) => ep.IsActive && UUIDsEqual(ep.GraphID, graph.ID)).sort(
             (a, b) => a.Sequence - b.Sequence || compareStrings(a.ID, b.ID),
         );
+        const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
         const request: GraphEdgeRequest = {
             Nodes: frontier,
             Direction: options.Direction ?? 'Both',
             EdgeTypes: options.EdgeTypes,
             IncludeProposed: options.IncludeProposed === true,
+            StaleMemberPolicy: stalePolicy,
         };
         const edges: GraphEdgeView[] = [];
         for (const row of active) {
@@ -1391,7 +1455,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             }
             try {
                 const config = parseJsonObject(row.Configuration) ?? {};
-                edges.push(...(await instance.GetEdges(request, { Graph: graph, Config: config, User: caller, Provider: provider })));
+                edges.push(
+                    ...(await instance.GetEdges(request, {
+                        Graph: graph,
+                        Config: config,
+                        User: caller,
+                        Provider: provider,
+                        StaleMemberPolicy: stalePolicy,
+                    })),
+                );
             } catch (err: unknown) {
                 const msg = err instanceof Error ? err.message : String(err);
                 LogError(`GraphEngine: derived edge provider '${row.DriverClass}' failed on graph '${graph.Name}': ${msg}`);
@@ -1408,12 +1480,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principals: UserInfo[],
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy = 'Hide',
     ): Promise<Map<string, GraphNodeView>> {
         if (candidates.length === 0 || principals.length === 0) {
             return new Map<string, GraphNodeView>();
         }
+        LoadCoreCanonMemberAdapters();
         const normalized = candidates.map((c) => this.normalizeNodeRef(c, provider));
-        const perPrincipal = await Promise.all(principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed)));
+        const perPrincipal = await Promise.all(
+            principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy)),
+        );
         const visible = perPrincipal[0];
         for (const other of perPrincipal.slice(1)) {
             for (const [key, view] of Array.from(visible)) {
@@ -1427,6 +1503,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         if (principals.length > 1) {
             this.neutralizeUnsharedText(visible, principals, provider);
+        }
+        if (stalePolicy === 'Show With Warning') {
+            await this.attachApprovedSnapshots(visible, principals, provider);
         }
         return visible;
     }
@@ -1478,6 +1557,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principal: UserInfo,
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy = 'Hide',
         policyDepth = 0,
     ): Promise<Map<string, GraphNodeView>> {
         const visible = new Map<string, GraphNodeView>();
@@ -1496,7 +1576,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             seen.add(key);
             const kind = metadataNodeKind(node.EntityName);
             if (kind) {
-                const view = this.resolveMetadataNode(kind, node, key, principal, provider);
+                const view = await this.resolveMetadataNode(kind, node, key, principal, provider, includeProposed, stalePolicy);
                 if (view) {
                     visible.set(key, view);
                 }
@@ -1520,8 +1600,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             bucket.Nodes.push({ Ref: node, Key: key });
             buckets.set(entity.Name, bucket);
         }
-        await this.resolveDataNodes(Array.from(buckets.values()), principal, provider, includeProposed, visible);
-        const ctx = this.policyContext(principal, provider, includeProposed, policyDepth);
+        await this.resolveDataNodes(Array.from(buckets.values()), principal, provider, includeProposed, stalePolicy, visible);
+        const ctx = this.policyContext(principal, provider, includeProposed, stalePolicy, policyDepth);
         await this.readReplacedNodes(replaced, ctx, visible);
         await this.applyNodePolicies(nodes, ctx, visible);
         return visible;
@@ -1532,6 +1612,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principal: UserInfo,
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
         policyDepth: number,
     ): GraphAccessPolicyContext {
         return {
@@ -1542,7 +1623,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             IsCanonGraph: (graphID) => this.isCanonGraphID(graphID),
             ResolveVisibleKeys: async (refs) => {
                 const normalized = refs.map((r) => this.normalizeNodeRef(r, provider));
-                const found = await this.resolveNodesForPrincipal(normalized, principal, provider, includeProposed, policyDepth + 1);
+                const found = await this.resolveNodesForPrincipal(normalized, principal, provider, includeProposed, stalePolicy, policyDepth + 1);
                 return new Set(found.keys());
             },
         };
@@ -1627,7 +1708,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         const view = visible.get(node.Key);
         if (decision === 'Redacted' && view) {
-            visible.set(node.Key, { ...view, Label: NeutralGraphNodeLabel(view.EntityName, view.RecordID), Description: null });
+            visible.set(node.Key, {
+                ...view,
+                Label: NeutralGraphNodeLabel(view.EntityName, view.RecordID),
+                Description: null,
+                ApprovedSnapshot: undefined,
+            });
         }
     }
 
@@ -1641,13 +1727,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         return graphType?.IsCanon === true;
     }
 
-    private resolveMetadataNode(
+    private async resolveMetadataNode(
         kind: MetadataNodeKindName,
         node: GraphNodeRef,
         key: string,
         principal: UserInfo,
         provider: GraphDataProvider,
-    ): GraphNodeView | null {
+        includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
+    ): Promise<GraphNodeView | null> {
         const base = { Key: key, EntityName: kind, EntityID: provider.EntityByName(kind)?.ID ?? node.EntityID };
         if (kind === 'MJ: Entities') {
             const target = provider.EntityByID(node.RecordID);
@@ -1663,16 +1751,45 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         if (kind === 'MJ: Entity Alternate Base Views') {
             const entry = this.metadataIndex(provider).ViewsById.Get(node.RecordID);
-            // "UserCanUse": read permission on the owning entity, and the view must be usable.
-            return entry && CanUserReadEntity(entry.Entity, principal) && entry.View.IsUsable
-                ? { ...base, RecordID: entry.View.ID, Label: `${entry.Entity.Name}.${entry.View.Name}`, Icon: entry.Entity.Icon || null, Description: entry.View.Description || null }
-                : null;
+            if (!entry || !CanUserReadEntity(entry.Entity, principal) || !entry.View.IsUsable) {
+                return null;
+            }
+            const evaluation = await this.evaluateWithAdapter(kind, entry.View, provider);
+            if (evaluation && !IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+                return null;
+            }
+            return {
+                ...base,
+                RecordID: entry.View.ID,
+                Label: `${entry.Entity.Name}.${entry.View.Name}`,
+                Icon: entry.Entity.Icon || null,
+                Description: entry.View.Description || null,
+                ...(evaluation ? { CanonState: evaluation.State } : {}),
+            };
         }
         const query = QueryEngine.Instance.FindQueryByID(node.RecordID);
         // UserCanRun returns { canRun, deniedEntities }; the object itself is always truthy.
-        return query && query.UserCanRun(principal).canRun
-            ? { ...base, RecordID: query.ID, Label: query.Name, Icon: 'fa-solid fa-terminal', Description: query.Description || null }
-            : null;
+        if (!query || !query.UserCanRun(principal).canRun) {
+            return null;
+        }
+        const evaluation = await this.evaluateWithAdapter(kind, query, provider);
+        CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, kind, query.ID, provider);
+        if (evaluation && !IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+            return null;
+        }
+        return {
+            ...base,
+            RecordID: query.ID,
+            Label: query.Name,
+            Icon: 'fa-solid fa-terminal',
+            Description: query.Description || null,
+            ...(evaluation
+                ? {
+                      CanonState: evaluation.State,
+                      ...(evaluation.State === 'Stale' && evaluation.StaleWarning ? { StaleWarning: evaluation.StaleWarning } : {}),
+                  }
+                : {}),
+        };
     }
 
     private metadataIndex(provider: GraphDataProvider): MetadataNodeIndex {
@@ -1700,20 +1817,21 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principal: UserInfo,
         provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
         visible: Map<string, GraphNodeView>,
     ): Promise<void> {
         if (buckets.length === 0) {
             return;
         }
         const params: RunViewParams[] = buckets.map((b) => this.buildNodeReadParams(b));
-        const results = await RunView.FromMetadataProvider(provider).RunViews(params, principal);
+        const results = await RunView.FromMetadataProvider(provider).RunViews<GraphSnapshotRecord>(params, principal);
         for (let i = 0; i < buckets.length; i++) {
             const res = results[i];
             if (!res?.Success) {
                 LogError(`GraphEngine: reading ${buckets[i].Entity.Name} nodes failed: ${res?.ErrorMessage ?? 'no result'}`);
                 continue; // unreadable means invisible
             }
-            this.addReturnedRows(buckets[i], res.Results, includeProposed, visible);
+            await this.addReturnedRows(buckets[i], res.Results, principal, provider, includeProposed, stalePolicy, visible);
         }
     }
 
@@ -1726,8 +1844,22 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         }
         if (isConceptEntity(bucket.Entity)) {
             fields.add('Status'); // a concept's visibility depends on its review status
+            fields.add('GraphID'); // a concept's visibility also depends on per-graph Read permission (MJ: Graph Permissions)
             if (bucket.Entity.Fields?.some((f) => f.Name === 'Description')) {
                 fields.add('Description');
+            }
+        }
+        // Adapter-required fields (including approval fingerprints and definition columns).
+        // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
+        // the returned row omits that field, the recomputed fingerprint will not match
+        // `ApprovedFingerprint`, and the adapter classifies the approved member as `Stale` (hidden
+        // under the default `'Hide'` policy) rather than leaking unverified content.
+        const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
+        if (adapter) {
+            for (const reqField of adapter.RequiredFields) {
+                if (!bucket.Entity.Fields?.length || bucket.Entity.Fields.some((f) => f.Name === reqField)) {
+                    fields.add(reqField);
+                }
             }
         }
         const ids = Array.from(new Set(bucket.Nodes.map((n) => n.Ref.RecordID))).sort();
@@ -1740,16 +1872,51 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         };
     }
 
-    private addReturnedRows(
+    private async loadReadableGraphIdsForPrincipal(
+        principal: UserInfo,
+        provider: GraphDataProvider,
+    ): Promise<UUIDSet | null> {
+        if (principal.Type?.trim().toLowerCase() === 'owner') {
+            return null;
+        }
+        if (!provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+            return null;
+        }
+        try {
+            const permProvider = new GraphPermissionProvider();
+            const resources = await permProvider.GetUserResources(principal, 'Graphs', provider);
+            return new UUIDSet(
+                resources
+                    .filter((r) => r.Actions.includes('Read'))
+                    .map((r) => r.ResourceID),
+            );
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph concepts: ${msg}`);
+            return new UUIDSet();
+        }
+    }
+
+    private async addReturnedRows(
         bucket: DataNodeBucket,
-        rows: Array<Record<string, unknown>>,
+        rows: Array<GraphSnapshotRecord>,
+        principal: UserInfo,
+        provider: GraphDataProvider,
         includeProposed: boolean,
+        stalePolicy: StaleMemberPolicy,
         visible: Map<string, GraphNodeView>,
-    ): void {
+    ): Promise<void> {
         const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
-        const rowByKey = new Map<string, Record<string, unknown>>();
+        const readableGraphIds = isConcept && rows.length > 0 ? await this.loadReadableGraphIdsForPrincipal(principal, provider) : null;
+        // Adapter-required fields (including approval fingerprints and definition columns).
+        // Fail-closed FLS behavior: if a reader is denied a definition field by field-level security,
+        // the returned row omits that field, the recomputed fingerprint will not match
+        // `ApprovedFingerprint`, and the adapter classifies the approved member as `Stale` (hidden
+        // under the default `'Hide'` policy) rather than leaking unverified content.
+        const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
+        const rowByKey = new Map<string, GraphSnapshotRecord>();
         for (const row of rows) {
             const id = row[pkField];
             if (id != null) {
@@ -1761,7 +1928,19 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (!row) {
                 continue; // not returned to this principal: entity permission or row-level security
             }
-            if (isConcept && !IsGraphConceptStatusVisible(row['Status'], includeProposed)) {
+            if (readableGraphIds !== null) {
+                const graphId = row['GraphID'];
+                if (typeof graphId !== 'string' || !readableGraphIds.Has(graphId)) {
+                    continue; // principal lacks Read permission on this concept's graph (MJ: Graph Permissions)
+                }
+            }
+            const evaluation = adapter ? await adapter.Evaluate(row, { Provider: provider }) : null;
+            CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, bucket.Entity.Name, item.Ref.RecordID, provider);
+            if (evaluation) {
+                if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
+                    continue;
+                }
+            } else if (isConcept && !IsGraphConceptStatusVisible(row['Status'], includeProposed)) {
                 continue; // an unreviewed (Draft/Proposed) or Deprecated concept is not canon
             }
             const label = nameField && row[nameField] != null ? String(row[nameField]) : NeutralGraphNodeLabel(bucket.Entity.Name, item.Ref.RecordID);
@@ -1774,8 +1953,128 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 Label: label,
                 Icon: bucket.Entity.Icon || null,
                 Description: typeof description === 'string' && description.length > 0 ? description : null,
+                ...(evaluation
+                    ? {
+                          CanonState: evaluation.State,
+                          ...(evaluation.State === 'Stale' && evaluation.StaleWarning ? { StaleWarning: evaluation.StaleWarning } : {}),
+                      }
+                    : {}),
             });
         }
+    }
+
+    private async evaluateWithAdapter(
+        entityName: string,
+        record: Parameters<BaseCanonMemberAdapter['Evaluate']>[0],
+        provider: GraphDataProvider,
+    ): Promise<CanonMemberEvaluation | null> {
+        const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(entityName);
+        if (!adapter) {
+            return null;
+        }
+        return adapter.Evaluate(record, { Provider: provider });
+    }
+
+    /**
+     * Attach FLS-projected `ApprovedSnapshot` payloads from `MJ: Record Changes` for admitted
+     * `Stale` nodes when the effective D20 policy is `'Show With Warning'`.
+     */
+    private async attachApprovedSnapshots(
+        visible: Map<string, GraphNodeView>,
+        principals: UserInfo[],
+        provider: GraphDataProvider,
+    ): Promise<void> {
+        const staleViews = Array.from(visible.values()).filter((v) => v.CanonState === 'Stale' && !isNodeRedacted(v));
+        if (staleViews.length === 0) {
+            return;
+        }
+        const rcEntity = provider.EntityByName(RECORD_CHANGES_ENTITY);
+        if (!rcEntity || !principals.every((p) => CanUserReadEntity(rcEntity, p))) {
+            return;
+        }
+        const rows = await this.readRecordChangesForNodes(staleViews, principals[0], provider);
+        const rowsByEntity = new UUIDMap<RecordChangeSnapshotRow[]>();
+        for (const row of rows) {
+            const list = rowsByEntity.Get(row.EntityID) ?? [];
+            list.push(row);
+            rowsByEntity.Set(row.EntityID, list);
+        }
+        for (const view of staleViews) {
+            const entity = provider.EntityByName(view.EntityName);
+            const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(view.EntityName);
+            if (!entity || !adapter) {
+                continue;
+            }
+            const entityRows = rowsByEntity.Get(entity.ID) ?? [];
+            const matching = entityRows.filter((r) => recordChangeMatchesNode(r.RecordID, view.RecordID));
+            const snapshot = await this.pickLatestApprovedSnapshot(matching, adapter, provider);
+            visible.set(view.Key, {
+                ...view,
+                ApprovedSnapshot: snapshot ? projectSnapshotForPrincipals(snapshot, entity, principals) : null,
+            });
+        }
+    }
+
+    private async readRecordChangesForNodes(
+        staleViews: readonly GraphNodeView[],
+        caller: UserInfo,
+        provider: GraphDataProvider,
+    ): Promise<RecordChangeSnapshotRow[]> {
+        const entityIds = Array.from(new Set(staleViews.map((v) => provider.EntityByName(v.EntityName)?.ID).filter((id): id is string => Boolean(id))));
+        if (entityIds.length === 0) {
+            return [];
+        }
+        const isPostgres = 'PlatformKey' in provider && (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
+        const recordIdCandidates = new Set<string>();
+        for (const view of staleViews) {
+            const pkName = provider.EntityByName(view.EntityName)?.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
+            const trimmedId = view.RecordID.trim();
+            if (trimmedId) {
+                const candidate = isPostgres ? trimmedId.toLowerCase() : trimmedId;
+                const pkPrefix = isPostgres ? pkName.toLowerCase() : pkName;
+                recordIdCandidates.add(candidate);
+                recordIdCandidates.add(`${pkPrefix}|${candidate}`);
+            }
+        }
+        if (recordIdCandidates.size === 0) {
+            return [];
+        }
+        const entityFilter = entityIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const recordIdFilter = Array.from(recordIdCandidates)
+            .map((id) => `'${EscapeSQLString(id)}'`)
+            .join(', ');
+        const recordIdExpr = isPostgres ? 'LOWER(RecordID)' : 'RecordID';
+        const res = await RunView.FromMetadataProvider(provider).RunView<RecordChangeSnapshotRow>(
+            {
+                EntityName: RECORD_CHANGES_ENTITY,
+                ExtraFilter: `EntityID IN (${entityFilter}) AND ${recordIdExpr} IN (${recordIdFilter}) AND Status = 'Complete' AND FullRecordJSON IS NOT NULL`,
+                Fields: ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'Status', 'ChangedAt'],
+                OrderBy: 'ChangedAt DESC',
+                MaxRows: Math.max(25, staleViews.length * 10),
+                ResultType: 'simple',
+            },
+            caller,
+        );
+        return res.Success ? res.Results : [];
+    }
+
+    private async pickLatestApprovedSnapshot(
+        rows: readonly RecordChangeSnapshotRow[],
+        adapter: BaseCanonMemberAdapter,
+        provider: GraphDataProvider,
+    ): Promise<GraphSnapshotRecord | null> {
+        const sorted = [...rows].sort((a, b) => toTimestampMs(b.ChangedAt) - toTimestampMs(a.ChangedAt));
+        for (const row of sorted) {
+            const parsed = parseJsonObject(row.FullRecordJSON);
+            if (!parsed) {
+                continue;
+            }
+            const evaluation = await adapter.Evaluate(parsed, { Provider: provider });
+            if (evaluation.State === 'Approved') {
+                return parsed;
+            }
+        }
+        return null;
     }
 
     // ----- Node references ------------------------------------------------------
@@ -1924,13 +2223,57 @@ function compareStrings(a: string, b: string): number {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function parseJsonObject(raw: string | null | undefined): Record<string, unknown> | null {
+function isNodeRedacted(view: GraphNodeView): boolean {
+    return view.Description === null && view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID);
+}
+
+function recordChangeMatchesNode(recordChangeRecordId: string | null | undefined, nodeRecordId: string): boolean {
+    if (!recordChangeRecordId) {
+        return false;
+    }
+    const trimmed = recordChangeRecordId.trim();
+    const target = nodeRecordId.trim();
+    if (trimmed === target || UUIDsEqual(trimmed, target)) {
+        return true;
+    }
+    // MJ Record Changes stores composite keys or single PKs in RecordID as "<pk>|<val>" or "<val>".
+    const segments = trimmed.split('|');
+    const last = segments[segments.length - 1]?.trim();
+    return Boolean(last && (last === target || UUIDsEqual(last, target)));
+}
+
+function projectSnapshotForPrincipals(
+    snapshot: GraphSnapshotRecord,
+    entity: EntityInfo,
+    principals: readonly UserInfo[],
+): GraphSnapshotRecord {
+    const projected: GraphSnapshotRecord = {};
+    for (const [key, value] of Object.entries(snapshot)) {
+        if (IsFieldReadableByAll(entity, key, principals)) {
+            projected[key] = value;
+        }
+    }
+    return projected;
+}
+
+function toTimestampMs(value: Date | string | null | undefined): number {
+    if (value instanceof Date) {
+        return Number.isNaN(value.getTime()) ? 0 : value.getTime();
+    }
+    if (typeof value === 'string' && value.trim().length > 0) {
+        const parsed = new Date(value).getTime();
+        return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    return 0;
+}
+
+function parseJsonObject(raw: string | null | undefined): GraphSnapshotRecord | null {
     if (!raw) {
         return null;
     }
     try {
-        const parsed: unknown = JSON.parse(raw);
-        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+        const parsed = JSON.parse(raw) as GraphSnapshotValue;
+        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as GraphSnapshotRecord) : null;
     } catch {
         return null;
     }

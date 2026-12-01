@@ -8,8 +8,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { StageContext, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { FileStorageEngine } from '@memberjunction/storage';
 import { AIEmbeddingRunner, type EmbeddingContent, type EmbeddingContentBlock } from '@memberjunction/ai-prompts';
 import * as contentAutotagging from '@memberjunction/content-autotagging';
+import { MAX_INLINE_MEDIA_BYTES } from '../ContentMediaLoader.js';
 import { EmbedContentItemStage, EmbedStage } from '../stages/EmbedStage.js';
 import type { VectorRoute } from '../VectorRouting.js';
 // Importing the barrel fires every stage's @RegisterClass, which is what a host does via
@@ -496,5 +498,163 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
         expect(errRes.find((r) => r.Key === 'bad-media')?.Outcome.Status).toBe('Retry');
         expect(errRes.find((r) => r.Key === 'good-text')?.Outcome.Status).toBe('Complete');
         expect(upsertSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a hydrated textless image chunk through Run and resolves route.Item.FileID via ContentMediaLoader for AIEmbeddingRunner', async () => {
+        const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+        const fileID = '11111111-1111-4111-8111-111111111111';
+        const hydratedChunk = chunk('img-hydrated-1', '');
+        hydratedChunk.Propose('Modality', 'image', 6, 'Segment');
+        hydratedChunk.SetExtension('Pipeline', 'contentItemID', 'ITEM-IMG-1');
+
+        // Run permits hydrated non-text chunk through to Finalize so route.Item.FileID can be resolved lazily
+        const runOutcome = await new EmbedStage().Run(hydratedChunk, contextWith());
+        expect(runOutcome.Status).toBe('Complete');
+
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            Account: {} as never,
+            ObjectKey: 'canon/diagram.png',
+            Driver: {
+                GetObject: async () => Buffer.from(pngBytes),
+            } as never,
+        });
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[0.42, 0.58]],
+            PromptRunID: null,
+            TokensUsed: 12,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 2,
+            ModelID: 'MODEL-GEMINI-EMBED-2',
+        });
+        const upsertSpy = vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => ({
+                ID: fileID,
+                Name: 'diagram.png',
+                ContentType: 'image/png',
+                ProviderID: 'PROV-1',
+                ProviderKey: 'canon/diagram.png',
+                InnerLoad: async () => true,
+            }),
+        };
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-IMG-1',
+                FileID: fileID,
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Escalation Diagram',
+                Description: null,
+                URL: 'https://example.test/diagram.png',
+                GetAll: () => ({ ID: 'ITEM-IMG-1', Name: 'Escalation Diagram' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'MODEL-GEMINI-EMBED-2',
+                dimensions: 2,
+                indexName: 'canon-idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: provider as never };
+        const stage = new EmbedStage();
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        const results = await embedAndStore([{ Record: hydratedChunk, Route: route }], new Map(), ctx);
+        expect(results).toEqual([{ Key: 'img-hydrated-1', Outcome: expect.objectContaining({ Status: 'Complete' }) }]);
+        expect(runEmbeddingSpy).toHaveBeenCalledTimes(1);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toEqual([
+            [
+                {
+                    type: 'image_url',
+                    content: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+                    mimeType: 'image/png',
+                    fileName: 'diagram.png',
+                    fileSize: pngBytes.byteLength,
+                },
+            ],
+        ]);
+        expect(upsertSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks an oversized media FileID (> 20 MiB) as Fatal in EmbedStage without calling AIEmbeddingRunner', async () => {
+        const fileID = '22222222-2222-4222-8222-222222222222';
+        const oversizedChunk = chunk('img-oversized-1', '');
+        oversizedChunk.Propose('Modality', 'image', 6, 'Segment');
+        oversizedChunk.SetExtension('Pipeline', 'contentItemID', 'ITEM-BIG-1');
+
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            Account: {} as never,
+            ObjectKey: 'canon/huge.png',
+            Driver: {
+                GetObject: async () => Buffer.alloc(MAX_INLINE_MEDIA_BYTES + 1),
+            } as never,
+        });
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding');
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => ({
+                ID: fileID,
+                Name: 'huge.png',
+                ContentType: 'image/png',
+                ProviderID: 'PROV-1',
+                ProviderKey: 'canon/huge.png',
+                InnerLoad: async () => true,
+            }),
+        };
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-BIG-1',
+                FileID: fileID,
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Huge Image',
+                Description: null,
+                URL: 'https://example.test/huge.png',
+                GetAll: () => ({ ID: 'ITEM-BIG-1', Name: 'Huge Image' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'canon-idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: provider as never };
+        const stage = new EmbedStage();
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string; Message?: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        const results = await embedAndStore([{ Record: oversizedChunk, Route: route }], new Map(), ctx);
+        expect(results[0].Outcome.Status).toBe('Failed');
+        expect(results[0].Outcome.Message).toContain('exceeds maximum inline media size');
+        expect(runEmbeddingSpy).not.toHaveBeenCalled();
     });
 });

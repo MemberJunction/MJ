@@ -1,10 +1,15 @@
 # @memberjunction/ng-dashboard-viewer
 
-A pluggable Angular dashboard viewer for rendering and editing MemberJunction dashboards with configurable panels, multiple part types (Web URLs, Entity Views, Queries, Artifacts, Components), and a dynamic plugin architecture.
+A unified Angular dashboard platform for rendering and editing MemberJunction dashboards across **two canvas renderers** (`Card Grid` + `Golden Layout`) powered by one shared part runtime, one shared `MJ: Components` part registry, one shared Part Configuration dialog (`<mj-dashboard-part-dialog>` + `PartInputsEditor`), and one shared Properties & Event Wires engine (`<mj-dashboard-properties-dialog>` + `DashboardPropertyResolver`).
 
 ## Overview
 
-The `@memberjunction/ng-dashboard-viewer` package provides a complete dashboard rendering and editing system. Dashboards consist of panels containing parts, where each part type has a corresponding runtime renderer and configuration panel -- both loaded dynamically via MemberJunction's `ClassFactory` plugin system. The package includes a dashboard browser for navigating available dashboards, breadcrumb navigation, and built-in support for Web URL, Entity View, Query, Artifact, and Component part types.
+The `@memberjunction/ng-dashboard-viewer` package implements MemberJunction's **1-Platform / 2-Canvas** dashboard architecture inside `<mj-dashboard-viewer>`:
+
+- **Card Grid Canvas (`layoutMode: 'card-grid'`)**: Fluid 12-column responsive micro-grid (48px row steps, Auto or explicit `heightPx`, 2D drag-reorder & resize, adaptive row rebalancing) for Home, executive, and Bento-style dashboards with 3-tier layering (**Org Default → Highest-Priority Role → Personal Overlay** persisted in `MJ: Dashboard User States`).
+- **Golden Layout Canvas (`layoutMode: 'golden-layout'`)**: Tabbed, split-pane workspace layout for dense power-user and analytical dashboards.
+
+Both canvases share the **exact same part runtime**: every part type (`View`, `Query`, `Artifact`, `WebURL`, and `Component` — both Compiled Angular `BaseDashboardPart` subclasses and Runtime JSX/TSX `ComponentSpec` widgets) is resolved via `MJ: Dashboard Part Types.DriverClass` + `ClassFactory.GetRegistrationAsync`, configured through `<mj-dashboard-part-dialog>`, and wired through `<mj-dashboard-properties-dialog>` and `DashboardPropertyResolver`.
 
 ```mermaid
 graph TD
@@ -13,7 +18,8 @@ graph TD
     A --> D[Runtime Parts]
     A --> E[Dialogs]
 
-    B --> B1[DashboardViewerComponent]
+    B --> B1["DashboardViewerComponent
+    (Card Grid + Golden Layout)"]
     B --> B2[DashboardBrowserComponent]
     B --> B3[DashboardBreadcrumbComponent]
     B --> B4[DashboardCardComponent]
@@ -27,7 +33,7 @@ graph TD
     C --> C4["ArtifactConfigPanel
     (@RegisterClass)"]
     C --> C5["ComponentConfigPanel
-    (@RegisterClass)"]
+    (Compiled + Runtime)"]
 
     D --> D1["WebURLPartComponent
     (@RegisterClass)"]
@@ -38,9 +44,10 @@ graph TD
     D --> D4["ArtifactPartComponent
     (@RegisterClass)"]
     D --> D5["ComponentPartComponent
-    (@RegisterClass)"]
+    (Compiled + Runtime)"]
 
     E --> E0[DashboardPartDialogComponent]
+    E --> E5[DashboardPropertiesDialogComponent]
     E --> E4[DashboardNameDialogComponent]
     E --> E1["AddPanelDialogComponent (deprecated)"]
     E --> E2["EditPartDialogComponent (deprecated)"]
@@ -152,17 +159,19 @@ One dashboard as a card: a picture, the name, the description, and a meta row wi
 - Helpers: `IsDashboardNotSetUp(dashboard)`, `FormatDashboardDate(date)` ("Today", "Yesterday", "N days ago" under a week, else the local date) and `DashboardCategoryPath(categoryId, categories)` (for example "Sales › Pipeline").
 - A module that declares the card itself (for example a test module) also declares `DashboardLayoutPreviewComponent` and `DashboardLayoutPreviewNodeComponent`.
 
-### Part Dialog
+### Part Dialog (`<mj-dashboard-part-dialog>`) & Properties Dialog (`<mj-dashboard-properties-dialog>`)
 
-One dialog, on `mj-dialog`, adds a part or edits one. It shows the part type tiles, the part type's settings panel as the Source section, the title and, for a query, the parameter-controls and automatic refresh options. Create it with `@if` each time it opens:
+One unified dialog, on `mj-dialog`, adds or configures any part on **either** Card Grid or Golden Layout. It shows the part type tiles, the part type's settings panel as the Source section, `PartInputsEditor` (for mapping part inputs to dashboard properties or setting static default values), the title, and query parameter/refresh options. Create it with `@if` each time it opens:
 
 ```html
 @if (PartDialogMode) {
   <mj-dashboard-part-dialog
     [Visible]="true"
     [Mode]="PartDialogMode"
-    [PartTypes]="viewer.PartTypes"
+    [InitialPartTypeName]="InitialPartDialogTypeName"
+    [PartTypes]="viewer.GetPartTypes()"
     [Panel]="EditPartPanel"
+    [DashboardProperties]="viewer.GetDashboardProperties()"
     [Provider]="Provider"
     (Saved)="OnPartDialogSaved($event)"
     (Cancelled)="PartDialogMode = null">
@@ -170,12 +179,10 @@ One dialog, on `mj-dialog`, adds a part or edits one. It shows the part type til
 }
 ```
 
-- `Mode` is `'add'` or `'edit'`. In edit mode, `Panel` is the part. Its part type cannot change, so the other type tiles are disabled.
-- `Saved` gives a `DashboardPartDialogResult`: `{ PartType, Config, Title, Icon? }`. Pass it to the viewer's `AddPanel(r.PartType.ID, r.Config, r.Title, r.Icon)` or `UpdatePanelConfig(panel.id, r.Config, r.Title, r.Icon)`, then close the dialog. The dialog does not close itself.
-- The tiles show the active part types by `SortOrder`, with the part type's metadata `Icon`.
-- An empty title gives the part the name of its source. The title field's placeholder shows that name.
-- A query part's refresh interval is one of `QUERY_REFRESH_SECONDS` (30, 60, 300 or 600 seconds).
-- The dialog loads the settings panel that ClassFactory registers under the part type's `ConfigDialogClass`. It passes the panel its `Provider` and sets the panel's `ShowCommonFields` to `false`, so the panel leaves out the title and query options that the dialog shows itself. A part type without a settings panel gets a config that names only its type.
+- `Mode` is `'add'` or `'edit'`. In `'add'` mode, `InitialPartTypeName` (e.g. `'View'`, `'Query'`, `'Artifact'`, `'WebURL'`, `'Component'`) pre-selects the matching tile when routed from the Unified Part Gallery. In `'edit'` mode, `Panel` is the part being edited; if `Panel.partTypeId` is empty (such as Card Grid placements), the dialog matches by `Panel.config.type`.
+- `ComponentConfigPanelComponent` supports **both** Compiled Angular Parts (`ExecutionMode = 'Compiled'`, saving `compiledWidgetClassName` and `driverClass` alongside `MJ: Components.Specification` properties) and Runtime JSX/TSX ComponentSpec Parts (`ExecutionMode = 'Runtime'`, saving `componentName`, `componentNamespace`, and `componentVersion`), while preserving `props` and `inputMappings`.
+- `Saved` gives a `DashboardPartDialogResult`: `{ PartType, Config, Title, Icon? }`. On Golden Layout pass it to `AddPanel` / `UpdatePanelConfig`; on Card Grid pass it to `AddCardGridUserPart` / `UpdateCardGridUserPlacementConfig` (Personal layer) or `AddPartToBaseLayout` / `UpdateBasePlacementConfig` (Org/Role Default layer).
+- `<mj-dashboard-properties-dialog>` edits dashboard-level `Properties` and cross-part `Wires` using `viewer.GetAllPanels()` and `LoadPartInterface(...)` (resolving declared inputs & events across Compiled Angular parts, Runtime ComponentSpecs, Views, Queries, Artifacts, and WebURLs on **both** canvases) and applies them live via `viewer.SetPropertiesAndWires(properties, wires)`.
 
 ### Name Dialog
 
@@ -259,27 +266,30 @@ export class CustomChartPartComponent extends BaseDashboardPart {
 }
 ```
 
-### Card Grid Layout Mode & Unified Widget Rendering
+### Card Grid Layout Mode & Unified Part Platform
 
-In addition to Golden Layout (`layoutMode: 'golden-layout'`, the default), `DashboardConfig` supports an opt-in `layoutMode: 'card-grid'` with a layered `cardGrid` configuration:
+In addition to Golden Layout (`layoutMode: 'golden-layout'`, the default), `DashboardConfig` supports `layoutMode: 'card-grid'` with a layered `cardGrid` configuration — running on the **exact same part runtime** as Golden Layout:
 
-- **Layered Resolution (`ResolveLayeredCardGridLayout`)**: Deterministically selects **one** winning base layout (the highest-priority matching `roleLayouts` entry, else `globalLayout` / `placements`) without merging across roles, merges unlocked user-added placements from `CardGridUserOverrides.addedPlacements`, applies flat per-user overrides keyed by `placementId` while keeping `locked: true` placements immutable, filters `hidden === true`, and sorts deterministically by `order` then `placementId`.
-- **Immutable User-Added Widget Helpers (`AddCardGridUserWidget`, `RemoveCardGridUserWidget`, `ApplyCardGridPlacementOverride`)**: Pure, non-mutating helpers for appending discovered widgets (compiled Angular or runtime `ComponentSpec`) into `CardGridUserOverrides.addedPlacements`, resizing/reordering/hiding unlocked base and user-added placements, and cleanly removing user-added placements and their overrides.
-- **Unified Pluggable Widget Discovery (`DiscoverPluggableWidgets`)**: Combines `ClassFactory` `BaseDashboardPart` compiled widgets matching the target `WidgetSurface` with `Published` + `Approved` `Type = 'Widget'` `MJ: Components` records loaded via batched `RunView` (`ResultType: 'simple'`) and converted via `BuildWidgetDiscoveryFromSpec` (preserving `Language: 'jsx' | 'tsx'`), returning a deterministically sorted, deduplicated catalog.
-- **Reset & Governed User State (`ResetCardGridToDefault`, `UserInfoEngine`)**: Restores the base layout (clearing both `placements` and `addedPlacements`) and deletes stale per-placement overrides and `InteractiveComponents_UserState_Root/dashboard-widget-placement/...` settings via `UserInfoEngine` (never `localStorage`).
-- **Gate G11 Validation (`ValidateCardGridLayout`)**: Verifies widget existence, grid bounds, unique `placementId`s, valid `WidgetSurface` values, `inputMappings`, and static `props` types using `ComponentTypeToValueType` (which parses TypeScript literal unions, nullable/optional unions, `Date`, `boolean`, and `UUID`/`Guid`).
-- **Cached Specs & P10 Transitive Approval (`ComponentSpecCacheService`, `EvaluateTransitiveApproval`)**: Caches `MJ: Components` specs per provider in memory (with `ResultType: 'simple'`, batched lookups, in-flight deduplication, save-event invalidation, and explicit `Invalidate(name, namespace?)`) and enforces `ApprovalStatus === 'Approved'` across root and transitive child dependencies with author-only preview fallback.
-- **Unified P13 Widget Renderer (`ComponentPartComponent`, `WidgetDiscoveryMetadata`)**: Mounts either runtime TSX/JSX `ComponentSpec` widgets or compiled Angular widget classes registered with `MJGlobal.Instance.ClassFactory` (`compiledWidgetClassName`) without additional `DashboardPartType` rows, supplying strongly-typed `WidgetHostProps` from `@memberjunction/interactive-component-types`.
+- **All 5 Part Types on Card Grid (`mountCardGridSlots`)**: Resolves each placement's `PartType.DriverClass` via `ClassFactory` (`GetRegistration` sync + `GetRegistrationAsync` lazy fallback) so Card Grid renders `View`, `Query`, `Artifact`, `WebURL`, and `Component` (both Compiled Angular `BaseDashboardPart` subclasses and Runtime JSX/TSX `ComponentSpec` widgets) with full `PropertyContext`, `WiredEvents`, `PartEvent`, and live `ApplyInputs` updates.
+- **Fluid 12-Column Micro-Grid Sizing**: Responsive 12-column grid with continuous integer column spans (`3..12`), `48px` micro-row height steps (`Auto` or explicit `heightPx` from `144px` to `1152px`, double-click bottom handle to reset to Auto), 2D pointer drag-reorder & resize, adaptive row rebalancing (`ComputeRowRebalanceColSpans`), and CSS `order` single-blueprint drop previews.
+- **Layered Resolution (`ResolveLayeredCardGridLayout`)**: Deterministically selects **one** winning base layout (the highest-priority matching `roleLayouts` entry, else `globalLayout` / `placements`) without merging across roles, merges unlocked user-added placements from `CardGridUserOverrides.addedPlacements`, applies flat per-user overrides keyed by `placementId` (size, order, `startNewRow`, `hidden`, `title`, `icon`, `config`) while keeping `locked: true` placements immutable, filters `hidden === true`, and sorts deterministically by `order` then `placementId`.
+- **Immutable Placement & Config Helpers (`AddCardGridUserWidget`, `AddCardGridUserPart`, `UpdateCardGridUserPlacementConfig`, `RemoveCardGridUserWidget`, `ApplyCardGridPlacementOverride`)**: Pure, non-mutating helpers for adding compiled/runtime widgets OR built-in Data & Views parts (`View`, `Query`, `Artifact`, `WebURL`), editing placement titles/icons/configs/inputMappings, resizing/reordering/hiding unlocked placements, and cleanly removing user-added parts.
+- **Central `MJ: Components` Part Registry & Lazy Loading (`DiscoverPluggableWidgets`)**: Queries `MJ: Components` (`Status = 'Published'`, `ApprovalStatus = 'Approved'`, `Type = 'Widget'`) via batched `RunView` (`ResultType: 'simple'`), reading `ExecutionMode` (`'Compiled' | 'Runtime'`), `DriverClass`, `Application`, and `Specification`, and merges local `ClassFactory` `BaseDashboardPart` registrations. Compiled parts registered in `MJ: Components` lazy-load on demand via `ClassFactory.GetRegistrationAsync(BaseDashboardPart, driverClass)`.
+- **Governed Persistence (`MJ: Dashboard User States`)**: Per-user Card Grid overlays, personal part config overrides, personal properties/wires, last-render thumbnails, and up to 20 saved layout versions (including automatic pre-reset snapshots) persist in `MJ: Dashboard User States` (never `localStorage`).
+- **Card Grid Customize Chrome & Properties**: Unlocked Card Grid placements in Customize mode show a Configure (`fa-sliders`) button (`[data-configure-part="true"]`) that emits `PanelInteraction` `{ action: 'configure-part-requested' }` to open `<mj-dashboard-part-dialog Mode="edit">`. Setting `[ShowCardGridPropertiesButton]="true"` adds a **Properties** button on the floating customize bar that emits `CardGridPropertiesRequested` to open `<mj-dashboard-properties-dialog>`.
+- **Gate G11 Validation (`ValidateCardGridLayout`)**: Verifies widget existence (while allowing built-in Data & Views part types `View`/`Query`/`Artifact`/`WebURL`), grid bounds, unique `placementId`s, valid `WidgetSurface` values, `inputMappings`, and static `props` types using `ComponentTypeToValueType`.
+- **Cached Specs & P10 Transitive Approval (`ComponentSpecCacheService`, `EvaluateTransitiveApproval`)**: Caches `MJ: Components` specs per provider in memory and enforces `ApprovalStatus === 'Approved'` across root and transitive child dependencies with author-only preview fallback.
+- **Unified Component Part Renderer (`ComponentPartComponent`)**: Mounts either runtime TSX/JSX `ComponentSpec` widgets or compiled Angular `BaseDashboardPart` classes resolved by `compiledWidgetClassName` / `driverClass` via `ClassFactory.GetRegistrationAsync`, merging resolved `inputMappings` values into `Panel.config.props` on mount and on live `ApplyInputs` updates.
 
 ### Built-in Part Types
 
-| Part Type | Config Panel | Runtime Part | Description |
-|-----------|-------------|-------------|-------------|
-| Web URL | `WebURLConfigPanelComponent` | `WebURLPartComponent` | Embedded web page via iframe |
-| View | `ViewConfigPanelComponent` | `ViewPartComponent` | MJ Entity View grid/cards |
-| Query | `QueryConfigPanelComponent` | `QueryPartComponent` | MJ Query results display |
-| Artifact | `ArtifactConfigPanelComponent` | `ArtifactPartComponent` | Conversation artifact viewer |
-| Component | `ComponentConfigPanelComponent` | `ComponentPartComponent` | Interactive React component (`MJ: Components`) |
+| Part Type | Config Panel | Runtime Part | Supported Canvases | Description |
+|-----------|-------------|-------------|-------------------|-------------|
+| Web URL | `WebURLConfigPanelComponent` | `WebURLPartComponent` | Card Grid + Golden Layout | Embedded web page via iframe with `{Placeholder}` input mappings |
+| View | `ViewConfigPanelComponent` | `ViewPartComponent` | Card Grid + Golden Layout | MJ Entity View grid/cards (`RecordSelected` events & mapped inputs) |
+| Query | `QueryConfigPanelComponent` | `QueryPartComponent` | Card Grid + Golden Layout | MJ Saved Query results (`RowSelected` events & mapped parameters) |
+| Artifact | `ArtifactConfigPanelComponent` | `ArtifactPartComponent` | Card Grid + Golden Layout | AI conversation artifact viewer |
+| Component | `ComponentConfigPanelComponent` | `ComponentPartComponent` | Card Grid + Golden Layout | Compiled Angular (`DriverClass`) AND Runtime JSX/TSX (`ComponentSpec`) parts from `MJ: Components` |
 
 ## Component Reference
 

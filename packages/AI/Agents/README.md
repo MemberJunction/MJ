@@ -380,9 +380,22 @@ The agent-facing surface is intentionally trivial ("remember this") — the fram
 - **Per-run cap** (default 5) and within-run idempotency hashing
 - **Provenance + TTL** — notes land with `Status='Provisional'`, `AuthorType='Agent'`, source run/conversation stamped, and a 7-day `ExpiresAt` safety net
 
-Provisional notes are **immediately injectable** into future runs — rendered first with `(provisional)` labels, per-note recorded dates (`[Preference, 2026-06-10] …`, so the policy's most-recent-wins tiebreaker is resolvable), and recency-wins precedence (a just-stated preference beats stale vetted memory) — and are later hardened or pruned by MemoryManagerAgent's hardening pass (below). Every write is recorded as a `Tool` run step, and outcomes are reported back to the agent in an expiring conversation message so it doesn't re-emit. Writes execute sequentially by design: each save syncs the in-memory vector store that the next write's dedupe check reads.
+Provisional notes are **immediately injectable** into future runs — rendered with `(provisional)` labels, per-note recorded dates (`[Preference, 2026-06-10] …`, so the policy's most-recent-wins tiebreaker is resolvable), and 5-tier `<memory_policy>` precedence — and are later hardened or pruned by MemoryManagerAgent's hardening pass (below). Every write is recorded as a `Tool` run step, and outcomes are reported back to the agent in an expiring conversation message so it doesn't re-emit. Writes execute sequentially by design: each save syncs the in-memory vector store that the next write's dedupe check reads.
 
 For the full design see [`plans/agent-inflight-memory-writes.md`](../../../plans/agent-inflight-memory-writes.md); end-to-end verification harness at [`scripts/memory-write-smoke.ts`](./scripts/memory-write-smoke.ts).
+
+### AgentContextInjector (Two-Lane Selection & 5-Tier Memory Precedence)
+
+`AgentContextInjector` ([`src/agent-context-injector.ts`](./src/agent-context-injector.ts)) retrieves and formats scoped `MJ: AI Agent Notes` using **Two-Lane Selection** (on both `getNotesViaSemanticSearch` and `queryNotesWithScoping`) and **5-Tier `<memory_policy>` Precedence** (preserving `SharedOnly`, `IsInjectableNoteStatus`, secondary scope filtering, and per-user FLS projection including `IsCanonical` and `AuthorType`):
+
+1. **Lane 1 — Canon Lane (`maxCanonNotes`, default `2`, bounded by `maxNotes`):** Reserves top-$K$ slots for in-scope `IsCanonical = true` notes clearing `minCanonSimilarity = 0.45`, plus always-on in-scope `IsCanonical = true` + `Type = 'Constraint'` notes scoped to `params.agentId`, preventing terse canonical rules from being crowded out by higher-similarity or newer preference notes.
+2. **Lane 2 — Dynamic Lane:** Fills remaining `maxNotes - canonSelected.length` slots (deduplicated against Lane 1) using authority-boosted scoring: `CosineSim + (IsCanonical ? 0.15 : 0) + (AuthorType === 'User' ? 0.05 : 0) + (Status === 'Provisional' && age < 24h ? 0.04 : 0)`.
+3. **5-Tier `<memory_policy>` Precedence (`FormatNotesForInjection`):**
+   - **Tier 1:** Canonical Constraints (`IsCanonical = true`, `Type = 'Constraint'`) — non-negotiable organizational rules
+   - **Tier 2:** Current User Message — overrides all non-constraint stored memory
+   - **Tier 3:** Canonical Context / Domain Canon (`IsCanonical = true`, non-Constraint)
+   - **Tier 4:** Provisional In-Flight Notes (`Status = 'Provisional'`, non-canonical) — outrank older non-canonical `AuthorType = 'User'` personal notes
+   - **Tier 5:** Established Non-Canonical Active Notes — ordered by `AuthorType` (`'User'` > `'MemoryManager'`), then 8-level scope specificity, then recency
 
 ### MemoryManagerAgent
 
@@ -402,10 +415,10 @@ When invoked in maintenance mode, MemoryManagerAgent runs an end-to-end pipeline
 
 - **Clustering** — groups semantically similar notes by cosine similarity. The clustering threshold is `0.60` (intentionally broad — the LLM is the final arbiter for ambiguous clusters during the consolidate phase).
 - **Cluster splitting** — `splitOversizedCluster` breaks any cluster larger than 7 notes so the consolidation prompt stays focused.
-- **Drift prevention** — `maxConsolidationCount = 3` caps the number of times any one note can be folded into successor consolidations. When a cluster reaches the cap, anchored-mode drilling resolves the original sources via `DerivedFromNoteIDs` so consolidation operates on the underlying facts rather than re-summarizing summaries.
-- **Consolidate** — the LLM generates a merged note for each cluster. The pipeline records `DerivedFromNoteIDs`, increments `ConsolidationCount`, and revokes source notes with `ConsolidatedIntoNoteID` back-links to preserve provenance.
+- **Drift prevention & relational lineage** — `maxConsolidationCount = 3` caps the number of times any one note can be folded into successor consolidations. When a cluster reaches the cap, [`src/memory-note-sources.ts`](./src/memory-note-sources.ts) (`ResolveOriginalSources`) walks relational `MJ: AI Agent Note Sources` edges via batched `RunView` (`ResultType: 'simple'`, `IN (...)` queries) with visited-set cycle and depth guards (`MAX_SOURCE_RESOLUTION_DEPTH = 10`), falling back to legacy `DerivedFromNoteIDs` JSON only for notes without relational rows.
+- **Consolidate** — the LLM generates a merged note for each cluster. `PersistNoteSources` persists relational `MJ: AI Agent Note Sources` rows (`RelationshipType = 'Consolidated From'`, 0-based `Sequence`), while preserving legacy `DerivedFromNoteIDs` JSON compatibility, incrementing `ConsolidationCount`, and revoking source notes with `ConsolidatedIntoNoteID` back-links.
 - **Verify Consolidation Output** — post-check phase (`verifyConsolidationOutput`) confirms entity-attribute coverage hasn't been lost in the merge; reports `entitiesChecked` and `entitiesMissing`.
-- **Contradiction detection** — extracts entity-attribute-value triples across active notes, flags conflicting values, and resolves contradictions by revoking the older or lower-importance side.
+- **Contradiction detection & superseding** — extracts entity-attribute-value triples across active notes, flags conflicting values, and resolves contradictions by revoking the superseded note and persisting a relational `MJ: AI Agent Note Sources` row (`RelationshipType = 'Supersedes'`, also recorded when extraction-time `mergeWithExistingIds` revokes in-scope targets).
 - **Ebbinghaus decay archival** — applies a forgetting curve to the importance score over time; low-importance notes that haven't been retrieved are archived. `ProtectionTier` modulates the decay rate.
 - **Protection tiers** — `Immutable` / `Protected` / `Standard` / `Ephemeral`. Immutable notes are never modified; Protected notes are excluded from consolidation but still age normally; Ephemeral notes decay faster.
 - **Outlier auto-promotion** — notes whose semantic uniqueness lands in the 95th percentile are auto-promoted to `Protected` so they aren't swallowed by future consolidations.
@@ -852,3 +865,10 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - `@memberjunction/core-entities` -- Generated entity classes
 - `@memberjunction/global` -- Class factory (`@RegisterClass`), `BaseSingleton`, and global utilities
 - `lodash` -- Utility functions
+
+## MemoryManagerAgent Reliability & Scope Guarantees
+
+- **Maintenance Window Accounting**: Daily/hourly maintenance cadence keys off the most recent completed run that actually performed maintenance (`maintenanceRan: true` in `FinalPayload` or completed `'Consolidate Related Notes'` step), preventing frequent extraction runs from starving daily maintenance.
+- **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
+- **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
+- **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.

@@ -1307,6 +1307,8 @@ const limitsTuningSchema = z.object({
   MaxAgentsOfferedInDraft: z.number().int().positive().optional(),
   maxStepsPerSignal: z.number().int().positive().optional(),
   MaxStepsPerSignal: z.number().int().positive().optional(),
+  queryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+  QueryApprovalRecordingWaitMs: z.number().int().positive().optional(),
 }).passthrough();
 
 /**
