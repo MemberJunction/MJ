@@ -33,7 +33,7 @@
     "@memberjunction/ng-test-utils": "6.3.0-edge.2",
     "@playwright/test": "^1.58.1",
     "@types/node": "24.10.11",
-    "esbuild": "^0.27.2",
+    "esbuild": "^0.28.2",
     "tsx": "^4.21.0",
     "vitest": "^4.0.18"
   },
