@@ -108,110 +108,46 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
         });
     });
 
-    describe('ISJSON and JSON_VALUE on PostgreSQL 16+ (pg_input_is_valid)', () => {
-        const t16 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 16);
+    describe('ISJSON and JSON_VALUE (real PostgreSQL JSONB parse, zero regex, no version branch — Finding 170)', () => {
+        it('leaves ServerMajorVersion as null when unprobed (unknown is never coerced to 14)', () => {
+            const unprobed = new PostgreSQLDataProvider();
+            expect(unprobed.ServerVersionNum).toBeNull();
+            expect(unprobed.ServerMajorVersion).toBeNull();
+        });
 
-        it('translates ISJSON using pg_input_is_valid on PG 16+', () => {
-            const out = t16(`ISJSON("Configuration") = 1`);
+        it('translates ISJSON using pg_input_is_valid unconditionally', () => {
+            const out = t(`ISJSON("Configuration") = 1`);
             expect(out).toBe(
                 `(CASE WHEN ("Configuration") IS NULL THEN NULL WHEN pg_input_is_valid(("Configuration")::text, 'jsonb') AND left(btrim(("Configuration")::text), 1) IN ('{', '[') THEN 1 ELSE 0 END) = 1`,
             );
         });
 
-        it('translates single-level and nested JSON_VALUE with pg_input_is_valid guard on PG 16+', () => {
-            expect(t16(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN ("Configuration") IS NOT NULL AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`,
+        it('translates single-level and nested JSON_VALUE to plain ::jsonb #>> ARRAY[...] without altering semantics for other callers', () => {
+            expect(t(`JSON_VALUE("Configuration", '$.Enabled') = 'true'`)).toBe(
+                `(CASE WHEN ("Configuration") IS NOT NULL THEN (("Configuration")::jsonb #>> ARRAY['Enabled']) ELSE NULL END) = 'true'`,
             );
-            expect(t16(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
-                `(CASE WHEN ("Configuration") IS NOT NULL AND pg_input_is_valid(("Configuration")::text, 'jsonb') THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
+            expect(t(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') = 'true'`)).toBe(
+                `(CASE WHEN ("Configuration") IS NOT NULL THEN (("Configuration")::jsonb #>> ARRAY['GraphOverlay', 'Enabled']) ELSE NULL END) = 'true'`,
             );
         });
 
-        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid so {oops never throws on PG 16+', () => {
-            const out = t16(
+        it('guards CASE WHEN ISJSON(...) = 1 THEN JSON_VALUE(...) ELSE NULL END with pg_input_is_valid and zero regex', () => {
+            const out = t(
                 `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
             );
             expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
+            expect(out).not.toContain('regexp_match');
             expect(out).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
             expect(out).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
         });
 
         it('leaves complex unsupported JSON paths verbatim', () => {
-            expect(t16(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`))
+            expect(t(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`))
                 .toBe(`JSON_VALUE("Configuration", '$.items[0].name') = 'x'`);
-        });
-    });
-
-    describe('ISJSON and JSON_VALUE on PostgreSQL 14 & 15 (zero pg_input_is_valid, zero ::jsonb cast)', () => {
-        const t14 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 14);
-        const t15 = (sql: string) => provider.TranslateTSQLDateFunctions(sql, 15);
-
-        it('defaults conservatively to PG 14/15-safe translation when server version is not confirmed >= 16', () => {
-            const unprobed = new PostgreSQLDataProvider();
-            expect(unprobed.ServerVersionNum).toBeNull();
-            expect(unprobed.ServerMajorVersion).toBe(14);
-            const out = unprobed.TranslateTSQLDateFunctions(
-                `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`,
-            );
-            expect(out).not.toContain('pg_input_is_valid');
-            expect(out).not.toContain('::jsonb');
-            expect(out).toContain('regexp_match');
-        });
-
-        it('emits zero pg_input_is_valid and zero ::jsonb casts on both PG 14 and PG 15', () => {
-            const clause = `CASE WHEN ISJSON("Configuration") = 1 THEN JSON_VALUE("Configuration", '$.GraphOverlay.Enabled') ELSE NULL END = 'true'`;
-            for (const out of [t14(clause), t15(clause)]) {
-                expect(out).not.toMatch(/\b(ISJSON|JSON_VALUE)\b/i);
-                expect(out).not.toContain('pg_input_is_valid');
-                expect(out).not.toContain('::jsonb');
-                expect(out).toContain(`left(btrim(("Configuration")::text), 1) = '{' AND right(btrim(("Configuration")::text), 1) = '}'`);
-                expect(out).toContain('regexp_match');
-            }
-        });
-
-        it('extracts expected values and safely returns null on malformed strings ({oops, not-json, {bad}) using the emitted PG 14/15 regex', () => {
-            const out = t14(`JSON_VALUE("Configuration", '$.GraphOverlay.Enabled')`);
-            const match = out.match(/regexp_match\(\("Configuration"\)::text, '([^']+)'\)/);
-            expect(match).not.toBeNull();
-            const regex = new RegExp(match![1]);
-            const evalVal = (raw: string): string | null => {
-                const trimmed = raw.trim();
-                if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-                const m = regex.exec(raw);
-                return m ? (m[1] ?? m[2] ?? null) : null;
-            };
-
-            expect(evalVal('{oops')).toBeNull();
-            expect(evalVal('not-json')).toBeNull();
-            expect(evalVal('{bad: json}')).toBeNull();
-            expect(evalVal('{"GraphOverlay":{"Enabled":true')).toBeNull();
-            expect(evalVal('{"OtherFeature":{"Enabled":true}}')).toBeNull();
-            expect(evalVal('{"GraphOverlay":{"Note":"\\"Enabled\\":true"}}')).toBeNull();
-            expect(evalVal('{"GraphOverlay":{"Enabled":false,"EnableGraphOverlay":true}}')).toBe('false');
-            expect(evalVal('{"GraphOverlay":{"Enabled":true}}')).toBe('true');
-            expect(evalVal('{"GraphOverlay":{"TargetGraphs":[{"GraphID":"aaa"}],"Enabled":true}}')).toBe('true');
-            expect(evalVal('{"Other":{"Enabled":false},"GraphOverlay":{"SynthesizerKey":"k","Enabled":true}}')).toBe('true');
-        });
-
-        it('extracts string values like ExtractionPromptName and ignores JSON null via the PG 14/15 regex', () => {
-            const out = t14(`JSON_VALUE(cs."Configuration", '$.GraphOverlay.ExtractionPromptName')`);
-            const match = out.match(/regexp_match\(\(cs\."Configuration"\)::text, '([^']+)'\)/);
-            expect(match).not.toBeNull();
-            const regex = new RegExp(match![1]);
-            const evalVal = (raw: string): string | null => {
-                const m = regex.exec(raw);
-                return m ? (m[1] ?? m[2] ?? null) : null;
-            };
-
-            expect(evalVal('{"GraphOverlay":{"Enabled":true,"ExtractionPromptName":"W1B14 Isolated Prompt abc"}}')).toBe(
-                'W1B14 Isolated Prompt abc',
-            );
-            expect(evalVal('{"GraphOverlay":{"Enabled":true,"ExtractionPromptName":null}}')).toBeNull();
-            expect(evalVal('{oops')).toBeNull();
         });
 
         it('ignores ISJSON inside single-quoted string literals', () => {
-            expect(t14(`Note = 'ISJSON(x) = 1' AND ISJSON("Cfg") = 1`))
+            expect(t(`Note = 'ISJSON(x) = 1' AND ISJSON("Cfg") = 1`))
                 .toContain(`Note = 'ISJSON(x) = 1' AND (CASE WHEN ("Cfg") IS NULL`);
         });
     });
@@ -254,10 +190,11 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             ` WHERE [Name] = 'GraphOverlay:RetryNotBefore' AND [Value] LIKE '____-__-__T__:__:__%'` +
             ` AND LEFT([Value], 19) > CONVERT(VARCHAR(19), GETUTCDATE(), 126) AND LEFT([Value], 19) <= '9999-12-31T23:59:59')`;
 
-        it('translates the full ScopeFilter cleanly on PG 16+ using pg_input_is_valid and zero TRY_CAST', () => {
+        it('translates the full ScopeFilter cleanly using pg_input_is_valid, plain ::jsonb, and zero TRY_CAST or regex', () => {
             const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
-            const translated = provider.TranslateTSQLDateFunctions(bracketQuoted, 16);
+            const translated = provider.TranslateTSQLDateFunctions(bracketQuoted);
             expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|CONVERT|GETUTCDATE)\b/i);
+            expect(translated).not.toContain('regexp_match');
             expect(translated).toContain(`pg_input_is_valid(("Configuration")::text, 'jsonb')`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'Enabled']`);
             expect(translated).toContain(`#>> ARRAY['GraphOverlay', 'ExtractionPromptName']`);
@@ -270,22 +207,6 @@ describe('PostgreSQLDataProvider.translateTSQLDateFunctions', () => {
             expect(autoQuoted).not.toContain('"to_char"');
             expect(autoQuoted).not.toContain('"pg_input_is_valid"');
             expect(autoQuoted).toContain(`ARRAY['GraphOverlay', 'Enabled']`);
-        });
-
-        it('translates the full ScopeFilter cleanly on PG 14 & 15 with zero pg_input_is_valid, zero ::jsonb, and zero TRY_CAST', () => {
-            const bracketQuoted = rawFilter.replace(/\[(\w[\w\s]*)\]/g, '"$1"');
-            const translated = provider.TranslateTSQLDateFunctions(bracketQuoted, 14);
-            expect(translated).not.toMatch(/\b(ISJSON|JSON_VALUE|TRY_CAST|CONVERT|GETUTCDATE)\b/i);
-            expect(translated).not.toContain('pg_input_is_valid');
-            expect(translated).not.toContain('::jsonb');
-            expect(translated).toContain('regexp_match');
-            expect(translated).toContain(`to_char(((NOW() AT TIME ZONE 'UTC')), 'YYYY-MM-DD"T"HH24:MI:SS')`);
-
-            const autoQuoted = provider.AutoQuoteIdentifiers(`SELECT "ID" FROM __mj."vwContentItems" WHERE ${translated}`);
-            expect(autoQuoted).not.toContain('"regexp_match"');
-            expect(autoQuoted).not.toContain('"COALESCE"');
-            expect(autoQuoted).not.toContain('"to_char"');
-            expect(autoQuoted).not.toContain('"pg_input_is_valid"');
         });
     });
 });

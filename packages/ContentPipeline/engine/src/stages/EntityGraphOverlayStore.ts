@@ -41,7 +41,7 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
-import { LookupRejectedConceptsByNameOrSynonym } from '../graph/CanonEmbeddingConfig.js';
+import { LoadRejectedConceptIDs, LookupRejectedConceptsByNameOrSynonym } from '../graph/CanonEmbeddingConfig.js';
 import { RunWithSuppressedConceptVectorSync } from '../graph/CanonVectorSyncService.js';
 import {
     type ConceptReadabilityMemo,
@@ -142,16 +142,17 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     }
 
     /**
-     * Looks up `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any entry in `Synonyms`
-     * matches any entry in `candidateNames` case-insensitively (D68). Throws on failed DB read.
+     * Targeted batched lookup of `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any
+     * entry in `Synonyms` matches any entry in `candidateTerms` (candidate names and synonyms)
+     * case-insensitively (D68, Finding 171). Never scans the full graph. Throws on failed DB read.
      */
     public async LookupRejectedConceptsByNameOrSynonym(
         graphID: string,
-        candidateNames: readonly string[],
+        candidateTerms: readonly string[],
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ExistingGraphConceptSeed[]> {
-        const matches = await LookupRejectedConceptsByNameOrSynonym(graphID, candidateNames, provider, contextUser);
+        const matches = await LookupRejectedConceptsByNameOrSynonym(graphID, candidateTerms, provider, contextUser);
         return matches.map((m) => ({
             ConceptID: m.ConceptID,
             Name: m.Name,
@@ -960,6 +961,17 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
 
     private resolveEdgeTypeID(graphID: string, edgeTypeName: string): string | null {
         return this.edgeTypesByNameByGraphCache.Get(graphID)?.get(NormalizeGraphEdgeTypeName(edgeTypeName)) ?? null;
+    }
+
+    /** Queries authoritative DB `Status = 'Rejected'` IDs for `conceptIDs` in `graphID` (D68, Finding 176). */
+    public async LoadRejectedConceptIDs(
+        graphID: string,
+        conceptIDs: readonly string[],
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[],
+    ): Promise<UUIDSet> {
+        return LoadRejectedConceptIDs(graphID, conceptIDs, provider, contextUser, concepts);
     }
 
     private resolveEndpointRecordID(graphID: string, rawID: string): string | null {

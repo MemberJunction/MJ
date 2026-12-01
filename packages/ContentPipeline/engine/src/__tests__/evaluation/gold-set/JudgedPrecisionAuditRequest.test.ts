@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentRequestEntity } from '@memberjunction/core-entities';
 import {
-    AUDIT_PASSAGE_NOT_FOUND_PREFIX,
     AUDIT_SAMPLE_IDENTITY_SCHEMA_VERSION,
     BuildAuditQuestionID,
     BuildAuditSampleIdentity,
@@ -17,7 +16,13 @@ import {
     ReadJudgedPrecisionAuditReport,
     type AuditRequestRecordView,
 } from '../../../evaluation/gold-set/JudgedPrecisionAuditRequest.js';
+import {
+    EvaluateExtractionPrecisionWithJudge,
+    SelectSectionForJudgedItem,
+    type IExtractionJudgeRunner,
+} from '../../../evaluation/gold-set/JudgedPrecisionEvaluator.js';
 import type { JudgedPrecisionSnapshot } from '../../../evaluation/gold-set/ModelTierConfig.js';
+import type { RealPipelineGoldCorpus } from '../../../evaluation/gold-set/RealPipelineExtractionRunner.js';
 
 const MOCK_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward' } as UserInfo;
 const OTHER_USER_ID = '22222222-2222-4222-8222-222222222222';
@@ -197,7 +202,9 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
             ['doc-1', 'Members receive a 60-day Dues Grace Period.'],
             ['doc-2', '   \n\t  '],
         ]);
-        expect(() => BuildBlindAuditSampleItems(snapshot, emptyDocs)).toThrow(/empty or whitespace-only source passage/i);
+        expect(() => BuildBlindAuditSampleItems(snapshot, emptyDocs)).toThrow(
+            /D69 audit request refused.*empty or whitespace-only/i,
+        );
 
         // RaiseJudgedPrecisionAuditRequest refuses to save without querying DB
         const runViewMock = makeMetadataRunViewMock();
@@ -208,7 +215,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
                 MOCK_USER,
                 asProvider({ RunView: runViewMock, GetEntityObject: getEntityMock }),
             ),
-        ).rejects.toThrow(/empty or whitespace-only source passage/i);
+        ).rejects.toThrow(/D69 audit request refused.*empty or whitespace-only/i);
         expect(runViewMock).not.toHaveBeenCalled();
         expect(getEntityMock).not.toHaveBeenCalled();
     });
@@ -513,7 +520,121 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(completed.Comparisons).toHaveLength(2);
     });
 
-    it('uses structured concept/edge parts without parsing Label and marks Passage not found instead of returning an arbitrary slice (Finding 169)', () => {
+    it('presents the EXACT verdict.SourcePassage shown to the judge blindly and refuses raising when ANY item lacks a passage (Finding 173)', async () => {
+        const sectionAlpha = '## Alpha Policy\n' + 'Unrelated background prose for Alpha section. '.repeat(220);
+        const sectionGrace =
+            '## Dues Grace Period Policy\nMembers receive a 60-day Dues Grace Period after invoice issuance. The Billing Guide describes Dues Grace Period enforcement.';
+        const sectionOmega = '## Omega Appendix\n' + 'Trailing archival appendix notes for Omega section. '.repeat(220);
+        const multiSectionDoc = `${sectionAlpha}\n\n${sectionGrace}\n\n${sectionOmega}`;
+
+        // 1. SelectSectionForJudgedItem selects the matching markdown section via structured terms (zero label parsing).
+        const selectedForConcept = SelectSectionForJudgedItem(multiSectionDoc, ['Dues Grace Period']);
+        expect(selectedForConcept).toBe(sectionGrace);
+
+        const selectedForEdge = SelectSectionForJudgedItem(multiSectionDoc, ['Billing Guide', 'Dues Grace Period', 'Describes']);
+        expect(selectedForEdge).toBe(sectionGrace);
+
+        // Token-overlap fallback selects the best-matching section when no term appears verbatim.
+        const selectedByTokens = SelectSectionForJudgedItem(multiSectionDoc, ['Grace Renewal Enforcement'], 12_000, [
+            'invoice issuance policy',
+        ]);
+        expect(selectedByTokens).toBe(sectionGrace);
+
+        // Short document or no markdown headings returns the full document text (never empty, never arbitrary prefix).
+        const shortDoc = 'Short guide without headings mentioning Dues Grace Period.';
+        expect(SelectSectionForJudgedItem(shortDoc, ['Unmatched Term'])).toBe(shortDoc);
+        const longNoHeadingDoc = 'Plain prose without markdown headings. '.repeat(400);
+        expect(SelectSectionForJudgedItem(longNoHeadingDoc, ['Unmatched Term'])).toBe(longNoHeadingDoc.trim());
+
+        // 2. End-to-end: EvaluateExtractionPrecisionWithJudge passes the EXACT SourcePassage to the judge AND records it on every verdict.
+        const seenByJudge = new Map<string, string>();
+        const corpus: RealPipelineGoldCorpus = {
+            CorpusName: 'D69-Finding173-Corpus',
+            Version: '1.0.0',
+            Documents: [
+                {
+                    DocumentID: 'doc-multi',
+                    Title: 'Multi-Section Governance Guide',
+                    Domain: 'Governance & Policy',
+                    ContentSourceID: 'src-1',
+                    ContentSourceName: 'Guides',
+                    AuthorityTier: 'ExecutiveSOP',
+                    RepoRelativePath: 'guides/multi.md',
+                    Chunks: [],
+                    RawMarkdown: multiSectionDoc,
+                    Concepts: [],
+                    Edges: [],
+                },
+            ],
+        };
+        const judgeRunner: IExtractionJudgeRunner = {
+            ConfigurationName: 'Canon Extraction Judge',
+            ConfigurationID: '8AB014FB-C07A-4753-BB4B-17F8A1304D29',
+            PromptName: 'Graph Extraction Judge',
+            JudgeModelName: 'GPT-6.2 Sol',
+            JudgeVendorName: 'OpenAI',
+            JudgeItem: async (input) => {
+                seenByJudge.set(`${input.ItemKind}:${input.CandidateDetailsJson}`, input.DocumentText);
+                return {
+                    Verdict: {
+                        Supported: true,
+                        Confidence: 0.94,
+                        Rationale: 'SECRET_FINDING_173_RATIONALE',
+                        EvidenceQuote: 'SECRET_FINDING_173_QUOTE',
+                    },
+                    PromptRunID: `pr-${input.ItemKind}`,
+                    CostUSD: 0.002,
+                };
+            },
+        };
+        const judgedSnapshot = await EvaluateExtractionPrecisionWithJudge(
+            corpus,
+            [
+                {
+                    DocumentID: 'doc-multi',
+                    Concepts: [{ Name: 'Dues Grace Period', ConceptType: 'Policy' }],
+                    Edges: [{ SourceName: 'Billing Guide', EdgeTypeName: 'Describes', TargetName: 'Dues Grace Period' }],
+                },
+            ],
+            {
+                RepoRoot: process.cwd(),
+                ExtractorTier: 'STRONG',
+                ExtractorModelName: 'Gemini 4 Neon',
+                ExtractorVendorNames: ['Google'],
+                SampleSeed: 'finding-173-seed',
+                JudgeRunner: judgeRunner,
+            },
+        );
+        expect(judgedSnapshot.Verdicts).toHaveLength(2);
+        for (const verdict of judgedSnapshot.Verdicts) {
+            expect(verdict.SourcePassage).toBe(sectionGrace);
+        }
+        for (const textShownToJudge of seenByJudge.values()) {
+            expect(textShownToJudge).toBe(sectionGrace);
+        }
+
+        // 3. Blind audit presents that IDENTICAL SourcePassage even without DocumentTextsByID, with ZERO judge leak.
+        const blindItems = BuildBlindAuditSampleItems({
+            ...judgedSnapshot,
+            HumanAuditSampleIndices: [0, 1],
+        });
+        expect(blindItems).toHaveLength(2);
+        expect(blindItems[0].DocumentPassage).toBe(sectionGrace);
+        expect(blindItems[1].DocumentPassage).toBe(sectionGrace);
+        const { RequestText, ResponseSchema } = BuildJudgedPrecisionAuditFormAndRequest(
+            { ...judgedSnapshot, HumanAuditSampleIndices: [0, 1] },
+            blindItems,
+        );
+        const serialized = `${RequestText}\n${JSON.stringify(ResponseSchema)}`;
+        expect(RequestText).toContain(sectionGrace);
+        expect(ResponseSchema.questions[0].helpText).toContain(sectionGrace);
+        expect(serialized).not.toContain('SECRET_FINDING_173_RATIONALE');
+        expect(serialized).not.toContain('SECRET_FINDING_173_QUOTE');
+        expect(serialized).not.toContain('GPT-6.2 Sol');
+        expect(serialized).not.toContain('0.94');
+        expect(serialized).not.toContain('Passage not found:');
+
+        // 4. Legacy snapshot without SourcePassage: refuses to raise when no term matches in a long document (NEVER emits "Passage not found:").
         const edgeTerms = BuildAuditSearchTerms({
             ItemKind: 'edge',
             Label: 'Unparsed Arbitrary Display Label',
@@ -525,19 +646,51 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
 
         const longDoc = `${'Introductory filler text. '.repeat(200)}Target section mentions Dues Grace Period in detail.${' Trailing filler text.'.repeat(200)}`;
         const centered = ExtractSourcePassageForAuditItem(longDoc, edgeTerms, 240);
+        expect(centered).not.toBeNull();
         expect(centered).toContain('Dues Grace Period');
-        expect(centered.startsWith(AUDIT_PASSAGE_NOT_FOUND_PREFIX)).toBe(false);
+        expect(ExtractSourcePassageForAuditItem(longDoc, ['Nonexistent Governance Rule'], 240)).toBeNull();
 
-        // When no term appears in a long document, emit explicit "Passage not found:" notice (never an arbitrary prefix slice).
-        const notFound = ExtractSourcePassageForAuditItem(longDoc, ['Nonexistent Governance Rule'], 240);
-        expect(notFound.startsWith(AUDIT_PASSAGE_NOT_FOUND_PREFIX)).toBe(true);
-        expect(notFound).not.toContain('Introductory filler text');
+        const unmatchedLegacySnapshot = makeSnapshot({
+            HumanAuditSampleIndices: [0],
+            Verdicts: [
+                {
+                    ...makeSnapshot().Verdicts[0],
+                    Label: 'Nonexistent Governance Rule',
+                    ConceptName: 'Nonexistent Governance Rule',
+                    SourcePassage: undefined,
+                },
+            ],
+        });
+        const longUnmatchedDocs = new Map<string, string>([['doc-1', longDoc]]);
+        expect(() => BuildBlindAuditSampleItems(unmatchedLegacySnapshot, longUnmatchedDocs)).toThrow(
+            /D69 audit request refused.*has no source passage/i,
+        );
+        const runViewMock = makeMetadataRunViewMock();
+        const getEntityMock = vi.fn();
+        await expect(
+            RaiseJudgedPrecisionAuditRequest(
+                { Snapshot: unmatchedLegacySnapshot, DocumentTextsByID: longUnmatchedDocs },
+                MOCK_USER,
+                asProvider({ RunView: runViewMock, GetEntityObject: getEntityMock }),
+            ),
+        ).rejects.toThrow(/D69 audit request refused.*has no source passage/i);
+        expect(runViewMock).not.toHaveBeenCalled();
+        expect(getEntityMock).not.toHaveBeenCalled();
 
-        // Pathological bracket/whitespace input runs in linear time (zero ReDoS).
+        // Explicit whitespace-only SourcePassage is also refused immediately without creating a DB row.
+        const blankSourcePassageSnapshot = makeSnapshot({
+            HumanAuditSampleIndices: [0],
+            Verdicts: [{ ...makeSnapshot().Verdicts[0], SourcePassage: '   \n\t  ' }],
+        });
+        expect(() => BuildBlindAuditSampleItems(blankSourcePassageSnapshot, makeDocTexts())).toThrow(
+            /D69 audit request refused.*has no source passage/i,
+        );
+
+        // 5. Pathological bracket/whitespace input runs in linear time (zero ReDoS) in BOTH helpers.
         const adversarial = `${'['.repeat(5000)}${'\t'.repeat(5000)}`;
         const t0 = Date.now();
-        const advResult = ExtractSourcePassageForAuditItem(longDoc, [adversarial], 240);
+        expect(ExtractSourcePassageForAuditItem(longDoc, [adversarial], 240)).toBeNull();
+        expect(SelectSectionForJudgedItem(multiSectionDoc, [adversarial])).toBe(multiSectionDoc.trim());
         expect(Date.now() - t0).toBeLessThan(100);
-        expect(advResult.startsWith(AUDIT_PASSAGE_NOT_FOUND_PREFIX)).toBe(true);
     });
 });

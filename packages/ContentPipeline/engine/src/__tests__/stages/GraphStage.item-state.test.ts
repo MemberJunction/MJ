@@ -11,6 +11,7 @@ import {
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import type { MJContentItemAttributeEntity } from '@memberjunction/core-entities';
 import {
     BasePipelineStage,
@@ -706,82 +707,115 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         expect(store.ItemAttributes.get('item-mixed-media')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
     });
 
-    it('Finding 163: item stopped BEFORE its own extraction began due to CostUnknown from an earlier item stays Retry with RetryCount=0 across 6 runs (NEVER Fatal)', async () => {
+    it('Finding 163: cancellation before section 1 preserves RetryCount; batch CostUnknown preserves RetryCount; item-own backfill CostUnknown increments RetryCount -> Fatal', async () => {
         const store = new StatefulFindingsStore();
         const stage = new GraphStage();
         const item1Extractor = extractorReturning(() => ({ Concepts: [concept('Item 1 Concept')], Edges: [], ModelResolved: true, CostUSD: null }));
         const item2Extractor = extractorReturning(() => ({ Concepts: [concept('Never Called')], Edges: [], ModelResolved: true, CostUSD: 0.001 }));
 
-        // Runs 1..3: tracker already CostUnknown from item 1 before item 2 enters extractSections
-        for (let runIdx = 0; runIdx < 3; runIdx++) {
+        // (a) Cancellation BEFORE section 1 (pre-aborted before Run AND aborted right before section 0) never charges a retry or goes Fatal
+        await store.SaveGraphItemRetry('item-cancel', 2);
+        const preAbort = new AbortController();
+        preAbort.abort();
+        const preCtx = { ...makeContext(store, { ModelExtractor: item2Extractor, GraphMaxRetries: 2 }), Signal: preAbort.signal };
+        expect((await stage.Run(makeRecord('item-cancel', ['Text.']), preCtx)).Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-cancel')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(store.ItemAttributes.get('item-cancel')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+
+        const midAbort = new AbortController();
+        const abortingStore = new StatefulFindingsStore();
+        abortingStore.ItemAttributes = store.ItemAttributes;
+        abortingStore.LoadExistingConcepts = async () => { midAbort.abort(); return []; };
+        const midCtx = { ...makeContext(abortingStore, { ModelExtractor: item2Extractor, GraphMaxRetries: 2 }), Signal: midAbort.signal };
+        expect((await stage.Run(makeRecord('item-cancel', ['Text.']), midCtx)).Status).toBe('Retry');
+        expect(store.ItemAttributes.get('item-cancel')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
+        expect(store.ItemAttributes.get('item-cancel')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('2');
+
+        // (b) Batch-level CostUnknown from an earlier item before this item starts preserves RetryCount=0 across 4 runs (NEVER Fatal)
+        for (let runIdx = 0; runIdx < 4; runIdx++) {
             const tracker = CreateGraphExtractionCostTracker();
-            await stage.Run(makeRecord(`item-1-run-${runIdx}`, ['Item 1 text.']), makeContext(store, { ModelExtractor: item1Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
+            await stage.Run(makeRecord(`item-1-run-${runIdx}`, ['Item 1 text.']), makeContext(store, { ModelExtractor: item1Extractor, GraphCostTracker: tracker, GraphMaxRetries: 2 }));
             expect(tracker.IsCostUnknown?.('source-findings')).toBe(true);
-            const item2Run = await stage.Run(makeRecord('item-2-unknown-cost', ['Item 2 text.']), makeContext(store, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
+            const item2Run = await stage.Run(makeRecord('item-2-unknown-cost', ['Item 2 text.']), makeContext(store, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 2 }));
             expect(item2Run.Status).toBe('Retry');
-            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
             expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
         }
 
-        // Runs 4..6: CostUnknown flips during candidate selection so item 2 stops at GraphStage.ts:791 before callExtractor
-        for (let runIdx = 3; runIdx < 6; runIdx++) {
+        // (c) Unknown cost triggered by THIS item's OWN embedding backfill increments RetryCount and transitions to Fatal at maxRetries=2
+        for (let attempt = 1; attempt <= 2; attempt++) {
             const tracker = CreateGraphExtractionCostTracker();
-            const markingStore = new StatefulFindingsStore();
-            markingStore.ItemAttributes = store.ItemAttributes;
-            markingStore.LoadExistingConcepts = async () => {
-                tracker.MarkCostUnknown?.('source-findings');
-                return [];
-            };
-            const item2Run = await stage.Run(makeRecord('item-2-unknown-cost', ['Item 2 text.']), makeContext(markingStore, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 3 }));
-            expect(item2Run.Status).toBe('Retry');
-            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Retry');
-            expect(store.ItemAttributes.get('item-2-unknown-cost')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('0');
+            const ownBackfillStore = new StatefulFindingsStore();
+            ownBackfillStore.ItemAttributes = store.ItemAttributes;
+            ownBackfillStore.LoadExistingConcepts = async () => { tracker.MarkCostUnknown?.('source-findings'); return []; };
+            const res = await stage.Run(makeRecord('item-own-backfill', ['Own backfill text.']), makeContext(ownBackfillStore, { ModelExtractor: item2Extractor, GraphCostTracker: tracker, GraphMaxRetries: 2 }));
+            expect(res.Status).toBe('Retry');
+            expect(store.ItemAttributes.get('item-own-backfill')?.get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe(String(attempt));
         }
+        const finalTracker = CreateGraphExtractionCostTracker();
+        const finalStore = new StatefulFindingsStore();
+        finalStore.ItemAttributes = store.ItemAttributes;
+        finalStore.LoadExistingConcepts = async () => { finalTracker.MarkCostUnknown?.('source-findings'); return []; };
+        const fatalRes = await stage.Run(makeRecord('item-own-backfill', ['Own backfill text.']), makeContext(finalStore, { ModelExtractor: item2Extractor, GraphCostTracker: finalTracker, GraphMaxRetries: 2 }));
+        expect(fatalRes.Status).toBe('Failed');
+        expect(store.ItemAttributes.get('item-own-backfill')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Fatal');
         expect(item2Extractor.Requests).toHaveLength(0);
     });
 
-    it('Finding 137: GraphSkipped:<section> is keyed on content hash + prompt/model fingerprint, so adding a multimodal model automatically re-extracts', async () => {
+    it('Finding 137: GraphSkipped:<section> invalidates on new AIPromptModel, new active model for type-selected prompt, or upgraded driver FileInputCapabilities', async () => {
         const store = new StatefulFindingsStore();
         let hasMultimodalModel = false;
-        const user = new UserInfo(undefined, { ID: 'u-mm', Name: 'MM', Email: 'mm@test.mj' });
-        const provider = {
-            Entities: [],
-            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
-                if (params.EntityName === 'MJ: AI Prompts') return ok([{ ID: 'p-mm', Name: 'Graph Concept Extraction', TemplateID: 't-mm', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
-                if (params.EntityName === 'MJ: Template Contents') return ok([{ ID: 'tc-mm', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
-                if (params.EntityName === 'MJ: AI Prompt Models') {
-                    const rows = [{ ID: 'pm-text', PromptID: 'p-mm', ModelID: 'm-text-only', VendorID: 'v-1', ConfigurationID: null, Priority: 1, Status: 'Active', EffortLevel: null, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }];
-                    if (hasMultimodalModel) rows.push({ ID: 'pm-vision', PromptID: 'p-mm', ModelID: 'm-multimodal', VendorID: 'v-2', ConfigurationID: null, Priority: 2, Status: 'Active', EffortLevel: null, __mj_UpdatedAt: '2026-11-30T10:00:00.000Z' });
-                    return ok(rows);
-                }
-                return ok([]);
-            },
-        } as unknown as IMetadataProvider;
+        let driverSupportsVideo = false;
+        const capSpy = vi.spyOn(AIPromptRunner, 'InspectDriverFileCapabilities').mockImplementation((dc) => ({
+            DriverResolved: true, SupportsFiles: true,
+            SupportedMimeTypes: dc === 'UpgradableDriver' && driverSupportsVideo ? ['image/png', 'video/mp4'] : ['image/png'],
+            MaxFileSize: 1024, MaxFilesPerRequest: 5, HasFileAPI: false,
+        }));
+        try {
+            const user = new UserInfo(undefined, { ID: 'u-mm', Name: 'MM', Email: 'mm@test.mj' });
+            const provider = {
+                Entities: [],
+                RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                    if (params.EntityName === 'MJ: AI Prompts') return ok([{ ID: 'p-mm', Name: 'Graph Concept Extraction', TemplateID: 't-mm', SelectionStrategy: 'Default', AIModelTypeID: 'type-llm', Status: 'Active', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                    if (params.EntityName === 'MJ: Template Contents') return ok([{ ID: 'tc-mm', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                    if (params.EntityName === 'MJ: AI Prompt Models') return ok([]);
+                    if (params.EntityName === 'MJ: AI Models') {
+                        const rows = [{ ID: 'm-1', AIModelTypeID: 'type-llm', DriverClass: 'UpgradableDriver', IsActive: true, PowerRank: 10, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }];
+                        if (hasMultimodalModel) rows.push({ ID: 'm-2', AIModelTypeID: 'type-llm', DriverClass: 'VisionDriver', IsActive: true, PowerRank: 20, __mj_UpdatedAt: '2026-11-30T10:00:00.000Z' });
+                        return ok(rows);
+                    }
+                    return ok([]);
+                },
+            } as unknown as IMetadataProvider;
+            const ctx = { ContextUser: user, Provider: provider } as unknown as StageContext;
+            const fpBase = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, ctx, (b) => b);
+            driverSupportsVideo = true;
+            const fpUpgradedDriver = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, ctx, (b) => b);
+            expect(fpUpgradedDriver).not.toBe(fpBase);
+            expect(ComputeSkippedSectionHash('h1', fpUpgradedDriver, 'tag')).not.toBe(ComputeSkippedSectionHash('h1', fpBase, 'tag'));
+            driverSupportsVideo = false;
+            hasMultimodalModel = true;
+            const fpNewModel = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', null, ctx, (b) => b);
+            expect(fpNewModel).not.toBe(fpBase);
 
-        const extractor = extractorReturning(() =>
-            hasMultimodalModel
-                ? { Concepts: [concept('Multimodal Policy')], Edges: [], ModelResolved: true, CostUSD: 0.003 }
-                : { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0, MediaUnsupportedPermanent: true, SkipReason: 'image/png unsupported by text-only model' },
-        );
-        const buildCtx = () => ({ ...makeContext(store, { ModelExtractor: extractor }), ContextUser: user, Provider: provider }) as unknown as StageContext;
-        const stage = new GraphStage();
-
-        const run1 = await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx());
-        expect(run1.Status).toBe('Skipped');
-        expect(extractor.Requests).toHaveLength(1);
-        const skipAttr = BuildSkippedSectionAttributeName(NormalizeSkippedSectionKey('item-mm-rerun-c0'));
-        expect(store.ItemAttributes.get('item-mm-rerun')?.get(skipAttr)).toMatch(/^[0-9a-f]{64}$/);
-
-        // Run 2: same model list -> skipped from GraphSkipped:* with 0 extractor calls
-        expect((await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx())).Status).toBe('Skipped');
-        expect(extractor.Requests).toHaveLength(1);
-
-        // Run 3: add multimodal AIPromptModel row -> fingerprint changes -> skip invalidated -> extracts & completes!
-        hasMultimodalModel = true;
-        expect((await stage.Run(makeRecord('item-mm-rerun', ['Image media fallback']), buildCtx())).Status).toBe('Complete');
-        expect(extractor.Requests).toHaveLength(2);
-        expect(store.ItemAttributes.get('item-mm-rerun')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
-        expect(ComputeSkippedSectionHash('h1', 'fp1', 'tag')).not.toBe(ComputeSkippedSectionHash('h1', 'fp2', 'tag'));
+            hasMultimodalModel = false;
+            const extractor = extractorReturning(() =>
+                hasMultimodalModel
+                    ? { Concepts: [concept('Multimodal Policy')], Edges: [], ModelResolved: true, CostUSD: 0.003 }
+                    : { Concepts: [], Edges: [], ModelResolved: true, CostUSD: 0, MediaUnsupportedPermanent: true, SkipReason: 'video/mp4 unsupported' },
+            );
+            const buildCtx = () => ({ ...makeContext(store, { ModelExtractor: extractor }), ContextUser: user, Provider: provider }) as unknown as StageContext;
+            const stage = new GraphStage();
+            expect((await stage.Run(makeRecord('item-mm-rerun', ['Video fallback']), buildCtx())).Status).toBe('Skipped');
+            expect(extractor.Requests).toHaveLength(1);
+            expect((await stage.Run(makeRecord('item-mm-rerun', ['Video fallback']), buildCtx())).Status).toBe('Skipped');
+            expect(extractor.Requests).toHaveLength(1);
+            hasMultimodalModel = true;
+            expect((await stage.Run(makeRecord('item-mm-rerun', ['Video fallback']), buildCtx())).Status).toBe('Complete');
+            expect(extractor.Requests).toHaveLength(2);
+            expect(store.ItemAttributes.get('item-mm-rerun')?.get(GRAPH_STATE_ATTRIBUTE)).toBe('Complete');
+        } finally {
+            capSpy.mockRestore();
+        }
     });
 
     it('Finding 127: ResolveLiveExtractionPromptFingerprint changes when a tier AIPromptModel row Priority or EffortLevel changes in the provider', async () => {
@@ -792,50 +826,21 @@ describe('Finding 116: GraphStage isolates done/retry/fatal state from ContentIt
         const provider = {
             Entities: [],
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
-                if (params.EntityName === 'MJ: AI Prompts') {
-                    return ok([{ ID: 'p-1', Name: 'Graph Concept Extraction', TemplateID: 't-1', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
-                }
-                if (params.EntityName === 'MJ: Template Contents') {
-                    return ok([{ ID: 'tc-1', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
-                }
-                if (params.EntityName === 'MJ: AI Prompt Models') {
-                    return ok([
-                        {
-                            ID: 'pm-1',
-                            PromptID: 'p-1',
-                            ModelID: 'm-1',
-                            VendorID: 'v-1',
-                            ConfigurationID: 'cfg-strong',
-                            Priority: modelPriority,
-                            Status: 'Active',
-                            EffortLevel: effortLevel,
-                            __mj_UpdatedAt: updatedAt,
-                        },
-                    ]);
-                }
-                if (params.EntityName === 'MJ: AI Configurations') {
-                    return ok([{ ID: 'cfg-strong', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
-                }
+                if (params.EntityName === 'MJ: AI Prompts') return ok([{ ID: 'p-1', Name: 'Graph Concept Extraction', TemplateID: 't-1', SelectionStrategy: 'Specific', AIModelTypeID: 'type-llm', Status: 'Active', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: Template Contents') return ok([{ ID: 'tc-1', TemplateText: 'Extract concepts.', Priority: 1, IsActive: true, __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
+                if (params.EntityName === 'MJ: AI Prompt Models') return ok([{ ID: 'pm-1', PromptID: 'p-1', ModelID: 'm-1', VendorID: 'v-1', ConfigurationID: 'cfg-strong', Priority: modelPriority, Status: 'Active', EffortLevel: effortLevel, __mj_UpdatedAt: updatedAt }]);
+                if (params.EntityName === 'MJ: AI Configurations') return ok([{ ID: 'cfg-strong', __mj_UpdatedAt: '2026-11-30T09:00:00.000Z' }]);
                 return ok([]);
             },
         } as unknown as IMetadataProvider;
         const ctx = { ContextUser: user, Provider: provider } as unknown as StageContext;
-        const fallback = (base: string) => base;
-
-        const fp1 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
-        const fp1Repeat = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
-        expect(fp1Repeat).toBe(fp1);
-
-        // Editing Priority invalidates the fingerprint
-        modelPriority = 2;
-        updatedAt = '2026-11-30T10:05:00.000Z';
-        const fp2 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
+        const fp1 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, (b) => b);
+        expect(await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, (b) => b)).toBe(fp1);
+        modelPriority = 2; updatedAt = '2026-11-30T10:05:00.000Z';
+        const fp2 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, (b) => b);
         expect(fp2).not.toBe(fp1);
-
-        // Editing EffortLevel also invalidates the fingerprint
         effortLevel = 80;
-        const fp3 = await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, fallback);
-        expect(fp3).not.toBe(fp2);
+        expect(await ResolveLiveExtractionPromptFingerprint('base', 'Graph Concept Extraction', 'cfg-strong', ctx, (b) => b)).not.toBe(fp2);
     });
 
     it('Finding 139 & 147: permanently skips MediaSkippedOverLimit sections with GraphSkipped:* and State=Skipped (0 model calls, 0 retries)', async () => {

@@ -77,6 +77,7 @@ interface StageBudget {
 
 /** Runs the configured stages over one record at a time. Built once per run. */
 export class PipelineProcessor implements IRecordProcessor {
+    private static readonly MIN_GRAPH_POSTGRES_MAJOR_VERSION = 16; // PostgreSQL 16 introduced pg_input_is_valid() used by Graph ScopeFilter
     private readonly stages: BasePipelineStage[];
     /** How long a record left ready by a Retry waits before its next attempt. */
     private readonly retryBackoff: RetryBackoff;
@@ -112,6 +113,31 @@ export class PipelineProcessor implements IRecordProcessor {
     /** The resolved stages, in run order. */
     public get Stages(): readonly BasePipelineStage[] {
         return this.stages;
+    }
+
+    /**
+     * Run-level readiness check invoked by `RecordSetProcessor` BEFORE `ScopeFilter` executes (Finding 170).
+     * When running the `Graph` stage against PostgreSQL < 16 (whose `ScopeFilter` relies on PG 16's
+     * `pg_input_is_valid`), refuses the run upfront with a clear message so it never fails with
+     * `"function pg_input_is_valid does not exist"` and selects zero items.
+     */
+    public async Preflight(context: RecordProcessorContext): Promise<void> {
+        if (!this.stages.some((s) => s.Name === 'Graph')) {
+            return;
+        }
+        const provider = context.Provider as IMetadataProvider & {
+            readonly PlatformKey?: string;
+            readonly ServerMajorVersion?: number | null;
+        };
+        if (
+            provider?.PlatformKey === 'postgresql' &&
+            typeof provider.ServerMajorVersion === 'number' &&
+            provider.ServerMajorVersion < PipelineProcessor.MIN_GRAPH_POSTGRES_MAJOR_VERSION
+        ) {
+            const msg = `graph building needs PostgreSQL 16 or later (connected PostgreSQL major version: ${provider.ServerMajorVersion})`;
+            LogError(`PipelineProcessor.Preflight: ${msg}`);
+            throw new Error(msg);
+        }
     }
 
     private get lastStage(): BasePipelineStage {

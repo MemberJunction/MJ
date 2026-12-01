@@ -120,6 +120,200 @@ const FNV1A_OFFSET_BASIS = 0x811c9dc5; // Standard 32-bit FNV-1a offset basis fo
 const FNV1A_PRIME = 0x01000193; // Standard 32-bit FNV-1a prime multiplier
 const MULBERRY32_STEP = 0x6d2b79f5; // Standard Mulberry32 Weyl-sequence state increment
 const UINT32_MODULUS = 4_294_967_296; // 2^32 divisor converting unsigned 32-bit PRNG output to [0, 1)
+/** Maximum character budget for a selected document section shown to the D49 judge and stored in `SourcePassage`. */
+export const MAX_JUDGE_SECTION_CHARS = 12_000; // Fits full section cleanly in judge prompt and D69 human audit review
+const MIN_SECTION_TERM_CHARS = 3; // Ignores 1–2 letter connectors during section verbatim and token-overlap matching
+const MAX_MARKDOWN_HEADING_LEVEL = 6; // CommonMark ATX headings use 1 to 6 leading '#' characters
+
+function isAsciiAlphaNumeric(code: number): boolean {
+    return (code >= 48 && code <= 57) || (code >= 97 && code <= 122) || (code >= 65 && code <= 90);
+}
+
+function isMarkdownHeadingLine(line: string): boolean {
+    let idx = 0;
+    while (idx < line.length && line.charCodeAt(idx) === 32) {
+        idx++;
+    }
+    let hashes = 0;
+    while (idx < line.length && line.charCodeAt(idx) === 35 && hashes <= MAX_MARKDOWN_HEADING_LEVEL) {
+        hashes++;
+        idx++;
+    }
+    if (hashes < 1 || hashes > MAX_MARKDOWN_HEADING_LEVEL) {
+        return false;
+    }
+    return idx === line.length || line.charCodeAt(idx) === 32 || line.charCodeAt(idx) === 9;
+}
+
+function splitMarkdownSections(documentText: string): string[] {
+    const lines = documentText.split('\n');
+    const sections: string[] = [];
+    let currentLines: string[] = [];
+    let inCodeFence = false;
+    let fenceChar = '';
+
+    for (const line of lines) {
+        const trimmedStart = line.trimStart();
+        if (trimmedStart.startsWith('```') || trimmedStart.startsWith('~~~')) {
+            const ch = trimmedStart[0];
+            if (!inCodeFence) {
+                inCodeFence = true;
+                fenceChar = ch;
+            } else if (ch === fenceChar) {
+                inCodeFence = false;
+                fenceChar = '';
+            }
+        } else if (!inCodeFence && isMarkdownHeadingLine(line) && currentLines.length > 0) {
+            const sectionText = currentLines.join('\n').trim();
+            if (sectionText.length > 0) {
+                sections.push(sectionText);
+            }
+            currentLines = [];
+        }
+        currentLines.push(line);
+    }
+
+    if (currentLines.length > 0) {
+        const tail = currentLines.join('\n').trim();
+        if (tail.length > 0) {
+            sections.push(tail);
+        }
+    }
+    return sections;
+}
+
+function extractDistinctLowerTokens(texts: readonly string[]): Set<string> {
+    const tokens = new Set<string>();
+    for (const text of texts) {
+        let tokenStart = -1;
+        for (let i = 0; i <= text.length; i++) {
+            const isWord = i < text.length && isAsciiAlphaNumeric(text.charCodeAt(i));
+            if (isWord && tokenStart < 0) {
+                tokenStart = i;
+            } else if (!isWord && tokenStart >= 0) {
+                if (i - tokenStart >= MIN_SECTION_TERM_CHARS) {
+                    tokens.add(text.slice(tokenStart, i).toLowerCase());
+                }
+                tokenStart = -1;
+            }
+        }
+    }
+    return tokens;
+}
+
+function clampOversizedSectionAroundMatch(
+    section: string,
+    normalizedNeedles: readonly string[],
+    maxSectionChars: number,
+): string {
+    if (section.length <= maxSectionChars) {
+        return section;
+    }
+    const lowerSection = section.toLowerCase();
+    for (const needle of normalizedNeedles) {
+        const idx = lowerSection.indexOf(needle);
+        if (idx >= 0) {
+            const half = Math.floor(maxSectionChars / 2);
+            const start = Math.max(0, idx - half);
+            const end = Math.min(section.length, start + maxSectionChars);
+            return `${start > 0 ? '…' : ''}${section.slice(start, end)}${end < section.length ? '…' : ''}`;
+        }
+    }
+    return section;
+}
+
+/**
+ * Selects the exact markdown section of `documentText` to show to the D49 AI judge (and persist in
+ * `JudgedItemVerdict.SourcePassage` so D69 blind human spot-audit presents the identical section).
+ *
+ * Uses strictly linear O(N) scans with zero regexes (Finding 173):
+ *   1. If `documentText` is `<= maxSectionChars` or has no markdown headings, returns the full text.
+ *   2. Otherwise splits by markdown heading lines (`#`) and picks the section matching the most
+ *      distinct structured `searchTerms` verbatim (tie-broken by matched character span).
+ *   3. If no section matches verbatim, picks the section with the highest distinct lowercase word
+ *      overlap (`>= 3` chars) across `searchTerms` + optional `additionalContextTerms`.
+ *   4. Never returns an empty string or an arbitrary unrelated prefix: falls back to full document
+ *      text if zero terms or tokens match any heading section.
+ */
+export function SelectSectionForJudgedItem(
+    documentText: string,
+    searchTerms: readonly string[],
+    maxSectionChars: number = MAX_JUDGE_SECTION_CHARS,
+    additionalContextTerms: readonly string[] = [],
+): string {
+    const trimmed = documentText.trim();
+    if (trimmed.length === 0 || trimmed.length <= maxSectionChars) {
+        return trimmed;
+    }
+
+    const sections = splitMarkdownSections(trimmed);
+    if (sections.length <= 1) {
+        return trimmed;
+    }
+
+    const normalizedNeedles: string[] = [];
+    const seenNeedles = new Set<string>();
+    for (const raw of searchTerms) {
+        const needle = raw.trim().toLowerCase();
+        if (needle.length >= MIN_SECTION_TERM_CHARS && !seenNeedles.has(needle)) {
+            seenNeedles.add(needle);
+            normalizedNeedles.push(needle);
+        }
+    }
+
+    let bestVerbatimIndex = -1;
+    let bestVerbatimHits = 0;
+    let bestVerbatimChars = 0;
+
+    if (normalizedNeedles.length > 0) {
+        for (let i = 0; i < sections.length; i++) {
+            const lowerSection = sections[i].toLowerCase();
+            let hits = 0;
+            let matchedChars = 0;
+            for (const needle of normalizedNeedles) {
+                if (lowerSection.indexOf(needle) >= 0) {
+                    hits++;
+                    matchedChars += needle.length;
+                }
+            }
+            if (hits > bestVerbatimHits || (hits === bestVerbatimHits && hits > 0 && matchedChars > bestVerbatimChars)) {
+                bestVerbatimHits = hits;
+                bestVerbatimChars = matchedChars;
+                bestVerbatimIndex = i;
+            }
+        }
+    }
+
+    if (bestVerbatimIndex >= 0) {
+        return clampOversizedSectionAroundMatch(sections[bestVerbatimIndex], normalizedNeedles, maxSectionChars);
+    }
+
+    const queryTokens = extractDistinctLowerTokens([...searchTerms, ...additionalContextTerms]);
+    let bestTokenIndex = -1;
+    let bestTokenHits = 0;
+
+    if (queryTokens.size > 0) {
+        for (let i = 0; i < sections.length; i++) {
+            const sectionTokens = extractDistinctLowerTokens([sections[i]]);
+            let overlap = 0;
+            for (const token of queryTokens) {
+                if (sectionTokens.has(token)) {
+                    overlap++;
+                }
+            }
+            if (overlap > bestTokenHits) {
+                bestTokenHits = overlap;
+                bestTokenIndex = i;
+            }
+        }
+    }
+
+    if (bestTokenIndex >= 0) {
+        return clampOversizedSectionAroundMatch(sections[bestTokenIndex], [...queryTokens], maxSectionChars);
+    }
+
+    return trimmed;
+}
 
 /** Hashes an arbitrary seed string into an unsigned 32-bit integer using FNV-1a. */
 function hashSeedFnv1a(seed: string): number {
@@ -480,10 +674,23 @@ export async function EvaluateExtractionPrecisionWithJudge(
 
         for (const concept of conceptsToJudge) {
             const detailsJson = formatConceptDetailsJson(concept);
+            const conceptDetailsSummary = `${concept.Name} (${concept.ConceptType})`;
+            const conceptSearchTerms = [concept.Name, ...(concept.Synonyms ?? [])];
+            const sourcePassage = SelectSectionForJudgedItem(
+                docText,
+                conceptSearchTerms,
+                MAX_JUDGE_SECTION_CHARS,
+                [conceptDetailsSummary],
+            );
+            if (sourcePassage.trim().length === 0) {
+                throw new Error(
+                    `D49 judge refused concept '${concept.Name}' in document '${doc.DocumentID}': source document text is empty.`,
+                );
+            }
             const result = await judgeRunner.JudgeItem({
                 DocumentID: doc.DocumentID,
                 DocumentTitle: doc.Title,
-                DocumentText: docText,
+                DocumentText: sourcePassage,
                 ItemKind: 'concept',
                 CandidateDetailsJson: detailsJson,
             });
@@ -503,7 +710,8 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 ItemKind: 'concept',
                 Label: concept.Name,
                 ConceptName: concept.Name,
-                DetailsSummary: `${concept.Name} (${concept.ConceptType})`,
+                SourcePassage: sourcePassage,
+                DetailsSummary: conceptDetailsSummary,
                 Supported: result.Verdict.Supported,
                 Confidence: result.Verdict.Confidence,
                 Rationale: result.Verdict.Rationale,
@@ -517,10 +725,18 @@ export async function EvaluateExtractionPrecisionWithJudge(
 
         for (const edge of edgesToJudge) {
             const detailsJson = formatEdgeDetailsJson(edge);
+            const label = `${edge.SourceName} --[${edge.EdgeTypeName}]--> ${edge.TargetName}`;
+            const edgeSearchTerms = [edge.SourceName, edge.TargetName, edge.EdgeTypeName];
+            const sourcePassage = SelectSectionForJudgedItem(docText, edgeSearchTerms, MAX_JUDGE_SECTION_CHARS);
+            if (sourcePassage.trim().length === 0) {
+                throw new Error(
+                    `D49 judge refused edge '${label}' in document '${doc.DocumentID}': source document text is empty.`,
+                );
+            }
             const result = await judgeRunner.JudgeItem({
                 DocumentID: doc.DocumentID,
                 DocumentTitle: doc.Title,
-                DocumentText: docText,
+                DocumentText: sourcePassage,
                 ItemKind: 'edge',
                 CandidateDetailsJson: detailsJson,
             });
@@ -535,7 +751,6 @@ export async function EvaluateExtractionPrecisionWithJudge(
             const actualJudgeModelName = result.JudgeModelName?.trim() || judgeRunner.JudgeModelName;
             const actualJudgeVendorName = result.JudgeVendorName?.trim() || judgeRunner.JudgeVendorName;
             AssertDistinctExtractionJudgeVendor(options.ExtractorVendorNames, actualJudgeVendorName);
-            const label = `${edge.SourceName} --[${edge.EdgeTypeName}]--> ${edge.TargetName}`;
             verdicts.push({
                 DocumentID: doc.DocumentID,
                 ItemKind: 'edge',
@@ -543,6 +758,7 @@ export async function EvaluateExtractionPrecisionWithJudge(
                 EdgeSourceName: edge.SourceName,
                 EdgeTypeName: edge.EdgeTypeName,
                 EdgeTargetName: edge.TargetName,
+                SourcePassage: sourcePassage,
                 DetailsSummary: label,
                 Supported: result.Verdict.Supported,
                 Confidence: result.Verdict.Confidence,
@@ -646,6 +862,11 @@ export function VerifyJudgedPrecisionSnapshot(snapshot: JudgedPrecisionSnapshot)
         if (!verdict.JudgeModelName || !verdict.JudgeVendorName) {
             throw new Error(
                 `Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' is missing JudgeModelName or JudgeVendorName (Finding 132).`,
+            );
+        }
+        if (verdict.SourcePassage !== undefined && verdict.SourcePassage.trim().length === 0) {
+            throw new Error(
+                `Judge snapshot verdict '${verdict.Label}' for document '${verdict.DocumentID}' has an empty SourcePassage (Finding 173).`,
             );
         }
         AssertDistinctExtractionJudgeVendor(extractorVendors, verdict.JudgeVendorName);

@@ -129,29 +129,27 @@ function changeContextSQL(
 
 export class PostgreSQLDataProvider extends GenericDatabaseProvider implements IColocatedVectorHost {
     private static readonly PG_VERSION_MAJOR_DIVISOR = 10000; // PostgreSQL encodes server_version_num as major * 10000 + minor
-    private static readonly PG_CONSERVATIVE_MAJOR_VERSION = 14; // Default floor until live server_version_num confirms PG 16+
-    private static readonly PG_INPUT_IS_VALID_MIN_MAJOR = 16; // PostgreSQL 16 introduced pg_input_is_valid()
 
     private _connectionManager: PGConnectionManager = new PGConnectionManager();
     private _configData: PostgreSQLProviderConfigData | null = null;
     private _schemaName: string = '__mj';
     private _transaction: pg.PoolClient | null = null;
-    /** Detected PostgreSQL server_version_num (e.g., 150008, 160004), or null until probed on a live pool. */
+    /** Detected PostgreSQL server_version_num (e.g., 150008, 160004), or null when unprobed or detection failed. */
     private _pgServerVersionNum: number | null = null;
 
-    /** Raw PostgreSQL `server_version_num` detected from the live pool, or `null` if unprobed. */
+    /** Raw PostgreSQL `server_version_num` detected from the live pool, or `null` if unprobed/unavailable. */
     public get ServerVersionNum(): number | null {
         return this._pgServerVersionNum;
     }
 
     /**
-     * Effective PostgreSQL major version used for version-gated SQL translations.
-     * Defaults conservatively to 14 until a live server confirms version 16+.
+     * Detected PostgreSQL major version (e.g. 15, 16, 17), or `null` when unprobed or detection failed.
+     * Unknown is NEVER coerced to a default version number (Finding 170).
      */
-    public get ServerMajorVersion(): number {
+    public get ServerMajorVersion(): number | null {
         return this._pgServerVersionNum !== null
             ? Math.floor(this._pgServerVersionNum / PostgreSQLDataProvider.PG_VERSION_MAJOR_DIVISOR)
-            : PostgreSQLDataProvider.PG_CONSERVATIVE_MAJOR_VERSION;
+            : null;
     }
 
     // ─── Platform Identity ───────────────────────────────────────────
@@ -424,9 +422,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Probes `SHOW server_version_num` on the active pool once so SQL translation can use
-     * PostgreSQL 16+ built-ins (`pg_input_is_valid`) only when the connected server confirms
-     * major version >= 16, staying on the PG 14/15-safe path otherwise.
+     * Probes `SHOW server_version_num` on the active pool once so callers (e.g. Canon graph
+     * building) can detect PostgreSQL < 16 cleanly. Logs loudly on failure and leaves
+     * `_pgServerVersionNum = null` (unknown is never treated as 14; Finding 170).
      */
     private async detectServerVersion(): Promise<void> {
         try {
@@ -437,9 +435,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
             if (Number.isFinite(parsed) && parsed > 0) {
                 this._pgServerVersionNum = parsed;
+            } else {
+                LogError(
+                    `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                );
             }
-        } catch {
-            // Stay conservatively on the PG 14/15-safe translation path when version cannot be queried.
+        } catch (err) {
+            LogError(
+                `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
+            );
         }
     }
 
@@ -1301,34 +1305,32 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      *   - `GETUTCDATE()`                      -> `(NOW() AT TIME ZONE 'UTC')`
      *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
      *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
-     *   - `ISJSON(expr)`                      -> PG 16+: `pg_input_is_valid(..., 'jsonb')`; PG 14/15: non-throwing structural guard
-     *   - `JSON_VALUE(expr, '$.a.b')`         -> PG 16+: `pg_input_is_valid`-guarded `jsonb #>> ARRAY['a', 'b']`; PG 14/15: non-throwing `regexp_match` extraction (never casts malformed strings to `::jsonb`)
+     *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> plain `((expr)::jsonb #>> ARRAY['a', 'b'])` (real PostgreSQL JSONB parse, unchanged across callers)
      *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
      *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
      *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
      * Public so it can be unit-tested directly (same convention as `AutoQuoteIdentifiers`).
-     * Pass `pgMajorVersion` to override the detected server version in tests.
      */
-    public TranslateTSQLDateFunctions(sql: string, pgMajorVersion?: number): string {
+    public TranslateTSQLDateFunctions(sql: string): string {
         if (!sql || sql.length === 0) return sql;
-        const effectivePgMajor = pgMajorVersion ?? this.ServerMajorVersion;
         let out = sql;
         // Zero-arg "now" variants first, so inner expressions of CONVERT/DATEADD
         // are already PG-native before outer rewrites walk them.
         out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
         out = this.replaceOutsideSingleQuotedLiterals(out, /\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
         out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
-        out = this.translateIsJson(out, effectivePgMajor);
-        out = this.translateJsonValue(out, effectivePgMajor);
+        out = this.translateIsJson(out);
+        out = this.translateJsonValue(out);
         out = this.translateConvertIsoUtc(out);
         out = this.translateDateAdd(out);
         return out;
     }
 
     /** @deprecated Use {@link TranslateTSQLDateFunctions}. */
-    public translateTSQLDateFunctions(sql: string, pgMajorVersion?: number): string {
-        return this.TranslateTSQLDateFunctions(sql, pgMajorVersion);
+    public translateTSQLDateFunctions(sql: string): string {
+        return this.TranslateTSQLDateFunctions(sql);
     }
 
     /**
@@ -1378,15 +1380,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Rewrites single-argument SQL Server `ISJSON(expr)` in a single O(N) pass:
-     *   - PostgreSQL 16+: uses `pg_input_is_valid((expr)::text, 'jsonb')` (exact JSON parser, never throws).
-     *   - PostgreSQL 14/15: uses a pure PG 14+ non-throwing outer-delimiter check without `pg_input_is_valid`
-     *     or `::jsonb`, so malformed strings such as `'{oops'` return `0` and never throw `22P02`.
+     * Rewrites single-argument SQL Server `ISJSON(expr)` in a single O(N) pass using PostgreSQL 16's
+     * built-in non-throwing `pg_input_is_valid((expr)::text, 'jsonb')` (matching `get-agent-run-tree.pg.sql`
+     * already shipped in core MJ), plus an object/array delimiter check matching SQL Server's `ISJSON`
+     * semantics (returns `NULL` for `NULL`, `1` for valid JSON objects/arrays, `0` for malformed strings
+     * or bare JSON scalars; Finding 170).
      */
-    private translateIsJson(sql: string, pgMajorVersion: number): string {
+    private translateIsJson(sql: string): string {
         const re = /\bISJSON\s*\(/gi;
         const isInsideString = this.createQuoteStateScanner(sql);
-        const usePg16 = pgMajorVersion >= PostgreSQLDataProvider.PG_INPUT_IS_VALID_MIN_MAJOR;
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
@@ -1399,13 +1401,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (!parsed || parsed.args.length !== 1) {
                 continue;
             }
-            const expr = this.translateIsJson(parsed.args[0].trim(), pgMajorVersion);
+            const expr = this.translateIsJson(parsed.args[0].trim());
             if (expr.length === 0) {
                 continue;
             }
-            const replacement = usePg16
-                ? `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN 1 ELSE 0 END)`
-                : `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN (left(btrim((${expr})::text), 1) = '{' AND right(btrim((${expr})::text), 1) = '}') OR (left(btrim((${expr})::text), 1) = '[' AND right(btrim((${expr})::text), 1) = ']') THEN 1 ELSE 0 END)`;
+            const replacement = `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN 1 ELSE 0 END)`;
             result += sql.slice(cursor, m.index) + replacement;
             cursor = parsed.end + 1;
             re.lastIndex = parsed.end + 1;
@@ -1415,40 +1415,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Builds a PostgreSQL 14+ ARE regex pattern that extracts a scalar JSON value (string, boolean,
-     * or number) at a dot-separated object path `segments` without ever casting to `::jsonb`.
-     * Strings and single-level nested objects are skipped atomically so keys inside sibling objects
-     * or string values cannot falsely match.
-     */
-    private buildPg14JsonValueRegex(segments: readonly string[]): string {
-        const strAtom = '"(?:[^"\\\\]|\\\\.)*"';
-        const flatObj = `\\{(?:${strAtom}|[^{}"]+)*\\}`;
-        const prefixBeforeKey = `(?:(?:${strAtom}|[^{}"]+|${flatObj})*,)?\\s*`;
-        let pattern = '^\\s*\\{';
-        for (let i = 0; i < segments.length - 1; i++) {
-            pattern += `${prefixBeforeKey}"${segments[i]}"\\s*:\\s*\\{`;
-        }
-        const leafKey = segments[segments.length - 1];
-        const scalarValue = '(?:"((?:[^"\\\\]|\\\\.)*)"|(true|false|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)(?=\\s*[,}]))';
-        pattern += `${prefixBeforeKey}"${leafKey}"\\s*:\\s*${scalarValue}`;
-        return pattern;
-    }
-
-    /**
-     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass:
-     *   - PostgreSQL 16+: guards `((expr)::jsonb #>> ARRAY['key1', 'key2'])` with
-     *     `pg_input_is_valid((expr)::text, 'jsonb')` so malformed JSON such as `'{oops'` returns
-     *     `NULL` and never throws `22P02`.
-     *   - PostgreSQL 14/15: extracts via pure PG 14+ non-throwing `regexp_match` guarded by outer
-     *     `{...}` delimiters — zero `pg_input_is_valid` and zero `::jsonb` casts, so malformed
-     *     strings such as `'{oops'` or `'{bad: json}'` return `NULL` and never throw `22P02`.
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a real PostgreSQL
+     * `::jsonb #>> ARRAY[...]` extraction (never regex-based, and never altering plain `JSON_VALUE`
+     * semantics for other callers; callers guarding against malformed strings use `CASE WHEN ISJSON(expr) = 1
+     * THEN JSON_VALUE(expr, ...) ELSE NULL END`; Finding 170).
      *
      * Complex JSON paths outside simple dot-separated object keys are left verbatim.
      */
-    private translateJsonValue(sql: string, pgMajorVersion: number): string {
+    private translateJsonValue(sql: string): string {
         const re = /\bJSON_VALUE\s*\(/gi;
         const isInsideString = this.createQuoteStateScanner(sql);
-        const usePg16 = pgMajorVersion >= PostgreSQLDataProvider.PG_INPUT_IS_VALID_MIN_MAJOR;
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
@@ -1465,19 +1441,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             if (!pathMatch) {
                 continue;
             }
-            const expr = this.translateJsonValue(parsed.args[0].trim(), pgMajorVersion);
+            const expr = this.translateJsonValue(parsed.args[0].trim());
             if (expr.length === 0) {
                 continue;
             }
-            const segments = pathMatch[1].split('.');
-            let replacement: string;
-            if (usePg16) {
-                const arrayElements = segments.map((seg) => `'${seg}'`).join(', ');
-                replacement = `(CASE WHEN (${expr}) IS NOT NULL AND pg_input_is_valid((${expr})::text, 'jsonb') THEN ((${expr})::jsonb #>> ARRAY[${arrayElements}]) ELSE NULL END)`;
-            } else {
-                const regexPattern = this.buildPg14JsonValueRegex(segments);
-                replacement = `(CASE WHEN (${expr}) IS NOT NULL AND left(btrim((${expr})::text), 1) = '{' AND right(btrim((${expr})::text), 1) = '}' THEN (SELECT COALESCE(r.m[1], r.m[2]) FROM regexp_match((${expr})::text, '${regexPattern}') AS r(m)) ELSE NULL END)`;
-            }
+            const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
+            const replacement = `(CASE WHEN (${expr}) IS NOT NULL THEN ((${expr})::jsonb #>> ARRAY[${arrayElements}]) ELSE NULL END)`;
             result += sql.slice(cursor, m.index) + replacement;
             cursor = parsed.end + 1;
             re.lastIndex = parsed.end + 1;

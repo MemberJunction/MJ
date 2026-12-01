@@ -92,7 +92,7 @@ import { AIPromptRunner } from '../AIPromptRunner';
 import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJGlobal } from '@memberjunction/global';
-import type { ChatMessage, ChatParams, ChatResult, FileCapabilities } from '@memberjunction/ai';
+import { BaseLLM, type ChatMessage, type ChatParams, type ChatResult, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from './__fixtures__/ai-metadata.fixtures';
 
@@ -332,8 +332,15 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(res.StrippedMediaAttachments![0].ModelName.length).toBeGreaterThan(0);
   });
 
-  it('(d) InspectDriverFileCapabilities logs errors via LogError instead of silently swallowing them', () => {
+  it('(d) InspectDriverFileCapabilities logs errors via LogError instead of silently swallowing them and skips constructors for text-only drivers', () => {
     const boom = new Error('driver constructor exploded');
+    class BrokenDriverLLM {
+      public GetFileCapabilities(): null {
+        throw new Error('needs constructor state');
+      }
+    }
+    const getRegSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration');
+    getRegSpy.mockReturnValueOnce({ SubClass: BrokenDriverLLM } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
     vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance').mockImplementation(() => {
       throw boom;
     });
@@ -344,6 +351,30 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(h.logErrorSpy).toHaveBeenCalledTimes(1);
     expect(h.logErrorSpy.mock.calls[0][0]).toContain('BrokenDriverLLM');
     expect(h.logErrorSpy.mock.calls[0][2]).toBe(boom);
+
+    // Side-effect-free probe: a driver that inherits BaseLLM.GetFileCapabilities() must NOT invoke its constructor
+    let ctorCalls = 0;
+    class SocketOpeningTextOnlyLLM extends BaseLLM {
+      constructor(apiKey: string) {
+        super(apiKey);
+        ctorCalls++;
+        throw new Error('should never run constructor during capability probe');
+      }
+      protected nonStreamingChatCompletion(): Promise<ChatResult> {
+        throw new Error('not implemented');
+      }
+      public SummarizeText(): Promise<SummarizeResult> {
+        throw new Error('not implemented');
+      }
+      public ClassifyText(): Promise<ClassifyResult> {
+        throw new Error('not implemented');
+      }
+    }
+    getRegSpy.mockReturnValueOnce({ SubClass: SocketOpeningTextOnlyLLM } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    const textOnlySnap = AIPromptRunner.InspectDriverFileCapabilities('SocketOpeningTextOnlyLLM');
+    expect(textOnlySnap.DriverResolved).toBe(true);
+    expect(textOnlySnap.SupportsFiles).toBe(false);
+    expect(ctorCalls).toBe(0);
   });
 
   it('(e) redacts raw JPEG base64 starting with /9j/4AAQSkZJRg when OmitMediaPayloadsInRunLog is true and preserves it when false (Finding 167)', async () => {

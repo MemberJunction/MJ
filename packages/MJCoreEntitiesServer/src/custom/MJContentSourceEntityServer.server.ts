@@ -41,7 +41,7 @@ export function ValidateContentSourceGraphOverlayConfig(
             errors.push(
                 new ValidationErrorInfo(
                     'Configuration',
-                    `${message} Expected canonical shape: ${CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE}.`,
+                    `${message} Legacy or invalid GraphOverlay configuration shapes are not read by Canon. Expected canonical shape: ${CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE}.`,
                     configuration ?? null,
                     ValidationErrorType.Failure,
                 ),
@@ -68,17 +68,36 @@ export function ValidateContentSourceGraphOverlayConfig(
 }
 
 /**
- * Server-side `MJ: Content Sources` entity validating `Configuration.GraphOverlay` on every save
- * (API, sync, action, or form) so only the single canonical shape exists in the database (Finding 155).
+ * Server-side `MJ: Content Sources` entity validating `Configuration.GraphOverlay` on new rows and
+ * whenever `Configuration` is dirty so only the single canonical shape can be written while
+ * unrelated edits (e.g., rename or URL update) on existing rows with legacy shapes still save
+ * (Finding 155).
  */
 @RegisterClass(BaseEntity, 'MJ: Content Sources')
 export class MJContentSourceEntityServer extends MJContentSourceEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
-        const graphErrors = ValidateContentSourceGraphOverlayConfig(this.GraphID, this.Configuration);
-        if (graphErrors.length > 0) {
-            result.Errors.push(...graphErrors);
-            result.Success = false;
+        const shouldValidateConfiguration =
+            !this.IsSaved || this.GetFieldByName('Configuration')?.Dirty === true;
+        if (shouldValidateConfiguration) {
+            const graphErrors = ValidateContentSourceGraphOverlayConfig(this.GraphID, this.Configuration);
+            if (graphErrors.length > 0) {
+                result.Errors.push(...graphErrors);
+                result.Success = false;
+            }
+        } else if (this.GetFieldByName('GraphID')?.Dirty === true && IsGraphBuildingEnabled(this.Configuration)) {
+            const targetGraphIDs = ResolveGraphOverlayTargetGraphIDs(this.GraphID, this.Configuration);
+            if (targetGraphIDs.length === 0) {
+                result.Errors.push(
+                    new ValidationErrorInfo(
+                        'GraphID',
+                        `Graph building is enabled ('GraphOverlay.Enabled: true'), but no target GraphID is configured on ContentSource.GraphID or Configuration.GraphOverlay.TargetGraphs. Expected canonical shape: ${CANONICAL_CONTENT_SOURCE_GRAPH_OVERLAY_SHAPE}.`,
+                        this.GraphID ?? null,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                result.Success = false;
+            }
         }
         return result;
     }

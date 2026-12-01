@@ -455,17 +455,51 @@ describe('CanonEmbeddingConfigResolver & D64 Fail-Closed Behavior', () => {
         expect(fallbackSet.Has(proposedConceptID)).toBe(false);
         expect(fallbackSet.Has(activeConceptID)).toBe(false);
 
-        // 3. D68(a): LookupRejectedConceptsByNameOrSynonym matches Name AND Synonyms case-insensitively
-        const synProvider = makeProvider({
-            'MJ: Graph Concepts': [
-                { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['Penalty Alias One', 'Late Fee Ban']), Status: 'Rejected' },
-                { ID: activeConceptID, Name: 'Unrelated Rejected', Synonyms: null, Status: 'Rejected' },
-            ],
-        });
-        const bySynonym = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['LATE FEE BAN'], synProvider, USER);
+        // 3. D68(a) + Finding 171: LookupRejectedConceptsByNameOrSynonym issues targeted SQL Name/Synonyms queries
+        //    with platform-aware LIKE escaping, NO arbitrary MaxRows/IgnoreMaxRows cap, and JS exact-equality verification
+        const ssCalls: RunViewParams[] = [];
+        const ssSynProvider = {
+            ...makeProvider({}),
+            PlatformKey: 'sqlserver',
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                ssCalls.push(params);
+                return ok([
+                    { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['Penalty Alias One', 'Late Fee Ban', '100%_off [vip]']), Status: 'Rejected' },
+                    // Substring false positive that SQL LIKE could match if unanchored — JS exact check MUST exclude it!
+                    { ID: activeConceptID, Name: 'Unrelated Rejected', Synonyms: JSON.stringify(['Late Fee Ban Extended', 'Nested "late fee ban" Text']), Status: 'Rejected' },
+                ] as unknown as T[]);
+            },
+        } as IMetadataProvider;
+        const bySynonym = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['LATE FEE BAN', "100%_off [vip]"], ssSynProvider, USER);
         expect(bySynonym.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
-        const byCaseName = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['banned penalty rule'], synProvider, USER);
-        expect(byCaseName.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
+        expect(ssCalls).toHaveLength(1);
+        expect(ssCalls[0].MaxRows).toBeUndefined();
+        expect(ssCalls[0].IgnoreMaxRows).not.toBe(true);
+        const ssFilter = String(ssCalls[0].ExtraFilter);
+        expect(ssFilter).toContain("LOWER([Name]) IN ('late fee ban', '100%_off [vip]')");
+        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"late fee ban"%'`);
+        expect(ssFilter).toContain(`LOWER([Synonyms]) LIKE '%"100[%][_]off [[]vip]"%'`);
+
+        const pgCalls: RunViewParams[] = [];
+        const pgSynProvider = {
+            ...makeProvider({}),
+            PlatformKey: 'postgresql',
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                pgCalls.push(params);
+                return ok([
+                    { ID: rejectedConceptID, Name: 'Banned Penalty Rule', Synonyms: JSON.stringify(['a\\b 50%_off']), Status: 'Rejected' },
+                ] as unknown as T[]);
+            },
+        } as IMetadataProvider;
+        const byPgName = await LookupRejectedConceptsByNameOrSynonym(GRAPH_ID, ['banned penalty rule', 'a\\b 50%_off'], pgSynProvider, USER);
+        expect(byPgName.map((m) => m.ConceptID)).toEqual([rejectedConceptID]);
+        expect(pgCalls).toHaveLength(1);
+        expect(pgCalls[0].MaxRows).toBeUndefined();
+        expect(pgCalls[0].IgnoreMaxRows).not.toBe(true);
+        const pgFilter = String(pgCalls[0].ExtraFilter);
+        expect(pgFilter).toContain(`LOWER("Name") IN ('banned penalty rule', 'a\\b 50%_off')`);
+        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"banned penalty rule"%'`);
+        expect(pgFilter).toContain(`LOWER("Synonyms") LIKE '%"a\\\\\\\\b 50\\%\\_off"%'`);
 
         // 4. Finding 127: unused CoverageAmbiguousWeight is removed; canon.search.* single source of truth remains intact
         expect('CoverageAmbiguousWeight' in CANON_VECTOR_SETTING_KEYS).toBe(false);

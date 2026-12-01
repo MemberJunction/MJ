@@ -28,7 +28,7 @@
  *     scoring, and full row cleanup.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CompositeKey, RunView } from '@memberjunction/core';
@@ -146,7 +146,7 @@ class ReplaySg5OverlayStore {
         concept: SynthesizedGraphConcept,
         status: NonNullable<SynthesizedGraphConcept['ExistingStatus']>,
     ): Promise<string> {
-        const id = concept.ExistingConceptID ?? randomUUID();
+        const id = concept.ExistingConceptID ?? `replay-concept-${this.PersistedConcepts.length + 1}`;
         this.PersistedConcepts.push({ ID: id, Status: status, Concept: concept });
         return id;
     }
@@ -419,7 +419,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
     const store = new ReplaySg5OverlayStore();
     store.ExistingConcepts = [
         {
-            ConceptID: randomUUID(),
+            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
             Name: 'Membership Governance',
             ConceptType: 'Domain',
             Status: 'Approved',
@@ -502,7 +502,7 @@ async function checkLabeledSg5Replay(ctx: IntegrationCheckContext): Promise<void
         Configuration: {
             GraphOverlay: {
                 Enabled: true,
-                GraphID: randomUUID(),
+                GraphID: 'GRAPH-CANON-IT203-REPLAY',
                 TargetGraphType: 'Canon',
                 IsCanon: true,
                 AuthorityTier: 'Bylaws',
@@ -599,6 +599,8 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 DocumentID: 'it203-d69-doc-1',
                 ItemKind: 'concept',
                 Label: 'Dues Grace Period',
+                ConceptName: 'Dues Grace Period',
+                SourcePassage: 'Section 4.2: Members receive a 60-day Dues Grace Period after invoice issuance.',
                 DetailsSummary: 'Policy granting a 60-day dues grace period after invoice issuance.',
                 Supported: true,
                 Confidence: 0.97,
@@ -613,6 +615,10 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 DocumentID: 'it203-d69-doc-2',
                 ItemKind: 'edge',
                 Label: 'Billing Guide --[Describes]--> Dues Grace Period',
+                EdgeSourceName: 'Billing Guide',
+                EdgeTypeName: 'Describes',
+                EdgeTargetName: 'Dues Grace Period',
+                SourcePassage: 'The Billing Guide describes the Dues Grace Period and membership renewal rules.',
                 DetailsSummary: 'The Billing Guide describes the Dues Grace Period policy.',
                 Supported: true,
                 Confidence: 0.91,
@@ -636,6 +642,7 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
     ]);
 
     let createdRequestID: string | null = null;
+    let failed = false;
     try {
         // 1. Raise a real MJ: AI Agent Requests row in the database.
         const raised = await RaiseJudgedPrecisionAuditRequest(
@@ -669,6 +676,11 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
         AssertEqual(persisted.Status, 'Requested', 'Initial D69 audit request Status');
 
         const serializedPayload = `${persisted.Request ?? ''}\n${persisted.ResponseSchema ?? ''}`;
+        Assert(
+            (persisted.Request ?? '').includes(snapshot.Verdicts[0].SourcePassage!) &&
+                (persisted.Request ?? '').includes(snapshot.Verdicts[1].SourcePassage!),
+            'Persisted D69 Request must present each verdict SourcePassage verbatim to the reviewer (Finding 173)',
+        );
         Assert(
             !serializedPayload.includes('SECRET_IT203_D69_JUDGE_RATIONALE_0') &&
                 !serializedPayload.includes('SECRET_IT203_D69_JUDGE_QUOTE_0') &&
@@ -728,16 +740,31 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
         AssertEqual(completedReport.PersonUnsupportedCount, 1, 'Answered D69 PersonUnsupportedCount');
         AssertEqual(completedReport.JudgeAgreementCount, 1, 'Answered D69 JudgeAgreementCount');
         AssertEqual(completedReport.Comparisons.length, 2, 'Answered D69 Comparisons count');
+    } catch (err) {
+        failed = true;
+        throw err;
     } finally {
         if (createdRequestID) {
-            const cleanup = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
-            const loadedForDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
-            if (loadedForDelete) {
-                const deleted = await cleanup.Delete();
-                Assert(
-                    deleted,
-                    `Failed deleting test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
+            try {
+                const cleanup = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                const loadedForDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
+                if (loadedForDelete) {
+                    const deleted = await cleanup.Delete();
+                    if (!deleted) {
+                        throw new Error(
+                            `Failed deleting test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
+                }
+            } catch (cleanupErr) {
+                const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+                if (failed) {
+                    console.error(
+                        `[W1B_D69_AUDIT_DB] Cleanup error after earlier failure (preserving original error): ${msg}`,
+                    );
+                } else {
+                    throw cleanupErr instanceof Error ? cleanupErr : new Error(msg);
+                }
             }
         }
     }

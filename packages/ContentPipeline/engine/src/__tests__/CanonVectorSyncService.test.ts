@@ -54,9 +54,11 @@ import {
     BuildConceptTemplateData,
     EmbedSingleTextForCanon,
     QueryGroundingCandidatesByVector,
+    RenderCanonConceptRecordText,
     RenderCanonTemplateText,
     UpsertCanonEntityRecordDocument,
 } from '../graph/CanonVectorStore.js';
+import type { SynthesizedGraphConcept } from '@memberjunction/content-pipeline-base';
 import { CreateGraphExtractionCostTracker } from '../stages/GraphExtractionCostTracker.js';
 
 const USER = new UserInfo(undefined, { ID: '10000000-0000-4000-8000-000000000001', Name: 'Syncer', Email: 'sync@test.mj' });
@@ -127,6 +129,7 @@ function makeSyncProvider(options: {
     staleConcepts?: SyncableGraphConceptRecord[];
     persistStaleConceptsAcrossCalls?: boolean;
     staleGroundingByEntity?: Record<string, Array<Record<string, unknown>>>;
+    conceptTypes?: Array<{ ID: string; Name: string }>;
     erdSaveShouldFail?: boolean;
     templatesByID?: Record<string, string>;
 }): {
@@ -170,6 +173,9 @@ function makeSyncProvider(options: {
                     conceptsQueue = [];
                 }
                 return ok(rows as unknown as T[]);
+            }
+            if (params.EntityName === 'MJ: Graph Concept Types') {
+                return ok((options.conceptTypes ?? []) as unknown as T[]);
             }
             if (params.EntityName === 'MJ: Entity Record Documents') {
                 return ok([] as T[]);
@@ -691,19 +697,37 @@ describe('CanonVectorSyncService', () => {
         expect(canonSyncedTexts).toHaveLength(1);
         expect(canonSyncedTexts[0]).toBe(evsRender.Output);
 
-        // 3. Unsaved candidate concept path (array Synonyms -> BuildConceptTemplateData -> RenderCanonTemplateText)
-        const candidateRendered = await RenderCanonTemplateText(
+        // 3. Unsaved candidate concept path (array Synonyms + mismatched-case ConceptType -> canonical MJ: Graph Concept Types.Name)
+        const unsavedCandidate: SynthesizedGraphConcept = {
+            Name: rawRow.Name,
+            ConceptType: 'policy' as SynthesizedGraphConcept['ConceptType'],
+            ConceptTypeID: rawRow.ConceptTypeID,
+            Synonyms: ['Grace Window', 'Late "Dues" Buffer'],
+            Description: rawRow.Description,
+            Specification: rawRow.Specification,
+            AuthorityTier: null,
+            AuthorityTierID: null,
+            Confidence: 0.9,
+        };
+        const candidateRenderedWithLoadedTypes = await RenderCanonTemplateText(
             { Template: null, TemplateContent: null, TemplateContentID: 'tc-canon-concepts', TemplateText: conceptTemplateText },
-            BuildConceptTemplateData({
-                Name: rawRow.Name,
-                ConceptType: rawRow.ConceptType,
-                Synonyms: ['Grace Window', 'Late "Dues" Buffer'],
-                Description: rawRow.Description,
-                Specification: rawRow.Specification,
-            }),
+            BuildConceptTemplateData(unsavedCandidate, [{ ID: 'ct-1', Name: 'Policy' }]),
             USER,
         );
-        expect(candidateRendered).toBe(evsRender.Output);
+        expect(candidateRenderedWithLoadedTypes).toBe(evsRender.Output);
+        expect(candidateRenderedWithLoadedTypes).toBe(canonSyncedTexts[0]);
+
+        // 4. RenderCanonConceptRecordText resolves canonical ConceptType via provider MJ: Graph Concept Types even with ConceptTypeID omitted
+        const { provider: ctProvider } = makeSyncProvider({
+            conceptTypes: [{ ID: 'ct-1', Name: 'Policy' }],
+        });
+        const renderedViaProvider = await RenderCanonConceptRecordText(
+            { ...unsavedCandidate, ConceptType: 'pOlIcY' as SynthesizedGraphConcept['ConceptType'], ConceptTypeID: null },
+            USER,
+            ctProvider,
+        );
+        expect(renderedViaProvider).toBe(evsRender.Output);
+        expect(renderedViaProvider).toBe(canonSyncedTexts[0]);
     });
 
     it('ContentPipelineStartup wires RegisterPostSaveConceptVectorSyncSpendReporter into shared production cost tracker (Finding 142)', async () => {

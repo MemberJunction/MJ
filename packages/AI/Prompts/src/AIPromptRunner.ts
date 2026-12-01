@@ -2892,11 +2892,33 @@ export class AIPromptRunner extends BaseModelRunner {
       return empty;
     }
     try {
-      const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, key, 'capability-probe');
-      if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+      const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseLLM, key);
+      if (!reg || !reg.SubClass) {
         return empty;
       }
-      const caps = resolved.Instance.GetFileCapabilities();
+      const proto = reg.SubClass.prototype as Partial<BaseLLM> | undefined;
+      if (!proto || typeof proto.GetFileCapabilities !== 'function') {
+        return empty;
+      }
+      // Fast, side-effect-free path: drivers that do not override BaseLLM.GetFileCapabilities
+      // always return null; avoid invoking constructors (e.g. LMStudioLLM opens a background
+      // WebSocket in its constructor).
+      if (proto.GetFileCapabilities === BaseLLM.prototype.GetFileCapabilities) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      let caps: ReturnType<BaseLLM['GetFileCapabilities']>;
+      try {
+        caps = proto.GetFileCapabilities.call(Object.create(proto) as BaseLLM);
+      } catch {
+        const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, key, 'capability-probe');
+        if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+          return empty;
+        }
+        caps = resolved.Instance.GetFileCapabilities();
+      }
       if (!caps) {
         return {
           ...empty,

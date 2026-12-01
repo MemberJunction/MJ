@@ -247,35 +247,67 @@ export class GraphOverlayConfigurationPanel extends BaseFormPanel<MJContentSourc
     }
 
     public set GraphBuildingEnabled(enabled: boolean) {
-        // Persist strictly canonical `GraphOverlay.Enabled` and strip any legacy `EnableGraphOverlay`
-        // key so the configuration conforms to the single validated shape (Finding 141).
+        // Persist strictly canonical `GraphOverlay.Enabled` and strip legacy keys so the
+        // configuration conforms to the single validated shape (Findings 141, 155).
+        if (this.Record) {
+            const current = this.fullConfig as Record<string, unknown>;
+            if ('EnableGraphOverlay' in current) {
+                const { EnableGraphOverlay: _removed, ...rest } = current;
+                this.Record.ConfigurationObject = rest as MJContentSourceEntity_IContentSourceConfiguration;
+            }
+        }
         this.patchOverlay({ Enabled: enabled }, ['EnableGraphOverlay']);
     }
 
-    /** Validation errors for invalid or legacy `GraphOverlay` shapes on the current record (Finding 141). */
+    /** Validation warnings/errors for invalid or legacy `GraphOverlay` shapes on the current record (Findings 141, 155). */
     public get ConfigurationValidationErrors(): readonly string[] {
-        const raw = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
+        const raw =
+            (this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined) ??
+            this.Record?.Configuration;
         const errors = [...ValidateGraphOverlayConfigShape(raw).Errors];
-        if (errors.length === 0 && this.GraphBuildingEnabled && this.OrderedTargetGraphs.length === 0) {
+        if (errors.length > 0) {
+            errors.push(
+                'Legacy GraphOverlay configuration shapes are not read by Canon. ' +
+                    'Toggle "Build semantic graphs from this source" and select at least one target graph to save canonical GraphOverlay ({ "GraphOverlay": { "Enabled": true, "GraphID": "<graph-uuid>" } }).',
+            );
+            return errors;
+        }
+        if (this.GraphBuildingEnabled && this.OrderedTargetGraphs.length === 0) {
             errors.push('Select at least one target graph when graph building is enabled.');
         }
         return errors;
     }
 
     /**
-     * Rejects invalid or legacy `GraphOverlay` shapes (and `Enabled: true` with no target graph)
-     * before the parent Content Source form saves (Findings 141, 155).
+     * Rejects invalid or legacy `GraphOverlay` shapes on new records or dirty `Configuration` edits
+     * (and `Enabled: true` with no target graph) while allowing unrelated edits on existing rows
+     * holding untouched legacy `Configuration` values (Findings 141, 155).
      */
     public override Validate(): ValidationResult {
         const result = new ValidationResult();
-        const raw = this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined;
-        const shapeCheck = ValidateGraphOverlayConfigShape(raw);
-        if (!shapeCheck.Valid) {
-            result.Success = false;
-            for (const message of shapeCheck.Errors) {
-                result.Errors.push(new ValidationErrorInfo('Configuration', message, raw, ValidationErrorType.Failure));
+        const raw =
+            (this.Record?.ConfigurationObject as Readonly<Record<string, unknown>> | null | undefined) ??
+            this.Record?.Configuration;
+        const isUnchangedExistingConfig =
+            this.Record?.IsSaved === true &&
+            typeof this.Record.GetFieldByName === 'function' &&
+            this.Record.GetFieldByName('Configuration')?.Dirty === false;
+        if (!isUnchangedExistingConfig) {
+            const shapeCheck = ValidateGraphOverlayConfigShape(raw);
+            if (!shapeCheck.Valid) {
+                result.Success = false;
+                for (const message of shapeCheck.Errors) {
+                    result.Errors.push(
+                        new ValidationErrorInfo(
+                            'Configuration',
+                            `${message} Legacy GraphOverlay configuration shapes are not read by Canon.`,
+                            raw,
+                            ValidationErrorType.Failure,
+                        ),
+                    );
+                }
+                return result;
             }
-            return result;
         }
         if (this.GraphBuildingEnabled && this.OrderedTargetGraphs.length === 0) {
             result.Success = false;

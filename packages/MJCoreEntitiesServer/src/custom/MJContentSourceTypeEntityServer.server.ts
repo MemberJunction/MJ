@@ -19,7 +19,7 @@ import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 
 /** Clear migration message when `GraphOverlay` is placed on `MJ: Content Source Types` (Finding 155). */
 export const CONTENT_SOURCE_TYPE_GRAPH_OVERLAY_ERROR =
-    'GraphOverlay settings belong on MJ: Content Sources, not MJ: Content Source Types; remove GraphOverlay from Content Source Type configuration.';
+    'GraphOverlay settings on MJ: Content Source Types are not read by Canon and belong on MJ: Content Sources; remove GraphOverlay from Content Source Type configuration.';
 
 /**
  * Pure validation helper for `MJ: Content Source Types.Configuration` (Finding 155):
@@ -64,7 +64,14 @@ export function ValidateContentSourceTypeGraphOverlayConfig(
     const shapeCheck = ValidateGraphOverlayConfigShape(rest, { IsContentSourceType: true });
     if (!shapeCheck.Valid) {
         for (const message of shapeCheck.Errors) {
-            errors.push(new ValidationErrorInfo('Configuration', message, configuration, ValidationErrorType.Failure));
+            errors.push(
+                new ValidationErrorInfo(
+                    'Configuration',
+                    `${message} Legacy GraphOverlay shapes on MJ: Content Source Types are not read by Canon.`,
+                    configuration,
+                    ValidationErrorType.Failure,
+                ),
+            );
         }
     }
 
@@ -73,16 +80,21 @@ export function ValidateContentSourceTypeGraphOverlayConfig(
 
 /**
  * Server-side `MJ: Content Source Types` entity enforcing that graph building enablement flags
- * are never stored on a Content Source Type (Finding 155).
+ * are never written to a Content Source Type while allowing unrelated edits on existing rows with
+ * untouched legacy `Configuration` values (Finding 155).
  */
 @RegisterClass(BaseEntity, 'MJ: Content Source Types')
 export class MJContentSourceTypeEntityServer extends MJContentSourceTypeEntity {
     public override Validate(): ValidationResult {
         const result = super.Validate();
-        const graphErrors = ValidateContentSourceTypeGraphOverlayConfig(this.Configuration);
-        if (graphErrors.length > 0) {
-            result.Errors.push(...graphErrors);
-            result.Success = false;
+        const shouldValidateConfiguration =
+            !this.IsSaved || this.GetFieldByName('Configuration')?.Dirty === true;
+        if (shouldValidateConfiguration) {
+            const graphErrors = ValidateContentSourceTypeGraphOverlayConfig(this.Configuration);
+            if (graphErrors.length > 0) {
+                result.Errors.push(...graphErrors);
+                result.Success = false;
+            }
         }
         return result;
     }

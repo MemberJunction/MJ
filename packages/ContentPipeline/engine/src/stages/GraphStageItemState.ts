@@ -11,8 +11,12 @@
 
 import { createHash } from 'node:crypto';
 import { EntitySaveOptions, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
     MJAIConfigurationEntity,
+    MJAIModelEntity,
+    MJAIModelVendorEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
     MJApplicationSettingEntity,
@@ -21,7 +25,7 @@ import {
     MJContentSourceEntity,
     MJTemplateContentEntity,
 } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphModelExtractionError,
     StageContext,
@@ -586,9 +590,10 @@ export interface PersistItemOutcomeParams {
     /** True when the run stopped cleanly at the per-source cost cap with no section failure (Finding 154). */
     readonly StoppedAtCostCap?: boolean;
     /**
-     * True when this item stopped cleanly before attempting any extraction of its own
-     * (e.g., source cost cap or unknown cost carried over from an earlier item or backfill)
-     * with zero section failures (Finding 163). Preserves `RetryCount` unchanged and never goes `Fatal`.
+     * True ONLY when this item stopped cleanly before attempting any extraction OR triggering an
+     * unknown-cost embedding backfill of its own (e.g., source cost cap or unknown cost carried over
+     * from an earlier item) with zero section failures (Finding 163). Preserves `RetryCount` unchanged
+     * and never goes `Fatal`.
      */
     readonly StoppedBeforeExtraction?: boolean;
     /** True when this run completed at least one new section or persisted at least one concept (Finding 154). */
@@ -680,6 +685,9 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
     };
 
     if (params.FirstError) {
+        if (context.Signal.aborted) {
+            return { TransitionedToFatal: false };
+        }
         if (params.FirstError instanceof TransientStageError || params.HasRemainingWork) {
             return recordRetryOrExhausted(params.FirstError.message, true);
         }
@@ -698,7 +706,7 @@ export async function PersistGraphItemOutcome(params: PersistItemOutcomeParams):
     } else if (outcome.Status === 'Retry') {
         const isNonFailureStop = Boolean(params.StoppedAtCostCap || params.StoppedBeforeExtraction);
         return recordRetryOrExhausted(outcome.Message ?? 'GraphStage requested retry', !isNonFailureStop);
-    } else if (outcome.Status === 'Failed' && store.SaveGraphItemFatal) {
+    } else if (outcome.Status === 'Failed' && !context.Signal.aborted && store.SaveGraphItemFatal) {
         await store.SaveGraphItemFatal(recordID, context.ContextUser, context.Provider, outcome.Message ?? null, params.SourceSnapshot);
     } else if (outcome.Status === 'Skipped') {
         if (store.SaveGraphItemSkipped) {
@@ -714,15 +722,70 @@ function formatUpdatedAt(value: Date | string | null | undefined): string {
     return value instanceof Date ? value.toISOString() : String(value ?? '');
 }
 
+function snapshotDriverFileCapabilities(driverClasses: Iterable<string>) {
+    return [...new Set([...driverClasses].map((dc) => dc.trim()).filter((dc) => dc.length > 0))].sort().map((driverClass) => {
+        const snap = AIPromptRunner.InspectDriverFileCapabilities(driverClass);
+        return {
+            driverClass, driverResolved: snap.DriverResolved, supportsFiles: snap.SupportsFiles,
+            supportedMimeTypes: [...snap.SupportedMimeTypes].map((m) => m.trim().toLowerCase()).sort(),
+            maxFileSize: snap.MaxFileSize, maxFilesPerRequest: snap.MaxFilesPerRequest, hasFileAPI: snap.HasFileAPI,
+        };
+    });
+}
+
+function buildModelSelectionSnapshot(
+    prompt: { AIModelTypeID?: string | null; SelectionStrategy?: string | null },
+    referencedModelIDs: UUIDSet,
+    models: readonly Pick<MJAIModelEntity, 'ID' | 'AIModelTypeID' | 'DriverClass' | 'IsActive' | 'PowerRank' | '__mj_UpdatedAt'>[],
+    vendors: readonly Pick<MJAIModelVendorEntity, 'ID' | 'ModelID' | 'VendorID' | 'TypeID' | 'DriverClass' | 'Priority' | 'Status' | '__mj_UpdatedAt'>[],
+) {
+    const isSpecificWithBindings =
+        referencedModelIDs.Size > 0 && (prompt.SelectionStrategy ?? '').trim().toLowerCase() === 'specific';
+    const candidateModels = models
+        .filter((m) =>
+            m.IsActive !== false &&
+            (isSpecificWithBindings
+                ? referencedModelIDs.Has(m.ID)
+                : referencedModelIDs.Has(m.ID) || !prompt.AIModelTypeID || UUIDsEqual(m.AIModelTypeID, prompt.AIModelTypeID)),
+        )
+        .map((m) => ({ id: m.ID.toLowerCase(), aiModelTypeID: m.AIModelTypeID?.toLowerCase() ?? null, driverClass: m.DriverClass ?? null, powerRank: m.PowerRank ?? null, updatedAt: formatUpdatedAt(m.__mj_UpdatedAt) }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    const candidateModelIDs = new UUIDSet([...referencedModelIDs, ...candidateModels.map((m) => m.id)]);
+    const candidateModelVendors = vendors
+        .filter((mv) => mv.Status === 'Active' && candidateModelIDs.Has(mv.ModelID))
+        .map((mv) => ({ id: mv.ID.toLowerCase(), modelID: mv.ModelID.toLowerCase(), vendorID: mv.VendorID?.toLowerCase() ?? null, typeID: mv.TypeID?.toLowerCase() ?? null, driverClass: mv.DriverClass ?? null, priority: mv.Priority ?? null, updatedAt: formatUpdatedAt(mv.__mj_UpdatedAt) }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    const driverCapabilities = snapshotDriverFileCapabilities([
+        ...candidateModels.map((m) => m.driverClass ?? ''),
+        ...candidateModelVendors.map((mv) => mv.driverClass ?? ''),
+    ]);
+    return { candidateModels, candidateModelVendors, driverCapabilities };
+}
+
+function augmentFallbackWithEngineModelSelection(baseFallback: string, promptName: string, aiConfigurationID: string | null): string {
+    const engine = AIEngine.Instance;
+    if (!engine.Loaded) return baseFallback;
+    const target = promptName.trim().toLowerCase();
+    const prompt = engine.Prompts.find((p) => p.Name.trim().toLowerCase() === target);
+    if (!prompt) return baseFallback;
+    const promptModels = (
+        engine.PromptModelsByPromptID?.get(NormalizeUUID(prompt.ID)) ??
+        engine.PromptModels?.filter((pm) => UUIDsEqual(pm.PromptID, prompt.ID)) ??
+        []
+    ).filter((pm) => pm.Status === 'Active' || pm.Status === 'Preview');
+    const selection = buildModelSelectionSnapshot(prompt, new UUIDSet(promptModels.map((pm) => pm.ModelID)), engine.Models ?? [], engine.ModelVendors ?? []);
+    const digest = createHash('sha256')
+        .update(JSON.stringify({ baseFallback, aiConfigurationID: aiConfigurationID?.toLowerCase() ?? null, selectionStrategy: prompt.SelectionStrategy ?? null, aiModelTypeID: prompt.AIModelTypeID?.toLowerCase() ?? null, status: prompt.Status ?? null, promptUpdatedAt: formatUpdatedAt(prompt.__mj_UpdatedAt), ...selection }), 'utf8')
+        .digest('hex');
+    return `${baseFallback}|sel:${digest}`;
+}
+
 /**
- * Resolves a live fingerprint for the extraction prompt by reading `MJ: AI Prompts`,
- * `MJ: Template Contents`, `MJ: AI Prompt Models` (including `ModelID`, `VendorID`, `ConfigurationID`,
- * `Priority`, `Status`, `EffortLevel`, `__mj_UpdatedAt`), and `MJ: AI Configurations` directly from
- * `context.Provider` via `RunView` (Finding 127).
- *
- * Ensures edits to a tier's `AIPromptModel` or `TemplateContent` rows immediately invalidate cached
- * section hashes even when `AIEngine`'s in-memory cache has not reloaded. Falls back to
- * `fallbackAugment` when the provider has no matching `MJ: AI Prompts` row (e.g. unit tests).
+ * Resolves a live fingerprint for the extraction prompt covering ALL model-selection inputs directly
+ * from `context.Provider` via `RunView` (Findings 127, 137): `MJ: AI Prompts` (`SelectionStrategy`,
+ * `AIModelTypeID`, `Status`, `__mj_UpdatedAt`), active `MJ: Template Contents`, `MJ: AI Prompt Models`,
+ * `MJ: AI Configurations`, active `MJ: AI Models` & `MJ: AI Model Vendors`, and active driver
+ * `FileInputCapabilities` (`AIPromptRunner.InspectDriverFileCapabilities`).
  */
 export async function ResolveLiveExtractionPromptFingerprint(
     baseFingerprint: string,
@@ -733,19 +796,12 @@ export async function ResolveLiveExtractionPromptFingerprint(
 ): Promise<string> {
     const trimmedName = promptName.trim();
     if (!trimmedName || !context.Provider || !('RunView' in context.Provider) || typeof context.Provider.RunView !== 'function') {
-        return fallbackAugment(baseFingerprint, promptName, aiConfigurationID);
+        return augmentFallbackWithEngineModelSelection(fallbackAugment(baseFingerprint, promptName, aiConfigurationID), promptName, aiConfigurationID);
     }
     const rv = RunView.FromMetadataProvider(context.Provider);
-    const promptRes = await rv.RunView<Pick<MJAIPromptEntity, 'ID' | 'Name' | 'TemplateID' | '__mj_UpdatedAt'>>(
-        {
-            EntityName: 'MJ: AI Prompts',
-            Fields: ['ID', 'Name', 'TemplateID', '__mj_UpdatedAt'],
-            ExtraFilter: WhereEqual({ Name: trimmedName }),
-            ResultType: 'simple',
-            MaxRows: 1,
-        },
-        context.ContextUser,
-    );
+    const promptRes = await rv.RunView<
+        Pick<MJAIPromptEntity, 'ID' | 'Name' | 'TemplateID' | 'SelectionStrategy' | 'AIModelTypeID' | 'Status' | '__mj_UpdatedAt'>
+    >({ EntityName: 'MJ: AI Prompts', Fields: ['ID', 'Name', 'TemplateID', 'SelectionStrategy', 'AIModelTypeID', 'Status', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ Name: trimmedName }), ResultType: 'simple', MaxRows: 1 }, context.ContextUser);
     if (!promptRes.Success) {
         const message = `GraphStage could not read MJ: AI Prompts '${trimmedName}' for section fingerprint: ${promptRes.ErrorMessage}`;
         LogError(message);
@@ -753,107 +809,75 @@ export async function ResolveLiveExtractionPromptFingerprint(
     }
     const prompt = promptRes.Results?.[0];
     if (!prompt) {
-        return fallbackAugment(baseFingerprint, promptName, aiConfigurationID);
+        return augmentFallbackWithEngineModelSelection(fallbackAugment(baseFingerprint, promptName, aiConfigurationID), promptName, aiConfigurationID);
     }
 
-    const [templateRes, modelRes, configRes] = await Promise.all([
+    const [templateRes, modelRes, configRes, aiModelsRes, aiModelVendorsRes] = await Promise.all([
         prompt.TemplateID
             ? rv.RunView<Pick<MJTemplateContentEntity, 'ID' | 'TemplateText' | 'Priority' | 'IsActive' | '__mj_UpdatedAt'>>(
-                  {
-                      EntityName: 'MJ: Template Contents',
-                      Fields: ['ID', 'TemplateText', 'Priority', 'IsActive', '__mj_UpdatedAt'],
-                      ExtraFilter: WhereEqual({ TemplateID: prompt.TemplateID }),
-                      ResultType: 'simple',
-                      IgnoreMaxRows: true,
-                  },
+                  { EntityName: 'MJ: Template Contents', Fields: ['ID', 'TemplateText', 'Priority', 'IsActive', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ TemplateID: prompt.TemplateID }), ResultType: 'simple', IgnoreMaxRows: true },
                   context.ContextUser,
               )
             : Promise.resolve(null),
-        rv.RunView<
-            Pick<
-                MJAIPromptModelEntity,
-                'ID' | 'PromptID' | 'ModelID' | 'VendorID' | 'ConfigurationID' | 'Priority' | 'Status' | 'EffortLevel' | '__mj_UpdatedAt'
-            >
-        >(
-            {
-                EntityName: 'MJ: AI Prompt Models',
-                Fields: ['ID', 'PromptID', 'ModelID', 'VendorID', 'ConfigurationID', 'Priority', 'Status', 'EffortLevel', '__mj_UpdatedAt'],
-                ExtraFilter: WhereEqual({ PromptID: prompt.ID }),
-                ResultType: 'simple',
-                IgnoreMaxRows: true,
-            },
+        rv.RunView<Pick<MJAIPromptModelEntity, 'ID' | 'PromptID' | 'ModelID' | 'VendorID' | 'ConfigurationID' | 'Priority' | 'Status' | 'EffortLevel' | '__mj_UpdatedAt'>>(
+            { EntityName: 'MJ: AI Prompt Models', Fields: ['ID', 'PromptID', 'ModelID', 'VendorID', 'ConfigurationID', 'Priority', 'Status', 'EffortLevel', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ PromptID: prompt.ID }), ResultType: 'simple', IgnoreMaxRows: true },
             context.ContextUser,
         ),
         aiConfigurationID
             ? rv.RunView<Pick<MJAIConfigurationEntity, 'ID' | '__mj_UpdatedAt'>>(
-                  {
-                      EntityName: 'MJ: AI Configurations',
-                      Fields: ['ID', '__mj_UpdatedAt'],
-                      ExtraFilter: WhereEqual({ ID: aiConfigurationID }),
-                      ResultType: 'simple',
-                      MaxRows: 1,
-                  },
+                  { EntityName: 'MJ: AI Configurations', Fields: ['ID', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ ID: aiConfigurationID }), ResultType: 'simple', MaxRows: 1 },
                   context.ContextUser,
               )
             : Promise.resolve(null),
+        rv.RunView<Pick<MJAIModelEntity, 'ID' | 'AIModelTypeID' | 'DriverClass' | 'IsActive' | 'PowerRank' | '__mj_UpdatedAt'>>(
+            { EntityName: 'MJ: AI Models', Fields: ['ID', 'AIModelTypeID', 'DriverClass', 'IsActive', 'PowerRank', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ IsActive: 1 }), ResultType: 'simple', IgnoreMaxRows: true },
+            context.ContextUser,
+        ),
+        rv.RunView<Pick<MJAIModelVendorEntity, 'ID' | 'ModelID' | 'VendorID' | 'TypeID' | 'DriverClass' | 'Priority' | 'Status' | '__mj_UpdatedAt'>>(
+            { EntityName: 'MJ: AI Model Vendors', Fields: ['ID', 'ModelID', 'VendorID', 'TypeID', 'DriverClass', 'Priority', 'Status', '__mj_UpdatedAt'], ExtraFilter: WhereEqual({ Status: 'Active' }), ResultType: 'simple', IgnoreMaxRows: true },
+            context.ContextUser,
+        ),
     ]);
 
-    if (templateRes && !templateRes.Success) {
-        const message = `GraphStage could not read MJ: Template Contents for prompt '${trimmedName}': ${templateRes.ErrorMessage}`;
-        LogError(message);
-        throw new Error(message);
-    }
-    if (!modelRes.Success) {
-        const message = `GraphStage could not read MJ: AI Prompt Models for prompt '${trimmedName}': ${modelRes.ErrorMessage}`;
-        LogError(message);
-        throw new Error(message);
-    }
-    if (configRes && !configRes.Success) {
-        const message = `GraphStage could not read MJ: AI Configurations '${aiConfigurationID}': ${configRes.ErrorMessage}`;
-        LogError(message);
-        throw new Error(message);
+    for (const [label, res] of [
+        [`MJ: Template Contents for prompt '${trimmedName}'`, templateRes],
+        [`MJ: AI Prompt Models for prompt '${trimmedName}'`, modelRes],
+        [`MJ: AI Configurations '${aiConfigurationID}'`, configRes],
+        [`MJ: AI Models for prompt '${trimmedName}'`, aiModelsRes],
+        [`MJ: AI Model Vendors for prompt '${trimmedName}'`, aiModelVendorsRes],
+    ] as const) {
+        if (res && !res.Success) {
+            const message = `GraphStage could not read ${label}: ${res.ErrorMessage}`;
+            LogError(message);
+            throw new Error(message);
+        }
     }
 
     const templateRows = (templateRes?.Results ?? [])
         .filter((t) => t.IsActive)
-        .map((t) => ({
-            id: t.ID.toLowerCase(),
-            priority: t.Priority,
-            text: t.TemplateText ?? '',
-            updatedAt: formatUpdatedAt(t.__mj_UpdatedAt),
-        }))
+        .map((t) => ({ id: t.ID.toLowerCase(), priority: t.Priority, text: t.TemplateText ?? '', updatedAt: formatUpdatedAt(t.__mj_UpdatedAt) }))
         .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 
     const allModels = modelRes.Results ?? [];
-    const tierModels = aiConfigurationID
-        ? allModels.filter((pm) => pm.ConfigurationID == null || UUIDsEqual(pm.ConfigurationID, aiConfigurationID))
-        : allModels;
+    const tierModels = aiConfigurationID ? allModels.filter((pm) => pm.ConfigurationID == null || UUIDsEqual(pm.ConfigurationID, aiConfigurationID)) : allModels;
     const modelRows = (tierModels.length > 0 ? tierModels : allModels)
         .map((pm) => ({
-            id: pm.ID.toLowerCase(),
-            modelID: pm.ModelID.toLowerCase(),
-            vendorID: pm.VendorID?.toLowerCase() ?? null,
-            configurationID: pm.ConfigurationID?.toLowerCase() ?? null,
-            priority: pm.Priority,
-            status: pm.Status,
-            effortLevel: pm.EffortLevel ?? null,
-            updatedAt: formatUpdatedAt(pm.__mj_UpdatedAt),
+            id: pm.ID.toLowerCase(), modelID: pm.ModelID.toLowerCase(), vendorID: pm.VendorID?.toLowerCase() ?? null,
+            configurationID: pm.ConfigurationID?.toLowerCase() ?? null, priority: pm.Priority, status: pm.Status,
+            effortLevel: pm.EffortLevel ?? null, updatedAt: formatUpdatedAt(pm.__mj_UpdatedAt),
         }))
         .sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
 
+    const selection = buildModelSelectionSnapshot(prompt, new UUIDSet(modelRows.map((pm) => pm.modelID)), aiModelsRes.Results ?? [], aiModelVendorsRes.Results ?? []);
     const configRow = configRes?.Results?.[0];
     const digest = createHash('sha256')
-        .update(
-            JSON.stringify({
-                promptID: prompt.ID.toLowerCase(),
-                promptUpdatedAt: formatUpdatedAt(prompt.__mj_UpdatedAt),
-                templateRows,
-                aiConfigurationID: aiConfigurationID?.toLowerCase() ?? null,
-                configUpdatedAt: configRow ? formatUpdatedAt(configRow.__mj_UpdatedAt) : null,
-                modelRows,
-            }),
-            'utf8',
-        )
+        .update(JSON.stringify({
+            promptID: prompt.ID.toLowerCase(), selectionStrategy: prompt.SelectionStrategy ?? null,
+            aiModelTypeID: prompt.AIModelTypeID?.toLowerCase() ?? null, promptStatus: prompt.Status ?? null,
+            promptUpdatedAt: formatUpdatedAt(prompt.__mj_UpdatedAt), templateRows,
+            aiConfigurationID: aiConfigurationID?.toLowerCase() ?? null,
+            configUpdatedAt: configRow ? formatUpdatedAt(configRow.__mj_UpdatedAt) : null, modelRows, ...selection,
+        }), 'utf8')
         .digest('hex');
     return `prompt-live:${prompt.ID.toLowerCase()}:${digest}`;
 }

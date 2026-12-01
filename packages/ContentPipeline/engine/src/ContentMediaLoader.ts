@@ -24,7 +24,7 @@ import { request as httpsRequest } from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { CompositeKey, IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { MJFileEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
@@ -117,23 +117,27 @@ export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
     readonly AllowedRemoteMediaHosts?: readonly string[];
 }
 
-/** Resolves effective per-block, per-section, and per-call media limits and reports any fallback to code defaults (Finding 139). */
+/** Resolves effective per-block, per-section, and per-call media limits (`overrides` -> `driverCaps` -> `settingFallbacks` -> code constants; Finding 139). */
 export function ResolveMediaLoaderLimitsDetailed(
     driverCaps?: DriverFileCapabilitiesLike | null,
     overrides?: MediaLoaderLimits | null,
+    settingFallbacks?: MediaLoaderLimits | null,
 ): ResolvedMediaLoaderLimitsResult {
     const driverMaxBytes = positiveFinite(driverCaps?.MaxFileSizeBytes) ?? positiveFinite(driverCaps?.MaxFileSize);
     const driverMaxBlocks = positiveFinite(driverCaps?.MaxFilesPerRequest);
     const overrideMaxBytes = positiveFinite(overrides?.MaxBytesPerBlock);
     const overrideMaxBlocks = positiveFinite(overrides?.MaxBlocksPerSection);
     const overrideMaxTotal = positiveFinite(overrides?.MaxTotalBytesPerCall);
+    const settingMaxBytes = positiveFinite(settingFallbacks?.MaxBytesPerBlock);
+    const settingMaxBlocks = positiveFinite(settingFallbacks?.MaxBlocksPerSection);
+    const settingMaxTotal = positiveFinite(settingFallbacks?.MaxTotalBytesPerCall);
 
     const fallbackFields: Array<'MaxBytesPerBlock' | 'MaxBlocksPerSection' | 'MaxTotalBytesPerCall'> = [];
-    const maxBytesPerBlock = overrideMaxBytes ?? driverMaxBytes ?? (fallbackFields.push('MaxBytesPerBlock'), MAX_INLINE_MEDIA_BYTES);
-    const maxBlocksPerSection = overrideMaxBlocks ?? driverMaxBlocks ?? (fallbackFields.push('MaxBlocksPerSection'), DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION);
+    const maxBytesPerBlock = overrideMaxBytes ?? driverMaxBytes ?? settingMaxBytes ?? (fallbackFields.push('MaxBytesPerBlock'), MAX_INLINE_MEDIA_BYTES);
+    const maxBlocksPerSection = overrideMaxBlocks ?? driverMaxBlocks ?? settingMaxBlocks ?? (fallbackFields.push('MaxBlocksPerSection'), DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION);
     const maxTotalBytesPerCall =
         overrideMaxTotal ??
-        (driverMaxBytes !== null ? maxBytesPerBlock : (fallbackFields.push('MaxTotalBytesPerCall'), DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL));
+        (driverMaxBytes !== null ? maxBytesPerBlock : (settingMaxTotal ?? (fallbackFields.push('MaxTotalBytesPerCall'), DEFAULT_MAX_TOTAL_MEDIA_BYTES_PER_CALL)));
 
     return {
         Limits: { MaxBytesPerBlock: maxBytesPerBlock, MaxBlocksPerSection: maxBlocksPerSection, MaxTotalBytesPerCall: maxTotalBytesPerCall },
@@ -348,6 +352,7 @@ export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMe
  */
 export class ContentMediaLoader {
     private static testNetworkHooks: ContentMediaLoaderTestNetworkHooks | null = null;
+    private static loggedFallbackLimitsNotice = false;
 
     /** Installs explicit test-only DNS / pinned-HTTP hooks (NEVER read from production `StageContext.Configuration`; Finding 152). */
     public static SetTestNetworkHooks(hooks: ContentMediaLoaderTestNetworkHooks): void { ContentMediaLoader.testNetworkHooks = hooks; }
@@ -371,7 +376,6 @@ export class ContentMediaLoader {
     private readonly configuredLimits: MediaLoaderLimits;
     private readonly allowedRemoteMediaHosts: readonly string[];
     private loggedRemoteFetchDisabledNotice = false;
-    private loggedFallbackLimitsError = false;
 
     public constructor(options?: ContentMediaLoaderOptions) {
         this.configuredLimits = {
@@ -495,9 +499,9 @@ export class ContentMediaLoader {
             MaxBlocksPerSection: options.MaxBlocksPerSection ?? this.configuredLimits.MaxBlocksPerSection,
             MaxTotalBytesPerCall: options.MaxTotalBytesPerCall ?? this.configuredLimits.MaxTotalBytesPerCall,
         });
-        if (detailed.UsedFallbackDefaults && !this.loggedFallbackLimitsError) {
-            this.loggedFallbackLimitsError = true;
-            LogError(
+        if (detailed.UsedFallbackDefaults && !ContentMediaLoader.loggedFallbackLimitsNotice) {
+            ContentMediaLoader.loggedFallbackLimitsNotice = true;
+            LogStatus(
                 `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
                     `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,
             );
@@ -909,6 +913,7 @@ function isBlockedIpv6(ip: string): boolean {
     if (!h) return true;
     const zeroPrefix5 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
     if (zeroPrefix5 && (h[5] === 0 || h[5] === 0xffff)) return true; // ::/96 (unspecified, ::1, IPv4-compatible) and ::ffff:0:0/96 (IPv4-mapped)
+    if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) return true; // ::ffff:0:0:0/96 IPv4-translated IPv6 (RFC 2765)
     if (h[0] === 0x0064 && h[1] === 0xff9b && ((h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) || h[2] === 0x0001)) return true; // NAT64 64:ff9b::/96 & 64:ff9b:1::/48
     if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // 100::/64 discard-only
     if (h[0] === 0x2001 && (h[1] === 0x0000 || h[1] === 0x0db8)) return true; // Teredo 2001:0000::/32 & documentation 2001:db8::/32

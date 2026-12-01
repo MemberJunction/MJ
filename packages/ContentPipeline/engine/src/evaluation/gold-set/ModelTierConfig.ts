@@ -216,6 +216,11 @@ export interface JudgedItemVerdict {
     readonly EdgeTypeName?: string;
     /** Structured edge target name for edge verdicts (Finding 169: avoids parsing `Label`). */
     readonly EdgeTargetName?: string;
+    /**
+     * Exact source document section text shown to the AI judge when grading this item (Finding 173).
+     * Recorded verbatim so D69 blind human spot-audit presents the identical section to the reviewer.
+     */
+    readonly SourcePassage?: string;
     readonly DetailsSummary: string;
     readonly Supported: boolean;
     readonly Confidence: number;

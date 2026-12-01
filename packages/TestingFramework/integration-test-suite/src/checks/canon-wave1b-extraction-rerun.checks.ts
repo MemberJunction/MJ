@@ -781,25 +781,25 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
 
                 const template = await ctx.Provider.GetEntityObject<MJTemplateEntity>('MJ: Templates', ctx.User);
                 template.NewRecord();
-                Object.assign(template, { Name: customPromptName, Description: `Isolated W1B14 template ${s}`, UserID: ctx.User.ID, IsActive: true });
+                template.Name = customPromptName; template.Description = `Isolated W1B14 template ${s}`; template.UserID = ctx.User.ID; template.IsActive = true;
                 Assert(await template.Save(), `Failed saving throwaway template: ${template.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Templates', `ID = '${EscapeSQLString(template.ID)}'`));
 
                 const templateContent = await ctx.Provider.GetEntityObject<MJTemplateContentEntity>('MJ: Template Contents', ctx.User);
                 templateContent.NewRecord();
-                Object.assign(templateContent, { TemplateID: template.ID, TypeID: tctRes.Results[0].ID, TemplateText: `W1B14 template body v1 ${s}`, Priority: 1, IsActive: true });
+                templateContent.TemplateID = template.ID; templateContent.TypeID = tctRes.Results[0].ID; templateContent.TemplateText = `W1B14 template body v1 ${s}`; templateContent.Priority = 1; templateContent.IsActive = true;
                 Assert(await templateContent.Save(), `Failed saving throwaway template content: ${templateContent.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: Template Contents', `ID = '${EscapeSQLString(templateContent.ID)}'`));
 
                 const customPrompt = await ctx.Provider.GetEntityObject<MJAIPromptEntity>('MJ: AI Prompts', ctx.User);
                 customPrompt.NewRecord();
-                Object.assign(customPrompt, { Name: customPromptName, Description: `Isolated W1B14 prompt ${s}`, TypeID: ptRes.Results[0].ID, TemplateID: template.ID, Status: 'Active' });
+                customPrompt.Name = customPromptName; customPrompt.Description = `Isolated W1B14 prompt ${s}`; customPrompt.TypeID = ptRes.Results[0].ID; customPrompt.TemplateID = template.ID; customPrompt.Status = 'Active';
                 Assert(await customPrompt.Save(), `Failed saving throwaway prompt: ${customPrompt.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Prompts', `ID = '${EscapeSQLString(customPrompt.ID)}'`));
 
                 const promptModel = await ctx.Provider.GetEntityObject<MJAIPromptModelEntity>('MJ: AI Prompt Models', ctx.User);
                 promptModel.NewRecord();
-                Object.assign(promptModel, { PromptID: customPrompt.ID, ModelID: modelRes.Results[0].ID, Priority: 1, Status: 'Active' });
+                promptModel.PromptID = customPrompt.ID; promptModel.ModelID = modelRes.Results[0].ID; promptModel.Priority = 1; promptModel.Status = 'Active';
                 Assert(await promptModel.Save(), `Failed saving throwaway prompt model: ${promptModel.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => DeleteEntitiesByFilter(ctx, 'MJ: AI Prompt Models', `ID = '${EscapeSQLString(promptModel.ID)}'`));
 
@@ -832,37 +832,25 @@ export const CanonWave1bExtractionRerunChecks: NamedCheck[] = [
                 noFlagFixture.Source.Configuration = null;
                 Assert(await noFlagFixture.Source.Save(), `Failed restoring noFlagFixture.Source.Configuration: ${noFlagFixture.Source.LatestResult?.CompleteMessage}`);
 
-                // Finding 161 (155, 127): malformed ContentSource.Configuration rows ('{oops', 'not-json') written via SQL
-                // MUST NOT fail selection on SQL Server or PostgreSQL 14/15/16+, while valid canonical sources are still selected.
+                // Finding 161 & 170: malformed/non-object ContentSource.Configuration rows ('{oops', 'not-json', '', '[1,2,3]', '42', NULL)
+                // MUST NOT fail selection on SQL Server or PostgreSQL, and MUST NOT be selected.
                 const sqlProvider = ctx.Provider as IntegrationCheckContext['Provider'] & { PlatformKey?: string; ExecuteSQL?<T>(query: string): Promise<T[]> };
                 Assert(typeof sqlProvider.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
                 const isPg = sqlProvider.PlatformKey === 'postgresql';
                 const schema = ctx.Schema || '__mj';
-                const csTable = isPg ? `"${schema}"."ContentSource"` : `[${schema}].[ContentSource]`;
-                const cfgCol = isPg ? '"Configuration"' : '[Configuration]';
-                const idCol = isPg ? '"ID"' : '[ID]';
-
-                const malformedBraceFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-oops`, chunkTexts: ['Malformed {oops config.'], sourceConfiguration: null });
-                const malformedTextFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-notjson`, chunkTexts: ['Non-JSON config.'], sourceConfiguration: null });
-                cleanups.push(async () => {
-                    await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = NULL WHERE ${idCol} IN ('${EscapeSQLString(malformedBraceFixture.Source.ID)}', '${EscapeSQLString(malformedTextFixture.Source.ID)}')`);
-                });
-                await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = '{oops' WHERE ${idCol} = '${EscapeSQLString(malformedBraceFixture.Source.ID)}'`);
-                await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = 'not-json' WHERE ${idCol} = '${EscapeSQLString(malformedTextFixture.Source.ID)}'`);
-
-                const enabledFixture = await CreateDbFixture(ctx, cleanups, {
-                    suffix: `${s}-on`,
-                    chunkTexts: ['Explicit canonical GraphOverlay.Enabled = true document.'],
-                    sourceConfiguration: { GraphOverlay: { Enabled: true, SynthesizerKey: key, ExtractionPromptName: customPromptName } },
-                });
-
-                const candidateItemIDs = [noFlagFixture.Item.ID, unrelatedFlagFixture.Item.ID, malformedBraceFixture.Item.ID, malformedTextFixture.Item.ID, enabledFixture.Item.ID];
+                const [csTable, cfgCol, idCol] = isPg ? [`"${schema}"."ContentSource"`, '"Configuration"', '"ID"'] : [`[${schema}].[ContentSource]`, '[Configuration]', '[ID]'];
+                const malformedCases: Array<[string, string]> = [['oops', `'{oops'`], ['notjson', `'not-json'`], ['empty', `''`], ['arr', `'[1, 2, 3]'`], ['scalar', `'42'`]];
+                const malformedFixtures = await Promise.all(malformedCases.map(([tag]) => CreateDbFixture(ctx, cleanups, { suffix: `${s}-${tag}`, chunkTexts: [`Malformed ${tag} config.`], sourceConfiguration: null })));
+                const malformedSourceIDsSql = malformedFixtures.map((f) => `'${EscapeSQLString(f.Source.ID)}'`).join(', ');
+                cleanups.push(async () => { await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = NULL WHERE ${idCol} IN (${malformedSourceIDsSql})`); });
+                for (let idx = 0; idx < malformedCases.length; idx++) {
+                    await sqlProvider.ExecuteSQL!(`UPDATE ${csTable} SET ${cfgCol} = ${malformedCases[idx][1]} WHERE ${idCol} = '${EscapeSQLString(malformedFixtures[idx].Source.ID)}'`);
+                }
+                const enabledFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-on`, chunkTexts: ['Explicit canonical GraphOverlay.Enabled = true document.'], sourceConfiguration: { GraphOverlay: { Enabled: true, SynthesizerKey: key, ExtractionPromptName: customPromptName } } });
+                const candidateItemIDs = [noFlagFixture.Item.ID, unrelatedFlagFixture.Item.ID, ...malformedFixtures.map((f) => f.Item.ID), enabledFixture.Item.ID];
                 const candidateInList = candidateItemIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-                const directViewRes = await rv.RunView<{ ID: string }>(
-                    { EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `(${scopeFilter}) AND ID IN (${candidateInList})`, ResultType: 'simple' },
-                    ctx.User,
-                );
-                Assert(directViewRes.Success, `Finding 161: RunView with Graph ScopeFilter must succeed with malformed ContentSource.Configuration ('{oops', 'not-json'): ${directViewRes.ErrorMessage}`);
+                const directViewRes = await rv.RunView<{ ID: string }>({ EntityName: 'MJ: Content Items', Fields: ['ID'], ExtraFilter: `(${scopeFilter}) AND ID IN (${candidateInList})`, ResultType: 'simple' }, ctx.User);
+                Assert(directViewRes.Success, `Finding 161/170: RunView with Graph ScopeFilter must succeed with malformed/non-object ContentSource.Configuration: ${directViewRes.ErrorMessage}`);
                 AssertEqual(directViewRes.Results.length, 1, `Finding 161: ScopeFilter must select ONLY enabledFixture despite malformed rows, got ${JSON.stringify(directViewRes.Results.map((r) => r.ID))}`);
                 Assert(UUIDsEqual(directViewRes.Results[0].ID, enabledFixture.Item.ID), `Finding 161: selected item must be enabledFixture, got ${directViewRes.Results[0].ID}`);
 

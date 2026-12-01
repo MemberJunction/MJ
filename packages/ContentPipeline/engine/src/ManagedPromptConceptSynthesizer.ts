@@ -24,12 +24,12 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { LogError, LogStatus } from '@memberjunction/core';
+import { LogStatus } from '@memberjunction/core';
 import { IndexByUUID, NormalizeUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner, type DriverFileCapabilitiesSnapshot } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
-import { MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { ApplicationSettingEngine, MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import {
     BaseConceptSynthesizer,
     ExtractSectionConceptsRequest,
@@ -41,7 +41,7 @@ import {
     ModelResolutionCheckResult,
     TransientGraphModelExtractionError,
 } from '@memberjunction/content-pipeline-base';
-import { ResolveMediaLoaderLimitsDetailed } from './ContentMediaLoader.js';
+import { CANON_MEDIA_SETTING_KEYS, type MediaLoaderLimits, ResolveMediaLoaderLimitsDetailed } from './ContentMediaLoader.js';
 import {
     EXTRACTION_CONTENT_ITEM_ALIAS,
     EXTRACTION_SECTION_ALIAS,
@@ -73,6 +73,8 @@ const UNIVERSAL_CONFIG_CHAIN_RANK = 1000; // Matches BaseModelRunner.sortPromptM
 
 /** Sentinel rank for a configuration ID not present in the active configuration chain. */
 const UNMATCHED_CONFIG_CHAIN_RANK = 999; // Matches BaseModelRunner.sortPromptModelsForSpecificStrategy ordering
+/** Process-wide deduplication set so fallback driver limit notices log at most once per driver (Finding 139). */
+const loggedFallbackLimitDrivers = new Set<string>();
 
 /** Canonical MJ edge-type contracts advertised to the extraction prompt when metadata rules are omitted. */
 export const KNOWN_GRAPH_EDGE_TYPES: readonly GraphExtractionEdgeTypeRule[] = [
@@ -690,15 +692,11 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
                 );
                 return;
             }
-            // Finding 139: Enforce EACH candidate's own driver file size, block count, and total-byte ceilings (primary AND failover).
-            const limitCheck = ResolveMediaLoaderLimitsDetailed(caps);
-            if (limitCheck.UsedFallbackDefaults) {
-                LogError(
-                    `[ManagedPromptConceptSynthesizer] Driver '${candidate.DriverClass}' for model '${candidate.ModelName}' ` +
-                        `did not declare complete file limits (missing: [${limitCheck.FallbackFields.join(', ')}]); ` +
-                        `enforcing fallback ceilings (${limitCheck.Limits.MaxBytesPerBlock} bytes/block, ` +
-                        `${limitCheck.Limits.MaxBlocksPerSection} blocks/section, ${limitCheck.Limits.MaxTotalBytesPerCall} bytes/call).`,
-                );
+            // Finding 139: Enforce driver limits -> canon.media.* settings -> fallback ceilings (logged once per driver via LogStatus).
+            const limitCheck = ResolveMediaLoaderLimitsDetailed(caps, undefined, readCachedMediaLimitSettings());
+            if (limitCheck.UsedFallbackDefaults && !loggedFallbackLimitDrivers.has(candidate.DriverClass)) {
+                loggedFallbackLimitDrivers.add(candidate.DriverClass);
+                LogStatus(`[ManagedPromptConceptSynthesizer] Driver '${candidate.DriverClass}' (${candidate.ModelName}) missing [${limitCheck.FallbackFields.join(', ')}] and canon.media.* unset; using fallback ceilings (${limitCheck.Limits.MaxBytesPerBlock}B/block, ${limitCheck.Limits.MaxBlocksPerSection} blocks, ${limitCheck.Limits.MaxTotalBytesPerCall}B/call).`);
             }
             const { MaxBytesPerBlock, MaxBlocksPerSection, MaxTotalBytesPerCall } = limitCheck.Limits;
             if (mediaBlocks.length > MaxBlocksPerSection) {
@@ -898,6 +896,13 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
 
         return params;
     }
+}
+
+function readCachedMediaLimitSettings(): MediaLoaderLimits | null {
+    const settings = ApplicationSettingEngine.Instance;
+    if (!settings.Loaded) return null;
+    const parse = (k: string): number | undefined => { const n = Number((settings.GetSetting(k) ?? '').trim()); return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined; };
+    return { MaxBytesPerBlock: parse(CANON_MEDIA_SETTING_KEYS.MaxBytesPerBlock), MaxBlocksPerSection: parse(CANON_MEDIA_SETTING_KEYS.MaxBlocksPerSection), MaxTotalBytesPerCall: parse(CANON_MEDIA_SETTING_KEYS.MaxTotalBytesPerCall) };
 }
 
 const BASE64_DECODE_NUMERATOR = 3; // 3 raw bytes decoded per 4 base64 characters

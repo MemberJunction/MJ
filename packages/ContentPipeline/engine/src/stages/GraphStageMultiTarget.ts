@@ -119,6 +119,7 @@ interface MultiTargetSectionLoopState {
     readonly NewSkippedSectionHashes: Map<string, string>;
     readonly PromptFingerprint: string;
     SectionsAttempted: number;
+    ItemTriggeredUnknownCost: boolean;
     SkippedOverLimitCount: number;
     LastSkipReason: string | null;
     SharedModelCallCount: number;
@@ -149,6 +150,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
     const primaryConfig = targetConfigs[0];
     const spendKey = sourceID ?? primaryConfig.GraphID!;
     const costTracker = ResolveGraphCostTracker(context.Configuration);
+    const costUnknownBeforeItem = Boolean(costTracker.IsCostUnknown?.(spendKey));
 
     let buckets: TargetExecutionBucket[];
     let promptFingerprint: string;
@@ -226,6 +228,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         NewSkippedSectionHashes: new Map<string, string>(),
         PromptFingerprint: promptFingerprint,
         SectionsAttempted: 0,
+        ItemTriggeredUnknownCost: false,
         SkippedOverLimitCount: 0,
         LastSkipReason: null,
         SharedModelCallCount: 0,
@@ -280,8 +283,12 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         ? null
         : (interruption ?? CombineTargetOutcomes(buckets, targetSummaries, loopState.SharedModelCallCount, accumulatedCostUSD, context, loopState.SkippedOverLimitCount, loopState.LastSkipReason));
 
+    const itemTriggeredUnknownCost =
+        loopState.ItemTriggeredUnknownCost ||
+        (!costUnknownBeforeItem && (buckets.some((b) => b.Run.CostUnknown) || Boolean(costTracker.IsCostUnknown?.(spendKey))));
     const stoppedBeforeExtraction =
         loopState.SectionsAttempted === 0 &&
+        !itemTriggeredUnknownCost &&
         buckets.some((b) => b.Run.StoppedAtCostCap || b.Run.CostUnknown) &&
         buckets.every((b) => b.Run.FailedSections.length === 0 && !b.Run.UnavailableReason) &&
         !firstError;
@@ -499,12 +506,13 @@ async function processMultiTargetSection(
         return { Kind: 'next' };
     }
 
-    // Finding 142: stop before calling the extractor if backfill/grounding embedding spend hit unknown cost or cap.
-    if (costTracker.IsCostUnknown?.(spendKey)) {
+    // Finding 142 & 163: stop before calling the extractor if THIS item's own backfill/grounding embedding spend hit unknown cost or cap.
+    if (activeBuckets.some((b) => b.Run.CostUnknown) || costTracker.IsCostUnknown?.(spendKey)) {
         for (const b of activeBuckets) {
             b.Run.CostUnknown = true;
             b.Run.SectionsLeft = true;
         }
+        state.ItemTriggeredUnknownCost = true;
         return { Kind: 'stop', Interruption: null, StoppedAtIndex: idx };
     }
     if (costTracker.GetSpend(spendKey) >= primaryConfig.MaxCostPerRunUSD) {
@@ -905,15 +913,14 @@ async function callSharedExtractor(
         for (const b of activeBuckets) {
             b.Run.FailedSections.push({ SectionID: request.Section.SectionID, Reasons: [reason] });
         }
-        if (IsFatalModelExtractionError(err)) {
+        if (!request.Signal.aborted && IsFatalModelExtractionError(err)) {
             newFatalSectionHashes.set(NormalizeFatalSectionKey(request.Section.SectionID), combinedHash);
         }
         throw err;
     }
-    // Finding 162: pre-call permanent media skip (CostUSD === 0 or omitted without LLM call) must NOT mark CostUnknown.
     if (result.CostUSD !== undefined) {
         recordMultiTargetSpend(result.CostUSD, activeBuckets, costTracker, spendKey);
-    } else if (result.ModelResolved && !result.MediaUnsupportedPermanent) {
+    } else if (result.ModelResolved) {
         recordMultiTargetSpend(null, activeBuckets, costTracker, spendKey);
     }
     return result;

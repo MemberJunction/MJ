@@ -13,7 +13,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { LogError, RunView } from '@memberjunction/core';
+import { LogError, LogStatus, RunView } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import {
@@ -271,23 +271,21 @@ async function readConfiguredMediaLimitSettings(context: StageContext): Promise<
     };
 }
 
+/** Process-wide deduplication flag so fallback media-limit warnings log at most once per process (Finding 139). */
+let loggedFallbackMediaLimitsNotice = false;
+
 /**
- * Resolves effective media limits from `context.Configuration['MediaLimits']`, `ApplicationSetting`
- * (`canon.media.*`), and the active extraction prompt's selected primary model candidate
- * (`SelectPrimaryPromptModelCandidate`, shared with `ManagedPromptConceptSynthesizer`) (Finding 139).
- * Logs an explicit `LogError` + `context.Log.Warning` whenever `AIEngine` is unloaded or driver
- * capability metadata is unavailable so hardcoded code defaults are never applied silently.
+ * Resolves effective media limits with precedence:
+ *   `context.Configuration['MediaLimits']` -> active primary model driver capabilities ->
+ *   `ApplicationSettingEngine` (`canon.media.*`) -> code defaults (Finding 139).
+ * When BOTH driver capabilities and `canon.media.*` settings are absent, logs a SINGLE deduplicated
+ * `LogStatus` + `context.Log.Warning` once per process (never `LogError` on every section).
  */
 async function resolveMediaLimitsForContext(context: StageContext): Promise<MediaLoaderLimits> {
     const rawLimits = context.Configuration['MediaLimits'];
     const explicitLimits: MediaLoaderLimits =
         rawLimits && typeof rawLimits === 'object' ? (rawLimits as MediaLoaderLimits) : {};
     const appSettingLimits = await readConfiguredMediaLimitSettings(context);
-    const configuredOverrides: MediaLoaderLimits = {
-        MaxBytesPerBlock: explicitLimits.MaxBytesPerBlock ?? appSettingLimits.MaxBytesPerBlock,
-        MaxBlocksPerSection: explicitLimits.MaxBlocksPerSection ?? appSettingLimits.MaxBlocksPerSection,
-        MaxTotalBytesPerCall: explicitLimits.MaxTotalBytesPerCall ?? appSettingLimits.MaxTotalBytesPerCall,
-    };
     let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
     let fallbackReason: string | null = null;
     const engine = AIEngine.Instance;
@@ -321,15 +319,15 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
             }
         }
     }
-    const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, configuredOverrides);
-    if (detailed.UsedFallbackDefaults || (fallbackReason && configuredOverrides.MaxBytesPerBlock == null)) {
-        const reasonDetail = fallbackReason ?? `missing driver capability field(s): [${detailed.FallbackFields.join(', ')}]`;
+    const detailed = ResolveMediaLoaderLimitsDetailed(driverCaps, explicitLimits, appSettingLimits);
+    if (detailed.UsedFallbackDefaults && !loggedFallbackMediaLimitsNotice) {
+        loggedFallbackMediaLimitsNotice = true;
+        const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
         const notice =
-            `[GraphStageSectionLoader] Driver media limits unavailable (${reasonDetail}); ` +
+            `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +
             `applying fallback media limits (${detailed.Limits.MaxBytesPerBlock} bytes/block, ` +
-            `${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call). ` +
-            `Load AIEngine with file-capable driver metadata or configure MediaLimits / canon.media.* Application Settings.`;
-        LogError(notice);
+            `${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`;
+        LogStatus(notice);
         context.Log.Warning(notice);
     }
     return detailed.Limits;

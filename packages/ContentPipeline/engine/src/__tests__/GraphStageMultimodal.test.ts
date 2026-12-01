@@ -21,7 +21,8 @@ import { Readable } from 'node:stream';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { ApplicationSettingEngine } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '../../../../AI/Core/dist/index.js';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner, type DriverFileCapabilitiesSnapshot } from '@memberjunction/ai-prompts';
@@ -192,7 +193,7 @@ function makeFakePromptRun(id: string) {
 
 const REAL_TEST_VIDEO_DRIVER_KEY = 'RealTestVideoLLM';
 const REAL_TEST_IMAGE_ONLY_DRIVER_KEY = 'RealTestImageOnlyLLM';
-let lastRealVideoChatParams: { messages: Array<{ role?: string; content: unknown }> } | null = null;
+let lastRealVideoChatParams: ChatParams | null = null;
 let realVideoChatCalls = 0;
 let realImageOnlyChatCalls = 0;
 let realVideoResponseJson = JSON.stringify({
@@ -200,39 +201,48 @@ let realVideoResponseJson = JSON.stringify({
     edges: [{ edgeTypeName: 'SourcedFrom', sourceEntityName: 'MJ: Graph Concepts', sourceName: 'Video Briefing SOP', targetEntityName: 'MJ: Content Item Chunks', targetRecordId: EXTRACTION_SECTION_ALIAS }],
 });
 
-/** Registers lightweight driver instances on `ClassFactory` while leaving ALL of `AIPromptRunner` 100% unstubbed (Finding 157). */
-function attachRealTestDriversToClassFactory(): void {
-    const makeVideoDriver = () => ({
-        SupportsStreaming: false,
-        GetFileCapabilities: () => ({ SupportedMimeTypes: ['video/mp4', 'audio/wav', 'image/png'], MaxFileSize: MAX_INLINE_MEDIA_BYTES, MaxFilesPerRequest: 10, HasFileAPI: false }),
-        ChatCompletion: async (params: { messages: Array<{ role?: string; content: unknown }> }) => {
-            realVideoChatCalls++;
-            lastRealVideoChatParams = params;
-            const now = new Date();
-            return {
-                success: true, statusText: 'OK', startTime: now, endTime: now, timeElapsed: 1, exception: null,
-                data: { choices: [{ message: { role: 'assistant', content: realVideoResponseJson }, finish_reason: 'stop', index: 0 }], usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30, cost: 0.004 } },
-            };
-        },
-    });
-    const makeImageOnlyDriver = () => ({
-        SupportsStreaming: false,
-        GetFileCapabilities: () => ({ SupportedMimeTypes: ['image/png'], MaxFileSize: MAX_INLINE_MEDIA_BYTES, MaxFilesPerRequest: 5, HasFileAPI: false }),
-        ChatCompletion: async () => { realImageOnlyChatCalls++; throw new Error('Image-only driver must never be invoked for video/mp4'); },
-    });
-    const origTryCreate = MJGlobal.Instance.ClassFactory.TryCreateInstance.bind(MJGlobal.Instance.ClassFactory);
-    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance').mockImplementation((base, key, ...args) => {
-        if (key === REAL_TEST_VIDEO_DRIVER_KEY) return { Resolved: true, Instance: makeVideoDriver() as never };
-        if (key === REAL_TEST_IMAGE_ONLY_DRIVER_KEY) return { Resolved: true, Instance: makeImageOnlyDriver() as never };
-        return origTryCreate(base, key, ...args);
-    });
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...args) => {
-        if (key === REAL_TEST_VIDEO_DRIVER_KEY) return makeVideoDriver() as never;
-        if (key === REAL_TEST_IMAGE_ONLY_DRIVER_KEY) return makeImageOnlyDriver() as never;
-        return origCreate(base, key, ...args);
-    });
+/** Genuine `BaseLLM` subclass registered on `ClassFactory` for unstubbed `AIPromptRunner` video/audio execution (Finding 157). */
+@RegisterClass(BaseLLM, REAL_TEST_VIDEO_DRIVER_KEY)
+class TestVideoCapableLLM extends BaseLLM {
+    public override GetFileCapabilities(): FileCapabilities {
+        return { SupportedMimeTypes: ['video/mp4', 'audio/wav', 'image/png'], MaxFileSize: MAX_INLINE_MEDIA_BYTES, MaxFilesPerRequest: 10, HasFileAPI: false };
+    }
+    protected override async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
+        realVideoChatCalls++;
+        lastRealVideoChatParams = params;
+        const now = new Date();
+        const result = new ChatResult(true, now, now);
+        result.statusText = 'OK';
+        const usage = new ModelUsage(20, 10);
+        usage.cost = 0.004;
+        result.data = { choices: [{ message: { role: 'assistant', content: realVideoResponseJson }, finish_reason: 'stop', index: 0 }], usage };
+        return result;
+    }
+    public override async ClassifyText(): Promise<ClassifyResult> { throw new Error('Not used'); }
+    public override async SummarizeText(): Promise<SummarizeResult> { throw new Error('Not used'); }
+    protected override async createStreamingRequest(): Promise<never> { throw new Error('Not used'); }
+    protected override processStreamingChunk(): { content: string } { return { content: '' }; }
+    protected override finalizeStreamingResponse(): ChatResult { return new ChatResult(false, new Date(), new Date()); }
 }
+
+/** Genuine `BaseLLM` image-only subclass registered on `ClassFactory` for unstubbed pre-call video rejection (Finding 157). */
+@RegisterClass(BaseLLM, REAL_TEST_IMAGE_ONLY_DRIVER_KEY)
+class TestImageOnlyLLM extends BaseLLM {
+    public override GetFileCapabilities(): FileCapabilities {
+        return { SupportedMimeTypes: ['image/png'], MaxFileSize: MAX_INLINE_MEDIA_BYTES, MaxFilesPerRequest: 5, HasFileAPI: false };
+    }
+    protected override async nonStreamingChatCompletion(): Promise<ChatResult> {
+        realImageOnlyChatCalls++;
+        throw new Error('Image-only driver must never be invoked for video/mp4');
+    }
+    public override async ClassifyText(): Promise<ClassifyResult> { throw new Error('Not used'); }
+    public override async SummarizeText(): Promise<SummarizeResult> { throw new Error('Not used'); }
+    protected override async createStreamingRequest(): Promise<never> { throw new Error('Not used'); }
+    protected override processStreamingChunk(): { content: string } { return { content: '' }; }
+    protected override finalizeStreamingResponse(): ChatResult { return new ChatResult(false, new Date(), new Date()); }
+}
+void TestVideoCapableLLM;
+void TestImageOnlyLLM;
 
 beforeEach(() => { vi.restoreAllMocks(); ContentMediaLoader.ResetTestNetworkHooks(); lastRealVideoChatParams = null; realVideoChatCalls = 0; realImageOnlyChatCalls = 0; });
 afterEach(() => { ContentMediaLoader.ResetTestNetworkHooks(); });
@@ -447,9 +457,10 @@ describe('ManagedPromptConceptSynthesizer — untrusted fence, failover, permane
         const prevImgKey = process.env.AI_VENDOR_API_KEY__REALTESTIMAGEONLYLLM;
         process.env.AI_VENDOR_API_KEY__REALTESTVIDEOLLM = 'sk-real-video-test';
         process.env.AI_VENDOR_API_KEY__REALTESTIMAGEONLYLLM = 'sk-real-img-test';
-        attachRealTestDriversToClassFactory();
         try {
-            // 1. Unstubbed AIPromptRunner.InspectDriverFileCapabilities + ExecutePrompt on real BaseLLM video driver
+            // 1. Unstubbed ClassFactory + AIPromptRunner.InspectDriverFileCapabilities + ExecutePrompt on genuine extends BaseLLM video driver
+            expect(MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, REAL_TEST_VIDEO_DRIVER_KEY, 'probe')).toBeInstanceOf(BaseLLM);
+            expect(MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, REAL_TEST_IMAGE_ONLY_DRIVER_KEY, 'probe')).toBeInstanceOf(BaseLLM);
             stubEngineModels(realPrompt, [{ modelID: 'MODEL-VIDEO', modelName: 'VideoVisionModel', driverClass: REAL_TEST_VIDEO_DRIVER_KEY, priority: 100 }]);
             const realCaps = AIPromptRunner.InspectDriverFileCapabilities(REAL_TEST_VIDEO_DRIVER_KEY);
             expect(realCaps.DriverResolved).toBe(true);
@@ -497,7 +508,6 @@ describe('ManagedPromptConceptSynthesizer — untrusted fence, failover, permane
         const prevVideoKey = process.env.AI_VENDOR_API_KEY__REALTESTVIDEOLLM;
         const prevResponse = realVideoResponseJson;
         process.env.AI_VENDOR_API_KEY__REALTESTVIDEOLLM = 'sk-real-audio-test';
-        attachRealTestDriversToClassFactory();
         realVideoResponseJson = JSON.stringify({
             concepts: [{ name: 'Incident Escalation Protocol', conceptType: 'Policy', status: 'Approved', description: 'Spoken policy requiring 15-minute pager response.', synonyms: ['ForbiddenAudioTag', 'Pager SLA'], confidence: 0.96 }],
             edges: [{ edgeTypeName: 'SourcedFrom', sourceEntityName: 'MJ: Graph Concepts', sourceName: 'Incident Escalation Protocol', targetEntityName: 'MJ: Content Item Chunks', targetRecordId: EXTRACTION_SECTION_ALIAS, status: 'Approved' }],
@@ -584,7 +594,7 @@ describe('SSRF protection & remote URL media handling (Finding 152)', () => {
         for (const blockedIp of [
             '127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.5', '169.254.169.254', '100.64.0.1',
             '198.18.0.1', '192.0.2.1', '198.51.100.1', '203.0.113.1',
-            '::1', 'fc00::1', 'fe80::1', '::ffff:169.254.169.254', '::127.0.0.1', '::169.254.169.254',
+            '::1', 'fc00::1', 'fe80::1', '::ffff:169.254.169.254', '::ffff:0:127.0.0.1', '::ffff:0:10.0.0.1', '::127.0.0.1', '::169.254.169.254',
             '64:ff9b::a9fe:a9fe', '64:ff9b:1::1', '2002:a9fe:a9fe::1', '2001::1', '2001:db8::1',
         ]) {
             expect(IsBlockedRemoteIpAddress(blockedIp), `expected ${blockedIp} to be blocked`).toBe(true);
@@ -957,6 +967,8 @@ describe('GraphStage — multimodal cache, cost cap, injection defense & corpus 
         }
         const wavDoc = corpus.Documents.find((d) => d.MimeType === 'audio/wav')!;
         expect(Buffer.from(wavDoc.Bytes.subarray(0, 4)).toString('ascii')).toBe('RIFF');
+        expect(wavDoc.ExpectedConcepts).toContain('Operations Paging Rotation');
+        expect(wavDoc.ProseText).toContain('Operations Paging Rotation');
         const mp4Bytes = BuildMinimalMp4();
         expect(Buffer.from(mp4Bytes.subarray(4, 8)).toString('ascii')).toBe('ftyp');
         expect(BuildMediaBlockFromBytes(mp4Bytes, 'video/mp4', { FileName: 'clip.mp4' }).Type).toBe('video_url');

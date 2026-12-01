@@ -22,7 +22,7 @@ import {
     VectorDBBase,
     VectorRecord,
 } from '@memberjunction/ai-vectordb';
-import { IMetadataProvider } from '@memberjunction/core';
+import { IMetadataProvider, LogError } from '@memberjunction/core';
 import { CosineSimilarity } from '@memberjunction/content-pipeline';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { DEFAULT_TEST_EMBEDDING_DIMENSIONS, DEFAULT_TEST_SYNONYM_BUCKETS, DeterministicHashEmbedding, type SemanticSynonymBucket } from './canon-wave1b-extraction-vector-adapter';
@@ -50,7 +50,9 @@ export async function ProbeColocatedVectorSupport(
     if (!instance) {
         return { Supported: false, Reason: `VectorDBBase driver '${classKey}' is not registered` };
     }
-    instance.TryWireColocatedHost(provider);
+    if (!instance.TryWireColocatedHost(provider)) {
+        throw new Error(`Failed wiring colocated host for VectorDBBase '${classKey}'`);
+    }
     const createRes = await instance.CreateIndex({
         id: probeIndexName,
         dimension: DEFAULT_TEST_EMBEDDING_DIMENSIONS,
@@ -59,8 +61,11 @@ export async function ProbeColocatedVectorSupport(
     if (createRes.success) {
         try {
             await instance.DeleteIndex({ id: probeIndexName });
-        } catch {
-            // Best-effort probe cleanup
+        } catch (err) {
+            LogError(
+                `ProbeColocatedVectorSupport: failed deleting probe index '${probeIndexName}' on '${classKey}': ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
         }
         return { Supported: true, Reason: null };
     }

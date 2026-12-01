@@ -30,7 +30,7 @@ import { AIEmbeddingRunner } from '@memberjunction/ai-prompts';
 import type { VectorDBBase } from '@memberjunction/ai-vectordb';
 import { ContentVectorInfrastructure, ParseProviderConfig } from '@memberjunction/content-autotagging';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ExistingGraphConceptSeed, StageContext } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
 
@@ -106,11 +106,8 @@ export const DEFAULT_CANON_VECTOR_SETTINGS: CanonVectorSettings = {
     SearchAmbiguousWeight: DEFAULT_CANON_SEARCH_SETTINGS.AmbiguousWeight,
 };
 
-/** Maximum concept IDs per batched `IN (...)` query in {@link LoadRejectedConceptIDs}. */
-const REJECTED_CONCEPT_LOOKUP_BATCH_SIZE = 200; // Stays inside SQL IN parameter limits across SQL Server and PostgreSQL
-
-/** Maximum rejected concepts scanned per graph by {@link LookupRejectedConceptsByNameOrSynonym} (D68). */
-const REJECTED_SYNONYM_LOOKUP_MAX_ROWS = 1_000; // Bounded cap; rejected concepts per graph are a small curated set
+/** Maximum concept IDs or terms per batched SQL lookup in {@link LoadRejectedConceptIDs} and {@link LookupRejectedConceptsByNameOrSynonym}. */
+const REJECTED_CONCEPT_LOOKUP_BATCH_SIZE = 200; // Stays inside SQL IN / OR parameter limits across SQL Server and PostgreSQL
 
 /** Parameter name on the active default `MJ: AI Configurations` row naming the fallback vector index. */
 const DEFAULT_VECTOR_INDEX_CONFIG_PARAM = 'contentpipeline.defaultvectorindexid';
@@ -568,12 +565,19 @@ export async function LoadRejectedConceptIDs(
 
     const rv = RunView.FromMetadataProvider(provider);
     const trimmedGraphID = graphID?.trim();
+    if (trimmedGraphID && !UUID_LITERAL_RE.test(trimmedGraphID)) {
+        return rejected;
+    }
+    const validUUIDs = requestedIDs.filter((id) => UUID_LITERAL_RE.test(id));
+    if (validUUIDs.length === 0) {
+        return rejected;
+    }
     const baseFilter = trimmedGraphID
         ? WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' })
         : WhereEqual({ Status: 'Rejected' });
 
-    for (let i = 0; i < requestedIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
-        const batch = requestedIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
+    for (let i = 0; i < validUUIDs.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
+        const batch = validUUIDs.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
         const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
             {
                 EntityName: 'MJ: Graph Concepts',
@@ -609,59 +613,85 @@ export interface RejectedConceptNameMatch {
 }
 
 /**
- * Queries `Status = 'Rejected'` concepts in `graphID` (bounded to {@link REJECTED_SYNONYM_LOOKUP_MAX_ROWS}
- * rows, never `IgnoreMaxRows: true`) and returns every rejected concept whose `Name` OR any entry in
- * its `Synonyms` JSON array matches any entry in `candidateNames` case-insensitively (D68).
+ * Targeted batched lookup of `Status = 'Rejected'` concepts in `graphID` whose `Name` OR any entry
+ * in its `Synonyms` JSON array matches any entry in `candidateTerms` case-insensitively (D68, D38,
+ * Finding 171). Never scans the full graph and never applies an arbitrary row cap that could drop
+ * matches; verifies exact case-insensitive equality in JS so SQL `LIKE` cannot over-block.
  * Throws on DB read failure (fail closed).
  */
+const UUID_LITERAL_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function LookupRejectedConceptsByNameOrSynonym(
     graphID: string,
-    candidateNames: readonly string[],
+    candidateTerms: readonly string[],
     provider: IMetadataProvider,
     contextUser: UserInfo,
 ): Promise<RejectedConceptNameMatch[]> {
-    const wanted = new Set(candidateNames.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
-    if (wanted.size === 0 || !graphID?.trim() || !hasRunViewProvider(provider)) {
+    const wanted = new Set(candidateTerms.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
+    const trimmedGraphID = graphID?.trim() ?? '';
+    if (wanted.size === 0 || !UUID_LITERAL_RE.test(trimmedGraphID) || !hasRunViewProvider(provider)) {
         return [];
     }
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Synonyms' | 'Status'>>(
-        {
-            EntityName: 'MJ: Graph Concepts',
-            Fields: ['ID', 'Name', 'Synonyms', 'Status'],
-            ExtraFilter: WhereEqual({ GraphID: graphID.trim(), Status: 'Rejected' }),
-            MaxRows: REJECTED_SYNONYM_LOOKUP_MAX_ROWS,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        contextUser,
-    );
-    if (!res.Success) {
-        const msg = `LookupRejectedConceptsByNameOrSynonym: failed querying MJ: Graph Concepts for GraphID '${graphID}': ${res.ErrorMessage}`;
-        LogError(msg);
-        throw new Error(msg);
-    }
+    const isPostgres = (provider as { PlatformKey?: string }).PlatformKey === 'postgresql';
+    const nameCol = isPostgres ? 'LOWER("Name")' : 'LOWER([Name])';
+    const synonymsCol = isPostgres ? 'LOWER("Synonyms")' : 'LOWER([Synonyms])';
+    const baseFilter = WhereEqual({ GraphID: trimmedGraphID, Status: 'Rejected' });
+    const uniqueTerms = [...wanted];
 
     const matches: RejectedConceptNameMatch[] = [];
     const seen = new UUIDSet();
-    for (const row of res.Results ?? []) {
-        if (!row.ID || seen.Has(row.ID)) {
-            continue;
+
+    for (let i = 0; i < uniqueTerms.length; i += REJECTED_CONCEPT_LOOKUP_BATCH_SIZE) {
+        const batch = uniqueTerms.slice(i, i + REJECTED_CONCEPT_LOOKUP_BATCH_SIZE);
+        const nameInClause = `${nameCol} IN (${batch.map((t) => `'${EscapeSQLString(t)}'`).join(', ')})`;
+        const synonymLikeClauses = batch.map(
+            (t) => `${synonymsCol} LIKE '%${EscapeSQLString(buildQuotedJsonLikePattern(t, isPostgres))}%'`,
+        );
+        const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Synonyms' | 'Status'>>(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Fields: ['ID', 'Name', 'Synonyms', 'Status'],
+                ExtraFilter: `${baseFilter} AND (${nameInClause} OR ${synonymLikeClauses.join(' OR ')})`,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        if (!res.Success) {
+            const msg = `LookupRejectedConceptsByNameOrSynonym: failed querying MJ: Graph Concepts for GraphID '${graphID}': ${res.ErrorMessage}`;
+            LogError(msg);
+            throw new Error(msg);
         }
-        const synonyms = parseRejectedSynonyms(row.Synonyms);
-        const nameMatched = typeof row.Name === 'string' && wanted.has(row.Name.trim().toLowerCase());
-        const synonymMatched = synonyms.some((syn) => wanted.has(syn.trim().toLowerCase()));
-        if (nameMatched || synonymMatched) {
-            seen.Add(row.ID);
-            matches.push({
-                ConceptID: row.ID,
-                Name: row.Name,
-                Synonyms: synonyms,
-                Status: row.Status,
-            });
+
+        for (const row of res.Results ?? []) {
+            if (!row.ID || seen.Has(row.ID)) {
+                continue;
+            }
+            const synonyms = parseRejectedSynonyms(row.Synonyms);
+            const nameMatched = typeof row.Name === 'string' && wanted.has(row.Name.trim().toLowerCase());
+            const synonymMatched = synonyms.some((syn) => wanted.has(syn.trim().toLowerCase()));
+            if (nameMatched || synonymMatched) {
+                seen.Add(row.ID);
+                matches.push({
+                    ConceptID: row.ID,
+                    Name: row.Name,
+                    Synonyms: synonyms,
+                    Status: row.Status,
+                });
+            }
         }
     }
     return matches;
+}
+
+/** Escapes a lowercased term as a JSON-quoted SQL `LIKE` pattern safe for SQL Server (`[`, `%`, `_`) and PostgreSQL (`\`, `%`, `_`). */
+function buildQuotedJsonLikePattern(lowerTerm: string, isPostgres: boolean): string {
+    const jsonLiteral = JSON.stringify(lowerTerm);
+    if (isPostgres) {
+        return jsonLiteral.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    }
+    return jsonLiteral.replace(/\[/g, '[[]').replace(/%/g, '[%]').replace(/_/g, '[_]');
 }
 
 function hasRunViewProvider(provider: IMetadataProvider | null | undefined): boolean {

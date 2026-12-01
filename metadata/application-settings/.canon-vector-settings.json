@@ -152,5 +152,38 @@
     "primaryKey": {
       "ID": "E07621FA-BDAB-4C08-BB87-B0A6F509E06A"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxBytesPerBlock",
+      "Value": "20971520",
+      "Comments": "Finding 139: Default maximum inline media payload bytes per block (20 MiB) when the active LLM driver does not declare MaxFileSize."
+    },
+    "primaryKey": {
+      "ID": "8C548A44-3698-4DF1-B05E-4BB98129F02C"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxBlocksPerSection",
+      "Value": "10",
+      "Comments": "Finding 139: Default maximum media blocks per extraction section when the active LLM driver does not declare MaxFilesPerRequest."
+    },
+    "primaryKey": {
+      "ID": "5E68BB92-5471-44C7-93D2-7CF95DDF7FCA"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.media.maxTotalBytesPerCall",
+      "Value": "20971520",
+      "Comments": "Finding 139: Default maximum combined media payload bytes per extraction call (20 MiB) when driver capability metadata does not bound total call size."
+    },
+    "primaryKey": {
+      "ID": "52762057-33D9-44B6-ABCD-91D450986A72"
+    }
   }
 ]

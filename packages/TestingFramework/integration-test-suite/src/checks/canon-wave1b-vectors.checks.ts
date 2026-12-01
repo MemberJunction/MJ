@@ -373,10 +373,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
         },
     },
 
-    // W1B_V4: D68 real Rejected concept status + matcher verdicts (all 4 verdicts + exact-name match write ZERO rows/edges) + Deprecated != Rejected + idempotent re-run
+    // W1B_V4: D68/D63/D50 real Rejected status, bidirectional synonyms, isolated unreadable-rejected matcher verdicts, uniform author-visible outcome, and idempotent re-run
     {
         Id: `${BUNDLE}.W1B_V4`,
-        Name: 'W1B_V4: Matcher same verdict on Approved concept writes edges-only with proposedSynonym, real DB Status=Rejected blocks same/broader/narrower/conflicts AND exact-name re-proposals with ZERO writes (while Deprecated is not treated as rejected), and two runs are idempotent',
+        Name: 'W1B_V4: Approved same writes edges-only with proposedSynonym; Rejected blocks all 4 verdicts, bidirectional name/synonym matches, and isolated unreadable-rejected non-distinct verdicts with uniform author-visible outcome (while distinct unreadable-rejected proceeds and Deprecated != Rejected); two runs are idempotent',
         Fn: async (ctx: IntegrationCheckContext) => {
             const cleanups: CleanupFn[] = [];
             let failed = false;
@@ -389,62 +389,45 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                         `Late Payment Suspension Window and Penalty Rejection Variant ${s}.`,
                     ],
                 });
-
-                for (const roleID of ContentReaderRoleIDs(ctx.Provider)) {
-                    await GrantGraphPermission(ctx, cleanups, fixture.Graph, { RoleID: roleID });
-                }
+                for (const roleID of ContentReaderRoleIDs(ctx.Provider)) await GrantGraphPermission(ctx, cleanups, fixture.Graph, { RoleID: roleID });
 
                 const policyType = await policyConceptTypeID(ctx);
                 const approvedName = `Dues Grace Period ${s}`;
                 const approvedConcept = await SeedConcept(ctx, fixture.Graph, {
-                    Name: approvedName,
-                    Status: 'Approved',
-                    Origin: 'Declared',
-                    Description: 'Official 60-day dues grace period.',
-                    Specification: '60 calendar days after invoice date.',
-                    Synonyms: ['DGP'],
-                    ConceptTypeID: policyType,
+                    Name: approvedName, Status: 'Approved', Origin: 'Declared', Description: 'Official 60-day dues grace period.',
+                    Specification: '60 calendar days after invoice date.', Synonyms: ['DGP'], ConceptTypeID: policyType,
                 });
 
-                // D68: Seed REAL Status: 'Rejected' with Synonyms in DB (zero stubbing of LoadRejectedConceptIDs!)
+                // D68: REAL Status='Rejected' with Synonyms in DB (zero stubbing of LoadRejectedConceptIDs!)
                 const rejectedName = `Rejected Penalty Rule ${s}`;
                 const rejectedSynonym = `Banned Penalty Alias ${s}`;
                 const rejectedConcept = await SeedConcept(ctx, fixture.Graph, {
-                    Name: rejectedName,
-                    Status: 'Rejected',
-                    Origin: 'Inferred',
-                    Synonyms: [rejectedSynonym],
-                    Description: 'Previously rejected penalty concept.',
-                    ConceptTypeID: policyType,
+                    Name: rejectedName, Status: 'Rejected', Origin: 'Inferred', Synonyms: [rejectedSynonym],
+                    Description: 'Previously rejected penalty concept.', ConceptTypeID: policyType,
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, rejectedConcept.ID, fixture.Chunks[0].ID);
 
-                // D68(b): Seed an UNREADABLE Rejected concept (provenance in restricted Source A) so vector match blocks silently with ZERO leak.
-                const restrictedFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-rej-hidden`, graph: fixture.Graph, chunkTexts: [`Hidden restricted rejection anchor ${s}.`] });
+                // D68(b) + Finding 172: Seed an UNREADABLE Rejected concept + UNREADABLE Active concept (provenance in restricted Source A).
+                const restrictedFixture = await CreateDbFixture(ctx, cleanups, { suffix: `${s}-rej-hidden`, graph: fixture.Graph, chunkTexts: [`Hidden restricted anchor ${s}.`] });
                 const hiddenRejectedName = `Hidden Secret Rejected ${s}`;
                 const hiddenRejectedDesc = `SECRET-REJECTED-TEXT-${s}`;
                 const hiddenRejectedConcept = await SeedConcept(ctx, fixture.Graph, {
-                    Name: hiddenRejectedName,
-                    Status: 'Rejected',
-                    Origin: 'Inferred',
-                    Description: hiddenRejectedDesc,
-                    ConceptTypeID: policyType,
+                    Name: hiddenRejectedName, Status: 'Rejected', Origin: 'Inferred', Description: hiddenRejectedDesc, ConceptTypeID: policyType,
                 });
                 await SeedSourcedFrom(ctx, fixture.Graph, hiddenRejectedConcept.ID, restrictedFixture.Chunks[0].ID);
+                const hiddenActiveName = `Hidden Active Collision ${s}`;
+                const hiddenActiveConcept = await SeedConcept(ctx, fixture.Graph, {
+                    Name: hiddenActiveName, Status: 'Proposed', Origin: 'Inferred', Description: `SECRET-ACTIVE-TEXT-${s}`, ConceptTypeID: policyType,
+                });
+                await SeedSourcedFrom(ctx, fixture.Graph, hiddenActiveConcept.ID, restrictedFixture.Chunks[0].ID);
 
                 // D68 control: Deprecated concept must NEVER be treated as Rejected by LoadRejectedConceptIDs!
                 const deprecatedConcept = await SeedConcept(ctx, fixture.Graph, {
-                    Name: `Deprecated Legacy Rule ${s}`,
-                    Status: 'Deprecated',
-                    Origin: 'Declared',
-                    Description: 'Retired policy (deprecated, not rejected).',
-                    ConceptTypeID: policyType,
+                    Name: `Deprecated Legacy Rule ${s}`, Status: 'Deprecated', Origin: 'Declared',
+                    Description: 'Retired policy (deprecated, not rejected).', ConceptTypeID: policyType,
                 });
                 const dbRejectedCheck = await LoadRejectedConceptIDs(
-                    fixture.Graph.ID,
-                    [rejectedConcept.ID, hiddenRejectedConcept.ID, deprecatedConcept.ID, approvedConcept.ID],
-                    ctx.Provider,
-                    ctx.User,
+                    fixture.Graph.ID, [rejectedConcept.ID, hiddenRejectedConcept.ID, deprecatedConcept.ID, approvedConcept.ID], ctx.Provider, ctx.User,
                 );
                 Assert(dbRejectedCheck.Has(rejectedConcept.ID) && dbRejectedCheck.Has(hiddenRejectedConcept.ID), 'Real LoadRejectedConceptIDs must detect DB Status=Rejected');
                 Assert(!dbRejectedCheck.Has(deprecatedConcept.ID), 'Real LoadRejectedConceptIDs must NEVER treat Status=Deprecated as Rejected (D68)');
@@ -460,8 +443,10 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const rejectedBroaderName = `Penalty Umbrella ${s}`;
                 const rejectedNarrowerName = `Penalty Subtype ${s}`;
                 const rejectedConflictsName = `Penalty Counter Rule ${s}`;
-                const hiddenRejectedParaphrase = `Unreadable Rejected Paraphrase ${s}`;
-                const hiddenParaphraseVec = embedder.EmbedTextSync(hiddenRejectedParaphrase);
+                const candCarryingRejSyn = `Novel Wrapper Carrying Rejected Name ${s}`;
+                const hiddenRejectedSameCand = `Unreadable Rejected Same ${s}`;
+                const hiddenRejectedDistinctCand = `Unreadable Rejected Distinct ${s}`;
+                const sharedHiddenVec = embedder.EmbedTextSync(`unreadable rejected similarity anchor ${s}`);
 
                 const makeHarness = () =>
                     BuildDeterministicDbVectorAdapter(ctx, store, {
@@ -473,47 +458,51 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                         ConceptVectors: [
                             { GraphID: fixture.Graph.ID, ConceptID: approvedConcept.ID, Vector: embedder.EmbedTextSync(`${approvedName} ${approvedConcept.Description ?? ''}`), ForcedScore: 0.93 },
                             { GraphID: fixture.Graph.ID, ConceptID: rejectedConcept.ID, Vector: chunk1Vec, ForcedScore: 0.91 },
-                            { GraphID: fixture.Graph.ID, ConceptID: hiddenRejectedConcept.ID, Vector: hiddenParaphraseVec },
+                            // ForcedScore 0.94 guarantees BOTH hiddenRejectedSameCand & hiddenRejectedDistinctCand trigger the isolated check!
+                            { GraphID: fixture.Graph.ID, ConceptID: hiddenRejectedConcept.ID, Vector: sharedHiddenVec, ForcedScore: 0.94 },
                         ],
                         SettingsOverrides: { PromptConceptMinScore: 0.35, ConceptMatchMinScore: 0.50 },
                         ResolveConceptVerdict: (req) => {
-                            if (req.Candidate.Name === paraphraseName) {
-                                return { RawPayload: { decision: 'same', matchedConceptId: approvedConcept.ID, confidence: 0.95, reason: 'Same policy under alternate surface name' }, CostUSD: 0.001, PromptRunID: null };
+                            if (req.IsIsolatedRejectedCheck) {
+                                // Finding 172 (D63): isolated check returns 'same' for hiddenRejectedSameCand, 'distinct' for all others!
+                                if (req.Candidate.Name === hiddenRejectedSameCand) {
+                                    return { RawPayload: { decision: 'same', matchedConceptId: hiddenRejectedConcept.ID, confidence: 0.93, reason: 'Isolated match' }, CostUSD: 0.001, PromptRunID: null };
+                                }
+                                return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'Distinct from hidden rejected' }, CostUSD: 0.001, PromptRunID: null };
                             }
-                            if (req.Candidate.Name === rejectedSameName) {
-                                return { RawPayload: { decision: 'same', matchedConceptId: rejectedConcept.ID, confidence: 0.92, reason: 'Matches rejected concept' }, CostUSD: 0.001, PromptRunID: null };
-                            }
-                            if (req.Candidate.Name === rejectedBroaderName) {
-                                return { RawPayload: { decision: 'broader', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Broader than rejected' }, CostUSD: 0.001, PromptRunID: null };
-                            }
-                            if (req.Candidate.Name === rejectedNarrowerName) {
-                                return { RawPayload: { decision: 'narrower', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Narrower than rejected' }, CostUSD: 0.001, PromptRunID: null };
-                            }
-                            if (req.Candidate.Name === rejectedConflictsName) {
-                                return { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Conflicts with rejected' }, CostUSD: 0.001, PromptRunID: null };
-                            }
+                            if (req.Candidate.Name === paraphraseName) return { RawPayload: { decision: 'same', matchedConceptId: approvedConcept.ID, confidence: 0.95, reason: 'Same policy' }, CostUSD: 0.001, PromptRunID: null };
+                            if (req.Candidate.Name === rejectedSameName) return { RawPayload: { decision: 'same', matchedConceptId: rejectedConcept.ID, confidence: 0.92, reason: 'Matches rejected' }, CostUSD: 0.001, PromptRunID: null };
+                            if (req.Candidate.Name === rejectedBroaderName) return { RawPayload: { decision: 'broader', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Broader' }, CostUSD: 0.001, PromptRunID: null };
+                            if (req.Candidate.Name === rejectedNarrowerName) return { RawPayload: { decision: 'narrower', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Narrower' }, CostUSD: 0.001, PromptRunID: null };
+                            if (req.Candidate.Name === rejectedConflictsName) return { RawPayload: { decision: 'conflicts', matchedConceptId: rejectedConcept.ID, confidence: 0.88, reason: 'Conflicts' }, CostUSD: 0.001, PromptRunID: null };
                             return { RawPayload: { decision: 'distinct', matchedConceptId: null, confidence: 0.9, reason: 'distinct' }, CostUSD: 0.001, PromptRunID: null };
                         },
                     });
 
+                const upperRejectedName = rejectedName.toUpperCase();
+                const mixedCaseSynonym = rejectedSynonym.toLowerCase();
                 const extractor: IGraphModelExtractor = {
                     CanResolveModel: async () => ({ Resolved: true }),
                     ExtractSection: async (req) => {
                         if (req.Section.Sequence === 0) {
-                            // D68(a)+(b): re-emitting Rejected name in DIFFERENT CASE, Rejected SYNONYM in different case,
-                            // and a paraphrase of an UNREADABLE Rejected concept must ALL write ZERO rows/edges!
-                            const upperRejectedName = rejectedName.toUpperCase();
-                            const mixedCaseSynonym = rejectedSynonym.toLowerCase();
                             return {
                                 Concepts: [
-                                    ModelConcept(upperRejectedName, { Description: 'Case-varied re-proposal of rejected concept.' }),
-                                    ModelConcept(mixedCaseSynonym, { Description: 'Synonym of rejected concept.' }),
-                                    ModelConcept(hiddenRejectedParaphrase, { Description: 'Paraphrase of unreadable rejected concept.' }),
+                                    ModelConcept(upperRejectedName, { Description: 'Case-varied rejected name.' }),
+                                    ModelConcept(mixedCaseSynonym, { Description: 'Case-varied rejected synonym.' }),
+                                    // Finding 171: candidate whose OWN Synonyms contains rejectedConcept.Name!
+                                    ModelConcept(candCarryingRejSyn, { Description: 'Carries rejected name in Synonyms.', Synonyms: [rejectedName.toLowerCase()] }),
+                                    // Finding 172: hidden active collision + unreadable rejected (same -> drop) + unreadable rejected (distinct -> allow!)
+                                    ModelConcept(hiddenActiveName, { Description: 'Exact collision with unreadable active concept.' }),
+                                    ModelConcept(hiddenRejectedSameCand, { Description: 'Unreadable rejected isolated same.' }),
+                                    ModelConcept(hiddenRejectedDistinctCand, { Description: 'Unreadable rejected isolated distinct (D63 allow).' }),
                                 ],
                                 Edges: [
                                     ModelSourcedFromSection(upperRejectedName),
                                     ModelSourcedFromSection(mixedCaseSynonym),
-                                    ModelSourcedFromSection(hiddenRejectedParaphrase),
+                                    ModelSourcedFromSection(candCarryingRejSyn),
+                                    ModelSourcedFromSection(hiddenActiveName),
+                                    ModelSourcedFromSection(hiddenRejectedSameCand),
+                                    ModelSourcedFromSection(hiddenRejectedDistinctCand),
                                 ],
                                 ModelResolved: true,
                                 CostUSD: 0.001,
@@ -546,54 +535,60 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 // Run 1
                 const run1Harness = makeHarness();
                 const run1Logs: string[] = [];
+                const run1Record = BuildWorkingRecord(fixture, []);
                 const run1Ctx = BuildLiveStageContext(ctx, overlay, { GraphOverlayStore: store, CanonVectorAdapter: run1Harness.Adapter, ModelExtractor: extractor });
                 run1Ctx.Log = { Info: (m) => run1Logs.push(m), Warning: (m) => run1Logs.push(m), Error: (m) => run1Logs.push(m) };
-                const run1 = await stage.Run(BuildWorkingRecord(fixture, []), run1Ctx);
+                const run1 = await stage.Run(run1Record, run1Ctx);
                 AssertEqual(run1.Status, 'Complete', `Run 1 must complete: ${run1.Message ?? ''}`);
 
                 const conceptsAfterRun1 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
-                // Only the 4 pre-seeded concepts (approved, rejected, hiddenRejected, deprecated) may exist — ZERO new concept rows!
-                AssertEqual(conceptsAfterRun1.length, 4, `D68: ALL 4 verdicts + mixed-case exact-name + synonym + unreadable rejected + Approved same must write ZERO new concept rows, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
-                for (const forbidden of [paraphraseName, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName, hiddenRejectedParaphrase, rejectedSynonym.toLowerCase()]) {
-                    Assert(!conceptsAfterRun1.some((c) => c.Name === forbidden), `Concept '${forbidden}' must NOT be written (D68)`);
+                // 5 pre-seeded concepts + ONLY hiddenRejectedDistinctCand (allowed via isolated 'distinct' verdict per D63) = 6!
+                AssertEqual(conceptsAfterRun1.length, 6, `Expected 5 seeded + 1 distinct-allowed concept, got ${JSON.stringify(conceptsAfterRun1.map((c) => c.Name))}`);
+                Assert(conceptsAfterRun1.some((c) => c.Name === hiddenRejectedDistinctCand), 'D63: high-similarity unreadable rejected neighbor with distinct verdict MUST allow concept write');
+                const expectedBlockedNames = [upperRejectedName, mixedCaseSynonym, candCarryingRejSyn, hiddenActiveName, hiddenRejectedSameCand, rejectedSameName, rejectedBroaderName, rejectedNarrowerName, rejectedConflictsName];
+                const nonHiddenActiveNames = new Set(conceptsAfterRun1.filter((c) => !UUIDsEqual(c.ID, hiddenActiveConcept.ID)).map((c) => c.Name));
+                for (const forbidden of [paraphraseName, ...expectedBlockedNames]) {
+                    Assert(!nonHiddenActiveNames.has(forbidden), `Concept '${forbidden}' must NOT be written (D68/171/172)`);
                 }
-                const matcherLeakCheck = JSON.stringify(
-                    run1Harness.MatcherRequests.map((req) => ({
-                        Candidate: req.Candidate,
-                        OfferedNeighbors: req.OfferedNeighbors,
-                        SectionContext: req.SectionContext,
-                    })),
-                );
+
+                // Finding 172: Readable matcher calls NEVER include unreadable rejected details; isolated calls ONLY include unreadable rejected neighbor(s).
+                const readableMatcherReqs = run1Harness.MatcherRequests.filter((r) => !r.IsIsolatedRejectedCheck);
+                const isolatedMatcherReqs = run1Harness.MatcherRequests.filter((r) => r.IsIsolatedRejectedCheck === true);
+                const hiddenRejectedIDSet = new UUIDSet([hiddenRejectedConcept.ID]);
+                Assert(isolatedMatcherReqs.length >= 2, 'Isolated unreadable-rejected matcher must run for both high-similarity candidates');
+                for (const isoReq of isolatedMatcherReqs) {
+                    Assert(isoReq.OfferedNeighbors.every((n) => hiddenRejectedIDSet.Has(n.ConceptID)), 'Isolated check must ONLY offer unreadable rejected neighbor(s)');
+                }
+                const readableLeakCheck = JSON.stringify(readableMatcherReqs.map((req) => ({ Candidate: req.Candidate, OfferedNeighbors: req.OfferedNeighbors, SectionContext: req.SectionContext })));
                 const logsLeakCheck = run1Logs.join('\n');
+                const summary = run1Record.GetExtension<{ RejectedEntryCount: number; RejectionReasons: string[] }>(GRAPH_STAGE, 'summary');
+                const reasonsLeakCheck = (summary?.RejectionReasons ?? []).join('\n');
                 const hiddenIdToken = hiddenRejectedConcept.ID.toLowerCase();
-                Assert(!matcherLeakCheck.includes(hiddenRejectedName) && !matcherLeakCheck.includes(hiddenRejectedDesc) && !matcherLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into matcher prompt');
-                Assert(!logsLeakCheck.includes(hiddenRejectedName) && !logsLeakCheck.includes(hiddenRejectedDesc) && !logsLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into logs');
+                Assert(!readableLeakCheck.includes(hiddenRejectedName) && !readableLeakCheck.includes(hiddenRejectedDesc) && !readableLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into readable matcher prompt');
+                Assert(!logsLeakCheck.includes(hiddenRejectedName) && !logsLeakCheck.includes(hiddenRejectedDesc) && !logsLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into author logs');
+                Assert(!reasonsLeakCheck.includes(hiddenRejectedName) && !reasonsLeakCheck.includes(hiddenRejectedDesc) && !reasonsLeakCheck.toLowerCase().includes(hiddenIdToken), 'D68(b): unreadable Rejected concept must NEVER leak into RejectionReasons');
+                Assert(!/matched\s+(a\s+)?rejected/i.test(logsLeakCheck) && !/matched\s+(a\s+)?rejected/i.test(reasonsLeakCheck), 'Finding 172: author-visible logs and RejectionReasons must NEVER reveal rejected status');
+                AssertEqual(summary?.RejectedEntryCount, expectedBlockedNames.length, `Finding 172: all ${expectedBlockedNames.length} suppressed concepts must increment RejectedEntryCount uniformly`);
+                for (const blockedName of expectedBlockedNames) {
+                    const expectedReason = `concept '${blockedName}': not written`;
+                    Assert((summary?.RejectionReasons ?? []).some((r) => r.endsWith(`: ${expectedReason}`)), `Finding 172: expected uniform RejectionReason '${expectedReason}'`);
+                }
+
                 const approvedNow = conceptsAfterRun1.find((c) => UUIDsEqual(c.ID, approvedConcept.ID));
                 Assert(approvedNow != null, 'Approved concept must still exist');
                 AssertEqual(JSON.stringify(SnapshotConcept(approvedNow!)), approvedSnapshotBefore, 'Approved concept row must remain byte-for-byte unchanged');
 
                 const edgesAfterRun1 = await ReadGraphEdges(ctx, fixture.Graph.ID);
-                const approvedChunk1Edge = edgesAfterRun1.find(
-                    (e) =>
-                        e.EdgeType === 'SourcedFrom' &&
-                        UUIDsEqual(e.SourceRecordID, approvedConcept.ID) &&
-                        UUIDsEqual(e.TargetRecordID, fixture.Chunks[1].ID),
-                );
+                const approvedChunk1Edge = edgesAfterRun1.find((e) => e.EdgeType === 'SourcedFrom' && UUIDsEqual(e.SourceRecordID, approvedConcept.ID) && UUIDsEqual(e.TargetRecordID, fixture.Chunks[1].ID));
                 Assert(approvedChunk1Edge != null, 'Approved same match must write SourcedFrom edge to existing Approved concept');
                 const edgeAttrs = approvedChunk1Edge!.Attributes ? SafeJSONParse<Record<string, string>>(approvedChunk1Edge!.Attributes) : null;
-                AssertEqual(
-                    edgeAttrs?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY],
-                    paraphraseName,
-                    `SourcedFrom edge Attributes must record '${PROPOSED_SYNONYM_ATTRIBUTE_KEY}' = '${paraphraseName}', got ${approvedChunk1Edge!.Attributes ?? 'null'}`,
-                );
+                AssertEqual(edgeAttrs?.[PROPOSED_SYNONYM_ATTRIBUTE_KEY], paraphraseName, `SourcedFrom edge Attributes must record '${PROPOSED_SYNONYM_ATTRIBUTE_KEY}' = '${paraphraseName}'`);
 
-                // ZERO new edges beyond the 2 pre-seeded SourcedFrom edges + 1 Approved Chunk[1] SourcedFrom edge!
-                AssertEqual(edgesAfterRun1.length, 3, `D68: Rejected verdicts, synonyms, case-varied names & unreadable rejected must write ZERO edges, got ${JSON.stringify(edgesAfterRun1.map((e) => `${e.EdgeType}:${e.SourceRecordID}->${e.TargetRecordID}`))}`);
+                // 3 pre-seeded SourcedFrom edges + 1 Approved Chunk[1] edge + 1 hiddenRejectedDistinctCand Chunk[0] edge = 5 edges (ZERO edges for all 9 blocked concepts!)
+                AssertEqual(edgesAfterRun1.length, 5, `D68: suppressed concepts must write ZERO edges, got ${JSON.stringify(edgesAfterRun1.map((e) => `${e.EdgeType}:${e.SourceRecordID}->${e.TargetRecordID}`))}`);
 
                 // Run 2 (remove hashes so section re-runs on the SAME content) — idempotent!
-                const snapshotConceptsRun1 = JSON.stringify(
-                    conceptsAfterRun1.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID)),
-                );
+                const snapshotConceptsRun1 = JSON.stringify(conceptsAfterRun1.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID)));
                 const edgeCountRun1 = edgesAfterRun1.length;
                 await DeleteEntitiesByFilter(ctx, 'MJ: Content Item Attributes', `ContentItemID = '${EscapeSQLString(fixture.Item.ID)}' AND Name LIKE 'GraphHash:%'`);
 
@@ -603,10 +598,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 );
                 AssertEqual(run2.Status, 'Complete', `Run 2 must complete: ${run2.Message ?? ''}`);
                 const conceptsAfterRun2 = await ReadGraphConcepts(ctx, fixture.Graph.ID);
-                const snapshotConceptsRun2 = JSON.stringify(
-                    conceptsAfterRun2.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID)),
-                );
-                AssertEqual(snapshotConceptsRun2, snapshotConceptsRun1, 'Two runs must leave identical concept rows');
+                AssertEqual(JSON.stringify(conceptsAfterRun2.map(SnapshotConcept).sort((a, b) => a.ID.localeCompare(b.ID))), snapshotConceptsRun1, 'Two runs must leave identical concept rows');
                 AssertEqual((await ReadGraphEdges(ctx, fixture.Graph.ID)).length, edgeCountRun1, 'Two runs must not duplicate edges');
             } catch (err) {
                 failed = true;
@@ -675,7 +667,7 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
 
-                const targetedConceptFilterRe = /(\[?id\]?\s*(=|in\b)|"?\[?name\]?"?\s*\)?\s*(=|in\b)|"?\[?status\]?"?\s*=\s*'rejected')/i;
+                const targetedConceptFilterRe = /("?\[?id\]?"?\s*(=|in\b)|"?\[?name\]?"?\s*\)?\s*(=|in\b)|"?\[?synonyms\]?"?\s*\)?\s*like\b)/i;
                 const badConceptQueries = observedQueries.filter((q) => q.EntityName === 'MJ: Graph Concepts' && (q.IgnoreMaxRows || !targetedConceptFilterRe.test(q.ExtraFilter)));
                 AssertEqual(badConceptQueries.length, 0, `GraphStage must NEVER issue an unfiltered GraphID-only or IgnoreMaxRows query on MJ: Graph Concepts, saw: ${JSON.stringify(badConceptQueries)}`);
 

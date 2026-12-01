@@ -103,9 +103,6 @@ export type JudgedPrecisionAuditStatus =
     | 'invalid_mismatch'
     | 'invalid_response';
 
-/** Prefix emitted when no item term appears verbatim in a document longer than the excerpt limit (Finding 169). */
-export const AUDIT_PASSAGE_NOT_FOUND_PREFIX = 'Passage not found:';
-
 /** One blind human spot-audit item (never carries the AI judge's verdict or rationale). */
 export interface BlindAuditSampleItem {
     readonly VerdictIndex: number;
@@ -123,8 +120,12 @@ export interface BlindAuditSampleItem {
 /** Input for building or raising a D69 human spot-audit request. */
 export interface RaiseJudgedPrecisionAuditRequestInput {
     readonly Snapshot: JudgedPrecisionSnapshot;
-    /** Document text lookup keyed by `DocumentID` (used to present the source passage to the person). */
-    readonly DocumentTextsByID: ReadonlyMap<string, string>;
+    /**
+     * Optional fallback document text lookup keyed by `DocumentID` for older snapshots whose
+     * verdicts do not yet record `SourcePassage`. When `verdict.SourcePassage` is present, it is
+     * always preferred verbatim (Finding 173).
+     */
+    readonly DocumentTextsByID?: ReadonlyMap<string, string>;
     /** Optional document title lookup keyed by `DocumentID`. */
     readonly DocumentTitlesByID?: ReadonlyMap<string, string>;
     /**
@@ -255,17 +256,20 @@ export function BuildAuditSearchTerms(
 
 /**
  * Extracts a focused source document passage around explicit `searchTerms` using linear `indexOf`
- * scans (zero regex, zero label parsing — Finding 169). Returns the whole document when it fits
- * within `maxChars`; when longer and no term matches verbatim, returns an explicit
- * {@link AUDIT_PASSAGE_NOT_FOUND_PREFIX} notice instead of an arbitrary prefix slice.
+ * scans (zero regex, zero label parsing — Findings 169 & 173). Returns the whole document when it
+ * fits within `maxChars`; when empty or longer with no verbatim term match, returns `null` so
+ * callers refuse to raise an audit request lacking a verified passage.
  */
 export function ExtractSourcePassageForAuditItem(
     documentText: string,
     searchTerms: readonly string[],
     maxChars: number,
-): string {
+): string | null {
     const trimmed = documentText.trim();
-    if (trimmed.length <= maxChars || trimmed.startsWith(AUDIT_PASSAGE_NOT_FOUND_PREFIX)) {
+    if (trimmed.length === 0) {
+        return null;
+    }
+    if (trimmed.length <= maxChars) {
         return trimmed;
     }
     const lowerText = trimmed.toLowerCase();
@@ -282,7 +286,7 @@ export function ExtractSourcePassageForAuditItem(
         }
     }
     if (hitIndex < 0) {
-        return `${AUDIT_PASSAGE_NOT_FOUND_PREFIX} none of the item's terms appeared verbatim in the ${trimmed.length}-character source document. Review the full source document before answering.`;
+        return null;
     }
     const half = Math.floor(maxChars / 2);
     const start = Math.max(0, hitIndex - half);
@@ -290,14 +294,33 @@ export function ExtractSourcePassageForAuditItem(
     return `${start > 0 ? '…' : ''}${trimmed.slice(start, end)}${end < trimmed.length ? '…' : ''}`;
 }
 
+/** Formats an already-verified judge section for compact form `helpText` without ever emitting a missing-passage notice. */
+function formatHelpTextPassageExcerpt(
+    verifiedSection: string,
+    searchTerms: readonly string[],
+    maxChars: number,
+): string {
+    const trimmed = verifiedSection.trim();
+    if (trimmed.length <= maxChars) {
+        return trimmed;
+    }
+    const centered = ExtractSourcePassageForAuditItem(trimmed, searchTerms, maxChars);
+    if (centered !== null) {
+        return centered;
+    }
+    return `${trimmed.slice(0, maxChars)}… (see full judge section in request body)`;
+}
+
 /**
  * Builds the blind audit sample items from a {@link JudgedPrecisionSnapshot}.
- * Strictly strips all AI judge verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`)
- * and throws immediately if any sampled document's source passage is missing or empty.
+ * Strictly strips all AI judge verdict fields (`Supported`, `Confidence`, `Rationale`, `EvidenceQuote`).
+ * Prefers `verdict.SourcePassage` (the exact section shown to the AI judge); falls back to
+ * `documentTextsByID` ONLY when `verdict.SourcePassage` is absent (older snapshots). Throws and
+ * refuses the audit request if ANY sampled item lacks a valid source passage (Finding 173).
  */
 export function BuildBlindAuditSampleItems(
     snapshot: JudgedPrecisionSnapshot,
-    documentTextsByID: ReadonlyMap<string, string>,
+    documentTextsByID: ReadonlyMap<string, string> = new Map<string, string>(),
     documentTitlesByID?: ReadonlyMap<string, string>,
 ): BlindAuditSampleItem[] {
     const items: BlindAuditSampleItem[] = [];
@@ -308,23 +331,34 @@ export function BuildBlindAuditSampleItems(
                 `D69 audit sample index ${index} is out of bounds for snapshot with ${snapshot.Verdicts.length} verdict(s).`,
             );
         }
-        if (!documentTextsByID.has(verdict.DocumentID)) {
-            throw new Error(
-                `D69 audit sample item ${index} ('${verdict.Label}') requires source document '${verdict.DocumentID}', which is missing from DocumentTextsByID.`,
-            );
-        }
-        const rawDoc = documentTextsByID.get(verdict.DocumentID) ?? '';
-        if (rawDoc.trim().length === 0) {
-            throw new Error(
-                `D69 audit sample item ${index} ('${verdict.Label}') has an empty or whitespace-only source passage for document '${verdict.DocumentID}'.`,
-            );
-        }
         const searchTerms = BuildAuditSearchTerms(verdict);
-        const passage = ExtractSourcePassageForAuditItem(rawDoc, searchTerms, MAX_REQUEST_BODY_PASSAGE_CHARS);
-        if (passage.trim().length === 0) {
-            throw new Error(
-                `D69 audit sample item ${index} ('${verdict.Label}') produced an empty source passage for document '${verdict.DocumentID}'.`,
-            );
+        let passage: string | null = null;
+        if (verdict.SourcePassage !== undefined) {
+            const trimmedRecorded = verdict.SourcePassage.trim();
+            if (trimmedRecorded.length === 0) {
+                throw new Error(
+                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (recorded verdict.SourcePassage is empty or whitespace-only).`,
+                );
+            }
+            passage = trimmedRecorded;
+        } else {
+            const rawDoc = documentTextsByID.get(verdict.DocumentID);
+            if (rawDoc === undefined) {
+                throw new Error(
+                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (verdict.SourcePassage is absent and source document '${verdict.DocumentID}' is missing from DocumentTextsByID).`,
+                );
+            }
+            if (rawDoc.trim().length === 0) {
+                throw new Error(
+                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage (source document '${verdict.DocumentID}' is empty or whitespace-only).`,
+                );
+            }
+            passage = ExtractSourcePassageForAuditItem(rawDoc, searchTerms, MAX_REQUEST_BODY_PASSAGE_CHARS);
+            if (passage === null || passage.trim().length === 0) {
+                throw new Error(
+                    `D69 audit request refused: sampled item ${index} ('${verdict.Label}') has no source passage matching its terms in ${rawDoc.trim().length}-character source document '${verdict.DocumentID}'.`,
+                );
+            }
         }
         const docTitle = documentTitlesByID?.get(verdict.DocumentID) ?? verdict.DocumentID;
         items.push({
@@ -357,7 +391,7 @@ export function BuildJudgedPrecisionAuditFormAndRequest(
 } {
     const sampleIdentity = BuildAuditSampleIdentity(snapshot);
     const questions: FormQuestion[] = items.map((item, position) => {
-        const excerpt = ExtractSourcePassageForAuditItem(item.DocumentPassage, item.SearchTerms, MAX_PASSAGE_EXCERPT_CHARS);
+        const excerpt = formatHelpTextPassageExcerpt(item.DocumentPassage, item.SearchTerms, MAX_PASSAGE_EXCERPT_CHARS);
         return {
             id: item.QuestionID,
             label: `${position + 1}/${items.length} [${item.ItemKind.toUpperCase()}] ${item.Label} (${item.DocumentTitle})`,

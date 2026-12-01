@@ -10,16 +10,16 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import {
     IsGraphBuildingEnabled,
-    KnowledgeHubMetadataEngine,
+    type MJContentSourceEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
     ResolveGraphOverlayTargetGraphIDs,
     ValidateGraphOverlayConfigShape,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet } from '@memberjunction/global';
 import {
     BasePipelineStage,
     ContentChunkSeedInput,
@@ -45,6 +45,7 @@ import {
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
+import { WhereEqual } from '../Filters.js';
 import { LookupFetchedVector } from '../graph/CanonVectorStore.js';
 import {
     BuildGraphSectionInputs,
@@ -96,6 +97,7 @@ import {
 import { TAG_STAGE } from './TagStage.js';
 
 void ManagedPromptConceptSynthesizer;
+const MIN_GRAPH_POSTGRES_MAJOR = 16; // PostgreSQL 16 introduced pg_input_is_valid() required by Graph ScopeFilter (Finding 170)
 
 /** What the section loop of one item works with. */
 interface SectionLoopInputs {
@@ -119,6 +121,8 @@ interface SectionLoopInputs {
     readonly PromptFingerprint: string;
     /** Number of sections for which this item actually attempted model extraction (Finding 163). */
     SectionsAttempted: number;
+    /** True when THIS item's own embedding backfill/grounding lookup triggered unknown cost (Finding 163). */
+    ItemTriggeredUnknownCost: boolean;
     SkippedOverLimitCount: number;
     LastSkipReason: string | null;
     readonly ConceptMatchMinScoreOverride?: number;
@@ -204,6 +208,8 @@ export interface IGraphOverlayStore {
     SaveGraphItemFatal?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider, reason?: string | null, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
     /** Optional writer marking `GraphOverlay:State = 'Skipped'` with optional reason so permanently skipped items are not endlessly re-selected (findings 139, 147). */
     SaveGraphItemSkipped?(contentItemID: string, reason: string | null | undefined, contextUser: UserInfo, provider: IMetadataProvider, sourceSnapshot?: GraphSourceConfigSnapshot | null): Promise<void>;
+    LoadRejectedConceptIDs?(graphID: string, conceptIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider, concepts?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]): Promise<UUIDSet>;
+    LookupRejectedConceptsByNameOrSynonym?(graphID: string, candidateTerms: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<ExistingGraphConceptSeed[]>;
     /** Optional writer recording `GraphFatal:<sectionKey> = <hash>` attributes (finding 116). */
     SaveFatalSectionHashes?(contentItemID: string, fatalHashes: ReadonlyMap<string, string>, contextUser: UserInfo, provider: IMetadataProvider): Promise<void>;
     /** Optional writer recording `GraphSkipped:<sectionKey> = <tag>` attributes for permanently skipped sections (finding 139). */
@@ -319,25 +325,35 @@ export class GraphStage extends BasePipelineStage {
         if (context.Signal.aborted) {
             return Outcome.Retry('cancelled before graph overlay started');
         }
+        const pgProv = context.Provider as IMetadataProvider & { PlatformKey?: string; ServerMajorVersion?: number | null };
+        if (pgProv?.PlatformKey === 'postgresql' && typeof pgProv.ServerMajorVersion === 'number' && pgProv.ServerMajorVersion < MIN_GRAPH_POSTGRES_MAJOR) {
+            const pgMsg = `graph building needs PostgreSQL 16 or later (connected PostgreSQL major version: ${pgProv.ServerMajorVersion})`;
+            context.Log.Error(pgMsg); context.ReportProgress(pgMsg);
+            return Outcome.Skipped(pgMsg);
+        }
 
         const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const { explicitGraphID, typeConfig, sourceConfig } = await LoadGraphSourceConfiguration(sourceID, context);
         const store = this.resolveStore(context);
 
-        // Finding 141 & 155: validate persisted ContentSource.Configuration (including raw malformed JSON strings)
-        // and warn explicitly with the exact canonical migration shape instead of silently stopping.
-        const rawSourceConfig =
-            sourceConfig ??
-            (sourceID
-                ? KnowledgeHubMetadataEngine.Instance.ContentSources.find((c) => UUIDsEqual(c.ID, sourceID))?.Configuration ?? undefined
-                : undefined);
+        // Finding 141, 155 & 174: validate persisted ContentSource.Configuration (including raw malformed JSON)
+        // via context.Provider rather than global KnowledgeHubMetadataEngine.Instance, logging at one level only.
+        let rawSourceConfig: StageContext['Configuration'] | string | undefined = sourceConfig;
+        if (!rawSourceConfig && sourceID && context.Provider && 'RunView' in context.Provider && typeof context.Provider.RunView === 'function') {
+            const rawRes = await RunView.FromMetadataProvider(context.Provider).RunView<Pick<MJContentSourceEntity, 'ID' | 'Configuration'>>(
+                { EntityName: 'MJ: Content Sources', Fields: ['ID', 'Configuration'], ExtraFilter: WhereEqual({ ID: sourceID }), ResultType: 'simple', MaxRows: 1 },
+                context.ContextUser,
+            );
+            if (rawRes.Success && rawRes.Results?.[0]?.Configuration) {
+                rawSourceConfig = rawRes.Results[0].Configuration;
+            }
+        }
         if (rawSourceConfig) {
             const shapeCheck = ValidateGraphOverlayConfigShape(rawSourceConfig);
             if (!shapeCheck.Valid) {
                 const invalidMessage =
-                    `Invalid/legacy GraphOverlay configuration on ContentSource '${sourceID ?? 'unknown'}': ${shapeCheck.Errors.join(' ')} ` +
+                    `Invalid/legacy GraphOverlay configuration on ContentSource '${sourceID ?? 'unknown'}' (legacy shapes are not read by Canon): ${shapeCheck.Errors.join(' ')} ` +
                     'Migrate to canonical shape: { "GraphOverlay": { "Enabled": true, "GraphID": "<graph-uuid>" } }.';
-                context.Log.Warning(invalidMessage);
                 context.Log.Error(invalidMessage);
                 context.ReportProgress(invalidMessage);
                 return this.persistTerminalOutcome(record, store, context, Outcome.Fatal(invalidMessage));
@@ -463,6 +479,10 @@ export class GraphStage extends BasePipelineStage {
         const targetGraphID = overlayConfig.GraphID!;
         const itemID = record.Identity.RecordID ?? record.Identity.EphemeralID;
 
+        const spendKey = sourceID ?? targetGraphID;
+        const costTracker = ResolveGraphCostTracker(context.Configuration);
+        const costUnknownBeforeItem = Boolean(costTracker.IsCostUnknown?.(spendKey));
+
         // Finding 147/131: verify the run's user may write concepts/edges to the target graph before extraction.
         const writeCheck = await CheckUserCanWriteTargetGraph(targetGraphID, store, context);
         if (!writeCheck.Allowed) {
@@ -487,8 +507,6 @@ export class GraphStage extends BasePipelineStage {
             return persisted.TransitionedToFatal ? Outcome.Fatal(persisted.FatalReason ?? loaded.Message ?? 'GraphStage max retries exceeded') : loaded;
         }
         const { Shared: shared, CachedHashes: cachedHashes, LegacyInMemoryConcepts: legacyConcepts } = loaded;
-        const spendKey = sourceID ?? targetGraphID;
-        const costTracker = ResolveGraphCostTracker(context.Configuration);
         const basePromptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
         const promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
             basePromptFingerprint,
@@ -537,6 +555,7 @@ export class GraphStage extends BasePipelineStage {
             NewSkippedSectionHashes: new Map<string, string>(),
             PromptFingerprint: promptFingerprint,
             SectionsAttempted: 0,
+            ItemTriggeredUnknownCost: false,
             SkippedOverLimitCount: 0,
             LastSkipReason: null,
             ...(conceptMatchMinScoreOverride !== undefined ? { ConceptMatchMinScoreOverride: conceptMatchMinScoreOverride } : {}),
@@ -601,8 +620,11 @@ export class GraphStage extends BasePipelineStage {
         const hasRemainingWork =
             lastSectionIdx >= 0 &&
             HasRemainingSectionWithFingerprint(sections, lastSectionIdx, run.NextHashes, itemState, run.NewFatalSectionHashes, loop.NewSkippedSectionHashes, promptFingerprint);
+        const itemTriggeredUnknownCost =
+            loop.ItemTriggeredUnknownCost || (!costUnknownBeforeItem && (run.CostUnknown || Boolean(costTracker.IsCostUnknown?.(spendKey))));
         const stoppedBeforeExtraction =
             loop.SectionsAttempted === 0 &&
+            !itemTriggeredUnknownCost &&
             (run.StoppedAtCostCap || run.CostUnknown) &&
             run.FailedSections.length === 0 &&
             !run.UnavailableReason &&
@@ -771,10 +793,11 @@ export class GraphStage extends BasePipelineStage {
             );
         }
 
-        // Finding 142: stop before calling the extractor if backfill/grounding embedding spend hit unknown cost or cap.
-        if (loop.CostTracker.IsCostUnknown?.(loop.SpendKey)) {
+        // Finding 142 & 163: stop before calling the extractor if THIS item's own backfill/grounding embedding spend hit unknown cost or cap.
+        if (run.CostUnknown || loop.CostTracker.IsCostUnknown?.(loop.SpendKey)) {
             run.CostUnknown = true;
             run.SectionsLeft = true;
+            loop.ItemTriggeredUnknownCost = true;
             return 'stop';
         }
         if (loop.CostTracker.GetSpend(loop.SpendKey) >= overlayConfig.MaxCostPerRunUSD) {
@@ -877,15 +900,14 @@ export class GraphStage extends BasePipelineStage {
                 this.recordSpend(cost, run, costTracker, spendKey);
             }
             run.FailedSections.push({ SectionID: request.Section.SectionID, Reasons: [err instanceof Error ? err.message : String(err)] });
-            if (IsFatalModelExtractionError(err)) {
+            if (!request.Signal.aborted && IsFatalModelExtractionError(err)) {
                 run.NewFatalSectionHashes.set(NormalizeFatalSectionKey(request.Section.SectionID), request.Section.ContentHash);
             }
             throw err;
         }
-        // Finding 162: pre-call permanent media skip (CostUSD === 0 or omitted without LLM call) must NOT mark CostUnknown.
         if (result.CostUSD !== undefined) {
             this.recordSpend(result.CostUSD, run, costTracker, spendKey);
-        } else if (result.ModelResolved && !result.MediaUnsupportedPermanent) {
+        } else if (result.ModelResolved) {
             this.recordSpend(null, run, costTracker, spendKey);
         }
         return result;

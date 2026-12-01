@@ -14,6 +14,7 @@ import {
     type MJEntityDocumentEntity,
     type MJEntityRecordDocumentEntity,
     type MJGraphConceptEntity,
+    type MJGraphConceptTypeEntity,
     type MJTemplateContentEntity,
     type MJTemplateEntityExtended,
 } from '@memberjunction/core-entities';
@@ -25,7 +26,6 @@ import type {
     ScoredRecord,
     SharedIndexFilterOptions,
     VectorDBBase,
-    VectorRecord,
 } from '@memberjunction/ai-vectordb';
 import { Float32VectorToBase64, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
@@ -121,19 +121,48 @@ export interface ResolvedCanonTemplate {
     readonly TemplateText: string;
 }
 
+/** Minimal concept-type descriptor used to resolve canonical `MJ: Graph Concept Types.Name` casing (Finding 159). */
+export interface CanonicalConceptTypeRef {
+    readonly ID?: string | null;
+    readonly Name: string;
+}
+
+/** Resolves `concept.ConceptType` / `ConceptTypeID` to canonical `MJ: Graph Concept Types.Name` casing (Finding 159). */
+export function ResolveCanonicalConceptTypeName(
+    concept: { readonly ConceptType?: string | null; readonly ConceptTypeID?: string | null },
+    conceptTypes?: readonly CanonicalConceptTypeRef[],
+): string | null {
+    if (conceptTypes && conceptTypes.length > 0) {
+        if (concept.ConceptTypeID) {
+            const byID = conceptTypes.find((t) => t.ID && UUIDsEqual(t.ID, concept.ConceptTypeID!));
+            if (byID) return byID.Name;
+        }
+        if (concept.ConceptType) {
+            const target = concept.ConceptType.trim().toLowerCase();
+            const byName = conceptTypes.find((t) => t.Name.trim().toLowerCase() === target);
+            if (byName) return byName.Name;
+        }
+    }
+    return concept.ConceptType ?? null;
+}
+
 /**
  * Builds the raw entity-record template context for `metadata/entity-documents/templates/mj-graph-concepts-canon.njk`
  * matching `EntityVectorSyncer`'s exact field shape (`Synonyms` passed raw as stored on `MJGraphConceptEntity`,
- * never pre-formatted) so Canon vector sync, `EntityVectorSyncer`, and concept matching produce byte-for-byte
- * identical output (Finding 159).
+ * `ConceptType` canonicalized against `conceptTypes` when supplied) so Canon vector sync, `EntityVectorSyncer`,
+ * and concept matching produce byte-for-byte identical output (Finding 159).
  */
-export function BuildConceptTemplateData(concept: {
-    readonly Name: string;
-    readonly ConceptType?: string | null;
-    readonly Synonyms?: readonly string[] | string | null;
-    readonly Description?: string | null;
-    readonly Specification?: string | null;
-}): Record<string, string | null> {
+export function BuildConceptTemplateData(
+    concept: {
+        readonly Name: string;
+        readonly ConceptType?: string | null;
+        readonly ConceptTypeID?: string | null;
+        readonly Synonyms?: readonly string[] | string | null;
+        readonly Description?: string | null;
+        readonly Specification?: string | null;
+    },
+    conceptTypes?: readonly CanonicalConceptTypeRef[],
+): Record<string, string | null> {
     let rawSynonyms: string | null = null;
     if (typeof concept.Synonyms === 'string') {
         rawSynonyms = concept.Synonyms.length > 0 ? concept.Synonyms : null;
@@ -142,7 +171,7 @@ export function BuildConceptTemplateData(concept: {
     }
     return {
         Name: concept.Name,
-        ConceptType: concept.ConceptType ?? null,
+        ConceptType: ResolveCanonicalConceptTypeName(concept, conceptTypes),
         Synonyms: rawSynonyms,
         Description: concept.Description ?? null,
         Specification: concept.Specification ?? null,
@@ -221,25 +250,40 @@ export async function RenderCanonTemplateText(
 
 /**
  * Resolves `Canon Graph Concepts` Entity Document + template and renders `concept` through
- * `TemplateEngineServer` using {@link BuildConceptTemplateData} (Finding 159).
+ * `TemplateEngineServer` using {@link BuildConceptTemplateData} with canonical `MJ: Graph Concept Types.Name`
+ * lookup (Finding 159).
  */
 export async function RenderCanonConceptRecordText(
     concept: {
         readonly Name: string;
         readonly ConceptType?: string | null;
+        readonly ConceptTypeID?: string | null;
         readonly Synonyms?: readonly string[] | string | null;
         readonly Description?: string | null;
         readonly Specification?: string | null;
     },
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    conceptTypes?: readonly CanonicalConceptTypeRef[],
 ): Promise<string> {
     const doc = await ResolveCanonConceptsEntityDocument(contextUser, provider);
     if (!doc) {
         throw new Error(`Active Entity Document '${CANON_CONCEPTS_ENTITY_DOCUMENT_NAME}' was not found in 'MJ: Entity Documents'.`);
     }
-    const resolved = await ResolveCanonTemplateForEntityDocument(doc, contextUser, provider);
-    return RenderCanonTemplateText(resolved, BuildConceptTemplateData(concept), contextUser);
+    const [resolved, canonicalTypes] = await Promise.all([
+        ResolveCanonTemplateForEntityDocument(doc, contextUser, provider),
+        conceptTypes ? Promise.resolve(conceptTypes) : loadCanonicalConceptTypes(contextUser, provider),
+    ]);
+    return RenderCanonTemplateText(resolved, BuildConceptTemplateData(concept, canonicalTypes), contextUser);
+}
+
+async function loadCanonicalConceptTypes(contextUser: UserInfo, provider: IMetadataProvider): Promise<CanonicalConceptTypeRef[]> {
+    if (!provider || typeof (provider as { RunView?: () => void }).RunView !== 'function') return [];
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphConceptTypeEntity, 'ID' | 'Name'>>(
+        { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: WhereEqual({ Status: 'Active' }), ResultType: 'simple' },
+        contextUser,
+    );
+    return res.Success && Array.isArray(res.Results) ? res.Results : [];
 }
 
 /**
@@ -569,19 +613,7 @@ export interface SyncConceptVectorParams {
  * Reuses `ExistingVector` when provided (zero embedding call / zero spend).
  */
 export async function SyncConceptVector(params: SyncConceptVectorParams): Promise<CanonSingleEmbeddingResult> {
-    const {
-        GraphID: graphID,
-        Concept: concept,
-        Status: status,
-        ExistingVector: existingVector,
-        Config: config,
-        CanonConceptsDoc: canonDoc,
-        InRunConceptVectors: inRunConceptVectors,
-        ContextUser: contextUser,
-        Provider: provider,
-        Signal: signal,
-        EmbedText: embedText,
-    } = params;
+    const { GraphID: graphID, Concept: concept, Status: status, ExistingVector: existingVector, Config: config, CanonConceptsDoc: canonDoc, InRunConceptVectors: inRunConceptVectors, ContextUser: contextUser, Provider: provider, Signal: signal, EmbedText: embedText } = params;
 
     let vector: number[];
     let costUSD = 0;
@@ -594,7 +626,8 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
             throw new Error(`SyncConceptVector cannot embed concept '${concept.ConceptID}' without an active Canon Graph Concepts Entity Document.`);
         }
         resolvedTemplate = await ResolveCanonTemplateForEntityDocument(canonDoc, contextUser, provider);
-        const documentText = await RenderCanonTemplateText(resolvedTemplate, BuildConceptTemplateData(concept), contextUser);
+        const canonicalTypes = await loadCanonicalConceptTypes(contextUser, provider);
+        const documentText = await RenderCanonTemplateText(resolvedTemplate, BuildConceptTemplateData(concept, canonicalTypes), contextUser);
         if (embedText) {
             const embedded = await embedText(documentText);
             if (Array.isArray(embedded)) {
@@ -633,31 +666,11 @@ export async function SyncConceptVector(params: SyncConceptVectorParams): Promis
         Name: concept.Name,
         ConceptType: concept.ConceptType,
     };
+    const upsertRes = await config.VectorDB.CreateRecords([{ id: vectorID, values: vector, metadata }], config.IndexName, config.ProviderConfig);
+    if (!upsertRes.success) throw new Error(`SyncConceptVector vector upsert failed for concept '${concept.ConceptID}': ${upsertRes.message || 'unknown error'}`);
 
-    const record: VectorRecord = {
-        id: vectorID,
-        values: vector,
-        metadata,
-    };
-    const upsertRes = await config.VectorDB.CreateRecords([record], config.IndexName, config.ProviderConfig);
-    if (!upsertRes.success) {
-        throw new Error(`SyncConceptVector vector upsert failed for concept '${concept.ConceptID}': ${upsertRes.message || 'unknown error'}`);
-    }
-
-    // Finding 147 privacy: UI role has unrestricted Read on MJ: Entity Record Documents, so
-    // Canon Graph Concepts rows ALWAYS store DocumentText = null to prevent leaking restricted concept text.
-    await UpsertCanonEntityRecordDocument({
-        EntityID: canonDoc.EntityID,
-        EntityDocumentID: canonDoc.ID,
-        RecordID: concept.ConceptID,
-        DocumentText: null,
-        VectorID: vectorID,
-        Vector: vector,
-        VectorIndexID: config.VectorIndex.ID,
-        ContextUser: contextUser,
-        Provider: provider,
-    });
-
+    // Finding 147 privacy: UI role has unrestricted Read on MJ: Entity Record Documents, so Canon Graph Concepts rows ALWAYS store DocumentText = null.
+    await UpsertCanonEntityRecordDocument({ EntityID: canonDoc.EntityID, EntityDocumentID: canonDoc.ID, RecordID: concept.ConceptID, DocumentText: null, VectorID: vectorID, Vector: vector, VectorIndexID: config.VectorIndex.ID, ContextUser: contextUser, Provider: provider });
     return { Vector: vector, CostUSD: costUSD, CostUnknown: costUnknown };
 }
 

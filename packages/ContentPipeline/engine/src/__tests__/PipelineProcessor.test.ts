@@ -480,4 +480,37 @@ describe('PipelineProcessor — IsolatesRetryState in mixed stage chains (Findin
         expect(res.Status).toBe('Succeeded');
         expect(commit).toHaveBeenCalledWith(expect.anything(), 'ExtractionStatus', 'Complete', true, undefined);
     });
+
+    it('Preflight refuses Graph stage on PostgreSQL < 16 with clear message while allowing PG 16+, unknown version, SQL Server, and non-Graph stages (Finding 170)', async () => {
+        const graphStage = new (class extends BasePipelineStage {
+            public readonly Name = 'Graph';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusColumn = 'ExtractionStatus';
+            public async Run() { return Outcome.Complete(); }
+        })();
+        const prevResolve = BasePipelineStage.Resolve;
+        vi.spyOn(BasePipelineStage, 'Resolve').mockImplementation((name: string) => (name === 'Graph' ? graphStage : prevResolve(name)));
+        try {
+            const graphProc = build({ Stages: ['Graph'] });
+            await expect(
+                graphProc.Preflight({ ...rsContext, Provider: { PlatformKey: 'postgresql', ServerMajorVersion: 15 } as unknown as RecordProcessorContext['Provider'] }),
+            ).rejects.toThrow(/graph building needs PostgreSQL 16 or later/i);
+            await expect(
+                graphProc.Preflight({ ...rsContext, Provider: { PlatformKey: 'postgresql', ServerMajorVersion: 16 } as unknown as RecordProcessorContext['Provider'] }),
+            ).resolves.toBeUndefined();
+            await expect(
+                graphProc.Preflight({ ...rsContext, Provider: { PlatformKey: 'postgresql', ServerMajorVersion: null } as unknown as RecordProcessorContext['Provider'] }),
+            ).resolves.toBeUndefined();
+            await expect(
+                graphProc.Preflight({ ...rsContext, Provider: { PlatformKey: 'sqlserver' } as unknown as RecordProcessorContext['Provider'] }),
+            ).resolves.toBeUndefined();
+
+            const nonGraphProc = build({ Stages: ['ProcTestStage'] });
+            await expect(
+                nonGraphProc.Preflight({ ...rsContext, Provider: { PlatformKey: 'postgresql', ServerMajorVersion: 14 } as unknown as RecordProcessorContext['Provider'] }),
+            ).resolves.toBeUndefined();
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
 });

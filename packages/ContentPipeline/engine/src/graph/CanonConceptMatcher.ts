@@ -17,13 +17,14 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
-import { NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
+    GraphConceptTypeDescriptor,
     GraphExtractionSectionInput,
     GraphModelExtractionError,
     ResolvedGraphOverlayConfig,
@@ -44,9 +45,15 @@ import type { IGraphOverlayStore } from '../stages/GraphStage.js';
 import { LoadRejectedConceptIDs } from './CanonEmbeddingConfig.js';
 import {
     RenderCanonConceptRecordText,
+    ResolveCanonicalConceptTypeName,
     type ScoredConceptCandidate,
 } from './CanonVectorStore.js';
 import type { ExtractionRawRecord, ExtractionRawValue } from './ModelExtractionOutputValidator.js';
+
+/** Uniform author-visible reason for every suppressed concept write so authors cannot distinguish rejected vs hidden active concepts (D68, D50, Finding 172). */
+export function FormatConceptNotWrittenReason(candidateName: string): string {
+    return `concept '${candidateName}': not written`;
+}
 
 /** Managed prompt name in `MJ: AI Prompts` that resolves semantic equivalence/hierarchy/conflicts. */
 export const CONCEPT_RESOLUTION_PROMPT_NAME = 'Graph Concept Resolution';
@@ -95,6 +102,12 @@ export interface ConceptResolutionModelRequest {
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
     readonly Signal: AbortSignal;
+    /**
+     * True when this call is a server-side isolated decision strictly against unreadable
+     * `Status = 'Rejected'` neighbors (D68, D63, Finding 172). Isolated calls NEVER mix with
+     * readable neighbors and NEVER expose hidden neighbor details to authors.
+     */
+    readonly IsIsolatedRejectedCheck?: boolean;
 }
 
 /** Raw response returned by {@link IConceptResolutionModel.ResolveConcept} before strict validation. */
@@ -309,6 +322,8 @@ export interface MatchSectionConceptsParams {
     readonly EmbedConceptText: (text: string) => Promise<number[]>;
     /** Optional template renderer for concept embedding text (production adapter renders `mj-graph-concepts-canon.njk` via `TemplateEngineServer`). */
     readonly RenderConceptText?: (concept: SynthesizedGraphConcept) => Promise<string>;
+    /** Loaded canonical `MJ: Graph Concept Types` rows used to match `vwGraphConcepts.ConceptType` casing (Finding 159). */
+    readonly ConceptTypes?: readonly Pick<GraphConceptTypeDescriptor, 'ID' | 'Name'>[];
     readonly QueryNearestConcepts: (vector: readonly number[], topK: number, overfetchFactor: number, minScore: number) => Promise<ScoredConceptCandidate[]>;
     readonly ResolutionModel: IConceptResolutionModel;
     /** Optional override for rejected concept lookup (defaults to {@link LoadRejectedConceptIDs}). */
@@ -330,6 +345,8 @@ export interface MatchSectionConceptsResult {
     /** Computed embedding vectors keyed by lowercased concept name for reuse during `SyncConceptVector`. */
     readonly ConceptVectorsByName: Map<string, number[]>;
     readonly Notices: string[];
+    /** Uniform generic author-visible reasons (`concept '<name>': not written`) for concepts suppressed during matching (Finding 172). */
+    readonly RejectedReasons: string[];
 }
 
 /**
@@ -359,13 +376,44 @@ export async function MatchSectionConcepts(
     } = params;
 
     const graphID = overlayConfig.GraphID!;
-    const loadRejected = params.LoadRejectedIDs ?? ((gid, ids, seeds) => LoadRejectedConceptIDs(gid, ids, context.Provider, context.ContextUser, seeds));
+    const loadRejected =
+        params.LoadRejectedIDs ??
+        (store?.LoadRejectedConceptIDs
+            ? (gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]) =>
+                  store.LoadRejectedConceptIDs!(gid, ids, context.ContextUser, context.Provider, seeds)
+            : store !== null
+              ? async (_gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]): Promise<UUIDSet> => {
+                    const wanted = new UUIDSet(ids);
+                    return new UUIDSet((seeds ?? []).filter((s) => s.Status === 'Rejected' && wanted.Has(s.ConceptID)).map((s) => s.ConceptID));
+                }
+              : (gid: string, ids: readonly string[], seeds?: readonly Pick<ExistingGraphConceptSeed, 'ConceptID' | 'Status'>[]) =>
+                    LoadRejectedConceptIDs(gid, ids, context.Provider, context.ContextUser, seeds));
 
     const outConcepts: SynthesizedGraphConcept[] = [];
     let workingEdges: SynthesizedGraphEdge[] = [...inputEdges];
     const extraBoundConcepts: ExistingGraphConceptSeed[] = [];
     const conceptVectorsByName = new Map<string, number[]>();
     const notices: string[] = [];
+    const rejectedReasons: string[] = [];
+
+    const failMatch = (reason: string): MatchSectionConceptsResult => ({
+        Failed: true,
+        FailureReasons: [reason],
+        Concepts: [],
+        Edges: [],
+        ExtraBoundConcepts: [],
+        ConceptVectorsByName: conceptVectorsByName,
+        Notices: notices,
+        RejectedReasons: rejectedReasons,
+    });
+
+    const sectionContext = [
+        section.Hints.Title ? `Title: ${section.Hints.Title}` : '',
+        section.Hints.HeadingPath ? `Heading: ${section.Hints.HeadingPath}` : '',
+        section.Text,
+    ]
+        .filter((part) => part.length > 0)
+        .join('\n');
 
     // 1. Pre-check any concepts already bound to an offered existing concept against the rejected check.
     const preBoundIDs = inputConcepts
@@ -380,17 +428,25 @@ export async function MatchSectionConcepts(
         if (candidate.ExistingConceptID) {
             if (preBoundRejected.Has(candidate.ExistingConceptID)) {
                 workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, candidate.ExistingConceptID);
-                notices.push(`concept '${candidate.Name}' matched a rejected concept and was not written`);
+                rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                LogStatus(
+                    `[CanonAdmin][D68] section '${section.SectionID}': pre-bound concept '${candidate.Name}' not written (matched rejected concept '${candidate.ExistingConceptID}').`,
+                );
                 continue;
             }
             outConcepts.push(candidate);
             continue;
         }
 
-        // New concept: embed once via TemplateEngineServer (Finding 159) and find nearest neighbors.
+        // New concept: embed once via TemplateEngineServer with canonical ConceptType casing (Finding 159).
+        const canonicalType = ResolveCanonicalConceptTypeName(candidate, params.ConceptTypes);
+        const renderCandidate =
+            canonicalType && canonicalType !== candidate.ConceptType
+                ? { ...candidate, ConceptType: canonicalType as SynthesizedGraphConcept['ConceptType'] }
+                : candidate;
         const conceptText = params.RenderConceptText
-            ? await params.RenderConceptText(candidate)
-            : await RenderCanonConceptRecordText(candidate, context.ContextUser, context.Provider);
+            ? await params.RenderConceptText(renderCandidate)
+            : await RenderCanonConceptRecordText(renderCandidate, context.ContextUser, context.Provider, params.ConceptTypes);
         const candidateVector = await embedConceptText(conceptText);
         conceptVectorsByName.set(nameKey(candidate.Name), candidateVector);
 
@@ -412,27 +468,57 @@ export async function MatchSectionConcepts(
               )
             : new UUIDSet();
 
-        // Apply readability gate BEFORE any neighbor text can enter the matcher prompt (W1B_6).
+        // Apply readability gate BEFORE any neighbor text can enter the readable matcher prompt (W1B_6).
         const dbNeighbors = rawNeighbors.filter((n) => !n.FromInRun && !run.CreatedConceptIDs.Has(n.Seed.ConceptID));
         const readableDB = dbNeighbors.length > 0
             ? await FilterReadableConcepts(section, dbNeighbors.map((n) => n.Seed), overlayConfig, run, store, context)
             : [];
         const readableByID = new UUIDMap<ExistingGraphConceptSeed>(readableDB.map((c) => [c.ConceptID, c] as const));
 
-        // D68(b): If ANY rejected neighbor above matchMinScore is unreadable by this item's readers,
-        // NEVER include it in OfferedNeighbors and block the write silently with a generic non-leaking notice.
-        const blockedByUnreadableRejected = rawNeighbors.some(
-            (n) =>
-                n.Score >= matchMinScore &&
-                allRejectedNeighbors.Has(n.Seed.ConceptID) &&
-                !n.FromInRun &&
-                !run.CreatedConceptIDs.Has(n.Seed.ConceptID) &&
-                !readableByID.Has(n.Seed.ConceptID),
-        );
-        if (blockedByUnreadableRejected) {
-            workingEdges = dropEdgesForConcept(workingEdges, candidate.Name);
-            notices.push(`concept '${candidate.Name}' was not written`);
-            continue;
+        // D68(b) + D63 (Finding 172): NEVER drop solely on similarity score and NEVER mix unreadable rejected
+        // neighbors into the readable matcher prompt. Run a separate isolated matcher decision strictly against
+        // unreadable rejected neighbor(s) (bounded by matchTopK); only a non-distinct verdict suppresses writes.
+        const unreadableRejectedScored: Array<{ Seed: ExistingGraphConceptSeed; Score: number }> = [];
+        for (const neighbor of rawNeighbors) {
+            if (unreadableRejectedScored.length >= matchTopK) {
+                break;
+            }
+            if (
+                neighbor.Score >= matchMinScore &&
+                allRejectedNeighbors.Has(neighbor.Seed.ConceptID) &&
+                !neighbor.FromInRun &&
+                !run.CreatedConceptIDs.Has(neighbor.Seed.ConceptID) &&
+                !readableByID.Has(neighbor.Seed.ConceptID)
+            ) {
+                unreadableRejectedScored.push({ Seed: neighbor.Seed, Score: neighbor.Score });
+            }
+        }
+        if (unreadableRejectedScored.length > 0) {
+            const offeredUnreadableRejected = toMatcherCandidates(unreadableRejectedScored, allRejectedNeighbors);
+            const isolatedRes = await invokeConceptResolutionModel({
+                Candidate: candidate,
+                OfferedNeighbors: offeredUnreadableRejected,
+                SectionContext: sectionContext,
+                OverlayConfig: overlayConfig,
+                Run: run,
+                Context: context,
+                CostTracker: costTracker,
+                SpendKey: spendKey,
+                ResolutionModel: resolutionModel,
+                SectionID: section.SectionID,
+                IsIsolatedRejectedCheck: true,
+            });
+            if (!isolatedRes.Ok || !isolatedRes.Verdict) {
+                return failMatch(isolatedRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`);
+            }
+            if (isolatedRes.Verdict.Decision !== 'distinct' && isolatedRes.Verdict.MatchedConceptID) {
+                workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, isolatedRes.Verdict.MatchedConceptID);
+                rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+                LogStatus(
+                    `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (isolated matcher verdict '${isolatedRes.Verdict.Decision}' against unreadable rejected concept '${isolatedRes.Verdict.MatchedConceptID}').`,
+                );
+                continue;
+            }
         }
 
         const readableScored: Array<{ Seed: ExistingGraphConceptSeed; Score: number }> = [];
@@ -456,91 +542,28 @@ export async function MatchSectionConcepts(
             continue;
         }
 
-        // Check cost cap / unknown cost before invoking the matcher model.
-        if (costTracker.IsCostUnknown?.(spendKey)) {
-            run.CostUnknown = true;
-            return {
-                Failed: true,
-                FailureReasons: [`Concept resolution for '${candidate.Name}' halted because an earlier call had unknown cost`],
-                Concepts: [],
-                Edges: [],
-                ExtraBoundConcepts: [],
-                ConceptVectorsByName: conceptVectorsByName,
-                Notices: notices,
-            };
-        }
-        if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
-            run.StoppedAtCostCap = true;
-            return {
-                Failed: true,
-                FailureReasons: [`Concept resolution for '${candidate.Name}' halted at cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD)`],
-                Concepts: [],
-                Edges: [],
-                ExtraBoundConcepts: [],
-                ConceptVectorsByName: conceptVectorsByName,
-                Notices: notices,
-            };
-        }
-
         const neighborSeeds = readableScored.map((n) => n.Seed);
         const rejectedNeighbors = allRejectedNeighbors;
+        const offeredForMatcher = toMatcherCandidates(readableScored, rejectedNeighbors);
 
-        const offeredForMatcher: ConceptMatchCandidateInput[] = readableScored.map(({ Seed, Score }) => ({
-            ConceptID: Seed.ConceptID,
-            Name: Seed.Name,
-            ConceptType: Seed.ConceptType,
-            Synonyms: Seed.Synonyms ?? [],
-            Description: Seed.Description ?? null,
-            Specification: Seed.Specification ?? null,
-            Status: rejectedNeighbors.Has(Seed.ConceptID) ? 'Rejected' : (Seed.Status ?? 'Proposed'),
-            SimilarityScore: Score,
-        }));
-
-        const sectionContext = [
-            section.Hints.Title ? `Title: ${section.Hints.Title}` : '',
-            section.Hints.HeadingPath ? `Heading: ${section.Hints.HeadingPath}` : '',
-            section.Text,
-        ]
-            .filter((part) => part.length > 0)
-            .join('\n');
-
-        let modelRes: ConceptResolutionModelResponse;
-        try {
-            modelRes = await resolutionModel.ResolveConcept({
-                Candidate: candidate,
-                OfferedNeighbors: offeredForMatcher,
-                SectionContext: sectionContext,
-                OverlayConfig: overlayConfig,
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-                Signal: context.Signal,
-            });
-        } catch (err) {
-            if (err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) {
-                if (err.CostUSD !== undefined || err.PromptRunID !== null) {
-                    run.ModelCallCount++;
-                    recordMatcherSpend(err.CostUSD, run, costTracker, spendKey);
-                }
-            }
-            throw err;
-        }
-        run.ModelCallCount++;
-        recordMatcherSpend(modelRes.CostUSD, run, costTracker, spendKey);
-
-        const validated = ValidateConceptMatchPayload(modelRes.RawPayload, offeredForMatcher);
-        if (!validated.Valid || !validated.Verdict) {
-            return {
-                Failed: true,
-                FailureReasons: [`Concept resolution for '${candidate.Name}': ${validated.Error ?? 'invalid matcher verdict'}`],
-                Concepts: [],
-                Edges: [],
-                ExtraBoundConcepts: [],
-                ConceptVectorsByName: conceptVectorsByName,
-                Notices: notices,
-            };
+        const readableRes = await invokeConceptResolutionModel({
+            Candidate: candidate,
+            OfferedNeighbors: offeredForMatcher,
+            SectionContext: sectionContext,
+            OverlayConfig: overlayConfig,
+            Run: run,
+            Context: context,
+            CostTracker: costTracker,
+            SpendKey: spendKey,
+            ResolutionModel: resolutionModel,
+            SectionID: section.SectionID,
+            IsIsolatedRejectedCheck: false,
+        });
+        if (!readableRes.Ok || !readableRes.Verdict) {
+            return failMatch(readableRes.Reason ?? `Concept resolution failed for '${candidate.Name}'`);
         }
 
-        const verdict = validated.Verdict;
+        const verdict = readableRes.Verdict;
         const neighborByID = new UUIDMap<ExistingGraphConceptSeed>();
         for (const n of neighborSeeds) {
             neighborByID.Set(n.ConceptID, n);
@@ -555,10 +578,13 @@ export async function MatchSectionConcepts(
         const isMatchedRejected = rejectedNeighbors.Has(matchedSeed.ConceptID);
 
         if (isMatchedRejected) {
-            // D68: ANY match verdict (same, broader, narrower, conflicts) against a Rejected concept
-            // drops the candidate AND drops ALL edges touching the candidate or the rejected concept (write NOTHING).
+            // D68 + Finding 172: ANY match verdict (same, broader, narrower, conflicts) against a Rejected concept
+            // drops the candidate AND ALL touching edges with the identical generic author-visible outcome.
             workingEdges = dropEdgesForConcept(workingEdges, candidate.Name, matchedSeed.ConceptID);
-            notices.push(`concept '${candidate.Name}' matched rejected concept (${verdict.Decision}) and was not written`);
+            rejectedReasons.push(FormatConceptNotWrittenReason(candidate.Name));
+            LogStatus(
+                `[CanonAdmin][D68] section '${section.SectionID}': concept '${candidate.Name}' not written (matcher verdict '${verdict.Decision}' against readable rejected concept '${matchedSeed.ConceptID}').`,
+            );
             continue;
         }
 
@@ -658,10 +684,95 @@ export async function MatchSectionConcepts(
         ExtraBoundConcepts: extraBoundConcepts,
         ConceptVectorsByName: conceptVectorsByName,
         Notices: notices,
+        RejectedReasons: rejectedReasons,
     };
 }
 
 // ─── Private Helpers ──────────────────────────────────────────────────────────
+
+function toMatcherCandidates(
+    scored: readonly { Seed: ExistingGraphConceptSeed; Score: number }[],
+    rejectedIDs: UUIDSet,
+): ConceptMatchCandidateInput[] {
+    return scored.map(({ Seed, Score }) => ({
+        ConceptID: Seed.ConceptID,
+        Name: Seed.Name,
+        ConceptType: Seed.ConceptType,
+        Synonyms: Seed.Synonyms ?? [],
+        Description: Seed.Description ?? null,
+        Specification: Seed.Specification ?? null,
+        Status: rejectedIDs.Has(Seed.ConceptID) ? 'Rejected' : (Seed.Status ?? 'Proposed'),
+        SimilarityScore: Score,
+    }));
+}
+
+interface InvokeMatcherParams {
+    readonly Candidate: SynthesizedGraphConcept;
+    readonly OfferedNeighbors: readonly ConceptMatchCandidateInput[];
+    readonly SectionContext: string;
+    readonly OverlayConfig: ResolvedGraphOverlayConfig;
+    readonly Run: ExtractionRunState;
+    readonly Context: StageContext;
+    readonly CostTracker: GraphExtractionCostTracker;
+    readonly SpendKey: string;
+    readonly ResolutionModel: IConceptResolutionModel;
+    readonly SectionID: string;
+    readonly IsIsolatedRejectedCheck: boolean;
+}
+
+interface InvokeMatcherOutcome {
+    readonly Ok: boolean;
+    readonly Verdict?: ValidatedConceptMatchVerdict;
+    readonly Reason?: string;
+}
+
+async function invokeConceptResolutionModel(params: InvokeMatcherParams): Promise<InvokeMatcherOutcome> {
+    const { Candidate: candidate, OfferedNeighbors: offered, SectionContext: sectionContext, OverlayConfig: overlayConfig, Run: run, Context: context, CostTracker: costTracker, SpendKey: spendKey, ResolutionModel: resolutionModel, SectionID: sectionID, IsIsolatedRejectedCheck: isIsolated } = params;
+    if (costTracker.IsCostUnknown?.(spendKey)) {
+        run.CostUnknown = true;
+        return { Ok: false, Reason: `Concept resolution for '${candidate.Name}' halted because an earlier call had unknown cost` };
+    }
+    if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
+        run.StoppedAtCostCap = true;
+        return { Ok: false, Reason: `Concept resolution for '${candidate.Name}' halted at cost cap ($${overlayConfig.MaxCostPerRunUSD.toFixed(4)} USD)` };
+    }
+
+    let modelRes: ConceptResolutionModelResponse;
+    try {
+        modelRes = await resolutionModel.ResolveConcept({
+            Candidate: candidate,
+            OfferedNeighbors: offered,
+            SectionContext: sectionContext,
+            OverlayConfig: overlayConfig,
+            ContextUser: context.ContextUser,
+            Provider: context.Provider,
+            Signal: context.Signal,
+            ...(isIsolated ? { IsIsolatedRejectedCheck: true } : {}),
+        });
+    } catch (err) {
+        if (err instanceof GraphModelExtractionError || err instanceof TransientGraphModelExtractionError) {
+            if (err.CostUSD !== undefined || err.PromptRunID !== null) {
+                run.ModelCallCount++;
+                recordMatcherSpend(err.CostUSD, run, costTracker, spendKey);
+            }
+        }
+        throw err;
+    }
+    run.ModelCallCount++;
+    recordMatcherSpend(modelRes.CostUSD, run, costTracker, spendKey);
+
+    const validated = ValidateConceptMatchPayload(modelRes.RawPayload, offered);
+    if (!validated.Valid || !validated.Verdict) {
+        if (isIsolated) {
+            LogStatus(
+                `[CanonAdmin][D68] section '${sectionID}': isolated rejected-concept resolution failed validation for '${candidate.Name}': ${validated.Error ?? 'invalid matcher verdict'}`,
+            );
+            return { Ok: false, Reason: `Concept resolution for '${candidate.Name}': invalid matcher verdict` };
+        }
+        return { Ok: false, Reason: `Concept resolution for '${candidate.Name}': ${validated.Error ?? 'invalid matcher verdict'}` };
+    }
+    return { Ok: true, Verdict: validated.Verdict };
+}
 
 function nameKey(name: string): string {
     return name.trim().toLowerCase();
