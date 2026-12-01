@@ -591,7 +591,6 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 AssertEqual(isoMatchRes.Concepts.length + isoMatchRes.Edges.length, 0, 'Finding 179: isolated-blocked candidates must yield 0 concepts and 0 edges');
                 Assert(isoMatchRes.RejectedReasons.includes(`concept '${uiIsoSameCand}': not written`) && isoMatchRes.RejectedReasons.includes(`concept '${uiIsoInvalidCand}': not written`), 'Finding 179: isolated match & invalid verdict must yield identical not-written reasons');
 
-                const secretTokens = [hiddenRejectedName, hiddenRejectedConcept.ID.toLowerCase(), hiddenRejectedDesc, hiddenRejectedSyn];
                 type IsoRunRow = Pick<MJAIPromptRunEntity, 'ID' | 'UserID' | 'Messages' | 'Result' | 'ErrorMessage' | 'ErrorDetails' | 'ValidationSummary' | 'TokensPrompt' | 'TokensCompletion' | 'TokensUsed'>;
                 const isoRunQuery = { EntityName: 'MJ: AI Prompt Runs', Fields: ['ID', 'UserID', 'Messages', 'Result', 'ErrorMessage', 'ErrorDetails', 'ValidationSummary', 'TokensPrompt', 'TokensCompletion', 'TokensUsed'], ExtraFilter: `ModelID = '${EscapeSQLString(isoLlmModel.ID)}'`, ResultType: 'simple' as const, BypassCache: true };
                 const [adminPromptRuns, uiReadableRuns] = await Promise.all([rv.RunView<IsoRunRow>(isoRunQuery, ctx.User), rv.RunView<IsoRunRow>(isoRunQuery, uiAuthorUser)]);

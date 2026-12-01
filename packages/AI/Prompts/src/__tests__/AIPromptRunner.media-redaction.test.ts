@@ -573,4 +573,66 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
     expect(snap.SupportedMimeTypes).toEqual(['image/png', 'application/pdf']);
     expect(snap.HasFileAPI).toBe(true);
   });
+
+  it('(h) InspectDriverFileCapabilities uses static GetFileCapabilities() directly without calling TryCreateInstance or constructors (Finding 195)', () => {
+    let baseCtorCalls = 0;
+    let subCtorCalls = 0;
+    class StaticCapBaseLLM extends BaseLLM {
+      constructor(apiKey: string) {
+        baseCtorCalls++;
+        super(apiKey);
+      }
+      public static GetFileCapabilities(): FileCapabilities {
+        return {
+          SupportedMimeTypes: ['application/pdf', 'audio/mpeg', 'image/png'],
+          MaxFileSize: 20 * 1024 * 1024,
+          MaxFilesPerRequest: 10,
+          HasFileAPI: true,
+        };
+      }
+      public override GetFileCapabilities(): FileCapabilities {
+        return StaticCapBaseLLM.GetFileCapabilities();
+      }
+      protected nonStreamingChatCompletion(): Promise<ChatResult> {
+        throw new Error('not implemented');
+      }
+      public SummarizeText(): Promise<SummarizeResult> {
+        throw new Error('not implemented');
+      }
+      public ClassifyText(): Promise<ClassifyResult> {
+        throw new Error('not implemented');
+      }
+    }
+
+    class StaticCapSubclassLLM extends StaticCapBaseLLM {
+      constructor(credentialsJson: string) {
+        subCtorCalls++;
+        JSON.parse(credentialsJson);
+        super(credentialsJson);
+      }
+    }
+
+    const getRegSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration');
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
+
+    getRegSpy.mockReturnValueOnce({ SubClass: StaticCapBaseLLM, Key: 'StaticCapBaseLLM' } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    const baseSnap = AIPromptRunner.InspectDriverFileCapabilities('StaticCapBaseLLM');
+    expect(baseSnap.DriverResolved).toBe(true);
+    expect(baseSnap.SupportsFiles).toBe(true);
+    expect(baseSnap.SupportedMimeTypes).toEqual(['application/pdf', 'audio/mpeg', 'image/png']);
+    expect(baseSnap.MaxFileSize).toBe(20 * 1024 * 1024);
+    expect(baseSnap.MaxFilesPerRequest).toBe(10);
+    expect(baseSnap.HasFileAPI).toBe(true);
+
+    getRegSpy.mockReturnValueOnce({ SubClass: StaticCapSubclassLLM, Key: 'StaticCapSubclassLLM' } as ReturnType<typeof MJGlobal.Instance.ClassFactory.GetRegistration>);
+    const subSnap = AIPromptRunner.InspectDriverFileCapabilities('StaticCapSubclassLLM');
+    expect(subSnap.DriverResolved).toBe(true);
+    expect(subSnap.SupportsFiles).toBe(true);
+    expect(subSnap.SupportedMimeTypes).toEqual(['application/pdf', 'audio/mpeg', 'image/png']);
+
+    expect(baseCtorCalls).toBe(0);
+    expect(subCtorCalls).toBe(0);
+    expect(tryCreateSpy).not.toHaveBeenCalled();
+    expect(h.logErrorSpy).not.toHaveBeenCalled();
+  });
 });

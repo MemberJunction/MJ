@@ -49,9 +49,11 @@ import {
     GRAPH_SKIPPED_SECTION_PREFIX,
     GRAPH_STATE_ATTRIBUTE,
     type GraphItemState,
+    IncrementGraphItemRetry,
     LoadGraphItemState,
     NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
+    ParseStoredGraphRetryCount,
     PersistGraphItemOutcome,
     SaveFatalSectionHashes,
     SaveGraphItemComplete,
@@ -975,5 +977,53 @@ describe('Finding 120: endpoint load failure throws & lookup catalogs/graph perm
         expect(counts.get('MJ: Graph Edge Types')).toBe(1);
         expect(counts.get('MJ: Graph Edge Type Endpoints')).toBe(1);
         expect(counts.get('MJ: Graph Permissions')).toBe(1);
+    });
+
+    it('Finding 200: LoadGraphItemState and IncrementGraphItemRetry parse malformed RetryCount ("3abc", "3.5") identically as 0 and warn once per (itemID, raw)', async () => {
+        const user = new UserInfo(null, { ID: 'u-f200', Name: 'Test', Email: 't@example.com' });
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            for (const [idx, badVal] of ['3abc', '3.5'].entries()) {
+                const itemID = `item-f200-${idx}`;
+                const rows: Array<{ ID: string; ContentItemID: string; Name: string; Value: string }> = [
+                    { ID: `attr-${idx}`, ContentItemID: itemID, Name: GRAPH_RETRY_COUNT_ATTRIBUTE, Value: badVal },
+                ];
+                const makeObj = (row?: { ID: string; ContentItemID: string; Name: string; Value: string }) => {
+                    const rec = row ?? { ID: `attr-new-${rows.length + 1}`, ContentItemID: itemID, Name: '', Value: '' };
+                    return {
+                        get ID() { return rec.ID; },
+                        get ContentItemID() { return rec.ContentItemID; }, set ContentItemID(v: string) { rec.ContentItemID = v; },
+                        get Name() { return rec.Name; }, set Name(v: string) { rec.Name = v; },
+                        get Value() { return rec.Value; }, set Value(v: string) { rec.Value = v; },
+                        NewRecord: () => true,
+                        Save: async () => {
+                            if (!rows.includes(rec)) rows.push(rec);
+                            return true;
+                        },
+                        Delete: async () => true,
+                    };
+                };
+                const provider = {
+                    RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                        const nameMatch = /Name\s*=\s*'([^']+)'/.exec(params.ExtraFilter ?? '');
+                        const matched = rows.filter((r) => (nameMatch ? r.Name === nameMatch[1] : true));
+                        return ok(params.ResultType === 'entity_object' ? matched.map((r) => makeObj(r)) : matched.map((r) => ({ ...r })));
+                    },
+                    GetEntityObject: async () => makeObj(),
+                } as unknown as IMetadataProvider;
+
+                expect(ParseStoredGraphRetryCount(badVal, itemID)).toBe(0);
+                const state = await LoadGraphItemState(itemID, provider, user);
+                expect(state.RetryCount).toBe(0);
+                const inc = await IncrementGraphItemRetry(itemID, 5, 'transient', provider, user);
+                expect(inc.TransitionedToFatal).toBe(false);
+                expect(rows.find((r) => r.Name === GRAPH_RETRY_COUNT_ATTRIBUTE)?.Value).toBe('1');
+            }
+            expect(warnSpy).toHaveBeenCalledTimes(2);
+            expect(String(warnSpy.mock.calls[0][0])).toContain('3abc');
+            expect(String(warnSpy.mock.calls[1][0])).toContain('3.5');
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

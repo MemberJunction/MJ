@@ -287,6 +287,7 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
     const appSettingLimits = await readConfiguredMediaLimitSettings(context);
     let driverCaps: { MaxFileSize: number; MaxFilesPerRequest: number } | null = null;
     let fallbackReason: string | null = null;
+    let resolvedPrimaryLabel: string | null = null;
     const engine = AIEngine.Instance;
     if (!engine.Loaded) {
         fallbackReason = 'AIEngine is not loaded';
@@ -309,11 +310,12 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
             if (!primary || !primary.DriverClass) {
                 fallbackReason = `no primary model driver resolved for prompt '${prompt.Name}'`;
             } else {
+                resolvedPrimaryLabel = `${primary.ModelName} (${primary.DriverClass})`;
                 const snap = AIPromptRunner.InspectDriverFileCapabilities(primary.DriverClass);
                 if (snap.SupportsFiles && snap.MaxFileSize > 0) {
                     driverCaps = { MaxFileSize: snap.MaxFileSize, MaxFilesPerRequest: snap.MaxFilesPerRequest };
                 } else {
-                    fallbackReason = `primary model '${primary.ModelName}' (${primary.DriverClass}) declares no file capability metadata`;
+                    fallbackReason = `primary model '${resolvedPrimaryLabel}' declares no file capability metadata`;
                 }
             }
         }
@@ -322,7 +324,9 @@ async function resolveMediaLimitsForContext(context: StageContext): Promise<Medi
     const runScopeKey: object = ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context;
     if (detailed.UsedFallbackDefaults && !HasLoggedMediaLimitFallback(runScopeKey)) {
         MarkMediaLimitFallbackLogged(runScopeKey);
-        const reasonDetail = fallbackReason ?? `missing driver/setting field(s): [${detailed.FallbackFields.join(', ')}]`;
+        const driverSuffix = resolvedPrimaryLabel ? ` for primary model '${resolvedPrimaryLabel}'` : '';
+        const reasonDetail =
+            fallbackReason ?? `missing driver/setting field(s) [${detailed.FallbackFields.join(', ')}]${driverSuffix}`;
         const notice =
             `[GraphStageSectionLoader] Driver and canon.media.* limits unavailable (${reasonDetail}); ` +
             `applying fallback media limits (${detailed.Limits.MaxBytesPerBlock} bytes/block, ` +

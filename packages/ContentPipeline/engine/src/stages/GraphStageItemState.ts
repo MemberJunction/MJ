@@ -57,6 +57,37 @@ const GRAPH_RETRY_BASE_SECONDS = 60; // First GraphStage retry waits 60s
 const GRAPH_RETRY_MAX_SECONDS = 3600; // Exponential backoff capped at 1h
 const MAX_ATTRIBUTE_NAME_LENGTH = 100; // Matches MJ: Content Item Attributes.Name nvarchar(100)
 const MAX_REASON_LENGTH = 1000; // Bounds persisted FatalReason/SkipReason text to concise diagnostics
+const NON_NEGATIVE_INTEGER_PATTERN = /^\d+$/;
+const MAX_WARNED_MALFORMED_RETRY_KEYS = 1000; // Caps warning-dedup set memory in long-lived worker processes
+const warnedMalformedRetryKeys = new Set<string>();
+
+/**
+ * Shared strict non-negative integer parser for `GraphOverlay:RetryCount` used by both
+ * {@link LoadGraphItemState} and {@link IncrementGraphItemRetry} (Finding 200).
+ * Rejects trailing-garbage and fractional values (`'3abc'`, `'3.5'`) consistently as `0`
+ * and emits a single warning per `(itemID, rawValue)`.
+ */
+export function ParseStoredGraphRetryCount(rawValue: string | null | undefined, itemID: string): number {
+    const raw = (rawValue ?? '').trim();
+    if (raw.length === 0) {
+        return 0;
+    }
+    if (!NON_NEGATIVE_INTEGER_PATTERN.test(raw)) {
+        const warnKey = `${itemID}\0${raw}`;
+        if (!warnedMalformedRetryKeys.has(warnKey)) {
+            if (warnedMalformedRetryKeys.size >= MAX_WARNED_MALFORMED_RETRY_KEYS) {
+                warnedMalformedRetryKeys.clear();
+            }
+            warnedMalformedRetryKeys.add(warnKey);
+            console.warn(
+                `GraphStageItemState found malformed RetryCount '${String(rawValue)}' for ContentItem '${itemID}'; treating as 0.`,
+            );
+        }
+        return 0;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
 
 /** Persisted per-item lifecycle state owned exclusively by `GraphStage`. */
 export type GraphItemStateValue = 'Complete' | 'Retry' | 'Fatal' | 'Skipped';
@@ -252,8 +283,7 @@ export async function LoadGraphItemState(
         ) {
             state = row.Value;
         } else if (row.Name === GRAPH_RETRY_COUNT_ATTRIBUTE) {
-            const parsed = Number.parseInt(row.Value, 10);
-            if (Number.isFinite(parsed) && parsed > 0) retryCount = parsed;
+            retryCount = ParseStoredGraphRetryCount(row.Value, itemID);
         } else if (row.Name === GRAPH_FATAL_REASON_ATTRIBUTE && row.Value.trim().length > 0) {
             fatalReason = row.Value.trim();
         } else if (row.Name.startsWith(GRAPH_FATAL_SECTION_PREFIX) && row.Value.trim().length > 0) {
@@ -334,20 +364,7 @@ export async function IncrementGraphItemRetry(
         return { TransitionedToFatal: false };
     }
     const existing = await loadAttributeEntity(itemID, GRAPH_RETRY_COUNT_ATTRIBUTE, provider, contextUser);
-    let storedCount = 0;
-    if (existing) {
-        const raw = (existing.Value ?? '').trim();
-        if (raw.length > 0) {
-            const parsed = Number.parseInt(raw, 10);
-            if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(Number(raw))) {
-                LogStatus(
-                    `GraphStageItemState.IncrementGraphItemRetry found malformed RetryCount '${existing.Value}' for ContentItem '${itemID}'; treating as 0 (matching LoadGraphItemState) and incrementing.`,
-                );
-            } else {
-                storedCount = parsed;
-            }
-        }
-    }
+    const storedCount = existing ? ParseStoredGraphRetryCount(existing.Value, itemID) : 0;
     const nextRetryCount = storedCount + 1;
     if (nextRetryCount > maxRetries) {
         const fatalReason = `Max retries (${maxRetries}) exceeded: ${detail}`;
