@@ -7,6 +7,7 @@ import {
     GraphEngine,
     IsConceptEffectiveAsOf,
     IsGraphConceptStatusVisible,
+    ResolveEffectiveAsOfDate,
     type ConceptMatch,
     type ConceptResolution,
     type FindConceptsOptions,
@@ -143,10 +144,15 @@ export class GetGraphContextAction extends BaseAction {
             if (asOfDate.Provided && !asOfDate.Valid) {
                 return {
                     Success: false,
-                    ResultCode: 'MISSING_PARAMETER',
-                    Message: "Parameter 'AsOfDate' must be a valid ISO date or timestamp (for example, '2024-06-15' or '2024-06-15T00:00:00Z').",
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'AsOfDate' must be a valid ISO date or timestamp with timezone offset (for example, '2024-06-15' or '2024-06-15T00:00:00Z').",
                 };
             }
+            // Findings 247 & 249: resolve "now" ONCE per action call when AsOfDate is omitted, and preserve
+            // date-only strings verbatim so action and engine agree on whole-UTC-day overlap semantics.
+            const effectiveAsOf: Date | string = asOfDate.Provided && asOfDate.AsOfValue !== undefined
+                ? asOfDate.AsOfValue
+                : ResolveEffectiveAsOfDate(undefined);
 
             const visibleGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(
                 scope.Explicit ? scope.Names : undefined,
@@ -194,12 +200,12 @@ export class GetGraphContextAction extends BaseAction {
                 };
             }
 
-            const options = this.buildTraversalOptions(params, asOfDate.Value);
+            const options = this.buildTraversalOptions(params, effectiveAsOf);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
                 IncludeProposed: options.IncludeProposed === true,
-                ...(asOfDate.Value ? { AsOfDate: asOfDate.Value } : {}),
+                AsOfDate: effectiveAsOf,
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
@@ -235,7 +241,7 @@ export class GetGraphContextAction extends BaseAction {
         return visibleGraphs[0];
     }
 
-    private buildTraversalOptions(params: RunActionParams, asOfDate?: Date): GraphTraversalOptions {
+    private buildTraversalOptions(params: RunActionParams, asOfDate?: Date | string): GraphTraversalOptions {
         const depth = GetGraphActionNumber(params, 'Depth', GetGraphContextAction.DEFAULT_DEPTH);
         const maxNodes = GetGraphActionNumber(params, 'MaxNodes', GetGraphContextAction.DEFAULT_MAX_NODES);
         return {
@@ -245,7 +251,7 @@ export class GetGraphContextAction extends BaseAction {
             EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
             MinWeight: GetGraphActionWeight(params, 'MinWeight'),
             IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
-            ...(asOfDate ? { AsOfDate: asOfDate } : {}),
+            ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
         };
     }
 

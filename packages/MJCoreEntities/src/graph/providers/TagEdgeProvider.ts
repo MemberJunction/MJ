@@ -1,8 +1,11 @@
-import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { LogError, RunView } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { MJTagEntityType, MJTaggedItemEntityType } from '../../generated/entities/__mj';
+import { CanonMemberAdapterRegistry } from '../canon-members/CanonMemberAdapterRegistry';
+import { LoadCoreCanonMemberAdapters } from '../canon-members/CoreCanonMemberAdapters';
 import {
     BaseGraphEdgeProvider,
+    BuildSqlInClause,
     FormatGraphNodeKey,
     MatchesEdgeTypeFilter,
     ResolveMaxRowsPerStep,
@@ -11,6 +14,7 @@ import {
     type GraphNodeRef,
     type GraphProviderContext,
 } from '../BaseGraphEdgeProvider';
+import { GraphEngine } from '../GraphEngine';
 
 /** Configuration for {@link TagEdgeProvider}. */
 export interface TagEdgeProviderConfig {
@@ -75,13 +79,21 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
         const dirClauses: string[] = [];
         if (wantOut && idsByEntityId.Size > 0) {
             for (const [entId, recSet] of idsByEntityId) {
-                const quotedIds = Array.from(recSet).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-                dirClauses.push(`([EntityID] = '${EscapeSQLString(entId)}' AND [RecordID] IN (${quotedIds}))`);
+                dirClauses.push(
+                    `([EntityID] = '${EscapeSQLString(entId)}' AND ${BuildSqlInClause('RecordID', recSet)})`,
+                );
             }
         }
+        // D22: steering inward from a tag is scoped to Canon member entities only so tags never
+        // fan out into non-member business records and exhaust the traversal node budget.
+        let canonMemberEntityIds: UUIDSet | null = null;
         if (wantIn && frontierTagIds.Size > 0) {
-            const quotedTagIds = Array.from(frontierTagIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-            dirClauses.push(`[TagID] IN (${quotedTagIds})`);
+            canonMemberEntityIds = this.resolveCanonMemberEntityIds(ctx);
+            if (canonMemberEntityIds.Size > 0) {
+                dirClauses.push(
+                    `(${BuildSqlInClause('TagID', frontierTagIds)} AND ${BuildSqlInClause('EntityID', canonMemberEntityIds)})`,
+                );
+            }
         }
         if (dirClauses.length === 0) {
             return [];
@@ -100,7 +112,13 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
             },
             ctx.User,
         );
-        if (!itemRes.Success || !Array.isArray(itemRes.Results) || itemRes.Results.length === 0) {
+        if (!itemRes.Success) {
+            LogError(
+                `TagEdgeProvider: RunView on ${TAGGED_ITEMS_ENTITY} failed for graph '${ctx.Graph.Name}': ${itemRes.ErrorMessage}`,
+            );
+            return [];
+        }
+        if (!Array.isArray(itemRes.Results) || itemRes.Results.length === 0) {
             return [];
         }
         if (itemRes.Results.length >= maxRows) {
@@ -124,7 +142,7 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
             typeof ctx.Config?.DefaultWeight === 'number' && Number.isFinite(ctx.Config.DefaultWeight)
                 ? clampUnitWeight(ctx.Config.DefaultWeight)
                 : DEFAULT_TAGGED_WEIGHT;
-        const entitiesById = IndexByUUID(ctx.Provider.Entities);
+        const entitiesById = GraphEngine.Instance.GetEntitiesByID(ctx.Provider);
         const edges: GraphEdgeView[] = [];
 
         for (const row of itemRes.Results) {
@@ -145,7 +163,13 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
             };
             const sKey = FormatGraphNodeKey(sourceNode.EntityID ?? sourceNode.EntityName, sourceNode.RecordID);
             const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-            if (!((wantOut && frontierKeys.has(sKey)) || (wantIn && frontierKeys.has(tKey)))) {
+            const matchedOut = wantOut && frontierKeys.has(sKey);
+            const matchedIn =
+                wantIn &&
+                frontierKeys.has(tKey) &&
+                canonMemberEntityIds !== null &&
+                canonMemberEntityIds.Has(row.EntityID);
+            if (!matchedOut && !matchedIn) {
                 continue;
             }
 
@@ -174,17 +198,28 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
         return edges;
     }
 
+    private resolveCanonMemberEntityIds(ctx: GraphProviderContext<TagEdgeProviderConfig>): UUIDSet {
+        LoadCoreCanonMemberAdapters();
+        const ids = new UUIDSet();
+        for (const entityName of CanonMemberAdapterRegistry.Instance.GetRegisteredEntityNames()) {
+            const info = ctx.Provider.EntityByName(entityName);
+            if (info?.ID) {
+                ids.Add(info.ID);
+            }
+        }
+        return ids;
+    }
+
     private async loadActiveTags(
         ids: UUIDSet,
         maxRows: number,
         ctx: GraphProviderContext<TagEdgeProviderConfig>,
     ): Promise<UUIDMap<TagRow>> {
-        const quoted = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const res = await rv.RunView<TagRow>(
             {
                 EntityName: TAGS_ENTITY,
-                ExtraFilter: `[ID] IN (${quoted}) AND [Status] = 'Active'`,
+                ExtraFilter: `${BuildSqlInClause('ID', ids)} AND [Status] = 'Active'`,
                 Fields: ['ID', 'Name', 'DisplayName', 'Status'],
                 OrderBy: '[ID]',
                 ResultType: 'simple',
@@ -193,7 +228,11 @@ export class TagEdgeProvider extends BaseGraphEdgeProvider<TagEdgeProviderConfig
             ctx.User,
         );
         const map = new UUIDMap<TagRow>();
-        if (res.Success && Array.isArray(res.Results)) {
+        if (!res.Success) {
+            LogError(`TagEdgeProvider: RunView on ${TAGS_ENTITY} failed for graph '${ctx.Graph.Name}': ${res.ErrorMessage}`);
+            return map;
+        }
+        if (Array.isArray(res.Results)) {
             for (const row of res.Results) {
                 if (row.ID && row.Status === 'Active') {
                     map.Set(row.ID, row);

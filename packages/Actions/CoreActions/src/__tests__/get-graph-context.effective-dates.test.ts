@@ -81,26 +81,31 @@ describe('GetGraphActionDate', () => {
         expect(GetGraphActionDate(makeActionParams([{ Name: 'AsOfDate', Value: '   ' }]), 'AsOfDate')).toEqual({ Provided: false, Valid: true });
     });
 
-    it('parses valid ISO date strings, timestamps, and Date objects deterministically', () => {
+    it('parses valid ISO date strings, timestamps, and Date objects deterministically (preserving date-only strings)', () => {
         const dateOnly = GetGraphActionDate(makeActionParams([{ Name: 'AsOfDate', Value: '2024-06-15' }]), 'AsOfDate');
         expect(dateOnly.Provided).toBe(true);
         expect(dateOnly.Valid).toBe(true);
+        expect(dateOnly.IsDateOnly).toBe(true);
+        expect(dateOnly.AsOfValue).toBe('2024-06-15');
         expect(dateOnly.Value?.toISOString()).toBe('2024-06-15T00:00:00.000Z');
 
         const iso = GetGraphActionDate(makeActionParams([{ Name: 'AsOfDate', Value: '2024-06-15T12:30:00Z' }]), 'AsOfDate');
         expect(iso.Provided).toBe(true);
         expect(iso.Valid).toBe(true);
+        expect(iso.IsDateOnly).toBe(false);
+        expect(iso.AsOfValue).toBeInstanceOf(Date);
         expect(iso.Value?.toISOString()).toBe('2024-06-15T12:30:00.000Z');
 
         const rawDate = new Date('2025-02-01T00:00:00.000Z');
         const fromDate = GetGraphActionDate(makeActionParams([{ Name: 'AsOfDate', Value: rawDate }]), 'AsOfDate');
         expect(fromDate.Provided).toBe(true);
         expect(fromDate.Valid).toBe(true);
+        expect(fromDate.IsDateOnly).toBe(false);
         expect(fromDate.Value?.getTime()).toBe(rawDate.getTime());
     });
 
-    it('marks invalid strings, impossible dates, NaN Date, and non-date primitives as Provided + invalid', () => {
-        for (const bad of ['not-a-date', '2024-02-30', new Date('invalid'), 12345, { date: '2024-01-01' }]) {
+    it('marks invalid strings, non-ISO inputs, impossible dates, NaN Date, and non-date primitives as Provided + invalid', () => {
+        for (const bad of ['not-a-date', '1', '2024-06-15T12:00:00', '2024-02-30', new Date('invalid'), 12345, { date: '2024-01-01' }]) {
             const res = GetGraphActionDate(makeActionParams([{ Name: 'AsOfDate', Value: bad }]), 'AsOfDate');
             expect(res).toEqual({ Provided: true, Valid: false });
         }
@@ -140,8 +145,11 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
 
         resolveSpy = vi.spyOn(CanonGraphEngine.Instance, 'ResolveConcepts').mockImplementation(
             async (_text, _user, options): Promise<ConceptResolution> => {
-                const asOf = options?.AsOfDate instanceof Date ? options.AsOfDate : undefined;
-                const chosen = asOf && asOf.getUTCFullYear() === 2024 ? legacyNode : currentNode;
+                const rawAsOf = options?.AsOfDate;
+                const is2024 =
+                    (typeof rawAsOf === 'string' && rawAsOf.startsWith('2024-')) ||
+                    (rawAsOf instanceof Date && rawAsOf.getUTCFullYear() === 2024);
+                const chosen = is2024 ? legacyNode : currentNode;
                 return {
                     Status: 'Matched',
                     Matches: [{ Node: chosen, Score: 1.0, Kind: 'Exact', GraphName: 'MJ Canon', GraphID: canonGraph.ID }],
@@ -168,7 +176,7 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
         CanonGraphEngine.RegisterSemanticSearchProvider(null);
     });
 
-    it('selects the historical concept when AsOfDate is in 2024 and the current concept when AsOfDate is omitted', async () => {
+    it('Findings 247 & 249: preserves date-only AsOfDate string through ResolveConcepts/Subgraph and captures one clock instant when omitted', async () => {
         const action = new TestableGetGraphContextAction();
 
         const past = await action.RunForTest(
@@ -183,9 +191,9 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
         expect(resolveSpy).toHaveBeenCalledWith(
             'Active Member',
             caller,
-            expect.objectContaining({ AsOfDate: new Date('2024-06-15T00:00:00.000Z') }),
+            expect.objectContaining({ AsOfDate: '2024-06-15' }),
         );
-        expect(subgraphSpy.mock.calls[0][2]).toMatchObject({ AsOfDate: new Date('2024-06-15T00:00:00.000Z') });
+        expect(subgraphSpy.mock.calls[0][2]).toMatchObject({ AsOfDate: '2024-06-15' });
 
         const current = await action.RunForTest(
             makeActionParams([{ Name: 'Question', Value: 'Active Member' }]),
@@ -193,10 +201,14 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
         expect(current.Success).toBe(true);
         expect(current.ResultCode).toBe('SUCCESS');
         expect(current.Subgraph?.Nodes.map((n) => n.RecordID)).toEqual([CURRENT_CONCEPT_ID]);
-        expect(subgraphSpy.mock.calls[1][2].AsOfDate).toBeUndefined();
+        // Finding 249: single Date instant captured once at entry and shared across ResolveConcepts & Subgraph
+        const resolveNow = resolveSpy.mock.calls[1][2]?.AsOfDate;
+        const subgraphNow = subgraphSpy.mock.calls[1][2]?.AsOfDate;
+        expect(resolveNow).toBeInstanceOf(Date);
+        expect(subgraphNow).toBe(resolveNow);
     });
 
-    it('threads AsOfDate into ResolveConceptsSemantic when a semantic search provider is registered', async () => {
+    it('threads date-only AsOfDate into ResolveConceptsSemantic when a semantic search provider is registered', async () => {
         const fakeSemantic: ISemanticConceptSearchProvider = {
             SearchConcepts: vi.fn().mockResolvedValue({ Ok: true, Hits: [] }),
         };
@@ -222,7 +234,7 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
             'paid member definition',
             caller,
             undefined,
-            expect.objectContaining({ AsOfDate: new Date('2024-06-15T00:00:00.000Z') }),
+            expect.objectContaining({ AsOfDate: '2024-06-15' }),
         );
     });
 
@@ -247,9 +259,9 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
         expect(pastVisible.Subgraph?.Nodes.map((n) => n.RecordID)).toEqual([LEGACY_CONCEPT_ID]);
     });
 
-    it('fails closed with MISSING_PARAMETER on invalid AsOfDate and never falls back to today', async () => {
+    it('Finding 252: fails closed with INVALID_PARAMETER on invalid AsOfDate and never falls back to today', async () => {
         const action = new TestableGetGraphContextAction();
-        for (const bad of ['not-a-date', '2024-02-30', new Date('invalid'), 42]) {
+        for (const bad of ['not-a-date', '1', '2024-06-15T12:00:00', '2024-02-30', new Date('invalid'), 42]) {
             const res = await action.RunForTest(
                 makeActionParams([
                     { Name: 'Question', Value: 'Active Member' },
@@ -257,7 +269,7 @@ describe('GetGraphContextAction — AsOfDate effective-date filtering', () => {
                 ]),
             );
             expect(res.Success).toBe(false);
-            expect(res.ResultCode).toBe('MISSING_PARAMETER');
+            expect(res.ResultCode).toBe('INVALID_PARAMETER');
             expect(res.Message).toContain('AsOfDate');
         }
         expect(resolveSpy).not.toHaveBeenCalled();

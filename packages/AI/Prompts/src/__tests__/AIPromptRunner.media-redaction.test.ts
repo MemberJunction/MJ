@@ -95,6 +95,8 @@ import { MJGlobal } from '@memberjunction/global';
 import { BaseLLM, type ChatMessage, type ChatParams, type ChatResult, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE } from './__fixtures__/ai-metadata.fixtures';
+import { GeminiLLM } from '../../../Providers/Gemini/src/index';
+import { VertexLLM } from '../../../Providers/Vertex/src/models/vertexLLM';
 
 class FakePromptRun {
   public ID = 'pr-media-1';
@@ -632,6 +634,34 @@ describe('AIPromptRunner media payload redaction, StrippedMediaAttachments & cap
 
     expect(baseCtorCalls).toBe(0);
     expect(subCtorCalls).toBe(0);
+    expect(tryCreateSpy).not.toHaveBeenCalled();
+    expect(h.logErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('(i) InspectDriverFileCapabilities resolves real GeminiLLM and VertexLLM ClassFactory registrations without constructing them (Finding 195)', () => {
+    // Reference both real driver classes so tree-shaking cannot drop their @RegisterClass decorators.
+    expect(typeof GeminiLLM.GetFileCapabilities).toBe('function');
+    expect(typeof VertexLLM.GetFileCapabilities).toBe('function');
+
+    const tryCreateSpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance');
+
+    const geminiSnap = AIPromptRunner.InspectDriverFileCapabilities('GeminiLLM');
+    expect(geminiSnap.DriverResolved).toBe(true);
+    expect(geminiSnap.SupportsFiles).toBe(true);
+    expect(geminiSnap.SupportedMimeTypes).toEqual(
+      expect.arrayContaining(['application/pdf', 'image/png', 'audio/mpeg', 'video/mp4']),
+    );
+    expect(geminiSnap.MaxFileSize).toBeGreaterThan(0);
+    expect(geminiSnap.MaxFilesPerRequest).toBeGreaterThan(0);
+
+    const vertexSnap = AIPromptRunner.InspectDriverFileCapabilities('VertexLLM');
+    expect(vertexSnap.DriverResolved).toBe(true);
+    expect(vertexSnap.SupportsFiles).toBe(true);
+    expect(vertexSnap.SupportedMimeTypes).toEqual(geminiSnap.SupportedMimeTypes);
+    expect(vertexSnap.MaxFileSize).toBe(geminiSnap.MaxFileSize);
+    expect(vertexSnap.MaxFilesPerRequest).toBe(geminiSnap.MaxFilesPerRequest);
+
+    // Neither real driver should have been instantiated (VertexLLM would throw on non-JSON probe key if constructed).
     expect(tryCreateSpy).not.toHaveBeenCalled();
     expect(h.logErrorSpy).not.toHaveBeenCalled();
   });

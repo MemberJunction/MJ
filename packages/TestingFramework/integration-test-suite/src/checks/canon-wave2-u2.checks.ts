@@ -18,10 +18,12 @@ import {
     LoadGraphEdgeProviders,
     MJActionEntity,
     MJAIAgentEntity,
+    MJAIAgentPermissionEntity,
     MJAIAgentStepEntity,
     MJAIAgentTypeEntity,
     MJAISkillActionEntity,
     MJAISkillEntity,
+    MJAISkillPermissionEntity,
     MJComponentEntity,
     MJEntityActionEntity,
     MJGraphConceptEntity,
@@ -31,9 +33,17 @@ import {
     MJUserEntity,
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
+import {
+    CreateRestrictedRoleAndUser,
+    DeleteRecordChangesForEntityRecord,
+    ExecDialectSQL,
+    IsPostgresProvider,
+    QuoteIdent,
+    QuoteTable,
+} from './canon-wave2-security.fixtures';
 
 const BUNDLE = 'canon-wave2-u2';
 const FIXTURE_TAG = '(mj-integration-test — safe to delete)';
@@ -59,13 +69,19 @@ async function deleteRecordChangesByUserId(ctx: IntegrationCheckContext, userId:
     await p.ExecuteSQL(`DELETE FROM ${rcTable} WHERE ${userCol} = '${EscapeSQLString(userId)}'`);
 }
 
-async function runCleanups(cleanups: CleanupFn[]): Promise<void> {
+async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
+    const errors: string[] = [];
     for (let i = cleanups.length - 1; i >= 0; i--) {
         try {
             await cleanups[i]();
-        } catch {
-            // Best-effort teardown so earlier fixtures are always cleaned up
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            errors.push(`cleanup[${i}]: ${msg}`);
+            console.error(`[${BUNDLE}] Cleanup step ${i} failed: ${msg}`);
         }
+    }
+    if (errors.length > 0 && !primaryFailed) {
+        throw new Error(`${BUNDLE} teardown encountered ${errors.length} error(s): ${errors.join('; ')}`);
     }
 }
 
@@ -116,6 +132,11 @@ export const CanonWave2U2Checks: NamedCheck[] = [
             badEdge.Status = 'Proposed';
             const saved = await badEdge.Save();
             AssertEqual(saved, false, 'MJGraphEdgeEntityServer must refuse saving a Tagged (AllowStored=false) edge');
+            const refusalReason = badEdge.LatestResult?.CompleteMessage ?? '';
+            Assert(
+                /AllowStored\s*=\s*false|provider-only/i.test(refusalReason),
+                `Expected refusal message to explain AllowStored=false/provider-only; got: '${refusalReason}'`,
+            );
         },
     },
     {
@@ -153,6 +174,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
 
             const suffix = randomUUID().slice(0, 8);
             const cleanups: CleanupFn[] = [];
+            let failed = false;
             try {
                 // 1. Concept grounded to MJ: Roles via ONE stored Describes edge
                 const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
@@ -179,6 +201,41 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 cleanups.push(async () => { await describesEdge.Delete(); });
 
                 // 2. Approved Component referencing MJ: Roles in Specification (0 stored edges!)
+                //    Finding 230: seed >200 filler components sorting before our component so the
+                //    200-row cap regression is proven fixed on both SQL Server and PostgreSQL.
+                const existingCompRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Components', Fields: ['ID'], ResultType: 'simple', IgnoreMaxRows: true },
+                    ctx.User,
+                );
+                Assert(existingCompRes.Success, `Failed counting components: ${existingCompRes.ErrorMessage}`);
+                const fillerNeeded = Math.max(0, 205 - existingCompRes.Results.length);
+                const fillerNamespace = `CanonTestFiller/${suffix}`;
+                if (fillerNeeded > 0) {
+                    const compTable = QuoteTable(ctx, 'Component');
+                    const isPg = IsPostgresProvider(ctx);
+                    const emptySpec = JSON.stringify({ dataRequirements: { entities: [] } });
+                    const hex4 = suffix.replace(/[^0-9a-f]/gi, '0').slice(0, 4).padEnd(4, '0');
+                    const valuesSql: string[] = [];
+                    for (let idx = 1; idx <= fillerNeeded; idx++) {
+                        // Tiny leading AND trailing bytes so fillers sort before normal UUIDs on both SQL Server & PG
+                        const fillerId = `0000${hex4}-0000-4000-8000-00000000${String(idx).padStart(4, '0')}`;
+                        valuesSql.push(
+                            `('${fillerId}', '${EscapeSQLString(fillerNamespace)}', 'Filler_${suffix}_${idx}', '1.0.0', 0, 'Published', '${EscapeSQLString(emptySpec)}', ${isPg ? 'false, false, false, 0, false' : '0, 0, 0, 0, 0'})`,
+                        );
+                    }
+                    await ExecDialectSQL(
+                        ctx,
+                        `INSERT INTO ${compTable} (${QuoteIdent(ctx, 'ID')}, ${QuoteIdent(ctx, 'Namespace')}, ${QuoteIdent(ctx, 'Name')}, ${QuoteIdent(ctx, 'Version')}, ${QuoteIdent(ctx, 'VersionSequence')}, ${QuoteIdent(ctx, 'Status')}, ${QuoteIdent(ctx, 'Specification')}, ${QuoteIdent(ctx, 'HasCustomProps')}, ${QuoteIdent(ctx, 'HasCustomEvents')}, ${QuoteIdent(ctx, 'RequiresData')}, ${QuoteIdent(ctx, 'DependencyCount')}, ${QuoteIdent(ctx, 'HasRequiredCustomProps')}) VALUES ${valuesSql.join(', ')}`,
+                    );
+                    cleanups.push(async () => {
+                        await ExecDialectSQL(
+                            ctx,
+                            `DELETE FROM ${compTable} WHERE ${QuoteIdent(ctx, 'Namespace')} = '${EscapeSQLString(fillerNamespace)}'`,
+                        );
+                        GraphEngine.Instance.InvalidateComponentReadIndex();
+                    });
+                }
+
                 const comp = await ctx.Provider.GetEntityObject<MJComponentEntity>('MJ: Components', ctx.User);
                 comp.NewRecord();
                 comp.Namespace = `CanonTest/${suffix}`;
@@ -193,6 +250,7 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                 });
                 Assert(await comp.Save(), `Failed saving approved component: ${comp.LatestResult?.CompleteMessage}`);
                 cleanups.push(async () => { await comp.Delete(); });
+                GraphEngine.Instance.InvalidateComponentReadIndex();
 
                 // 3. Approved code-bearing Action (two-step approval by a second admin user per MJActionEntityServer)
                 //    + Unapproved spoofed-Custom code-bearing Action (D53) via MJ: Entity Actions
@@ -420,8 +478,237 @@ export const CanonWave2U2Checks: NamedCheck[] = [
                     (e) => e.TypeName === 'Tagged' && UUIDsEqual(e.Target.RecordID, activeTag.ID),
                 );
                 Assert(taggedEdge != null && taggedEdge.Origin === 'Derived', 'Expected derived Tagged edge to active tag');
+
+                // 7. Finding 232: Restricted-user real-DB security verification (entity read, agent ACL,
+                //    IsRestricted agent, skill ACL, and RLS-hidden tagged concept — zero edges and zero name leaks)
+                const aclDeniedSkill = await ctx.Provider.GetEntityObject<MJAISkillEntity>('MJ: AI Skills', ctx.User);
+                aclDeniedSkill.NewRecord();
+                aclDeniedSkill.Name = `W2U2_ACL_SECRET_SKILL_${suffix}`;
+                aclDeniedSkill.Description = FIXTURE_TAG;
+                aclDeniedSkill.Instructions = 'Restricted skill.';
+                aclDeniedSkill.Status = 'Active';
+                Assert(await aclDeniedSkill.Save(), `Failed saving ACL-denied skill: ${aclDeniedSkill.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Skills', aclDeniedSkill.ID);
+                    await aclDeniedSkill.Delete();
+                });
+
+                const aclSkillGrant = await ctx.Provider.GetEntityObject<MJAISkillPermissionEntity>('MJ: AI Skill Permissions', ctx.User);
+                aclSkillGrant.NewRecord();
+                aclSkillGrant.SkillID = aclDeniedSkill.ID;
+                aclSkillGrant.UserID = ctx.User.ID;
+                aclSkillGrant.RoleID = null;
+                aclSkillGrant.CanView = true;
+                aclSkillGrant.CanRun = false;
+                aclSkillGrant.CanEdit = false;
+                aclSkillGrant.CanDelete = false;
+                Assert(await aclSkillGrant.Save(), `Failed saving ACL skill grant: ${aclSkillGrant.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await aclSkillGrant.Delete(); });
+
+                const aclSkillAction = await ctx.Provider.GetEntityObject<MJAISkillActionEntity>('MJ: AI Skill Actions', ctx.User);
+                aclSkillAction.NewRecord();
+                aclSkillAction.SkillID = aclDeniedSkill.ID;
+                aclSkillAction.ActionID = approvedAction.ID;
+                Assert(await aclSkillAction.Save(), `Failed saving ACL SkillAction: ${aclSkillAction.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await aclSkillAction.Delete(); });
+
+                const aclDeniedAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+                aclDeniedAgent.NewRecord();
+                aclDeniedAgent.Name = `W2U2_ACL_SECRET_AGENT_${suffix}`;
+                aclDeniedAgent.Description = FIXTURE_TAG;
+                aclDeniedAgent.TypeID = flowType!.ID;
+                aclDeniedAgent.Status = 'Active';
+                Assert(await aclDeniedAgent.Save(), `Failed saving ACL-denied flow agent: ${aclDeniedAgent.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agents', aclDeniedAgent.ID);
+                    await aclDeniedAgent.Delete();
+                });
+
+                const aclAgentGrant = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+                aclAgentGrant.NewRecord();
+                aclAgentGrant.AgentID = aclDeniedAgent.ID;
+                aclAgentGrant.UserID = ctx.User.ID;
+                aclAgentGrant.RoleID = null;
+                aclAgentGrant.CanView = true;
+                aclAgentGrant.CanRun = false;
+                aclAgentGrant.CanEdit = false;
+                aclAgentGrant.CanDelete = false;
+                Assert(await aclAgentGrant.Save(), `Failed saving ACL agent grant: ${aclAgentGrant.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await aclAgentGrant.Delete(); });
+
+                const restrictedFlagAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
+                restrictedFlagAgent.NewRecord();
+                restrictedFlagAgent.Name = `W2U2_RESTRICTED_FLAG_AGENT_${suffix}`;
+                restrictedFlagAgent.Description = FIXTURE_TAG;
+                restrictedFlagAgent.TypeID = flowType!.ID;
+                restrictedFlagAgent.Status = 'Active';
+                restrictedFlagAgent.IsRestricted = true;
+                Assert(await restrictedFlagAgent.Save(), `Failed saving IsRestricted agent: ${restrictedFlagAgent.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await DeleteRecordChangesForEntityRecord(ctx, 'MJ: AI Agents', restrictedFlagAgent.ID);
+                    await restrictedFlagAgent.Delete();
+                });
+
+                for (const ag of [aclDeniedAgent, restrictedFlagAgent]) {
+                    const step = await ctx.Provider.GetEntityObject<MJAIAgentStepEntity>('MJ: AI Agent Steps', ctx.User);
+                    step.NewRecord();
+                    step.AgentID = ag.ID;
+                    step.Name = `Restricted Step ${suffix}`;
+                    step.StepType = 'Action';
+                    step.ActionID = approvedAction.ID;
+                    step.StartingStep = true;
+                    step.Status = 'Active';
+                    Assert(await step.Save(), `Failed saving restricted agent step: ${step.LatestResult?.CompleteMessage}`);
+                    cleanups.push(async () => { await step.Delete(); });
+                }
+
+                const rlsHiddenConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                rlsHiddenConcept.NewRecord();
+                rlsHiddenConcept.GraphID = canon!.ID;
+                rlsHiddenConcept.ConceptTypeID = conceptType.ID;
+                rlsHiddenConcept.Name = `W2U2_RLS_HIDDEN_${suffix}`;
+                rlsHiddenConcept.Description = `RLS hidden tagged concept ${FIXTURE_TAG}`;
+                rlsHiddenConcept.Status = 'Approved';
+                Assert(await rlsHiddenConcept.Save(), `Failed saving RLS-hidden concept: ${rlsHiddenConcept.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => {
+                    await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Graph Concepts', rlsHiddenConcept.ID);
+                    await rlsHiddenConcept.Delete();
+                });
+
+                const rlsTaggedItem = await ctx.Provider.GetEntityObject<MJTaggedItemEntity>('MJ: Tagged Items', ctx.User);
+                rlsTaggedItem.NewRecord();
+                rlsTaggedItem.TagID = activeTag.ID;
+                rlsTaggedItem.EntityID = conceptsMeta!.ID;
+                rlsTaggedItem.RecordID = rlsHiddenConcept.ID;
+                rlsTaggedItem.Weight = 0.9;
+                Assert(await rlsTaggedItem.Save(), `Failed saving RLS TaggedItem: ${rlsTaggedItem.LatestResult?.CompleteMessage}`);
+                cleanups.push(async () => { await rlsTaggedItem.Delete(); });
+
+                // Control check as owner: sees aclDeniedAgent, aclDeniedSkill, rlsHiddenConcept — NEVER IsRestricted agent
+                const ownerFromAction = await GraphEngine.Instance.Subgraph(
+                    'MJ Canon',
+                    [{ EntityName: 'MJ: Actions', RecordID: approvedAction.ID }],
+                    { Depth: 1, Direction: 'In', MaxNodes: 50 },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                Assert(
+                    ownerFromAction.Nodes.some((n) => UUIDsEqual(n.RecordID, aclDeniedAgent.ID)),
+                    'Control check: owner granted CanView must see ACL agent',
+                );
+                Assert(
+                    ownerFromAction.Nodes.some((n) => UUIDsEqual(n.RecordID, aclDeniedSkill.ID)),
+                    'Control check: owner granted CanView must see ACL skill',
+                );
+                Assert(
+                    !ownerFromAction.Nodes.some((n) => UUIDsEqual(n.RecordID, restrictedFlagAgent.ID)) &&
+                        !JSON.stringify(ownerFromAction).includes(restrictedFlagAgent.Name),
+                    'IsRestricted agent must NEVER appear in graph output or leak its name',
+                );
+
+                // Create restricted user: NO CanRead on MJ: Roles, NO CanView on aclDeniedAgent/Skill, RLS hides W2U2_RLS_HIDDEN_%
+                const restricted = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `W2U2_${suffix}`,
+                    ReadEntities: [
+                        'MJ: Graphs',
+                        'MJ: Graph Concepts',
+                        'MJ: Graph Edges',
+                        'MJ: Components',
+                        'MJ: Actions',
+                        'MJ: Entity Actions',
+                        'MJ: AI Skills',
+                        'MJ: AI Skill Actions',
+                        'MJ: AI Agents',
+                        'MJ: AI Agent Steps',
+                        'MJ: AI Agent Types',
+                        'MJ: Tags',
+                        'MJ: Tagged Items',
+                        'MJ: Entities',
+                    ],
+                    RlsFiltersByEntity: {
+                        'MJ: Graph Concepts': `Name NOT LIKE 'W2U2_RLS_HIDDEN_%'`,
+                    },
+                    GraphGrantIDs: [canon!.ID],
+                });
+
+                // (a) Entity user cannot read (MJ: Roles): zero edge and zero name leak
+                const restrictedFromConcept = await GraphEngine.Instance.Subgraph(
+                    'MJ Canon',
+                    [{ EntityName: 'MJ: Graph Concepts', RecordID: concept.ID }],
+                    { Depth: 2, MaxNodes: 100 },
+                    restricted.User,
+                    ctx.Provider,
+                );
+                const conceptPayload = JSON.stringify(restrictedFromConcept);
+                Assert(
+                    !restrictedFromConcept.Nodes.some((n) => n.EntityName === 'MJ: Entities' && UUIDsEqual(n.RecordID, targetEntity!.ID)),
+                    'Restricted user without read on MJ: Roles must not see MJ: Roles node',
+                );
+                Assert(
+                    !restrictedFromConcept.Edges.some(
+                        (e) => UUIDsEqual(e.Source.RecordID, targetEntity!.ID) || UUIDsEqual(e.Target.RecordID, targetEntity!.ID),
+                    ),
+                    'Restricted user without read on MJ: Roles must not see any edge to MJ: Roles',
+                );
+                Assert(!conceptPayload.includes('MJ: Roles'), 'Restricted user payload must not leak unreadable entity name');
+
+                // (b, c, d) Agent without CanView, IsRestricted agent, and Skill without CanView: zero edges and zero name leaks
+                const restrictedFromAction = await GraphEngine.Instance.Subgraph(
+                    'MJ Canon',
+                    [{ EntityName: 'MJ: Actions', RecordID: approvedAction.ID }],
+                    { Depth: 1, Direction: 'In', MaxNodes: 50 },
+                    restricted.User,
+                    ctx.Provider,
+                );
+                const actionPayload = JSON.stringify(restrictedFromAction);
+                const actionNodeIds = new UUIDSet(restrictedFromAction.Nodes.map((n) => n.RecordID));
+                const actionEdgeEndpointIds = new UUIDSet(
+                    restrictedFromAction.Edges.flatMap((e) => [e.Source.RecordID, e.Target.RecordID]),
+                );
+                Assert(
+                    actionNodeIds.Has(flowAgent.ID) && actionNodeIds.Has(activeSkill.ID),
+                    'Restricted user must still see open Flow Agent and open AI Skill (proves check is non-vacuous)',
+                );
+                for (const forbidden of [
+                    { id: aclDeniedAgent.ID, name: aclDeniedAgent.Name, kind: 'ACL-denied agent' },
+                    { id: restrictedFlagAgent.ID, name: restrictedFlagAgent.Name, kind: 'IsRestricted agent' },
+                    { id: aclDeniedSkill.ID, name: aclDeniedSkill.Name, kind: 'ACL-denied skill' },
+                ]) {
+                    Assert(!actionNodeIds.Has(forbidden.id), `Restricted user must not see ${forbidden.kind}`);
+                    Assert(
+                        !actionEdgeEndpointIds.Has(forbidden.id),
+                        `Restricted user must not see any edge for ${forbidden.kind}`,
+                    );
+                    Assert(
+                        !actionPayload.includes(forbidden.name),
+                        `Restricted user payload must not leak name of ${forbidden.kind}`,
+                    );
+                }
+
+                // (e) Tagged record hidden by real DB RLS: zero edge and zero name leak
+                const restrictedFromTag = await GraphEngine.Instance.Subgraph(
+                    'MJ Canon',
+                    [{ EntityName: 'MJ: Tags', RecordID: activeTag.ID }],
+                    { Depth: 1, Direction: 'In', MaxNodes: 50 },
+                    restricted.User,
+                    ctx.Provider,
+                );
+                const tagPayload = JSON.stringify(restrictedFromTag);
+                Assert(
+                    restrictedFromTag.Nodes.some((n) => UUIDsEqual(n.RecordID, concept.ID)),
+                    'Restricted user must see visible tagged concept (proves tag traversal ran)',
+                );
+                Assert(
+                    !restrictedFromTag.Nodes.some((n) => UUIDsEqual(n.RecordID, rlsHiddenConcept.ID)) &&
+                        !restrictedFromTag.Edges.some((e) => UUIDsEqual(e.Source.RecordID, rlsHiddenConcept.ID)) &&
+                        !tagPayload.includes(rlsHiddenConcept.Name),
+                    'Restricted user must see no edge and no name for RLS-hidden tagged concept',
+                );
+            } catch (err) {
+                failed = true;
+                throw err;
             } finally {
-                await runCleanups(cleanups);
+                await runCleanups(cleanups, failed);
             }
         },
     },

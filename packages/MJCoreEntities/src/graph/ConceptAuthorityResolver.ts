@@ -1,6 +1,5 @@
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
-    EscapeSQLString,
     IndexByUUID,
     NormalizeUUID,
     UUIDMap,
@@ -14,6 +13,7 @@ import type {
     MJGraphEntity,
 } from '../generated/entity_subclasses';
 import {
+    BuildSqlInClause,
     FormatGraphNodeKey,
     IsGraphDataProvider,
     type GraphDataProvider,
@@ -34,6 +34,7 @@ import {
     type ConceptSourceRanking,
     type ResolvedConceptAuthority,
 } from './ConceptAuthorityRanker';
+import { ResolveEffectiveAsOfDate } from './EffectiveDateFilter';
 import { CanUserReadEntity, GraphEngine, IsFieldReadableByAll } from './GraphEngine';
 
 export * from './ConceptAuthorityRanker';
@@ -52,6 +53,8 @@ export interface ResolveAuthorityCommonOptions {
     readonly MaxAncestorDepth?: number;
     /** Additional principals besides the caller who must also be able to see concepts, edges, and source defaults. */
     readonly AudienceReaders?: readonly UserInfo[];
+    /** Point-in-time date for filtering `MJ: Graph Concepts` by `[EffectiveFrom, EffectiveTo]` (D16 / Finding 253). */
+    readonly AsOfDate?: Date | string;
     /** Optional metadata/data provider override. */
     readonly Provider?: IMetadataProvider;
 }
@@ -75,8 +78,8 @@ interface CollectHierarchyOptions {
     readonly IncludeProposed: boolean;
     readonly MaxDepth: number;
     readonly CanReadParentId: boolean;
-    readonly CanReadConceptTier: boolean;
     readonly AudienceReaders?: readonly UserInfo[];
+    readonly AsOfDate: Date | string;
     readonly User: UserInfo;
     readonly Provider: GraphDataProvider;
 }
@@ -110,13 +113,25 @@ export async function ResolveSourceAuthorityForConcept(
             IncludeProposed: params.IncludeProposed,
             MaxAncestorDepth: params.MaxAncestorDepth,
             AudienceReaders: params.AudienceReaders,
+            AsOfDate: params.AsOfDate,
             Provider: params.Provider ?? provider,
         },
         user,
         provider,
     );
     const first = rankings[0]?.RankedSources[0];
-    return first ?? BuildUnrankedConceptAuthority(params.ConceptID, null, params.Source);
+    if (first) {
+        return first;
+    }
+    const maxDepth = ClampAuthorityAncestorDepth(params.MaxAncestorDepth);
+    const depthClamped =
+        params.MaxAncestorDepth != null &&
+        Number.isFinite(params.MaxAncestorDepth) &&
+        Math.floor(params.MaxAncestorDepth) !== maxDepth;
+    return {
+        ...BuildUnrankedConceptAuthority(params.ConceptID, null, params.Source),
+        ...(depthClamped ? { AncestorDepthClamped: true as const, EffectiveMaxAncestorDepth: maxDepth } : {}),
+    };
 }
 
 /**
@@ -139,17 +154,20 @@ export async function RankSourcesForConcepts(
 
     const dataProvider = resolveDataProvider(effectiveProvider);
     if (!dataProvider) {
+        LogError('ConceptAuthorityResolver: no GraphDataProvider is available; returning empty authority rankings.');
         return [];
     }
 
     const principals = collectPrincipals(user, params.AudienceReaders);
     const includeProposed = params.IncludeProposed === true;
     const maxDepth = ClampAuthorityAncestorDepth(params.MaxAncestorDepth);
+    const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
 
     const requestedIds = deduplicateUUIDs(params.ConceptIDs);
-    const cachedConceptsById = IndexByUUID(engine.Concepts);
+    const cachedConceptsById = engine.ConceptsByID;
     const explicitGraph = params.GraphNameOrID ? engine.GetGraph(params.GraphNameOrID) : undefined;
     if (params.GraphNameOrID && !explicitGraph) {
+        LogError(`ConceptAuthorityResolver: requested graph '${params.GraphNameOrID}' was not found or is not active.`);
         return [];
     }
 
@@ -159,6 +177,11 @@ export async function RankSourcesForConcepts(
         const cached = cachedConceptsById.Get(conceptId);
         const graph = explicitGraph ?? (cached ? activeGraphsById.Get(cached.GraphID) : undefined);
         if (!graph) {
+            if (!explicitGraph && !cached) {
+                LogStatus(
+                    `ConceptAuthorityResolver: concept '${conceptId}' was not found in the GraphEngine cache and no GraphNameOrID was supplied; skipping.`,
+                );
+            }
             continue;
         }
         if (explicitGraph && cached && !UUIDsEqual(cached.GraphID, explicitGraph.ID)) {
@@ -176,10 +199,6 @@ export async function RankSourcesForConcepts(
     const graphTypesById = IndexByUUID(engine.GraphTypes);
     const conceptEntity = dataProvider.EntityByName(GRAPH_CONCEPTS_ENTITY);
     const canReadParentId = conceptEntity != null && IsFieldReadableByAll(conceptEntity, 'ParentID', principals);
-    const canReadConceptTier =
-        conceptEntity != null &&
-        IsFieldReadableByAll(conceptEntity, 'AuthorityTierID', principals) &&
-        IsFieldReadableByAll(conceptEntity, 'AuthorityTier', principals);
 
     const rankingByConceptId = new UUIDMap<ConceptSourceRanking>();
 
@@ -192,8 +211,8 @@ export async function RankSourcesForConcepts(
                 IncludeProposed: includeProposed,
                 MaxDepth: maxDepth,
                 CanReadParentId: canReadParentId,
-                CanReadConceptTier: canReadConceptTier,
                 AudienceReaders: params.AudienceReaders,
+                AsOfDate: effectiveAsOf,
                 User: user,
                 Provider: dataProvider,
             },
@@ -211,7 +230,7 @@ export async function RankSourcesForConcepts(
             GraphID: graph.ID,
             GraphTypeDefaultAuthorityTierID: graphType?.DefaultAuthorityTierID ?? null,
             IncludeProposed: includeProposed,
-            MaxAncestorDepth: maxDepth,
+            MaxAncestorDepth: params.MaxAncestorDepth,
         });
         for (const r of graphRankings) {
             rankingByConceptId.Set(r.ConceptID, r);
@@ -243,7 +262,7 @@ async function collectVisibleHierarchyAndEdges(
         targetConceptIds.map((id) => ({ EntityName: GRAPH_CONCEPTS_ENTITY, RecordID: id })),
         options.User,
         options.AudienceReaders,
-        { IncludeProposed: options.IncludeProposed, Graph: graph, Provider: options.Provider },
+        { IncludeProposed: options.IncludeProposed, Graph: graph, AsOfDate: options.AsOfDate, Provider: options.Provider },
     );
 
     const visibleViewsById = new UUIDMap<GraphNodeView>();
@@ -265,27 +284,36 @@ async function collectVisibleHierarchyAndEdges(
 
     for (let depth = 0; depth < options.MaxDepth && frontier.length > 0; depth++) {
         const nextCandidateParentIds = new UUIDSet();
-        const broaderEdgesPerChild = await Promise.all(
-            frontier.map((childId) =>
-                engine.GetEdges(
-                    graph.Name,
-                    { EntityName: GRAPH_CONCEPTS_ENTITY, RecordID: childId },
-                    {
-                        Direction: 'In',
-                        EdgeTypes: [BROADER_THAN_EDGE_TYPE],
-                        IncludeProposed: options.IncludeProposed,
-                        AudienceReaders: options.AudienceReaders,
-                    },
-                    options.User,
-                    options.Provider,
-                ),
-            ),
+        // Finding 240: fetch BroaderThan edges for the ENTIRE frontier in ONE batched GetEdgesForNodes call.
+        const frontierRefs: GraphNodeRef[] = frontier.map((childId) => ({
+            EntityName: GRAPH_CONCEPTS_ENTITY,
+            RecordID: childId,
+        }));
+        const stepBroaderEdges = await engine.GetEdgesForNodes(
+            graph.Name,
+            frontierRefs,
+            {
+                Direction: 'In',
+                EdgeTypes: [BROADER_THAN_EDGE_TYPE],
+                IncludeProposed: options.IncludeProposed,
+                AudienceReaders: options.AudienceReaders,
+                AsOfDate: options.AsOfDate,
+            },
+            options.User,
+            options.Provider,
         );
+        const broaderByChildId = new UUIDMap<GraphEdgeView[]>();
+        for (const edge of stepBroaderEdges) {
+            if (edge.Source.EntityName.toLowerCase() === GRAPH_CONCEPTS_ENTITY.toLowerCase()) {
+                const list = broaderByChildId.Get(edge.Target.RecordID) ?? [];
+                list.push(edge);
+                broaderByChildId.Set(edge.Target.RecordID, list);
+            }
+        }
 
         const parentCandidatesFromColumn: Array<{ ChildID: string; ParentID: string }> = [];
         const normGraphId = NormalizeUUID(graph.ID);
-        for (let i = 0; i < frontier.length; i++) {
-            const childId = frontier[i];
+        for (const childId of frontier) {
             const normChildId = NormalizeUUID(childId);
             const cachedChild = cachedConceptsById.Get(childId);
             if (options.CanReadParentId && cachedChild?.ParentID) {
@@ -294,11 +322,8 @@ async function collectVisibleHierarchyAndEdges(
                     parentCandidatesFromColumn.push({ ChildID: childId, ParentID: cachedChild.ParentID });
                 }
             }
-            for (const edge of broaderEdgesPerChild[i]) {
-                if (
-                    edge.Source.EntityName.toLowerCase() === GRAPH_CONCEPTS_ENTITY.toLowerCase() &&
-                    NormalizeUUID(edge.Target.RecordID) === normChildId
-                ) {
+            for (const edge of broaderByChildId.Get(childId) ?? []) {
+                if (NormalizeUUID(edge.Target.RecordID) === normChildId) {
                     const parentId = edge.Source.RecordID;
                     const cachedParent = cachedConceptsById.Get(parentId);
                     if (cachedParent && NormalizeUUID(cachedParent.GraphID) !== normGraphId) {
@@ -329,6 +354,7 @@ async function collectVisibleHierarchyAndEdges(
                 ? await engine.FilterNodesForUser(refsToCheck, options.User, options.AudienceReaders, {
                       IncludeProposed: options.IncludeProposed,
                       Graph: graph,
+                      AsOfDate: options.AsOfDate,
                       Provider: options.Provider,
                   })
                 : new Map<string, GraphNodeView>();
@@ -350,44 +376,45 @@ async function collectVisibleHierarchyAndEdges(
     }
 
     const allVisibleIds = Array.from(visibleViewsById.Keys());
-    const authEdgesPerConcept = await Promise.all(
-        allVisibleIds.map((conceptId) =>
-            engine.GetEdges(
-                graph.Name,
-                { EntityName: GRAPH_CONCEPTS_ENTITY, RecordID: conceptId },
-                {
-                    Direction: 'In',
-                    EdgeTypes: [AUTHORITATIVE_FOR_EDGE_TYPE],
-                    IncludeProposed: options.IncludeProposed,
-                    AudienceReaders: options.AudienceReaders,
-                },
-                options.User,
-                options.Provider,
-            ),
-        ),
+    // Finding 240: fetch AuthoritativeFor edges for ALL visible concepts in ONE batched GetEdgesForNodes call.
+    const allVisibleRefs: GraphNodeRef[] = allVisibleIds.map((conceptId) => ({
+        EntityName: GRAPH_CONCEPTS_ENTITY,
+        RecordID: conceptId,
+    }));
+    const allAuthEdges = await engine.GetEdgesForNodes(
+        graph.Name,
+        allVisibleRefs,
+        {
+            Direction: 'In',
+            EdgeTypes: [AUTHORITATIVE_FOR_EDGE_TYPE],
+            IncludeProposed: options.IncludeProposed,
+            AudienceReaders: options.AudienceReaders,
+            AsOfDate: options.AsOfDate,
+        },
+        options.User,
+        options.Provider,
     );
 
     const edgesById = new UUIDMap<ConceptAuthorityEdgeSnapshot>();
-    for (let i = 0; i < allVisibleIds.length; i++) {
-        const conceptId = allVisibleIds[i];
-        for (const edge of authEdgesPerConcept[i]) {
-            const snapshot = toAuthorityEdgeSnapshot(edge, conceptId);
-            if (snapshot && !edgesById.Has(snapshot.ID)) {
-                edgesById.Set(snapshot.ID, snapshot);
-            }
+    for (const edge of allAuthEdges) {
+        if (!visibleViewsById.Has(edge.Target.RecordID)) {
+            continue;
+        }
+        const snapshot = toAuthorityEdgeSnapshot(edge, edge.Target.RecordID);
+        if (snapshot && !edgesById.Has(snapshot.ID)) {
+            edgesById.Set(snapshot.ID, snapshot);
         }
     }
 
     const concepts: ConceptAuthorityConceptSnapshot[] = [];
     for (const [conceptId, view] of visibleViewsById) {
-        const cached = cachedConceptsById.Get(conceptId);
         const broaderSet = broaderParentsByChild.Get(conceptId);
         const visibleBroader = broaderSet ? Array.from(broaderSet).filter((pid) => visibleViewsById.Has(pid)) : [];
         concepts.push({
             ID: view.RecordID,
             Name: view.Label,
             ParentID: parentIdByChild.Get(conceptId) ?? null,
-            AuthorityTierID: options.CanReadConceptTier ? (cached?.AuthorityTierID ?? null) : null,
+            AuthorityTierID: null, // Finding 242: concept's own AuthorityTierID is never used to rank sources
             BroaderConceptIDs: visibleBroader,
         });
     }
@@ -494,14 +521,13 @@ async function readSharedContentItemSourceIds(
     ) {
         return new UUIDMap<string>();
     }
-    const quoted = itemIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
     const rv = RunView.FromMetadataProvider(provider);
     const results = await Promise.all(
         principals.map((p) =>
             rv.RunView<ContentItemSourceRow>(
                 {
                     EntityName: CONTENT_ITEMS_ENTITY,
-                    ExtraFilter: `[ID] IN (${quoted})`,
+                    ExtraFilter: BuildSqlInClause('ID', itemIds),
                     Fields: ['ID', 'ContentSourceID'],
                     ResultType: 'simple',
                 },
@@ -510,7 +536,9 @@ async function readSharedContentItemSourceIds(
         ),
     );
     const shared = new UUIDMap<string>();
-    if (!results.every((r) => r.Success)) {
+    const failed = results.find((r) => !r.Success);
+    if (failed) {
+        LogError(`ConceptAuthorityResolver: reading ${CONTENT_ITEMS_ENTITY} failed: ${failed.ErrorMessage}`);
         return shared;
     }
     const [first, ...others] = results;
@@ -545,14 +573,13 @@ async function readSharedContentSourceConfigs(
     ) {
         return new UUIDMap<string | null>();
     }
-    const quoted = sourceIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
     const rv = RunView.FromMetadataProvider(provider);
     const results = await Promise.all(
         principals.map((p) =>
             rv.RunView<ContentSourceConfigRow>(
                 {
                     EntityName: CONTENT_SOURCES_ENTITY,
-                    ExtraFilter: `[ID] IN (${quoted})`,
+                    ExtraFilter: BuildSqlInClause('ID', sourceIds),
                     Fields: ['ID', 'Configuration'],
                     ResultType: 'simple',
                 },
@@ -561,7 +588,9 @@ async function readSharedContentSourceConfigs(
         ),
     );
     const shared = new UUIDMap<string | null>();
-    if (!results.every((r) => r.Success)) {
+    const failed = results.find((r) => !r.Success);
+    if (failed) {
+        LogError(`ConceptAuthorityResolver: reading ${CONTENT_SOURCES_ENTITY} failed: ${failed.ErrorMessage}`);
         return shared;
     }
     const [first, ...others] = results;

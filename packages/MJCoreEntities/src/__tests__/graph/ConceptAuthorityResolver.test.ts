@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     AUTHORITATIVE_FOR_EDGE_TYPE,
     BROADER_THAN_EDGE_TYPE,
@@ -215,11 +215,15 @@ describe('ConceptAuthorityResolver (pure logic — MJ #6757, Decision D17)', () 
         ]);
     });
 
-    it('falls back to concept AuthorityTierID then source default when edge AuthorityTierID is null', () => {
-        const source: ConceptAuthoritySourceInput = {
+    it('Finding 242: empty, inactive, or unusable edge tier ranks at source default (keeping edge label) or unranked — never uses concept AuthorityTierID', () => {
+        const sourceWithDefault: ConceptAuthoritySourceInput = {
             ContentSourceID: EXTRA_IDS.SourceHandbook,
-            DefaultAuthorityTierID: TIER.Reference.ID,
+            DefaultAuthorityTierID: TIER.Reference.ID, // Rank 20
         };
+        const sourceWithoutDefault: ConceptAuthoritySourceInput = {
+            ContentSourceID: EXTRA_IDS.SourceMemo,
+        };
+        // Concept itself carries ExecutiveSOP (60) — must NEVER be used to rank a source (D17 / Finding 242)
         const edgeWithNullTier: ConceptAuthorityEdgeSnapshot = {
             ID: 'e-null-tier',
             SubjectKind: 'ContentSource',
@@ -228,35 +232,54 @@ describe('ConceptAuthorityResolver (pure logic — MJ #6757, Decision D17)', () 
             Status: 'Approved',
             AuthorityTierID: null,
         };
+        const edgeWithInactiveTier: ConceptAuthorityEdgeSnapshot = {
+            ID: 'e-inactive-tier',
+            SubjectKind: 'ContentSource',
+            SubjectRecordID: EXTRA_IDS.SourceHandbook,
+            TargetConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+            Status: 'Approved',
+            AuthorityTierID: TIER.InactiveLegacy.ID,
+        };
 
-        // Concept has ExecutiveSOP (60) -> wins over source default Reference (20)
-        const withConceptTier = ResolveConceptAuthorityPure({
+        // Case 1: Empty (null) edge tier -> source default (Reference 20), keeps edge label
+        const nullTierWithDefault = ResolveConceptAuthorityPure({
             ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
-            Source: source,
+            Source: sourceWithDefault,
             Concepts: concepts,
             Edges: [edgeWithNullTier],
             AuthorityTiers: ALL_TIERS,
         });
-        expect(withConceptTier.AuthorityTier).toBe('Executive SOP');
-        expect(withConceptTier.Rank).toBe(60);
-        expect(withConceptTier.ResolutionSource).toBe('ContentSourceEdge');
+        expect(nullTierWithDefault.AuthorityTier).toBe('Reference');
+        expect(nullTierWithDefault.Rank).toBe(20);
+        expect(nullTierWithDefault.ResolutionSource).toBe('ContentSourceEdge');
+        expect(nullTierWithDefault.MatchedEdgeID).toBe('e-null-tier');
+        expect(nullTierWithDefault.QualificationLabel).toBe('Reference (for Competition Scoring)');
 
-        // Concept has null tier -> falls back to source default Reference (20)
-        const tierlessConcept: ConceptAuthorityConceptSnapshot = {
-            ID: EXTRA_IDS.ConceptCompetitionScoring,
-            Name: 'Competition Scoring',
-            AuthorityTierID: null,
-        };
-        const withoutConceptTier = ResolveConceptAuthorityPure({
+        // Case 2: Inactive edge tier -> source default (Reference 20), keeps edge label
+        const inactiveTierWithDefault = ResolveConceptAuthorityPure({
             ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
-            Source: source,
-            Concepts: [tierlessConcept],
-            Edges: [edgeWithNullTier],
+            Source: sourceWithDefault,
+            Concepts: concepts,
+            Edges: [edgeWithInactiveTier],
             AuthorityTiers: ALL_TIERS,
         });
-        expect(withoutConceptTier.AuthorityTier).toBe('Reference');
-        expect(withoutConceptTier.Rank).toBe(20);
-        expect(withoutConceptTier.ResolutionSource).toBe('ContentSourceEdge');
+        expect(inactiveTierWithDefault.AuthorityTier).toBe('Reference');
+        expect(inactiveTierWithDefault.Rank).toBe(20);
+        expect(inactiveTierWithDefault.ResolutionSource).toBe('ContentSourceEdge');
+        expect(inactiveTierWithDefault.MatchedEdgeID).toBe('e-inactive-tier');
+        expect(inactiveTierWithDefault.QualificationLabel).toBe('Reference (for Competition Scoring)');
+
+        // Case 3: No source default + null or inactive edge tier -> Unranked (concept tier NOT used!)
+        const nullTierNoDefault = ResolveConceptAuthorityPure({
+            ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+            Source: sourceWithoutDefault,
+            Concepts: concepts,
+            Edges: [{ ...edgeWithNullTier, SubjectRecordID: EXTRA_IDS.SourceMemo }],
+            AuthorityTiers: ALL_TIERS,
+        });
+        expect(nullTierNoDefault.ResolutionSource).toBe('Unranked');
+        expect(nullTierNoDefault.AuthorityTier).toBeNull();
+        expect(nullTierNoDefault.Rank).toBe(0);
     });
 
     it('prefers ContentItem edge over ContentSource edge at the same concept hop (even when item tier is lower)', () => {
@@ -760,7 +783,8 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         expect(audienceEdges[0].AuthorityTier).toBeNull();
         expect(audienceEdges[0].AuthorityTierRank).toBeNull();
 
-        // ConceptAuthorityResolver with Intern (FLS-denied) never leaks Board Policy (80); falls back to Reference (20)
+        // ConceptAuthorityResolver with Intern (FLS-denied) never leaks Board Policy (80);
+        // Finding 242: ranks at source default Reference (20) and keeps edge label (never uses concept's own tier)
         const resolvedAsIntern = await ResolveSourceAuthorityForConcept(
             {
                 ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
@@ -773,6 +797,8 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         );
         expect(resolvedAsIntern.AuthorityTier).toBe('Reference');
         expect(resolvedAsIntern.Rank).toBe(20);
+        expect(resolvedAsIntern.ResolutionSource).toBe('ContentSourceEdge');
+        expect(resolvedAsIntern.QualificationLabel).toBe('Reference (for Competition Scoring)');
         expect(JSON.stringify(resolvedAsIntern)).not.toContain('Board Policy');
     });
 
@@ -897,5 +923,155 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         expect(asIntern[0].RankedSources[0].ResolutionSource).toBe('SourceDefault');
         expect(asIntern[0].RankedSources[0].AuthorityTier).toBe('Reference');
         expect(asIntern[0].RankedSources[0].Rank).toBe(20);
+    });
+
+    it('Findings 240, 243, 244, 253: batches GetEdgesForNodes, logs unknown graph, reports AncestorDepthClamped, and honors AsOfDate', async () => {
+        // Finding 244: AncestorDepthClamped flag surfaced when requested > MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH
+        const clamped = ResolveConceptAuthorityPure({
+            ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+            Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+            Concepts: [{ ID: EXTRA_IDS.ConceptCompetitionScoring, Name: 'Competition Scoring' }],
+            Edges: [],
+            AuthorityTiers: ALL_TIERS,
+            MaxAncestorDepth: 10,
+        });
+        expect(clamped.AncestorDepthClamped).toBe(true);
+        expect(clamped.EffectiveMaxAncestorDepth).toBe(MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH);
+
+        const unclamped = ResolveConceptAuthorityPure({
+            ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+            Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+            Concepts: [{ ID: EXTRA_IDS.ConceptCompetitionScoring, Name: 'Competition Scoring' }],
+            Edges: [],
+            AuthorityTiers: ALL_TIERS,
+            MaxAncestorDepth: 2,
+        });
+        expect(unclamped.AncestorDepthClamped).toBeUndefined();
+        expect(unclamped.EffectiveMaxAncestorDepth).toBeUndefined();
+
+        // Finding 240: RankSourcesForConcepts batches edge queries via GetEdgesForNodes (never N per-concept GetEdges calls)
+        const batchSpy = vi.spyOn(GraphEngine.Instance, 'GetEdgesForNodes');
+        const singleSpy = vi.spyOn(GraphEngine.Instance, 'GetEdges');
+        const rankings = await RankSourcesForConcepts(
+            {
+                ConceptIDs: [EXTRA_IDS.ConceptCompetitionScoring, EXTRA_IDS.ConceptMembershipEligibility],
+                Sources: [{ ContentSourceID: EXTRA_IDS.SourceHandbook }],
+                GraphNameOrID: 'MJ Canon',
+                MaxAncestorDepth: 9,
+                Provider: sharedProvider,
+            },
+            analyst,
+            sharedProvider,
+        );
+        expect(rankings).toHaveLength(2);
+        expect(rankings[0].AncestorDepthClamped).toBe(true);
+        expect(rankings[0].EffectiveMaxAncestorDepth).toBe(MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH);
+        expect(batchSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+        expect(singleSpy).not.toHaveBeenCalled();
+
+        // Finding 243: unknown graph logs via LogError and returns unranked
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const unknownGraphRes = await ResolveSourceAuthorityForConcept(
+            {
+                ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                GraphNameOrID: 'No Such Graph',
+                Provider: sharedProvider,
+            },
+            analyst,
+            sharedProvider,
+        );
+        expect(unknownGraphRes.ResolutionSource).toBe('Unranked');
+        expect(errSpy).toHaveBeenCalled();
+        errSpy.mockRestore();
+
+        // Finding 253: AsOfDate controls whether expired ancestor/target concept is visible during authority resolution
+        const rows = makeAuthorityRows({
+            'MJ: Graph Concepts': [
+                {
+                    ID: EXTRA_IDS.ConceptParentGovernance,
+                    GraphID: IDS.GraphCanon,
+                    Graph: 'MJ Canon',
+                    Name: '2024 Governance Policy',
+                    ParentID: null,
+                    AuthorityTierID: null,
+                    Description: 'Expired in 2025',
+                    Status: 'Approved',
+                    EffectiveFrom: new Date('2024-01-01T00:00:00Z'),
+                    EffectiveTo: new Date('2024-12-31T23:59:59Z'),
+                },
+                {
+                    ID: EXTRA_IDS.ConceptCompetitionScoring,
+                    GraphID: IDS.GraphCanon,
+                    Graph: 'MJ Canon',
+                    Name: 'Competition Scoring',
+                    ParentID: EXTRA_IDS.ConceptParentGovernance,
+                    AuthorityTierID: null,
+                    Description: 'Active concept with expired parent',
+                    Status: 'Approved',
+                    EffectiveFrom: null,
+                    EffectiveTo: null,
+                },
+            ],
+            'MJ: Graph Edges': [
+                {
+                    ...StoredEdge(
+                        IDS.GraphCanon,
+                        EXTRA_IDS.EdgeTypeAuthoritativeFor,
+                        AUTHORITATIVE_FOR_EDGE_TYPE,
+                        NODE_SOURCE(EXTRA_IDS.SourceHandbook),
+                        NODE.Concept(EXTRA_IDS.ConceptParentGovernance),
+                        1.0,
+                    ),
+                    AuthorityTierID: TIER.Bylaws.ID,
+                },
+            ],
+        });
+        sharedProvider.Reset(
+            rows,
+            specsWithContentEntities().map((s) =>
+                s.Name === 'MJ: Graph Concepts'
+                    ? {
+                          ...s,
+                          Fields: [
+                              ...(s.Fields ?? []),
+                              { ID: 'f-ef', Name: 'EffectiveFrom' },
+                              { ID: 'f-et', Name: 'EffectiveTo' },
+                          ],
+                      }
+                    : s,
+            ),
+        );
+        await GraphEngine.Instance.Config(true, analyst, sharedProvider);
+
+        // Today: expired parent is filtered out -> falls back to source default (Reference 20)
+        const todayAuth = await ResolveSourceAuthorityForConcept(
+            {
+                ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                GraphNameOrID: 'MJ Canon',
+                Provider: sharedProvider,
+            },
+            analyst,
+            sharedProvider,
+        );
+        expect(todayAuth.AuthorityTier).toBe('Reference');
+        expect(todayAuth.Rank).toBe(20);
+
+        // Historical 2024-06-15: parent is effective -> inherits Bylaws (100)
+        const pastAuth = await ResolveSourceAuthorityForConcept(
+            {
+                ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                GraphNameOrID: 'MJ Canon',
+                AsOfDate: '2024-06-15',
+                Provider: sharedProvider,
+            },
+            analyst,
+            sharedProvider,
+        );
+        expect(pastAuth.AuthorityTier).toBe('Bylaws');
+        expect(pastAuth.Rank).toBe(100);
+        expect(pastAuth.ResolutionSource).toBe('InheritedContentSourceEdge');
     });
 });

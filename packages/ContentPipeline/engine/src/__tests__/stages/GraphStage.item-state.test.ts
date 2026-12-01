@@ -979,11 +979,12 @@ describe('Finding 120: endpoint load failure throws & lookup catalogs/graph perm
         expect(counts.get('MJ: Graph Permissions')).toBe(1);
     });
 
-    it('Finding 200: LoadGraphItemState and IncrementGraphItemRetry parse malformed RetryCount ("3abc", "3.5") identically as 0 and warn once per (itemID, raw)', async () => {
+    it('Finding 200: LoadGraphItemState and IncrementGraphItemRetry parse malformed RetryCount ("3abc", "3.5", unsafe int) identically as 0 and log once per (itemID, raw) via LogStatus', async () => {
         const user = new UserInfo(null, { ID: 'u-f200', Name: 'Test', Email: 't@example.com' });
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
         try {
-            for (const [idx, badVal] of ['3abc', '3.5'].entries()) {
+            const unsafeInt = '999999999999999999999999';
+            for (const [idx, badVal] of ['3abc', '3.5', unsafeInt].entries()) {
                 const itemID = `item-f200-${idx}`;
                 const rows: Array<{ ID: string; ContentItemID: string; Name: string; Value: string }> = [
                     { ID: `attr-${idx}`, ContentItemID: itemID, Name: GRAPH_RETRY_COUNT_ATTRIBUTE, Value: badVal },
@@ -1019,11 +1020,14 @@ describe('Finding 120: endpoint load failure throws & lookup catalogs/graph perm
                 expect(inc.TransitionedToFatal).toBe(false);
                 expect(rows.find((r) => r.Name === GRAPH_RETRY_COUNT_ATTRIBUTE)?.Value).toBe('1');
             }
-            expect(warnSpy).toHaveBeenCalledTimes(2);
-            expect(String(warnSpy.mock.calls[0][0])).toContain('3abc');
-            expect(String(warnSpy.mock.calls[1][0])).toContain('3.5');
+            const retryLogs = logSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('GraphStageItemState found malformed RetryCount'));
+            expect(retryLogs).toHaveLength(3);
+            expect(retryLogs[0]).toContain('3abc');
+            expect(retryLogs[1]).toContain('3.5');
+            expect(retryLogs[2]).toContain(unsafeInt);
+            expect(retryLogs[2]).toContain('safe integer range');
         } finally {
-            warnSpy.mockRestore();
+            logSpy.mockRestore();
         }
     });
 });

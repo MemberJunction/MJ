@@ -76,18 +76,25 @@ export interface ConceptAuthoritySourceInput {
     /** Optional display label carried through to ranking results. */
     readonly Label?: string;
     /**
-     * Explicit source default `MJ: Graph Authority Tiers.ID`.
+     * **Server-only input (Finding 246):** explicit source default `MJ: Graph Authority Tiers.ID`.
+     * Bypasses per-principal RLS/FLS reads on `MJ: Content Sources`, so actions, GraphQL resolvers,
+     * and client-facing callers MUST NEVER populate this from client-supplied values.
      * Overridden by any matching `AuthoritativeFor` edge with an active `AuthorityTierID` (even when lower, D17).
      */
     readonly DefaultAuthorityTierID?: string | null;
     /**
-     * Explicit source default `MJ: Graph Authority Tiers.Name` (resolved against active tiers when
-     * `DefaultAuthorityTierID` is omitted).
+     * **Server-only input (Finding 246):** explicit source default `MJ: Graph Authority Tiers.Name`
+     * (resolved against active tiers when `DefaultAuthorityTierID` is omitted).
+     * Bypasses per-principal RLS/FLS reads on `MJ: Content Sources`, so actions, GraphQL resolvers,
+     * and client-facing callers MUST NEVER populate this from client-supplied values.
      */
     readonly DefaultAuthorityTier?: string | null;
     /**
-     * Optional pre-loaded `MJ: Content Sources.Configuration` JSON string or parsed envelope.
-     * In engine-backed calls, omitted configurations are read as the caller/audience (respecting RLS & FLS).
+     * **Server-only input (Finding 246):** optional pre-loaded `MJ: Content Sources.Configuration`
+     * JSON string or parsed envelope. Bypasses per-principal RLS/FLS reads on `MJ: Content Sources`,
+     * so actions, GraphQL resolvers, and client-facing callers MUST NEVER populate this from
+     * client-supplied values. When omitted in engine-backed calls, configurations are read as the
+     * caller and every audience reader (respecting RLS & FLS).
      */
     readonly ContentSourceConfiguration?: MJContentSourceEntity['Configuration'] | ContentSourceConfigEnvelope;
 }
@@ -123,6 +130,10 @@ export interface ResolvedConceptAuthority {
     readonly MatchedEdgeID: string | null;
     /** Concept-qualified label (e.g., `"Board Policy (for Competition Scoring)"`), or `null` when unranked. */
     readonly QualificationLabel: string | null;
+    /** `true` when the caller's `MaxAncestorDepth` exceeded `0..MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH` and was clamped (Finding 244). */
+    readonly AncestorDepthClamped?: boolean;
+    /** Effective ancestor depth applied after clamping (populated when `AncestorDepthClamped` is `true`). */
+    readonly EffectiveMaxAncestorDepth?: number;
 }
 
 /** Per-concept ranked list of sources returned by {@link RankSourcesForConcepts} (never flattened across concepts). */
@@ -130,6 +141,10 @@ export interface ConceptSourceRanking {
     readonly ConceptID: string;
     readonly ConceptName: string;
     readonly RankedSources: readonly ResolvedConceptAuthority[];
+    /** `true` when the caller's `MaxAncestorDepth` exceeded `0..MAX_CONCEPT_AUTHORITY_ANCESTOR_DEPTH` and was clamped (Finding 244). */
+    readonly AncestorDepthClamped?: boolean;
+    /** Effective ancestor depth applied after clamping (populated when `AncestorDepthClamped` is `true`). */
+    readonly EffectiveMaxAncestorDepth?: number;
 }
 
 /** Inputs to {@link ResolveConceptAuthorityPure}. */
@@ -256,8 +271,9 @@ export function CompareResolvedConceptAuthorities(a: ResolvedConceptAuthority, b
  * Precedence for `(ConceptID, ContentItemID?, ContentSourceID?)`:
  * 1. `Approved` (or `Proposed` when `IncludeProposed: true`) `AuthoritativeFor` edge from `ContentItem` -> `ConceptID`.
  *    When `edge.AuthorityTierID` resolves to an active tier, **the edge tier wins over the source default**
- *    whether it is higher or lower (D17). When `edge.AuthorityTierID` is null, falls back to the concept's
- *    active `AuthorityTierID`, then the source default.
+ *    whether it is higher or lower (D17). When `edge.AuthorityTierID` is empty, inactive, or hidden from a reader,
+ *    the edge ranks at the source's default tier while keeping its edge label (or is unranked if the source has no
+ *    default). The concept's own `AuthorityTierID` is never used (Finding 242).
  * 2. `Approved` (or `Proposed`) `AuthoritativeFor` edge from `ContentSource` -> `ConceptID` (same D17 rule).
  * 3. Ancestor concept inheritance along `ParentID` / `BroaderConceptIDs` up to `MaxAncestorDepth` (<= 4):
  *    nearest hop wins; within the same hop, `ContentItem` beats `ContentSource`, then higher tier `Rank`.
@@ -270,6 +286,13 @@ export function ResolveConceptAuthorityPure(input: PureConceptAuthorityInput): R
     const conceptsById = IndexByUUID(input.Concepts);
     const targetConcept = conceptsById.Get(input.ConceptID);
     const maxDepth = ClampAuthorityAncestorDepth(input.MaxAncestorDepth);
+    const depthClamped =
+        input.MaxAncestorDepth != null &&
+        Number.isFinite(input.MaxAncestorDepth) &&
+        Math.floor(input.MaxAncestorDepth) !== maxDepth;
+    const clampMeta = depthClamped
+        ? { AncestorDepthClamped: true as const, EffectiveMaxAncestorDepth: maxDepth }
+        : {};
     const includeProposed = input.IncludeProposed === true;
 
     const sourceDefault = resolveDefaultTier(
@@ -280,7 +303,7 @@ export function ResolveConceptAuthorityPure(input: PureConceptAuthorityInput): R
     );
 
     if (!targetConcept) {
-        return BuildUnrankedConceptAuthority(input.ConceptID, null, input.Source);
+        return { ...BuildUnrankedConceptAuthority(input.ConceptID, null, input.Source), ...clampMeta };
     }
 
     const hopByConceptId = collectConceptAncestorHops(targetConcept.ID, conceptsById, maxDepth);
@@ -298,7 +321,7 @@ export function ResolveConceptAuthorityPure(input: PureConceptAuthorityInput): R
         if (!anchorConcept) {
             continue;
         }
-        const effectiveTier = resolveTierForMatchedEdge(edge, anchorConcept, sourceDefault.Tier, activeTiers);
+        const effectiveTier = resolveTierForMatchedEdge(edge, sourceDefault.Tier, activeTiers);
         if (!effectiveTier) {
             continue;
         }
@@ -336,6 +359,7 @@ export function ResolveConceptAuthorityPure(input: PureConceptAuthorityInput): R
                 winner.ConceptName,
                 resolutionSource,
             ),
+            ...clampMeta,
         };
     }
 
@@ -360,10 +384,11 @@ export function ResolveConceptAuthorityPure(input: PureConceptAuthorityInput): R
                 null,
                 sourceDefault.Source,
             ),
+            ...clampMeta,
         };
     }
 
-    return BuildUnrankedConceptAuthority(targetConcept.ID, targetConcept.Name, input.Source);
+    return { ...BuildUnrankedConceptAuthority(targetConcept.ID, targetConcept.Name, input.Source), ...clampMeta };
 }
 
 /**
@@ -375,6 +400,14 @@ export function RankSourcesForConceptsPure(input: PureRankSourcesForConceptsInpu
     const conceptsById = IndexByUUID(input.Concepts);
     const seenConceptIds = new UUIDSet();
     const rankings: ConceptSourceRanking[] = [];
+    const maxDepth = ClampAuthorityAncestorDepth(input.MaxAncestorDepth);
+    const depthClamped =
+        input.MaxAncestorDepth != null &&
+        Number.isFinite(input.MaxAncestorDepth) &&
+        Math.floor(input.MaxAncestorDepth) !== maxDepth;
+    const clampMeta = depthClamped
+        ? { AncestorDepthClamped: true as const, EffectiveMaxAncestorDepth: maxDepth }
+        : {};
 
     for (const conceptId of input.ConceptIDs) {
         if (!conceptId || seenConceptIds.Has(conceptId)) {
@@ -403,6 +436,7 @@ export function RankSourcesForConceptsPure(input: PureRankSourcesForConceptsInpu
             ConceptID: concept.ID,
             ConceptName: concept.Name,
             RankedSources: resolved,
+            ...clampMeta,
         });
     }
 
@@ -573,13 +607,14 @@ function edgeMatchesSource(edge: ConceptAuthorityEdgeSnapshot, source: ConceptAu
 }
 
 /**
- * D17 tier resolution on a matched `AuthoritativeFor` edge:
+ * D17 tier resolution on a matched `AuthoritativeFor` edge (Finding 242):
  * 1. If `edge.AuthorityTierID` resolves to an active tier, **the edge tier wins** over source default (even when lower!).
- * 2. If `edge.AuthorityTierID` is null (or inactive), fall back to the anchored concept's active tier, then source default.
+ * 2. If `edge.AuthorityTierID` is empty, inactive, or hidden from the reader, fall back to the source default tier
+ *    (keeping the edge qualification label), or `null` (unranked) when the source has no default.
+ *    The concept's own `AuthorityTierID` is never used.
  */
 function resolveTierForMatchedEdge(
     edge: ConceptAuthorityEdgeSnapshot,
-    anchorConcept: ConceptAuthorityConceptSnapshot,
     sourceDefaultTier: AuthorityTierSnapshot | null,
     lookup: ActiveTierLookup,
 ): AuthorityTierSnapshot | null {
@@ -587,12 +622,6 @@ function resolveTierForMatchedEdge(
         const edgeTier = lookup.ById.Get(edge.AuthorityTierID);
         if (edgeTier) {
             return edgeTier;
-        }
-    }
-    if (anchorConcept.AuthorityTierID) {
-        const conceptTier = lookup.ById.Get(anchorConcept.AuthorityTierID);
-        if (conceptTier) {
-            return conceptTier;
         }
     }
     return sourceDefaultTier;

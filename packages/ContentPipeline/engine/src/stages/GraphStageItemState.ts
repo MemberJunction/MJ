@@ -61,11 +61,31 @@ const NON_NEGATIVE_INTEGER_PATTERN = /^\d+$/;
 const MAX_WARNED_MALFORMED_RETRY_KEYS = 1000; // Caps warning-dedup set memory in long-lived worker processes
 const warnedMalformedRetryKeys = new Set<string>();
 
+function warnMalformedRetryCount(
+    itemID: string,
+    raw: string,
+    rawValue: string | null | undefined,
+    reason?: string,
+): void {
+    const warnKey = `${itemID}\0${raw}`;
+    if (!warnedMalformedRetryKeys.has(warnKey)) {
+        if (warnedMalformedRetryKeys.size >= MAX_WARNED_MALFORMED_RETRY_KEYS) {
+            warnedMalformedRetryKeys.clear();
+        }
+        warnedMalformedRetryKeys.add(warnKey);
+        const detail = reason ? ` (${reason})` : '';
+        LogStatus(
+            `GraphStageItemState found malformed RetryCount '${String(rawValue)}'${detail} for ContentItem '${itemID}'; treating as 0.`,
+        );
+    }
+}
+
 /**
  * Shared strict non-negative integer parser for `GraphOverlay:RetryCount` used by both
  * {@link LoadGraphItemState} and {@link IncrementGraphItemRetry} (Finding 200).
- * Rejects trailing-garbage and fractional values (`'3abc'`, `'3.5'`) consistently as `0`
- * and emits a single warning per `(itemID, rawValue)`.
+ * Rejects trailing-garbage, fractional, and unsafe-integer values (`'3abc'`, `'3.5'`,
+ * values above `Number.MAX_SAFE_INTEGER`) consistently as `0` and emits a single
+ * `LogStatus` warning per `(itemID, rawValue)`.
  */
 export function ParseStoredGraphRetryCount(rawValue: string | null | undefined, itemID: string): number {
     const raw = (rawValue ?? '').trim();
@@ -73,20 +93,15 @@ export function ParseStoredGraphRetryCount(rawValue: string | null | undefined, 
         return 0;
     }
     if (!NON_NEGATIVE_INTEGER_PATTERN.test(raw)) {
-        const warnKey = `${itemID}\0${raw}`;
-        if (!warnedMalformedRetryKeys.has(warnKey)) {
-            if (warnedMalformedRetryKeys.size >= MAX_WARNED_MALFORMED_RETRY_KEYS) {
-                warnedMalformedRetryKeys.clear();
-            }
-            warnedMalformedRetryKeys.add(warnKey);
-            console.warn(
-                `GraphStageItemState found malformed RetryCount '${String(rawValue)}' for ContentItem '${itemID}'; treating as 0.`,
-            );
-        }
+        warnMalformedRetryCount(itemID, raw, rawValue);
         return 0;
     }
     const parsed = Number.parseInt(raw, 10);
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        warnMalformedRetryCount(itemID, raw, rawValue, 'exceeds safe integer range');
+        return 0;
+    }
+    return parsed;
 }
 
 /** Persisted per-item lifecycle state owned exclusively by `GraphStage`. */

@@ -225,11 +225,13 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (563 classes)
+// @memberjunction/core-entities (565 classes)
 import {
+    AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
     AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
@@ -1791,9 +1793,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     PineconeDatabase,
     QdrantDatabase,
     SQLServerVectorDatabase,
+    AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
     AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
@@ -1923,12 +1927,12 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJActionContextEntity,
     MJActionContextTypeEntity,
     MJActionEntity,
-    MJActionExecutionLogEntity,
-    MJActionFilterEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJActionExecutionLogEntity,
+    MJActionFilterEntity,
     MJActionLibraryEntity,
     MJActionParamEntity,
     MJActionResultCodeEntity,
@@ -2127,12 +2131,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGeneratedCodeCategoryEntity,
     MJGeneratedCodeEntity,
     MJGraphAuthorityTierEntity,
-    MJGraphConceptEntity,
-    MJGraphConceptTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJGraphConceptEntity,
+    MJGraphConceptTypeEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -2331,12 +2335,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserViewCategoryEntity,
     MJUserViewEntity,
     MJUserViewEntityExtended,
-    MJUserViewRunDetailEntity,
-    MJUserViewRunEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserViewRunDetailEntity,
+    MJUserViewRunEntity,
     MJVectorDatabaseEntity,
     MJVectorIndexEntity,
     MJVersionInstallationEntity,
@@ -2535,12 +2539,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
     CreateQuickBooksJournalEntryAction,
-    GetAccountBalancesAction,
-    GetBudgetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetAccountBalancesAction,
+    GetBudgetAction,
     GetBusinessCentralAccountBalancesAction,
     GetBusinessCentralCustomersAction,
     GetBusinessCentralDimensionsAction,
@@ -2739,12 +2743,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentSessionEntityServer,
     MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
-    MJAIAgentTypeEntityServer,
-    MJAIAgentUserPolicyEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentTypeEntityServer,
+    MJAIAgentUserPolicyEntityServer,
     MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
@@ -2943,12 +2947,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GitHubCreateOrUpdateIssueAction,
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
-    GitHubGetRepositoryContextAction,
-    GitHubGetWorkflowRunAndLogsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GitHubGetRepositoryContextAction,
+    GitHubGetWorkflowRunAndLogsAction,
     GitHubListRepositoryTreeAction,
     GitHubMergePullRequestAction,
     GitHubReadRepositoryFileAction,
@@ -3131,7 +3135,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1365;
+export const CLASS_REGISTRATIONS_COUNT = 1367;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

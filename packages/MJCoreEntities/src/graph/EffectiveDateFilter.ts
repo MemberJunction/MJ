@@ -13,14 +13,19 @@ export type EffectiveDateInput = Date | string | null | undefined;
 export interface ParsedAsOfDate {
     Valid: boolean;
     Date: Date;
+    /** `true` when the input was a date-only ISO string (`'YYYY-MM-DD'`), representing the full UTC calendar day. */
+    IsDateOnly: boolean;
 }
 
 const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATETIME_PREFIX_PATTERN = /^(\d{4})-(\d{2})-(\d{2})[T ]/;
+const ISO_DATETIME_WITH_OFFSET_PATTERN =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)$/;
 const END_OF_DAY_HOURS = 23; // Final UTC hour of an inclusive calendar day
 const END_OF_DAY_MINUTES = 59; // Final UTC minute of an inclusive calendar day
 const END_OF_DAY_SECONDS = 59; // Final UTC second of an inclusive calendar day
 const END_OF_DAY_MS = 999; // Final UTC millisecond of an inclusive calendar day
+const MAX_CLOCK_HOUR = 23; // Highest valid 24-hour clock hour
+const MAX_CLOCK_MIN_SEC = 59; // Highest valid clock minute or second
 
 interface ParsedDateInternal {
     Valid: boolean;
@@ -49,6 +54,13 @@ function buildUtcCalendarDate(year: number, month: number, day: number, endOfDay
     return candidate;
 }
 
+/**
+ * Strict ISO-8601 parser (Finding 251):
+ * - Accepts valid `Date` instances, date-only `'YYYY-MM-DD'`, or full ISO-8601 date+time WITH an
+ *   explicit UTC/offset suffix (`Z` or `±HH:MM` / `±HHMM`).
+ * - Rejects non-ISO inputs (`'1'`, `'June 15, 2024'`), impossible calendar dates (`'2024-02-30'`),
+ *   and date+time strings without an explicit timezone offset (never falls back to `new Date(trimmed)`).
+ */
 function parseDateValue(input: EffectiveDateInput): ParsedDateInternal {
     if (input instanceof Date) {
         if (Number.isNaN(input.getTime())) {
@@ -73,16 +85,38 @@ function parseDateValue(input: EffectiveDateInput): ParsedDateInternal {
             ? { Valid: true, Date: utcDate, IsDateOnly: true }
             : { Valid: false, Date: new Date(NaN), IsDateOnly: false };
     }
-    const isoPrefixMatch = ISO_DATETIME_PREFIX_PATTERN.exec(trimmed);
-    if (isoPrefixMatch) {
-        const year = Number(isoPrefixMatch[1]);
-        const month = Number(isoPrefixMatch[2]);
-        const day = Number(isoPrefixMatch[3]);
-        if (!buildUtcCalendarDate(year, month, day, false)) {
-            return { Valid: false, Date: new Date(NaN), IsDateOnly: false };
-        }
+    const isoDateTimeMatch = ISO_DATETIME_WITH_OFFSET_PATTERN.exec(trimmed);
+    if (!isoDateTimeMatch) {
+        return { Valid: false, Date: new Date(NaN), IsDateOnly: false };
     }
-    const parsed = new Date(trimmed);
+    const year = Number(isoDateTimeMatch[1]);
+    const month = Number(isoDateTimeMatch[2]);
+    const day = Number(isoDateTimeMatch[3]);
+    const hour = Number(isoDateTimeMatch[4]);
+    const minute = Number(isoDateTimeMatch[5]);
+    const second = isoDateTimeMatch[6] !== undefined ? Number(isoDateTimeMatch[6]) : 0;
+    const rawFrac = isoDateTimeMatch[7] ?? '';
+    const rawOffset = isoDateTimeMatch[8];
+
+    if (
+        hour > MAX_CLOCK_HOUR ||
+        minute > MAX_CLOCK_MIN_SEC ||
+        second > MAX_CLOCK_MIN_SEC ||
+        !buildUtcCalendarDate(year, month, day, false)
+    ) {
+        return { Valid: false, Date: new Date(NaN), IsDateOnly: false };
+    }
+    const normalizedOffset =
+        rawOffset.toUpperCase() === 'Z'
+            ? 'Z'
+            : rawOffset.includes(':')
+              ? rawOffset
+              : `${rawOffset.slice(0, 3)}:${rawOffset.slice(3)}`;
+    const fracPart = rawFrac.length > 0 ? `.${rawFrac.slice(0, 3).padEnd(3, '0')}` : '';
+    const canonicalIso =
+        `${isoDateTimeMatch[1]}-${isoDateTimeMatch[2]}-${isoDateTimeMatch[3]}` +
+        `T${isoDateTimeMatch[4]}:${isoDateTimeMatch[5]}:${isoDateTimeMatch[6] ?? '00'}${fracPart}${normalizedOffset}`;
+    const parsed = new Date(canonicalIso);
     if (Number.isNaN(parsed.getTime())) {
         return { Valid: false, Date: new Date(NaN), IsDateOnly: false };
     }
@@ -90,18 +124,32 @@ function parseDateValue(input: EffectiveDateInput): ParsedDateInternal {
 }
 
 /**
- * Parse an optional `AsOfDate` input deterministically:
- * - `undefined` / `null` → `{ Valid: true, Date: new Date() }` (current instant, per D16).
- * - Date-only `'YYYY-MM-DD'` → UTC midnight for that calendar day (rejects invalid calendar dates like `'2024-02-30'`).
- * - ISO datetime strings or valid `Date` instances → exact instant.
- * - Invalid strings, blank strings, or `NaN` `Date` → `{ Valid: false, Date: new Date(NaN) }`.
+ * Resolve `AsOfDate` ONCE at an entry point (Finding 249):
+ * - When `asOfDate` is omitted (`undefined` / `null`), captures a single `Date` instant (`now ?? new Date()`)
+ *   so every row, principal, and hop within the request evaluates against the exact same instant.
+ * - When `asOfDate` is provided, preserves date-only strings verbatim (e.g. `'2024-06-15'`) so
+ *   full-UTC-day overlap semantics stay intact between action and engine (Finding 247).
  */
-export function ParseAsOfDate(input?: EffectiveDateInput): ParsedAsOfDate {
+export function ResolveEffectiveAsOfDate(asOfDate?: EffectiveDateInput, now?: Date): Date | string {
+    if (asOfDate === undefined || asOfDate === null) {
+        return now ?? new Date();
+    }
+    return asOfDate;
+}
+
+/**
+ * Parse an optional `AsOfDate` input deterministically (Finding 251):
+ * - `undefined` / `null` → `{ Valid: true, Date: now ?? new Date(), IsDateOnly: false }` (current instant, per D16).
+ * - Date-only `'YYYY-MM-DD'` → UTC midnight for that calendar day with `IsDateOnly: true` (rejects invalid calendar dates like `'2024-02-30'`).
+ * - ISO-8601 datetime strings with explicit timezone offset (`Z` or `±HH:MM` / `±HHMM`) or valid `Date` instances → exact instant (`IsDateOnly: false`).
+ * - Non-ISO strings, offset-less datetimes, blank strings, or `NaN` `Date` → `{ Valid: false, Date: new Date(NaN), IsDateOnly: false }`.
+ */
+export function ParseAsOfDate(input?: EffectiveDateInput, now?: Date): ParsedAsOfDate {
     if (input === undefined || input === null) {
-        return { Valid: true, Date: new Date() };
+        return { Valid: true, Date: now ?? new Date(), IsDateOnly: false };
     }
     const parsed = parseDateValue(input);
-    return { Valid: parsed.Valid, Date: parsed.Date };
+    return { Valid: parsed.Valid, Date: parsed.Date, IsDateOnly: parsed.IsDateOnly };
 }
 
 /**
@@ -116,23 +164,26 @@ export function CoerceEffectiveDate(value: EffectiveDateInput): Date | null {
 }
 
 /**
- * Evaluate whether a concept with inclusive bounds `[effectiveFrom, effectiveTo]` is effective
- * as of `asOfDate` (defaults to `new Date()` when omitted or `null`):
+ * Evaluate whether a concept with inclusive instant bounds `[effectiveFrom, effectiveTo]` is effective
+ * as of `asOfDate` (defaults to `now ?? new Date()` when omitted or `null`):
  * - Invalid `asOfDate` fails closed (`false`), even when both bounds are unbounded.
  * - Both bounds `null`/`undefined` → `true` (100% backwards compatibility).
  * - `null`/`undefined` on either bound means unbounded on that side.
- * - Date-only `'YYYY-MM-DD'` `asOfDate` matches inclusively against the full UTC calendar day
- *   so `'2024-06-15'`, `'2024-01-01'`, and `'2024-12-31'` all fall inside `2024-01-01..2024-12-31`.
- * - Date-only `'YYYY-MM-DD'` `effectiveTo` is treated as inclusive through `23:59:59.999Z` of that day.
+ * - Stored `effectiveFrom` and `effectiveTo` are ALWAYS exact instants (inclusive at both ends),
+ *   never widened to end-of-day (Finding 248).
+ * - A date-only `'YYYY-MM-DD'` `asOfDate` represents that whole UTC day (`00:00:00.000Z..23:59:59.999Z`):
+ *   the concept is in effect if its `[effectiveFrom, effectiveTo]` window overlaps the day at all.
+ * - A full ISO timestamp (with offset) or `Date` `asOfDate` is a single instant.
  */
 export function IsConceptEffectiveAsOf(
     effectiveFrom: EffectiveDateInput,
     effectiveTo: EffectiveDateInput,
     asOfDate?: EffectiveDateInput,
+    now?: Date,
 ): boolean {
     const parsedAsOf: ParsedDateInternal =
         asOfDate === undefined || asOfDate === null
-            ? { Valid: true, Date: new Date(), IsDateOnly: false }
+            ? { Valid: true, Date: now ?? new Date(), IsDateOnly: false }
             : parseDateValue(asOfDate);
     if (!parsedAsOf.Valid) {
         return false; // Fail closed on invalid AsOfDate
@@ -157,17 +208,7 @@ export function IsConceptEffectiveAsOf(
         if (!parsedTo.Valid) {
             return false;
         }
-        if (parsedTo.IsDateOnly) {
-            const endOfDay = buildUtcCalendarDate(
-                parsedTo.Date.getUTCFullYear(),
-                parsedTo.Date.getUTCMonth() + 1,
-                parsedTo.Date.getUTCDate(),
-                true,
-            );
-            toMs = endOfDay ? endOfDay.getTime() : parsedTo.Date.getTime();
-        } else {
-            toMs = parsedTo.Date.getTime();
-        }
+        toMs = parsedTo.Date.getTime();
     }
 
     if (fromMs !== null && toMs !== null && fromMs > toMs) {
@@ -193,11 +234,16 @@ export function IsConceptEffectiveAsOf(
     return true;
 }
 
+function formatUtcInstant(date: Date): string {
+    const iso = date.toISOString();
+    return iso.endsWith('.000Z') ? `${iso.slice(0, -5)}Z` : iso;
+}
+
 /**
- * Format a concise ISO date range for prompts and Canon documents:
- * - Both bounds: `Effective 2024-01-01 to 2024-12-31`
- * - Start only:  `Effective from 2025-01-01`
- * - End only:    `Effective until 2024-12-31`
+ * Format an unambiguous UTC effective window for prompts and Canon documents (Finding 255):
+ * - Both bounds: `Effective 2024-01-01T00:00:00Z to 2024-12-31T23:59:59.999Z`
+ * - Start only:  `Effective from 2025-01-01T00:00:00Z`
+ * - End only:    `Effective until 2024-12-31T23:59:59Z`
  * - Neither:     `null`
  */
 export function FormatEffectiveWindow(
@@ -206,8 +252,8 @@ export function FormatEffectiveWindow(
 ): string | null {
     const fromDate = CoerceEffectiveDate(effectiveFrom);
     const toDate = CoerceEffectiveDate(effectiveTo);
-    const fromIso = fromDate ? fromDate.toISOString().slice(0, 10) : null;
-    const toIso = toDate ? toDate.toISOString().slice(0, 10) : null;
+    const fromIso = fromDate ? formatUtcInstant(fromDate) : null;
+    const toIso = toDate ? formatUtcInstant(toDate) : null;
 
     if (fromIso && toIso) {
         return `Effective ${fromIso} to ${toIso}`;

@@ -148,25 +148,45 @@ describe('EffectiveDateFilter — pure helpers', () => {
             expect(fromNull.Date.getTime()).toBeLessThanOrEqual(after);
         });
 
-        it('parses YYYY-MM-DD deterministically as UTC midnight', () => {
+        it('parses YYYY-MM-DD deterministically as UTC midnight with IsDateOnly=true', () => {
             const parsed = ParseAsOfDate('2024-06-15');
             expect(parsed.Valid).toBe(true);
+            expect(parsed.IsDateOnly).toBe(true);
             expect(parsed.Date.toISOString()).toBe('2024-06-15T00:00:00.000Z');
         });
 
-        it('accepts ISO timestamps and valid Date instances', () => {
+        it('accepts ISO timestamps with explicit timezone offsets and valid Date instances (IsDateOnly=false)', () => {
             const fromIso = ParseAsOfDate('2024-06-15T14:30:00Z');
             expect(fromIso.Valid).toBe(true);
+            expect(fromIso.IsDateOnly).toBe(false);
             expect(fromIso.Date.toISOString()).toBe('2024-06-15T14:30:00.000Z');
+
+            const withOffset = ParseAsOfDate('2025-01-01T00:00:00+10:00');
+            expect(withOffset.Valid).toBe(true);
+            expect(withOffset.IsDateOnly).toBe(false);
+            expect(withOffset.Date.toISOString()).toBe('2024-12-31T14:00:00.000Z');
 
             const inputDate = new Date('2025-03-01T08:00:00.000Z');
             const fromDate = ParseAsOfDate(inputDate);
             expect(fromDate.Valid).toBe(true);
+            expect(fromDate.IsDateOnly).toBe(false);
             expect(fromDate.Date.getTime()).toBe(inputDate.getTime());
         });
 
-        it('rejects invalid strings, blank strings, impossible calendar dates, and NaN Date', () => {
-            for (const bad of ['', '   ', 'not-a-date', '2024-02-30', '2024-13-01', '2024-02-30T10:00:00Z', new Date('invalid')]) {
+        it('Finding 251: rejects non-ISO strings, offset-less datetimes, blank strings, impossible dates, and NaN Date', () => {
+            for (const bad of [
+                '',
+                '   ',
+                '1',
+                'June 15, 2024',
+                '2024/06/15',
+                '2024-06-15T14:30:00',
+                'not-a-date',
+                '2024-02-30',
+                '2024-13-01',
+                '2024-02-30T10:00:00Z',
+                new Date('invalid'),
+            ]) {
                 const res = ParseAsOfDate(bad);
                 expect(res.Valid).toBe(false);
                 expect(Number.isNaN(res.Date.getTime())).toBe(true);
@@ -185,11 +205,13 @@ describe('EffectiveDateFilter — pure helpers', () => {
         it('fails closed (false) on invalid AsOfDate even when both bounds are null', () => {
             expect(IsConceptEffectiveAsOf(null, null, 'not-a-date')).toBe(false);
             expect(IsConceptEffectiveAsOf(null, null, '2024-02-30')).toBe(false);
+            expect(IsConceptEffectiveAsOf(null, null, '1')).toBe(false);
+            expect(IsConceptEffectiveAsOf(null, null, '2024-06-15T12:00:00')).toBe(false);
             expect(IsConceptEffectiveAsOf(null, null, new Date('invalid'))).toBe(false);
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '')).toBe(false);
         });
 
-        it('treats [EffectiveFrom, EffectiveTo] inclusively for date-only and timestamp inputs', () => {
+        it('Finding 248: treats stored bounds as exact instants (no end-of-day widening on stored EffectiveTo) and date-only AsOfDate as the whole UTC day', () => {
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '2023-12-31')).toBe(false);
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '2024-01-01')).toBe(true);
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '2024-06-15')).toBe(true);
@@ -203,9 +225,32 @@ describe('EffectiveDateFilter — pure helpers', () => {
             expect(IsConceptEffectiveAsOf(from, to, '2024-12-31')).toBe(true);
             expect(IsConceptEffectiveAsOf(from, to, '2025-01-01')).toBe(false);
 
-            // Date-only EffectiveTo stays inclusive throughout that UTC day for timestamp AsOfDate
-            expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', new Date('2024-12-31T18:30:00.000Z'))).toBe(true);
-            expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', new Date('2025-01-01T00:00:00.000Z'))).toBe(false);
+            // Stored midnight EffectiveTo is an exact instant: timestamp AFTER midnight is NOT effective!
+            expect(IsConceptEffectiveAsOf(from, to, new Date('2024-12-31T00:00:00.000Z'))).toBe(true);
+            expect(IsConceptEffectiveAsOf(from, to, new Date('2024-12-31T00:00:00.001Z'))).toBe(false);
+            expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', new Date('2024-12-31T18:30:00.000Z'))).toBe(false);
+
+            // Non-UTC-midnight stored bounds: [2024-06-15T14:00:00Z, 2024-06-20T09:30:00Z]
+            const midFrom = new Date('2024-06-15T14:00:00.000Z');
+            const midTo = new Date('2024-06-20T09:30:00.000Z');
+
+            // 1. Date-only AsOfDate overlaps [00:00:00Z, 23:59:59.999Z] with the stored window
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-14')).toBe(false);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-15')).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-20')).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-21')).toBe(false);
+
+            // 2. Full ISO timestamp at every edge of the window
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-15T13:59:59.999Z')).toBe(false);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-15T14:00:00.000Z')).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-20T09:30:00.000Z')).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, '2024-06-20T09:30:00.001Z')).toBe(false);
+
+            // 3. Date instance ("now"-style instant) at every edge
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, new Date('2024-06-15T13:59:59.999Z'))).toBe(false);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, new Date('2024-06-15T14:00:00.000Z'))).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, new Date('2024-06-20T09:30:00.000Z'))).toBe(true);
+            expect(IsConceptEffectiveAsOf(midFrom, midTo, new Date('2024-06-20T09:30:00.001Z'))).toBe(false);
         });
 
         it('handles open-ended start or end bounds and rejects inverted windows', () => {
@@ -229,10 +274,19 @@ describe('EffectiveDateFilter — pure helpers', () => {
     });
 
     describe('FormatEffectiveWindow & CoerceEffectiveDate', () => {
-        it('formats bounded, open-start, open-end, and unbounded windows cleanly', () => {
-            expect(FormatEffectiveWindow('2024-01-01', '2024-12-31')).toBe('Effective 2024-01-01 to 2024-12-31');
-            expect(FormatEffectiveWindow(new Date('2025-01-01T00:00:00Z'), null)).toBe('Effective from 2025-01-01');
-            expect(FormatEffectiveWindow(null, new Date('2024-12-31T23:59:59Z'))).toBe('Effective until 2024-12-31');
+        it('Finding 255: formats bounded, open-start, open-end, and offset instants in explicit UTC with time', () => {
+            expect(FormatEffectiveWindow('2024-01-01', '2024-12-31')).toBe(
+                'Effective 2024-01-01T00:00:00Z to 2024-12-31T00:00:00Z',
+            );
+            expect(FormatEffectiveWindow(new Date('2025-01-01T00:00:00Z'), null)).toBe(
+                'Effective from 2025-01-01T00:00:00Z',
+            );
+            expect(FormatEffectiveWindow(null, new Date('2024-12-31T23:59:59Z'))).toBe(
+                'Effective until 2024-12-31T23:59:59Z',
+            );
+            expect(FormatEffectiveWindow('2025-01-01T00:00:00+10:00', null)).toBe(
+                'Effective from 2024-12-31T14:00:00Z',
+            );
             expect(FormatEffectiveWindow(null, null)).toBeNull();
             expect(CoerceEffectiveDate('not-a-date')).toBeNull();
         });
@@ -351,7 +405,7 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
         const pastContext = await CanonGraphEngine.Instance.CanonContext('Active Member', { AsOfDate: '2024-06-15' }, analyst);
         const prompt = GraphEngine.Instance.DescribeForPrompt(pastContext);
         expect(prompt).toContain('Active Member 2024');
-        expect(prompt).toContain('Effective 2024-01-01 to 2024-12-31');
+        expect(prompt).toContain('Effective 2024-01-01T00:00:00Z to 2024-12-31T23:59:59.999Z');
         expect(prompt).not.toContain('Active Member 2025+');
     });
 
@@ -387,7 +441,7 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
 
         // 3. DescribeForPrompt MUST NOT show effective window
         const prompt = GraphEngine.Instance.DescribeForPrompt({ Nodes: [currentView], Edges: [] });
-        expect(prompt).not.toContain('Effective from 2025-01-01');
+        expect(prompt).not.toContain('Effective from 2025-01-01T00:00:00Z');
 
         // 4. ExplainConcept MUST NOT leak dates to restricted user
         const explained = await CanonGraphEngine.Instance.ExplainConcept('Active Member 2025+', restricted);
@@ -412,7 +466,26 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
         });
         expect(restrictedDoc).toContain('Active Member 2024');
         expect(restrictedDoc).not.toContain('Active Member 2025+');
-        expect(restrictedDoc).not.toContain('Effective 2024-01-01 to 2024-12-31');
+        expect(restrictedDoc).not.toContain('Effective 2024-01-01T00:00:00Z');
+
+        // 7. Finding 250: if a concept is NOT in GraphEngine.Instance.Concepts and FLS hides the date fields,
+        //    FilterNodesForUser MUST fail closed (hide it) rather than treating missing bounds as always-effective!
+        const uncachedExpiredId = '77777777-7777-4777-8777-777777777799';
+        provider.Rows['MJ: Graph Concepts'].push({
+            ID: uncachedExpiredId,
+            GraphID: IDS.GraphCanon,
+            Name: 'Uncached Expired Concept',
+            ConceptType: 'Term',
+            Description: 'Added after GraphEngine load',
+            Status: 'Approved',
+            EffectiveFrom: new Date('2020-01-01T00:00:00.000Z'),
+            EffectiveTo: new Date('2020-12-31T23:59:59.999Z'),
+        });
+        const uncachedVisible = await GraphEngine.Instance.FilterNodesForUser(
+            [{ EntityName: 'MJ: Graph Concepts', RecordID: uncachedExpiredId }],
+            restricted,
+        );
+        expect(uncachedVisible.size).toBe(0);
     });
 
     it('applies AsOfDate in ResolveConceptsSemantic BEFORE classification and CoverageScore', async () => {
@@ -447,6 +520,24 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
         });
         expect(invalidSem.Status).toBe('NoMatch');
         expect(invalidSem.CoverageScore).toBe(0);
+
+        // Finding 254: semantic provider requests widened TopK when expired/future concepts exist in readable graphs
+        const topKSpy = vi.fn().mockImplementation(async (params: { TopK: number }) => ({
+            Ok: true,
+            Hits: [
+                { ConceptID: CONCEPT_LEGACY_ID, GraphID: IDS.GraphCanon, Score: 0.95 },
+                { ConceptID: CONCEPT_FUTURE_ID, GraphID: IDS.GraphCanon, Score: 0.92 },
+                { ConceptID: CONCEPT_CURRENT_ID, GraphID: IDS.GraphCanon, Score: 0.9 },
+            ].slice(0, params.TopK),
+        }));
+        CanonGraphEngine.RegisterSemanticSearchProvider({ SearchConcepts: topKSpy });
+        const top1 = await CanonGraphEngine.Instance.ResolveConceptsSemantic('active membership', analyst, provider, {
+            TopK: 1,
+        });
+        expect(topKSpy.mock.calls[0][0].TopK).toBeGreaterThan(1);
+        expect(top1.Status).toBe('Matched');
+        expect(top1.Matches).toHaveLength(1);
+        expect(top1.Matches[0].Node.RecordID).toBe(CONCEPT_CURRENT_ID);
     });
 
     it('filters concepts and renders effective window in RenderCanonDocument for readable principals', async () => {
@@ -455,7 +546,7 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
             AsOfDate: '2024-06-15',
         });
         expect(doc2024).toContain('### Active Member 2024');
-        expect(doc2024).toContain('Effective 2024-01-01 to 2024-12-31');
+        expect(doc2024).toContain('Effective 2024-01-01T00:00:00Z to 2024-12-31T23:59:59.999Z');
         expect(doc2024).toContain('### Evergreen Term');
         expect(doc2024).not.toContain('### Active Member 2025+');
 
@@ -463,7 +554,7 @@ describe('Effective dates in GraphEngine & CanonGraphEngine (D16)', () => {
             GraphName: 'MJ Canon',
         });
         expect(docToday).toContain('### Active Member 2025+');
-        expect(docToday).toContain('Effective from 2025-01-01');
+        expect(docToday).toContain('Effective from 2025-01-01T00:00:00Z');
         expect(docToday).toContain('### Evergreen Term');
         expect(docToday).not.toContain('### Active Member 2024');
     });

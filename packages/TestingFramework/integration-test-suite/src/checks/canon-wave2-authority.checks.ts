@@ -39,6 +39,10 @@ import {
     RunCleanups,
     SeedConcept,
 } from './canon-wave1b-extraction.fixtures';
+import {
+    CreateRestrictedRoleAndUser,
+    EnableTemporaryFieldDenials,
+} from './canon-wave2-security.fixtures';
 
 export const CANON_WAVE2_AUTHORITY_BUNDLE = 'canon-wave2-authority';
 const BUNDLE = CANON_WAVE2_AUTHORITY_BUNDLE;
@@ -158,6 +162,7 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             let failed = false;
             try {
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const s = randomUUID().slice(0, 8);
                 const lookups = await loadAuthoritySeedLookups(ctx);
                 const graph = await CreateFixtureGraph(ctx, cleanups, `w2a1-${s}`);
@@ -212,8 +217,6 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                     Status: 'Approved',
                 });
 
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-
                 const rankings = await CanonGraphEngine.Instance.RankSourcesForConcepts(
                     {
                         ConceptIDs: [conceptScoring.ID, conceptEligibility.ID],
@@ -253,6 +256,44 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                 );
                 AssertEqual(rankings[1].RankedSources[1].Label, 'Source A', 'Source A must rank second for Membership Eligibility');
                 AssertEqual(rankings[1].RankedSources[1].Rank, lookups.Reference.Rank, 'Source A must stay at Reference rank for Eligibility (no flattening)');
+
+                // Finding 241: AudienceReaders intersection when one reader cannot read MJ: Content Sources
+                const noSourceReader = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `W2A1_${s}`,
+                    ReadEntities: [
+                        'MJ: Graphs',
+                        'MJ: Graph Concepts',
+                        'MJ: Graph Edges',
+                        'MJ: Graph Authority Tiers',
+                        'MJ: Graph Types',
+                        'MJ: Graph Edge Types',
+                        'MJ: Content Items',
+                    ],
+                    GraphGrantIDs: [graph.ID],
+                });
+                const audienceRankings = await CanonGraphEngine.Instance.RankSourcesForConcepts(
+                    {
+                        ConceptIDs: [conceptScoring.ID],
+                        Sources: [
+                            { ContentSourceID: fixtureA.Source.ID, Label: 'Source A' },
+                            { ContentSourceID: fixtureB.Source.ID, Label: 'Source B' },
+                        ],
+                        GraphNameOrID: graph.ID,
+                        AudienceReaders: [noSourceReader.User],
+                        Provider: ctx.Provider,
+                    },
+                    ctx.User,
+                    ctx.Provider,
+                );
+                AssertEqual(audienceRankings.length, 1, 'Expected one audience ranking for Competition Scoring');
+                Assert(
+                    audienceRankings[0].RankedSources.every((r) => r.Rank !== lookups.Bylaws.Rank),
+                    'AudienceReaders with a reader who cannot see Content Sources must not grant Bylaws rank',
+                );
+                Assert(
+                    !JSON.stringify(audienceRankings).includes('Bylaws'),
+                    'AudienceReaders ranking must not leak Bylaws tier from unreadable Content Source edge',
+                );
             } catch (err) {
                 failed = true;
                 throw err;
@@ -270,6 +311,7 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             let failed = false;
             try {
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const s = randomUUID().slice(0, 8);
                 const lookups = await loadAuthoritySeedLookups(ctx);
                 const graph = await CreateFixtureGraph(ctx, cleanups, `w2a2-${s}`);
@@ -354,8 +396,6 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                     Status: 'Approved',
                 });
 
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
-
                 // Verify demotion (edge lower than default wins)
                 const demoted = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
                     {
@@ -416,6 +456,50 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                 AssertEqual(inherited.ResolutionSource, 'InheritedContentSourceEdge', 'Child concept must inherit authority from visible ParentID');
                 AssertEqual(inherited.ConceptHop, 1, 'Parent concept inheritance must report ConceptHop = 1');
                 AssertEqual(inherited.AuthorityTier, 'Board Policy', 'Inherited tier must match parent concept edge tier');
+
+                // Finding 241: Restricted reader who cannot see parentConcept via real DB RLS gets no inherited rank and no parent label
+                const hiddenAncestorReader = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `W2A2_${s}`,
+                    ReadEntities: [
+                        'MJ: Graphs',
+                        'MJ: Graph Concepts',
+                        'MJ: Graph Edges',
+                        'MJ: Graph Authority Tiers',
+                        'MJ: Graph Types',
+                        'MJ: Graph Edge Types',
+                        'MJ: Content Sources',
+                        'MJ: Content Items',
+                    ],
+                    RlsFiltersByEntity: {
+                        'MJ: Graph Concepts': `Name NOT LIKE 'Governance Umbrella %'`,
+                    },
+                    GraphGrantIDs: [graph.ID],
+                });
+                const restrictedInherited = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
+                    {
+                        ConceptID: childConcept.ID,
+                        Source: { ContentSourceID: referenceDefaultFixture.Source.ID },
+                        GraphNameOrID: graph.ID,
+                        Provider: ctx.Provider,
+                    },
+                    hiddenAncestorReader.User,
+                    ctx.Provider,
+                );
+                AssertEqual(
+                    restrictedInherited.ResolutionSource,
+                    'SourceDefault',
+                    'Reader denied parent concept by RLS must fall back to SourceDefault (no inherited rank)',
+                );
+                AssertEqual(
+                    restrictedInherited.Rank,
+                    lookups.Reference.Rank,
+                    'Reader denied parent concept by RLS must get Reference default rank, not parent Board Policy',
+                );
+                const serializedHidden = JSON.stringify(restrictedInherited);
+                Assert(
+                    !serializedHidden.includes('Governance Umbrella') && !serializedHidden.includes('Board Policy'),
+                    'Reader denied parent concept by RLS must receive neither parent name nor parent tier label',
+                );
             } catch (err) {
                 failed = true;
                 throw err;
@@ -433,6 +517,7 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
             const cleanups: CleanupFn[] = [];
             let failed = false;
             try {
+                await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
                 const s = randomUUID().slice(0, 8);
                 const lookups = await loadAuthoritySeedLookups(ctx);
                 const graph = await CreateFixtureGraph(ctx, cleanups, `w2a3-${s}`);
@@ -452,8 +537,6 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                     Description: 'Concept for AuthoritativeFor validation checks.',
                     ConceptTypeID: lookups.PolicyConceptTypeID,
                 });
-
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 // 1. Reversed endpoint (GraphConcept -> ContentSource) MUST be rejected by MJGraphEdgeEntityServer
                 const invalidEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
@@ -480,8 +563,6 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                     AuthorityTierID: lookups.Bylaws.ID,
                     Status: 'Proposed',
                 });
-
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const defaultResolved = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
                     {
@@ -511,7 +592,6 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                 // 3. Approve the edge and verify GraphEngine.GetEdges hydrates AuthorityTierID, AuthorityTier, AuthorityTierRank
                 proposedEdge.Status = 'Approved';
                 Assert(await proposedEdge.Save(), `Approving AuthoritativeFor edge failed: ${proposedEdge.LatestResult?.CompleteMessage}`);
-                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const hydratedEdges = await GraphEngine.Instance.GetEdges(
                     graph.Name,
@@ -527,6 +607,65 @@ export const CanonWave2AuthorityChecks: NamedCheck[] = [
                 );
                 AssertEqual(hydratedEdges[0].AuthorityTier, 'Bylaws', 'Hydrated AuthorityTier must be Bylaws');
                 AssertEqual(hydratedEdges[0].AuthorityTierRank, lookups.Bylaws.Rank, 'Hydrated AuthorityTierRank must match Bylaws rank');
+
+                // 4. Finding 241 & 242: Reader denied MJ: Graph Edges.AuthorityTierID via real DB FLS
+                const flsReader = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `W2A3_${s}`,
+                    ReadEntities: [
+                        'MJ: Graphs',
+                        'MJ: Graph Concepts',
+                        'MJ: Graph Edges',
+                        'MJ: Graph Authority Tiers',
+                        'MJ: Graph Types',
+                        'MJ: Graph Edge Types',
+                        'MJ: Content Sources',
+                        'MJ: Content Items',
+                    ],
+                    GraphGrantIDs: [graph.ID],
+                });
+                await EnableTemporaryFieldDenials(ctx, cleanups, {
+                    EntityName: 'MJ: Graph Edges',
+                    RoleID: flsReader.RoleID,
+                    DeniedFieldNames: ['AuthorityTierID'],
+                });
+
+                const flsEdges = await GraphEngine.Instance.GetEdges(
+                    graph.Name,
+                    { EntityName: 'MJ: Graph Concepts', RecordID: concept.ID },
+                    { Direction: 'In', EdgeTypes: [AUTHORITATIVE_FOR_EDGE_TYPE] },
+                    flsReader.User,
+                    ctx.Provider,
+                );
+                AssertEqual(flsEdges.length, 1, 'FLS-denied reader still sees the approved edge itself');
+                AssertEqual(flsEdges[0].AuthorityTierID, null, 'FLS-denied reader must receive AuthorityTierID=null');
+                AssertEqual(flsEdges[0].AuthorityTier, null, 'FLS-denied reader must receive AuthorityTier=null');
+                AssertEqual(flsEdges[0].AuthorityTierRank, null, 'FLS-denied reader must receive AuthorityTierRank=null');
+
+                const flsResolved = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
+                    {
+                        ConceptID: concept.ID,
+                        Source: { ContentSourceID: fixture.Source.ID },
+                        GraphNameOrID: graph.ID,
+                        Provider: ctx.Provider,
+                    },
+                    flsReader.User,
+                    ctx.Provider,
+                );
+                AssertEqual(
+                    flsResolved.AuthorityTier,
+                    'Reference',
+                    'FLS-denied reader must rank at source default Reference (Finding 242)',
+                );
+                AssertEqual(flsResolved.Rank, lookups.Reference.Rank, 'FLS-denied reader must receive Reference rank');
+                AssertEqual(
+                    flsResolved.ResolutionSource,
+                    'ContentSourceEdge',
+                    'FLS-denied edge with source default must keep its edge label (Finding 242)',
+                );
+                Assert(
+                    !JSON.stringify(flsResolved).includes('Bylaws'),
+                    'FLS-denied reader must never see hidden Bylaws tier in authority output',
+                );
             } catch (err) {
                 failed = true;
                 throw err;

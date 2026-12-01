@@ -12,6 +12,7 @@ import {
 } from '../../../graph/BaseGraphEdgeProvider';
 import { CanonMemberAdapterRegistry } from '../../../graph/canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from '../../../graph/canon-members/CoreCanonMemberAdapters';
+import { GraphEngine } from '../../../graph/GraphEngine';
 import { ComponentMetadataEdgeProvider } from '../../../graph/providers/ComponentMetadataEdgeProvider';
 import { ActionMetadataEdgeProvider } from '../../../graph/providers/ActionMetadataEdgeProvider';
 import { AISkillMetadataEdgeProvider } from '../../../graph/providers/AISkillMetadataEdgeProvider';
@@ -71,6 +72,7 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
     beforeEach(() => {
         vi.restoreAllMocks();
         LoadCoreCanonMemberAdapters();
+        GraphEngine.Instance.InvalidateComponentReadIndex();
     });
 
     it('ComponentMetadataEdgeProvider projects Reads (Entity & approved Query) and Composes, hiding stale/unapproved components (D20/D55)', async () => {
@@ -327,5 +329,212 @@ describe('Canon Wave 2 Slice 2.1 — U2 Derived Edge Providers & D22 Tags', () =
         expect(edges[0].Target.EntityName).toBe('MJ: Tags');
         expect(edges[0].Target.RecordID).toBe(activeTagId);
         expect(edges[0].Weight).toBe(0.9);
+    });
+
+    it('Finding 230: ComponentMetadataEdgeProvider reaches components past the 200th row and refreshes on index invalidation', async () => {
+        const targetCompId = '30000000-0000-4000-8000-000000000215';
+        const compRows: Array<Record<string, unknown>> = [];
+        for (let i = 1; i <= 215; i++) {
+            const hex = String(i).padStart(12, '0');
+            const id = `30000000-0000-4000-8000-${hex}`;
+            const spec = i === 215 ? JSON.stringify({ dataRequirements: { entities: [{ name: 'Orders' }] } }) : JSON.stringify({ dataRequirements: { entities: [] } });
+            compRows.push({
+                ID: id,
+                Name: `Comp_${i}`,
+                Title: `Comp ${i}`,
+                Namespace: 'Scale',
+                Status: 'Published',
+                ApprovalStatus: 'Approved',
+                ApprovedFingerprint: null,
+                ApprovedAt: new Date('2026-01-01T00:00:00Z'),
+                ApprovedByUserID: TEST_USER.ID,
+                Specification: spec,
+                Version: '1.0.0',
+            });
+        }
+
+        const provider = makeProvider((params) => {
+            if (params.EntityName === 'MJ: Components') {
+                // Respect StartRow/MaxRows paging and [ID] IN (...) filters
+                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                let rows = compRows;
+                if (filter.includes('[ID] IN')) {
+                    const wanted = new Set(Array.from(filter.matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase()));
+                    rows = compRows.filter((r) => wanted.has(String(r.ID).toLowerCase()));
+                } else {
+                    const start = params.StartRow ?? 0;
+                    const max = params.MaxRows ?? 200;
+                    rows = compRows.slice(start, start + max);
+                }
+                return ok(rows);
+            }
+            return ok([]);
+        });
+
+        const edgeProvider = new ComponentMetadataEdgeProvider();
+        const ctx: GraphProviderContext = { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: provider };
+        const edges = await edgeProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            ctx,
+        );
+        expect(edges.map((e) => e.Source.RecordID)).toEqual([targetCompId]);
+
+        // After changing spec and invalidating the read index, new entity reference is picked up
+        compRows[214] = { ...compRows[214], Specification: JSON.stringify({ dataRequirements: { entities: [] } }) };
+        GraphEngine.Instance.InvalidateComponentReadIndex();
+        const afterInvalidate = await edgeProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            ctx,
+        );
+        expect(afterInvalidate).toHaveLength(0);
+    });
+
+    it('Finding 231: FlowAgentEdgeProvider hides IsRestricted, ACL-denied, and other-user derived agents; AISkillMetadataEdgeProvider hides ACL-denied skills', async () => {
+        const flowTypeId = '60000000-0000-4000-8000-000000000001';
+        const openAgentId = '60000000-0000-4000-8000-000000000030';
+        const restrictedAgentId = '60000000-0000-4000-8000-000000000031';
+        const aclDeniedAgentId = '60000000-0000-4000-8000-000000000032';
+        const derivedOtherOwnerId = '60000000-0000-4000-8000-000000000033';
+        const openSkillId = '50000000-0000-4000-8000-000000000030';
+        const aclDeniedSkillId = '50000000-0000-4000-8000-000000000031';
+        const actionId = '60000000-0000-4000-8000-000000000040';
+        const otherUserId = '20000000-0000-4000-8000-000000000099';
+
+        const provider = makeProvider((params) => {
+            if (params.EntityName === 'MJ: AI Agent Types') {
+                return ok([{ ID: flowTypeId, Name: 'Flow', DriverClass: 'FlowAgentType' }]);
+            }
+            if (params.EntityName === 'MJ: AI Agent Steps') {
+                return ok([
+                    { ID: 'st-open', AgentID: openAgentId, Name: 'Open', StepType: 'Action', ActionID: actionId, SubAgentID: null, Status: 'Active' },
+                    { ID: 'st-res', AgentID: restrictedAgentId, Name: 'Restricted', StepType: 'Action', ActionID: actionId, SubAgentID: null, Status: 'Active' },
+                    { ID: 'st-acl', AgentID: aclDeniedAgentId, Name: 'ACL Denied', StepType: 'Action', ActionID: actionId, SubAgentID: null, Status: 'Active' },
+                    { ID: 'st-der', AgentID: derivedOtherOwnerId, Name: 'Derived', StepType: 'Action', ActionID: actionId, SubAgentID: null, Status: 'Active' },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Agents') {
+                return ok([
+                    { ID: openAgentId, Name: 'Open Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: null, BaseAgentID: null },
+                    { ID: restrictedAgentId, Name: 'Secret Restricted Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: true, OwnerUserID: TEST_USER.ID, BaseAgentID: null },
+                    { ID: aclDeniedAgentId, Name: 'Executive Only Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: otherUserId, BaseAgentID: null },
+                    { ID: derivedOtherOwnerId, Name: 'Personal Derived Flow', TypeID: flowTypeId, Status: 'Active', IsRestricted: false, OwnerUserID: otherUserId, BaseAgentID: openAgentId },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Agent Permissions') {
+                return ok([
+                    { ID: 'ap-1', AgentID: aclDeniedAgentId, UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Skill Actions') {
+                return ok([
+                    { ID: 'sa-open', SkillID: openSkillId, ActionID: actionId, Role: 'Primary', ExposeToModel: true },
+                    { ID: 'sa-denied', SkillID: aclDeniedSkillId, ActionID: actionId, Role: 'Primary', ExposeToModel: true },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Skills') {
+                return ok([
+                    { ID: openSkillId, Name: 'Open Skill', Status: 'Active', CreatedByUserID: null, CanonApprovedAt: null, CanonApprovedByUserID: null },
+                    { ID: aclDeniedSkillId, Name: 'Private Exec Skill', Status: 'Active', CreatedByUserID: otherUserId, CanonApprovedAt: null, CanonApprovedByUserID: null },
+                ]);
+            }
+            if (params.EntityName === 'MJ: AI Skill Permissions') {
+                return ok([
+                    { ID: 'sp-1', SkillID: aclDeniedSkillId, UserID: otherUserId, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+                ]);
+            }
+            if (params.EntityName === 'MJ: Actions') {
+                return ok([
+                    { ID: actionId, Name: 'Approve Order', Status: 'Active', Type: 'Custom', Code: null, RuntimeActionConfiguration: null, CodeApprovalStatus: 'Approved', CodeApprovedAt: null, CodeApprovedByUserID: null },
+                ]);
+            }
+            return ok([]);
+        });
+
+        const flowProvider = new FlowAgentEdgeProvider();
+        const flowEdges = await flowProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Actions', RecordID: actionId }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: provider },
+        );
+        expect(flowEdges.map((e) => e.Source.RecordID)).toEqual([openAgentId]);
+        expect(JSON.stringify(flowEdges)).not.toContain('Secret Restricted Flow');
+        expect(JSON.stringify(flowEdges)).not.toContain('Executive Only Flow');
+        expect(JSON.stringify(flowEdges)).not.toContain('Personal Derived Flow');
+
+        const skillProvider = new AISkillMetadataEdgeProvider();
+        const skillEdges = await skillProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Actions', RecordID: actionId }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: provider },
+        );
+        expect(skillEdges.map((e) => e.Source.RecordID)).toEqual([openSkillId]);
+        expect(JSON.stringify(skillEdges)).not.toContain('Private Exec Skill');
+    });
+
+    it('Finding 234: TagEdgeProvider inward expansion from a tag emits Canon member entities only and excludes non-member business records', async () => {
+        const tagId = '70000000-0000-4000-8000-000000000020';
+        const conceptId = '70000000-0000-4000-8000-000000000021';
+        const orderRecordId = '70000000-0000-4000-8000-000000000022';
+
+        const capturedFilters: string[] = [];
+        const provider = makeProvider((params) => {
+            if (params.EntityName === 'MJ: Tagged Items') {
+                capturedFilters.push(typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '');
+                return ok([
+                    { ID: 'ti-concept', TagID: tagId, EntityID: ENT_IDS.Concepts, RecordID: conceptId, Weight: 0.9, Entity: 'MJ: Graph Concepts' },
+                    { ID: 'ti-order', TagID: tagId, EntityID: ENT_IDS.Orders, RecordID: orderRecordId, Weight: 0.9, Entity: 'Orders' },
+                ]);
+            }
+            if (params.EntityName === 'MJ: Tags') {
+                return ok([{ ID: tagId, Name: 'priority', DisplayName: 'Priority', Status: 'Active' }]);
+            }
+            return ok([]);
+        });
+
+        const tagProvider = new TagEdgeProvider();
+        const inwardEdges = await tagProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Tags', RecordID: tagId }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: provider },
+        );
+        expect(inwardEdges).toHaveLength(1);
+        expect(inwardEdges[0].Source.EntityName).toBe('MJ: Graph Concepts');
+        expect(inwardEdges[0].Source.RecordID).toBe(conceptId);
+        // SQL filter must scope EntityID to registered Canon member entities
+        expect(capturedFilters[0]).toContain('[EntityID] IN');
+        expect(capturedFilters[0]).not.toContain(ENT_IDS.Orders);
+    });
+
+    it('Finding 235 & 238: failed RunView logs via LogError and FlowAgentEdgeProvider caches MJ: AI Agent Types across hops', async () => {
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const failingProvider = makeProvider(() => ({
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: 'simulated DB error',
+            UserViewRunID: '',
+        }));
+        const actionProvider = new ActionMetadataEdgeProvider();
+        const failedEdges = await actionProvider.GetEdges(
+            { Nodes: [{ EntityName: 'MJ: Entities', RecordID: ENT_IDS.Orders }], Direction: 'In' },
+            { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: failingProvider },
+        );
+        expect(failedEdges).toEqual([]);
+        expect(errSpy).toHaveBeenCalled();
+
+        // Finding 238: FlowAgentType IDs queried once per provider across repeated hops
+        let typeQueries = 0;
+        const flowTypeId = '60000000-0000-4000-8000-000000000001';
+        const cachingProvider = makeProvider((params) => {
+            if (params.EntityName === 'MJ: AI Agent Types') {
+                typeQueries++;
+                return ok([{ ID: flowTypeId, Name: 'Flow', DriverClass: 'FlowAgentType' }]);
+            }
+            return ok([]);
+        });
+        const flowProvider = new FlowAgentEdgeProvider();
+        const ctx: GraphProviderContext = { Graph: TEST_GRAPH, Config: {}, User: TEST_USER, Provider: cachingProvider };
+        await flowProvider.GetEdges({ Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-1' }], Direction: 'In' }, ctx);
+        await flowProvider.GetEdges({ Nodes: [{ EntityName: 'MJ: Actions', RecordID: 'a-2' }], Direction: 'In' }, ctx);
+        expect(typeQueries).toBe(1);
     });
 });

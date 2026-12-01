@@ -1,13 +1,14 @@
-import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { LogError, RunView } from '@memberjunction/core';
+import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJComponentDependencyEntityType, MJComponentEntityType } from '../../generated/entities/__mj';
+import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
 import {
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
     type BaseCanonMemberAdapter,
     type CanonMemberEvaluation,
-    type CanonMemberFieldBag,
+    type CanonMemberFieldValue,
     type StaleMemberPolicy,
 } from '../canon-members/BaseCanonMemberAdapter';
 import { CanonFingerprintRecording } from '../canon-members/CanonFingerprintRecording';
@@ -15,6 +16,7 @@ import { CanonMemberAdapterRegistry } from '../canon-members/CanonMemberAdapterR
 import { LoadCoreCanonMemberAdapters } from '../canon-members/CoreCanonMemberAdapters';
 import {
     BaseGraphEdgeProvider,
+    BuildSqlInClause,
     FormatGraphNodeKey,
     MatchesEdgeTypeFilter,
     ResolveMaxRowsPerStep,
@@ -24,6 +26,7 @@ import {
     type GraphProviderContext,
     type GraphSnapshotRecord,
 } from '../BaseGraphEdgeProvider';
+import { GraphEngine, ParseComponentSpecificationRefs, type ParsedComponentSpecRefs } from '../GraphEngine';
 
 /** Configuration for {@link ComponentMetadataEdgeProvider}. */
 export interface ComponentMetadataEdgeProviderConfig {
@@ -31,15 +34,16 @@ export interface ComponentMetadataEdgeProviderConfig {
     MaxRowsPerStep?: number;
 }
 
+const PROVIDER_NAME = 'ComponentMetadataEdgeProvider';
 const COMPONENTS_ENTITY = 'MJ: Components';
 const COMPONENT_DEPENDENCIES_ENTITY = 'MJ: Component Dependencies';
 const ENTITIES_ENTITY = 'MJ: Entities';
 const QUERIES_ENTITY = 'MJ: Queries';
 const COMPONENT_READS_WEIGHT = 0.8; // Matches QueryMetadataEdgeProvider Reads weight
 const COMPONENT_COMPOSES_WEIGHT = 0.9; // Matches QueryMetadataEdgeProvider Composes weight
+const COMPONENT_ID_BATCH_SIZE = 200; // Chunk size for [ID] IN (...) lookups so >200 matches are never dropped
 
-type ComponentSpecRow = Pick<
-    MJComponentEntityType,
+type ComponentSpecField =
     | 'ID'
     | 'Name'
     | 'Title'
@@ -50,21 +54,89 @@ type ComponentSpecRow = Pick<
     | 'ApprovedAt'
     | 'ApprovedByUserID'
     | 'Specification'
-    | 'Version'
->;
+    | 'Version';
+
+const COMPONENT_SPEC_FIELDS: ComponentSpecField[] = [
+    'ID',
+    'Name',
+    'Title',
+    'Namespace',
+    'Status',
+    'ApprovalStatus',
+    'ApprovedFingerprint',
+    'ApprovedAt',
+    'ApprovedByUserID',
+    'Specification',
+    'Version',
+];
+
+/** Plain-object `MJ: Components` row assignable to `CanonMemberFieldBag` without casts (Finding 236). */
+type ComponentSpecRow = {
+    [K in ComponentSpecField]: MJComponentEntityType[K];
+} & { readonly [key: string]: CanonMemberFieldValue };
 
 type ComponentDepRow = Pick<MJComponentDependencyEntityType, 'ComponentID' | 'DependencyComponentID'>;
-
-interface ParsedSpecRefs {
-    readonly EntityNames: string[];
-    readonly QueryRefs: Array<{ readonly Name: string; readonly CategoryPath?: string }>;
-}
 
 interface AdmittedComponent {
     readonly Row: ComponentSpecRow;
     readonly Status: 'Approved' | 'Proposed';
     readonly IsStale: boolean;
     readonly StaleWarning?: string;
+}
+
+interface QueryLookupCache {
+    readonly Source: readonly MJQueryEntityExtended[];
+    readonly ByNameAndCategory: Map<string, MJQueryEntityExtended>;
+    readonly ByName: Map<string, MJQueryEntityExtended>;
+    readonly ById: UUIDMap<MJQueryEntityExtended>;
+}
+
+let cachedQueryLookup: QueryLookupCache | null = null;
+
+function getQueryLookup(): QueryLookupCache {
+    const queries = QueryEngine.Instance.Queries ?? [];
+    if (cachedQueryLookup && cachedQueryLookup.Source === queries) {
+        return cachedQueryLookup;
+    }
+    const byNameAndCategory = new Map<string, MJQueryEntityExtended>();
+    const byName = new Map<string, MJQueryEntityExtended>();
+    const byId = new UUIDMap<MJQueryEntityExtended>();
+    for (const q of queries) {
+        if (q.ID) {
+            byId.Set(q.ID, q);
+        }
+        const nameLower = q.Name?.trim().toLowerCase();
+        if (!nameLower) {
+            continue;
+        }
+        if (!byName.has(nameLower)) {
+            byName.set(nameLower, q);
+        }
+        const catLower = q.CategoryPath?.trim().toLowerCase();
+        if (catLower) {
+            const key = `${catLower}\0${nameLower}`;
+            if (!byNameAndCategory.has(key)) {
+                byNameAndCategory.set(key, q);
+            }
+        }
+    }
+    cachedQueryLookup = { Source: queries, ByNameAndCategory: byNameAndCategory, ByName: byName, ById: byId };
+    return cachedQueryLookup;
+}
+
+function findQueryBySpecRef(lookup: QueryLookupCache, name: string, categoryPath?: string): MJQueryEntityExtended | undefined {
+    const targetLower = name.trim().toLowerCase();
+    if (!targetLower) {
+        return undefined;
+    }
+    const catLower = categoryPath?.trim().toLowerCase();
+    if (catLower) {
+        const exact = lookup.ByNameAndCategory.get(`${catLower}\0${targetLower}`);
+        if (exact) {
+            return exact;
+        }
+    }
+    return lookup.ByName.get(targetLower);
 }
 
 /**
@@ -74,9 +146,14 @@ interface AdmittedComponent {
  * `Specification` JSON) and `Composes` (`MJ: Components` -> `MJ: Components`, from
  * `MJ: Component Dependencies`), gated by {@link ComponentCanonMemberAdapter} (D20/D55) and
  * {@link QueryCanonMemberAdapter} + `UserCanRun` so unapproved, rejected, or hidden-stale components
- * never enter Canon traversals. Every read executes as `ctx.User` with bounded `MaxRows`.
+ * never enter Canon traversals.
+ *
+ * Inbound lookups from `MJ: Entities` or `MJ: Queries` resolve candidate component IDs from the
+ * engine-cached {@link ComponentReadLookupIndex} (`GraphEngine.Instance.GetComponentReadIndex`,
+ * invalidated by `MJ: Components` entity events — Finding 230) with zero per-hop spec scans and zero
+ * 200-row cap, then load those candidate rows strictly as `ctx.User`.
  */
-@RegisterClass(BaseGraphEdgeProvider, 'ComponentMetadataEdgeProvider')
+@RegisterClass(BaseGraphEdgeProvider, PROVIDER_NAME)
 export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<ComponentMetadataEdgeProviderConfig> {
     public override async GetEdges(
         request: GraphEdgeRequest,
@@ -136,101 +213,156 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
         const admittedCache = new UUIDMap<AdmittedComponent | null>();
 
         if (needReadsOut || needReadsIn) {
-            const candidateComponents = await this.loadCandidateComponents(
-                needReadsIn ? null : componentIds,
-                includeProposed,
-                maxRows,
-                ctx,
-            );
-            const admittedList = await this.admitComponents(
-                candidateComponents,
-                componentAdapter,
-                includeProposed,
-                stalePolicy,
-                admittedCache,
-                ctx,
-            );
-            for (const item of admittedList) {
-                const refs = parseComponentSpecRefs(item.Row.Specification);
-                const compInFrontier = componentIds.Has(item.Row.ID);
-                const compNode: GraphNodeRef = {
-                    EntityName: COMPONENTS_ENTITY,
-                    EntityID: compMetaId,
-                    RecordID: item.Row.ID,
-                };
-                const sKey = FormatGraphNodeKey(compNode.EntityID ?? compNode.EntityName, compNode.RecordID);
-
-                // Component -> Entity (Reads)
-                const seenEntityIds = new UUIDSet();
-                for (const entName of refs.EntityNames) {
-                    const ent = ctx.Provider.EntityByName(entName);
-                    if (!ent || seenEntityIds.Has(ent.ID)) {
-                        continue;
-                    }
-                    seenEntityIds.Add(ent.ID);
-                    const matchesFrontier =
-                        (wantOut && compInFrontier) || (wantIn && entityIds.Has(ent.ID));
-                    if (!matchesFrontier) {
-                        continue;
-                    }
-                    const targetNode: GraphNodeRef = {
-                        EntityName: ENTITIES_ENTITY,
-                        EntityID: entMetaId,
-                        RecordID: ent.ID,
-                    };
-                    const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-                    edges.push(buildComponentEdge(
-                        `derived:ComponentMetadataEdgeProvider:Reads:${sKey}:${tKey}`,
-                        ctx.Graph.Name,
-                        'Reads',
-                        'Read By',
-                        compNode,
-                        targetNode,
-                        COMPONENT_READS_WEIGHT,
-                        `Component ${item.Row.Name} reads entity ${ent.Name}`,
-                        { EntityID: ent.ID, EntityName: ent.Name },
-                        item,
-                    ));
+            const queryLookup = getQueryLookup();
+            const candidateIds = new UUIDSet();
+            if (needReadsOut) {
+                for (const id of componentIds) {
+                    candidateIds.Add(id);
                 }
-
-                // Component -> Query (Reads)
-                const seenQueryIds = new UUIDSet();
-                for (const qRef of refs.QueryRefs) {
-                    const query = findQueryBySpecRef(qRef.Name, qRef.CategoryPath);
-                    if (!query || seenQueryIds.Has(query.ID)) {
-                        continue;
-                    }
-                    seenQueryIds.Add(query.ID);
-                    const matchesFrontier =
-                        (wantOut && compInFrontier) || (wantIn && queryIds.Has(query.ID));
-                    if (!matchesFrontier || !query.UserCanRun(ctx.User).canRun) {
-                        continue;
-                    }
-                    if (queryAdapter) {
-                        const qEval = await queryAdapter.Evaluate(query);
-                        CanonFingerprintRecording.Instance.RequestIfNeeded(qEval, QUERIES_ENTITY, query.ID, ctx.Provider);
-                        if (!IsCanonStateAdmitted(qEval.State, { IncludeProposed: includeProposed, StaleMemberPolicy: stalePolicy })) {
-                            continue;
+            }
+            let cachedRefsByCompId: UUIDMap<ParsedComponentSpecRefs> | null = null;
+            if (needReadsIn) {
+                // Finding 230: O(1) lookup from the engine-cached inverted component index (no whole-table scan, no 200-cap).
+                const readIndex = await GraphEngine.Instance.GetComponentReadIndex(ctx.Provider, ctx.User);
+                if (readIndex) {
+                    cachedRefsByCompId = readIndex.ByComponentId;
+                    const entitiesById = GraphEngine.Instance.GetEntitiesByID(ctx.Provider);
+                    for (const entId of entityIds) {
+                        const ent = entitiesById.Get(entId);
+                        const nameLower = ent?.Name?.trim().toLowerCase();
+                        if (!nameLower) continue;
+                        const matched = readIndex.ByEntityNameLower.get(nameLower);
+                        if (matched) {
+                            for (const compId of matched) candidateIds.Add(compId);
                         }
                     }
-                    const targetNode: GraphNodeRef = {
-                        EntityName: QUERIES_ENTITY,
-                        EntityID: queryMetaId,
-                        RecordID: query.ID,
+                    for (const qId of queryIds) {
+                        const query = queryLookup.ById.Get(qId);
+                        const nameLower = query?.Name?.trim().toLowerCase();
+                        if (!nameLower) continue;
+                        const matched = readIndex.ByQueryNameLower.get(nameLower);
+                        if (matched) {
+                            for (const compId of matched) candidateIds.Add(compId);
+                        }
+                    }
+                }
+            }
+
+            if (candidateIds.Size > 0) {
+                const candidateComponents = await this.loadComponentsByIds(candidateIds, includeProposed, ctx);
+                const admittedList = await this.admitComponents(
+                    candidateComponents,
+                    componentAdapter,
+                    includeProposed,
+                    stalePolicy,
+                    admittedCache,
+                    ctx,
+                );
+                // Finding 238: memoize QueryCanonMemberAdapter admission per query ID for this hop and pass { Provider: ctx.Provider }.
+                const queryAdmittedCache = new UUIDMap<boolean>();
+                const isQueryAdmitted = async (query: MJQueryEntityExtended): Promise<boolean> => {
+                    if (queryAdmittedCache.Has(query.ID)) {
+                        return queryAdmittedCache.Get(query.ID) === true;
+                    }
+                    if (!query.UserCanRun(ctx.User).canRun) {
+                        queryAdmittedCache.Set(query.ID, false);
+                        return false;
+                    }
+                    if (queryAdapter) {
+                        const qEval = await queryAdapter.Evaluate(query, { Provider: ctx.Provider });
+                        CanonFingerprintRecording.Instance.RequestIfNeeded(qEval, QUERIES_ENTITY, query.ID, ctx.Provider);
+                        const ok = IsCanonStateAdmitted(qEval.State, {
+                            IncludeProposed: includeProposed,
+                            StaleMemberPolicy: stalePolicy,
+                        });
+                        queryAdmittedCache.Set(query.ID, ok);
+                        return ok;
+                    }
+                    queryAdmittedCache.Set(query.ID, true);
+                    return true;
+                };
+
+                for (const item of admittedList) {
+                    const refs =
+                        cachedRefsByCompId?.Get(item.Row.ID) ??
+                        ParseComponentSpecificationRefs(item.Row.Specification, item.Row.ID);
+                    const compInFrontier = componentIds.Has(item.Row.ID);
+                    const compNode: GraphNodeRef = {
+                        EntityName: COMPONENTS_ENTITY,
+                        EntityID: compMetaId,
+                        RecordID: item.Row.ID,
                     };
-                    const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
-                    edges.push(buildComponentEdge(
-                        `derived:ComponentMetadataEdgeProvider:Reads:${sKey}:${tKey}`,
-                        ctx.Graph.Name,
-                        'Reads',
-                        'Read By',
-                        compNode,
-                        targetNode,
-                        COMPONENT_READS_WEIGHT,
-                        `Component ${item.Row.Name} reads query ${query.Name}`,
-                        { QueryID: query.ID, QueryName: query.Name },
-                        item,
-                    ));
+                    const sKey = FormatGraphNodeKey(compNode.EntityID ?? compNode.EntityName, compNode.RecordID);
+
+                    // Component -> Entity (Reads)
+                    const seenEntityIds = new UUIDSet();
+                    for (const entName of refs.EntityNames) {
+                        const ent = ctx.Provider.EntityByName(entName);
+                        if (!ent || seenEntityIds.Has(ent.ID)) {
+                            continue;
+                        }
+                        seenEntityIds.Add(ent.ID);
+                        const matchesFrontier =
+                            (wantOut && compInFrontier) || (wantIn && entityIds.Has(ent.ID));
+                        if (!matchesFrontier) {
+                            continue;
+                        }
+                        const targetNode: GraphNodeRef = {
+                            EntityName: ENTITIES_ENTITY,
+                            EntityID: entMetaId,
+                            RecordID: ent.ID,
+                        };
+                        const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
+                        edges.push(
+                            buildComponentEdge(
+                                `derived:${PROVIDER_NAME}:Reads:${sKey}:${tKey}`,
+                                ctx.Graph.Name,
+                                'Reads',
+                                'Read By',
+                                compNode,
+                                targetNode,
+                                COMPONENT_READS_WEIGHT,
+                                `Component ${item.Row.Name} reads entity ${ent.Name}`,
+                                { EntityID: ent.ID, EntityName: ent.Name },
+                                item,
+                            ),
+                        );
+                    }
+
+                    // Component -> Query (Reads)
+                    const seenQueryIds = new UUIDSet();
+                    for (const qRef of refs.QueryRefs) {
+                        const query = findQueryBySpecRef(queryLookup, qRef.Name, qRef.CategoryPath);
+                        if (!query || seenQueryIds.Has(query.ID)) {
+                            continue;
+                        }
+                        seenQueryIds.Add(query.ID);
+                        const matchesFrontier =
+                            (wantOut && compInFrontier) || (wantIn && queryIds.Has(query.ID));
+                        if (!matchesFrontier || !(await isQueryAdmitted(query))) {
+                            continue;
+                        }
+                        const targetNode: GraphNodeRef = {
+                            EntityName: QUERIES_ENTITY,
+                            EntityID: queryMetaId,
+                            RecordID: query.ID,
+                        };
+                        const tKey = FormatGraphNodeKey(targetNode.EntityID ?? targetNode.EntityName, targetNode.RecordID);
+                        edges.push(
+                            buildComponentEdge(
+                                `derived:${PROVIDER_NAME}:Reads:${sKey}:${tKey}`,
+                                ctx.Graph.Name,
+                                'Reads',
+                                'Read By',
+                                compNode,
+                                targetNode,
+                                COMPONENT_READS_WEIGHT,
+                                `Component ${item.Row.Name} reads query ${query.Name}`,
+                                { QueryID: query.ID, QueryName: query.Name },
+                                item,
+                            ),
+                        );
+                    }
                 }
             }
         }
@@ -254,49 +386,46 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
         return edges;
     }
 
-    private async loadCandidateComponents(
-        restrictIds: UUIDSet | null,
+    /**
+     * Load specific candidate component IDs as `ctx.User` in chunks with `IgnoreMaxRows: true`
+     * so entity permissions, RLS, FLS, and D20/D55 apply without ever hitting a silent 200-row cap (Finding 230).
+     */
+    private async loadComponentsByIds(
+        ids: UUIDSet,
         includeProposed: boolean,
-        maxRows: number,
         ctx: GraphProviderContext<ComponentMetadataEdgeProviderConfig>,
     ): Promise<ComponentSpecRow[]> {
-        const approvalList = includeProposed ? `'Approved', 'Pending'` : `'Approved'`;
-        const clauses = [`[Status] = 'Published'`, `[ApprovalStatus] IN (${approvalList})`];
-        if (restrictIds && restrictIds.Size > 0) {
-            const quoted = Array.from(restrictIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-            clauses.push(`[ID] IN (${quoted})`);
-        }
-        const rv = RunView.FromMetadataProvider(ctx.Provider);
-        const res = await rv.RunView<ComponentSpecRow>(
-            {
-                EntityName: COMPONENTS_ENTITY,
-                ExtraFilter: clauses.join(' AND '),
-                Fields: [
-                    'ID',
-                    'Name',
-                    'Title',
-                    'Namespace',
-                    'Status',
-                    'ApprovalStatus',
-                    'ApprovedFingerprint',
-                    'ApprovedAt',
-                    'ApprovedByUserID',
-                    'Specification',
-                    'Version',
-                ],
-                OrderBy: '[ID]',
-                ResultType: 'simple',
-                MaxRows: maxRows,
-            },
-            ctx.User,
-        );
-        if (!res.Success || !Array.isArray(res.Results)) {
+        if (ids.Size === 0) {
             return [];
         }
-        if (res.Results.length >= maxRows) {
-            this.LogTruncation('ComponentMetadataEdgeProvider', COMPONENTS_ENTITY, maxRows, ctx.Graph.Name);
+        const approvalList = includeProposed ? `'Approved', 'Pending'` : `'Approved'`;
+        const allIds = Array.from(ids);
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const rows: ComponentSpecRow[] = [];
+
+        for (let offset = 0; offset < allIds.length; offset += COMPONENT_ID_BATCH_SIZE) {
+            const chunk = allIds.slice(offset, offset + COMPONENT_ID_BATCH_SIZE);
+            const filter = `[Status] = 'Published' AND [ApprovalStatus] IN (${approvalList}) AND ${BuildSqlInClause('ID', chunk)}`;
+            const res = await rv.RunView<ComponentSpecRow>(
+                {
+                    EntityName: COMPONENTS_ENTITY,
+                    ExtraFilter: filter,
+                    Fields: COMPONENT_SPEC_FIELDS,
+                    OrderBy: '[ID]',
+                    IgnoreMaxRows: true,
+                    ResultType: 'simple',
+                },
+                ctx.User,
+            );
+            if (!res.Success) {
+                LogError(`${PROVIDER_NAME}: failed loading ${COMPONENTS_ENTITY} in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+                continue;
+            }
+            if (Array.isArray(res.Results)) {
+                rows.push(...res.Results);
+            }
         }
-        return res.Results;
+        return rows;
     }
 
     private async admitComponents(
@@ -316,7 +445,7 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
                 }
                 continue;
             }
-            const evaluation = await adapter.Evaluate(row as unknown as CanonMemberFieldBag);
+            const evaluation = await adapter.Evaluate(row, { Provider: ctx.Provider });
             CanonFingerprintRecording.Instance.RequestIfNeeded(evaluation, COMPONENTS_ENTITY, row.ID, ctx.Provider);
             const item = toAdmittedComponent(row, evaluation, includeProposed, stalePolicy);
             cache.Set(row.ID, item);
@@ -340,10 +469,9 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
         ctx: GraphProviderContext<ComponentMetadataEdgeProviderConfig>,
         edges: GraphEdgeView[],
     ): Promise<void> {
-        const quoted = Array.from(componentIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const dirClauses: string[] = [];
-        if (wantOut) dirClauses.push(`[ComponentID] IN (${quoted})`);
-        if (wantIn) dirClauses.push(`[DependencyComponentID] IN (${quoted})`);
+        if (wantOut) dirClauses.push(BuildSqlInClause('ComponentID', componentIds));
+        if (wantIn) dirClauses.push(BuildSqlInClause('DependencyComponentID', componentIds));
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const depRes = await rv.RunView<ComponentDepRow>(
             {
@@ -356,11 +484,15 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
             },
             ctx.User,
         );
-        if (!depRes.Success || !Array.isArray(depRes.Results) || depRes.Results.length === 0) {
+        if (!depRes.Success) {
+            LogError(`${PROVIDER_NAME}: failed loading ${COMPONENT_DEPENDENCIES_ENTITY} in graph "${ctx.Graph.Name}": ${depRes.ErrorMessage}`);
+            return;
+        }
+        if (!Array.isArray(depRes.Results) || depRes.Results.length === 0) {
             return;
         }
         if (depRes.Results.length >= maxRows) {
-            this.LogTruncation('ComponentMetadataEdgeProvider', COMPONENT_DEPENDENCIES_ENTITY, maxRows, ctx.Graph.Name);
+            this.LogTruncation(PROVIDER_NAME, COMPONENT_DEPENDENCIES_ENTITY, maxRows, ctx.Graph.Name);
         }
 
         const missingIds = new UUIDSet();
@@ -369,7 +501,7 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
             if (dep.DependencyComponentID && !cache.Has(dep.DependencyComponentID)) missingIds.Add(dep.DependencyComponentID);
         }
         if (missingIds.Size > 0) {
-            const loaded = await this.loadCandidateComponents(missingIds, includeProposed, maxRows, ctx);
+            const loaded = await this.loadComponentsByIds(missingIds, includeProposed, ctx);
             await this.admitComponents(loaded, adapter, includeProposed, stalePolicy, cache, ctx);
             for (const id of missingIds) {
                 if (!cache.Has(id)) cache.Set(id, null);
@@ -395,18 +527,20 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
                 IsStale: source.IsStale || target.IsStale,
                 StaleWarning: source.StaleWarning ?? target.StaleWarning,
             };
-            edges.push(buildComponentEdge(
-                `derived:ComponentMetadataEdgeProvider:Composes:${sKey}:${tKey}`,
-                ctx.Graph.Name,
-                'Composes',
-                'Composed Into',
-                sourceNode,
-                targetNode,
-                COMPONENT_COMPOSES_WEIGHT,
-                `Component ${source.Row.Name} composes ${target.Row.Name}`,
-                { DependencyComponentID: target.Row.ID },
-                combined,
-            ));
+            edges.push(
+                buildComponentEdge(
+                    `derived:${PROVIDER_NAME}:Composes:${sKey}:${tKey}`,
+                    ctx.Graph.Name,
+                    'Composes',
+                    'Composed Into',
+                    sourceNode,
+                    targetNode,
+                    COMPONENT_COMPOSES_WEIGHT,
+                    `Component ${source.Row.Name} composes ${target.Row.Name}`,
+                    { DependencyComponentID: target.Row.ID },
+                    combined,
+                ),
+            );
         }
     }
 }
@@ -462,75 +596,6 @@ function buildComponentEdge(
         Status: admission.Status,
         Confidence: null,
     };
-}
-
-function parseComponentSpecRefs(specRaw: string | null | undefined): ParsedSpecRefs {
-    const entityNames: string[] = [];
-    const queryRefs: Array<{ readonly Name: string; readonly CategoryPath?: string }> = [];
-    if (typeof specRaw !== 'string' || specRaw.trim().length === 0) {
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
-    }
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(specRaw);
-    } catch {
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { EntityNames: entityNames, QueryRefs: queryRefs };
-    }
-    const spec = parsed as Record<string, unknown>;
-    if (typeof spec['entityName'] === 'string' && spec['entityName'].trim().length > 0) {
-        entityNames.push(spec['entityName'].trim());
-    }
-    const dataReq = spec['dataRequirements'];
-    if (dataReq && typeof dataReq === 'object' && !Array.isArray(dataReq)) {
-        const dr = dataReq as Record<string, unknown>;
-        if (Array.isArray(dr['entities'])) {
-            for (const entry of dr['entities']) {
-                if (typeof entry === 'string' && entry.trim().length > 0) {
-                    entityNames.push(entry.trim());
-                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const obj = entry as Record<string, unknown>;
-                    const name = typeof obj['name'] === 'string' ? obj['name'].trim() : '';
-                    if (name.length > 0) entityNames.push(name);
-                }
-            }
-        }
-        if (Array.isArray(dr['queries'])) {
-            for (const entry of dr['queries']) {
-                if (typeof entry === 'string' && entry.trim().length > 0) {
-                    queryRefs.push({ Name: entry.trim() });
-                } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-                    const obj = entry as Record<string, unknown>;
-                    const name =
-                        typeof obj['name'] === 'string'
-                            ? obj['name'].trim()
-                            : typeof obj['queryName'] === 'string'
-                              ? obj['queryName'].trim()
-                              : '';
-                    const cat = typeof obj['categoryPath'] === 'string' ? obj['categoryPath'].trim() : undefined;
-                    if (name.length > 0) {
-                        queryRefs.push(cat ? { Name: name, CategoryPath: cat } : { Name: name });
-                    }
-                }
-            }
-        }
-    }
-    return { EntityNames: entityNames, QueryRefs: queryRefs };
-}
-
-function findQueryBySpecRef(name: string, categoryPath?: string) {
-    const targetLower = name.trim().toLowerCase();
-    const catLower = categoryPath?.trim().toLowerCase();
-    const queries = QueryEngine.Instance.Queries ?? [];
-    if (catLower) {
-        const exact = queries.find(
-            (q) => q.Name?.trim().toLowerCase() === targetLower && q.CategoryPath?.trim().toLowerCase() === catLower,
-        );
-        if (exact) return exact;
-    }
-    return queries.find((q) => q.Name?.trim().toLowerCase() === targetLower);
 }
 
 /** Tree-shaking anchor for {@link ComponentMetadataEdgeProvider}. */

@@ -483,4 +483,107 @@ describe('Graph access policies', () => {
             expect(await visibleRecordIds(GraphEngine.Instance, allRefs, ownerUser)).toEqual([CONCEPT_A, CONCEPT_B].sort());
         });
     });
+
+    describe('Finding 231: AIAgentAccessPolicy, AISkillAccessPolicy, and edge description sanitization', () => {
+        const AGENTS_ENT = 'a1000000-0000-4000-8000-000000000001';
+        const AGENT_PERMS_ENT = 'a1000000-0000-4000-8000-000000000002';
+        const SKILLS_ENT = 'a1000000-0000-4000-8000-000000000003';
+        const SKILL_PERMS_ENT = 'a1000000-0000-4000-8000-000000000004';
+        const AGENT_OPEN = 'ag000000-0000-4000-8000-000000000001';
+        const AGENT_RESTRICTED = 'ag000000-0000-4000-8000-000000000002';
+        const AGENT_EXEC_ONLY = 'ag000000-0000-4000-8000-000000000003';
+        const AGENT_DERIVED_EXEC = 'ag000000-0000-4000-8000-000000000004';
+        const SKILL_OPEN = 'sk000000-0000-4000-8000-000000000001';
+        const SKILL_EXEC_ONLY = 'sk000000-0000-4000-8000-000000000002';
+
+        function aiAclSpecs(): FakeEntitySpec[] {
+            return [
+                ...provenanceSpecs(),
+                { ID: AGENTS_ENT, Name: 'MJ: AI Agents', NameField: 'Name' },
+                { ID: AGENT_PERMS_ENT, Name: 'MJ: AI Agent Permissions' },
+                { ID: SKILLS_ENT, Name: 'MJ: AI Skills', NameField: 'Name' },
+                { ID: SKILL_PERMS_ENT, Name: 'MJ: AI Skill Permissions' },
+            ];
+        }
+
+        it('enforces IsRestricted, 2x2 RBAC CanView, and derived-agent privacy on MJ: AI Agents & MJ: AI Skills', async () => {
+            const rows = provenanceRows();
+            rows['MJ: AI Agents'] = [
+                { ID: AGENT_OPEN, Name: 'Public Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
+                { ID: AGENT_RESTRICTED, Name: 'Restricted Agent', OwnerUserID: executive.ID, BaseAgentID: null, IsRestricted: true },
+                { ID: AGENT_EXEC_ONLY, Name: 'Exec Only Agent', OwnerUserID: null, BaseAgentID: null, IsRestricted: false },
+                { ID: AGENT_DERIVED_EXEC, Name: 'Exec Personal Derived', OwnerUserID: executive.ID, BaseAgentID: AGENT_OPEN, IsRestricted: false },
+            ];
+            rows['MJ: AI Agent Permissions'] = [
+                { ID: 'ap-exec', AgentID: AGENT_EXEC_ONLY, UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+            ];
+            rows['MJ: AI Skills'] = [
+                { ID: SKILL_OPEN, Name: 'Public Skill', Status: 'Active', CreatedByUserID: null },
+                { ID: SKILL_EXEC_ONLY, Name: 'Exec Only Skill', Status: 'Active', CreatedByUserID: null },
+            ];
+            rows['MJ: AI Skill Permissions'] = [
+                { ID: 'sp-exec', SkillID: SKILL_EXEC_ONLY, UserID: executive.ID, RoleID: null, CanView: true, CanRun: false, CanEdit: false, CanDelete: false },
+            ];
+
+            const provider = sharedProvider.Reset(rows, aiAclSpecs());
+            await GraphEngine.Instance.Config(true, executive, provider as unknown as IMetadataProvider);
+
+            const agentRefs: GraphNodeRef[] = [AGENT_OPEN, AGENT_RESTRICTED, AGENT_EXEC_ONLY, AGENT_DERIVED_EXEC].map((id) => ({
+                EntityName: 'MJ: AI Agents',
+                RecordID: id,
+            }));
+            const skillRefs: GraphNodeRef[] = [SKILL_OPEN, SKILL_EXEC_ONLY].map((id) => ({
+                EntityName: 'MJ: AI Skills',
+                RecordID: id,
+            }));
+
+            // Analyst sees only Public Agent and Public Skill; never Restricted, Exec Only, or Exec's derived agent
+            expect(await visibleRecordIds(GraphEngine.Instance, agentRefs, analyst)).toEqual([AGENT_OPEN]);
+            expect(await visibleRecordIds(GraphEngine.Instance, skillRefs, analyst)).toEqual([SKILL_OPEN]);
+
+            // Executive sees Public, Exec Only, and their own derived agent — NEVER IsRestricted!
+            expect(await visibleRecordIds(GraphEngine.Instance, agentRefs, executive)).toEqual(
+                [AGENT_OPEN, AGENT_EXEC_ONLY, AGENT_DERIVED_EXEC].sort(),
+            );
+            expect(await visibleRecordIds(GraphEngine.Instance, skillRefs, executive)).toEqual(
+                [SKILL_OPEN, SKILL_EXEC_ONLY].sort(),
+            );
+
+            // Audience intersection: executive sharing with analyst narrows down to Public only
+            const sharedAgents = await GraphEngine.Instance.FilterNodesForUser(agentRefs, executive, [analyst]);
+            expect(Array.from(sharedAgents.values()).map((n) => n.RecordID)).toEqual([AGENT_OPEN]);
+            const sharedSkills = await GraphEngine.Instance.FilterNodesForUser(skillRefs, executive, [analyst]);
+            expect(Array.from(sharedSkills.values()).map((n) => n.RecordID)).toEqual([SKILL_OPEN]);
+        });
+
+        it('clears edge Description when an endpoint is Redacted so a redacted node name never leaks', async () => {
+            const rows = provenanceRows();
+            rows['MJ: Graph Edges'] = [
+                {
+                    ...StoredEdge(
+                        IDS.GraphNetwork,
+                        IDS.EdgeTypeRelated,
+                        'Related To',
+                        { EntityID: IDS.ConceptMeta, EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                        { EntityID: IDS.Contacts, EntityName: 'Contacts', RecordID: 'ct-3' },
+                        0.9,
+                        'Approved',
+                        'e0000000-0000-4000-8000-0000000000b1',
+                    ),
+                    Description: 'Connected to Linus confidentially',
+                },
+            ];
+            const { engine } = await engineWith(rows);
+            contactDecisions.set('ct-3', 'Redacted');
+
+            const edges = await engine.GetEdges(
+                'Member Network',
+                { EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr },
+                {},
+                analyst,
+            );
+            expect(edges).toHaveLength(1);
+            expect(edges[0].Description).toBeNull();
+        });
+    });
 });

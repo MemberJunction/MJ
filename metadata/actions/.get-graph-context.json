@@ -180,7 +180,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional ISO date or timestamp (e.g., \"2024-06-15\" or \"2024-06-15T00:00:00Z\") for point-in-time concept resolution against EffectiveFrom/EffectiveTo. Defaults to today; fails with MISSING_PARAMETER if invalid.",
+            "Description": "Optional ISO date or timestamp with timezone offset (e.g., \"2024-06-15\" or \"2024-06-15T00:00:00Z\") for point-in-time concept resolution against EffectiveFrom/EffectiveTo. Defaults to today; fails with INVALID_PARAMETER if invalid.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -317,7 +317,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "MISSING_PARAMETER",
             "IsSuccess": false,
-            "Description": "No ContextUser, neither Question nor Seeds was provided, or AsOfDate was provided in an invalid format."
+            "Description": "No ContextUser, or neither Question nor Seeds was provided."
           },
           "primaryKey": {
             "ID": "B22E6D96-4DB7-462D-8838-EA553D74143F"
@@ -325,6 +325,17 @@
           "sync": {
             "lastModified": "2026-11-10T23:41:30.038Z",
             "checksum": "c378acb3f3007136b63fc07fb5e7dd2e60371fdacbb4d926a8f5f37a868e07d0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A parameter value was malformed (for example, AsOfDate was not a valid ISO date or timestamp with timezone offset)."
+          },
+          "primaryKey": {
+            "ID": "F4A8C31D-6E29-4B5A-9D72-8E1C4B093A21"
           }
         },
         {

@@ -16,7 +16,7 @@ import {
     IsGraphConceptStatusVisible,
     NeutralGraphNodeLabel,
 } from './GraphEngine';
-import { FormatEffectiveWindow } from './EffectiveDateFilter';
+import { FormatEffectiveWindow, ResolveEffectiveAsOfDate } from './EffectiveDateFilter';
 import {
     FormatStaleMemberWarning,
     IsCanonStateAdmitted,
@@ -178,6 +178,7 @@ export async function RenderCanonDocumentMarkdown(
     const includeProposed = options.IncludeProposed === true;
     const includeSpecs = options.IncludeSpecifications !== false;
     const effectiveStalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
+    const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
     const entityFilterSet = options.EntityNames?.length
         ? new Set(options.EntityNames.map((n) => n.trim().toLowerCase()).filter(Boolean))
         : null;
@@ -208,7 +209,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
-            options.AsOfDate,
+            effectiveAsOf,
         );
     } else {
         const storedRows = await readGraphStoredEdgesAsPrincipals(
@@ -226,7 +227,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
-            options.AsOfDate,
+            effectiveAsOf,
         );
         visibleConcepts = await readVisibleConcepts(
             graph,
@@ -237,7 +238,7 @@ export async function RenderCanonDocumentMarkdown(
             principals,
             options.AudienceReaders,
             provider,
-            options.AsOfDate,
+            effectiveAsOf,
         );
     }
 

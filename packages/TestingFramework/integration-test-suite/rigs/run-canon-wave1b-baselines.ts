@@ -587,10 +587,19 @@ async function runCorpusConcurrent(
     let totalAttemptSpendUSD = 0;
     let attemptCostUnknown = false;
     for (const r of results) {
-        if (typeof r.TotalAttemptSpendUSD === 'number' && Number.isFinite(r.TotalAttemptSpendUSD)) {
-            totalAttemptSpendUSD += r.TotalAttemptSpendUSD;
-        } else if (typeof r.Document.AccumulatedCostUSD === 'number' && Number.isFinite(r.Document.AccumulatedCostUSD)) {
-            totalAttemptSpendUSD += r.Document.AccumulatedCostUSD;
+        const hasAttemptRecord =
+            Array.isArray(r.Attempts) &&
+            r.Attempts.length > 0 &&
+            typeof r.TotalAttemptSpendUSD === 'number' &&
+            Number.isFinite(r.TotalAttemptSpendUSD);
+        if (hasAttemptRecord) {
+            totalAttemptSpendUSD += r.TotalAttemptSpendUSD!;
+        } else {
+            // Finding 221: legacy cache entries without an attempt record cannot certify total retry spend.
+            attemptCostUnknown = true;
+            if (typeof r.Document.AccumulatedCostUSD === 'number' && Number.isFinite(r.Document.AccumulatedCostUSD)) {
+                totalAttemptSpendUSD += r.Document.AccumulatedCostUSD;
+            }
         }
         if (r.AttemptCostUnknown || r.Document.CostUnknown) {
             attemptCostUnknown = true;

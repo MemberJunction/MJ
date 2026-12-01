@@ -11,6 +11,7 @@ export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './GraphAccessPolicy';
 export * from './RecordRelations';
+export * from './policies/AIAccessHelpers';
 export * from './policies/ProvenanceAccessPolicies';
 export * from './providers/ForeignKeyEdgeProvider';
 export * from './providers/JoinEntityEdgeProvider';

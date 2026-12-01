@@ -13,7 +13,7 @@ import {
     type GraphTraversalOptions,
 } from '../graph/BaseGraphEdgeProvider';
 import { CanUserReadEntity, ClampGraphDepth, ClampGraphMaxNodes, GraphEngine, IsCanonGraph, IsFieldReadableByAll, IsGraphConceptStatusVisible } from '../graph/GraphEngine';
-import { CoerceEffectiveDate, IsConceptEffectiveAsOf } from '../graph/EffectiveDateFilter';
+import { CoerceEffectiveDate, IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from '../graph/EffectiveDateFilter';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
 import {
     ExecuteSemanticConceptResolution,
@@ -395,6 +395,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
 
         const includeProposed = options.IncludeProposed === true;
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         // The cache holds every column (it loads as the engine's identity). Match only on fields the
         // caller and every reader may read, or a match on a denied synonym would reveal it.
         const conceptEntity = (effectiveProvider ?? GraphEngine.Instance.ProviderToUse).EntityByName(CONCEPT_ENTITY);
@@ -406,7 +407,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             Name: IsFieldReadableByAll(conceptEntity, 'Name', principals),
             Synonyms: IsFieldReadableByAll(conceptEntity, 'Synonyms', principals),
         };
-        const scored = this.scoreConcepts(query, graphIDs, includeProposed, matchable, options.AsOfDate);
+        const scored = this.scoreConcepts(query, graphIDs, includeProposed, matchable, effectiveAsOf);
         if (scored.length === 0) {
             return [];
         }
@@ -414,7 +415,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, options.AudienceReaders, {
             IncludeProposed: includeProposed,
             Provider: effectiveProvider,
-            ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
         });
         const activeGraphsById = IndexByUUID(readableGraphs);
         const result: ConceptMatch[] = [];
@@ -476,11 +477,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!concept) {
             return { Status: 'NotFound', Candidates: [] };
         }
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const byId = GraphEngine.Instance.Concepts.find((c) => UUIDsEqual(c.ID, concept) && UUIDsEqual(c.GraphID, graph.ID));
         if (byId) {
             if (
                 !IsGraphConceptStatusVisible(byId.Status, options.IncludeProposed === true) ||
-                !IsConceptEffectiveAsOf(byId.EffectiveFrom, byId.EffectiveTo, options.AsOfDate)
+                !IsConceptEffectiveAsOf(byId.EffectiveFrom, byId.EffectiveTo, effectiveAsOf)
             ) {
                 return { Status: 'NotFound', Candidates: [] };
             }
@@ -488,7 +490,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             const visible = await GraphEngine.Instance.FilterNodesForUser([ref], user, options.AudienceReaders, {
                 IncludeProposed: options.IncludeProposed === true,
                 Provider: effectiveProvider,
-                ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+                AsOfDate: effectiveAsOf,
             });
             const conceptEntityId = (effectiveProvider ?? GraphEngine.Instance.ProviderToUse).EntityByName(CONCEPT_ENTITY)?.ID;
             const nodeKey = conceptEntityId ? FormatGraphNodeKey(conceptEntityId, byId.ID) : GraphEngine.Instance.GetNodeKey(ref);
@@ -503,7 +505,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 Match: { Node: view, Score: 1.0, Kind: 'Exact', GraphName: graph.Name, GraphID: graph.ID, Status: byId.Status },
             };
         }
-        const resolution = await this.ResolveConcepts(concept, user, { ...options, GraphNames: [graph.Name], Provider: effectiveProvider });
+        const resolution = await this.ResolveConcepts(concept, user, { ...options, AsOfDate: effectiveAsOf, GraphNames: [graph.Name], Provider: effectiveProvider });
         if (resolution.Status === 'Ambiguous') {
             return { Status: 'Ambiguous', Candidates: resolution.Candidates };
         }
@@ -537,10 +539,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!graph) {
             return { Status: 'GraphNotFound', Path: emptyPath(`Graph "${graphName}" was not found or is not active.`), Candidates: [] };
         }
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
+        const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
         const endpointOptions = {
             IncludeProposed: options.IncludeProposed === true,
             AudienceReaders: options.AudienceReaders,
-            ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
             provider,
         };
         const [start, end] = await Promise.all([
@@ -557,13 +561,13 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Status: 'EndpointNotFound', Path: emptyPath(undefined), Candidates: [] };
         }
         if (options.Strategy === 'Weighted' || (options.MaxPaths != null && options.MaxPaths > 1)) {
-            const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, options, user, provider);
+            const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
             if (paths.length > 0 && paths[0].Found) {
                 return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [] };
             }
             return { Status: 'NoPath', Path: emptyPath(undefined), AlternativePaths: [], Candidates: [] };
         }
-        const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
+        const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
         return { Status: path.Found ? 'Found' : 'NoPath', Path: path, Candidates: [] };
     }
 
@@ -604,10 +608,12 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (graphs.length === 0) {
             return { Status: 'NoPath', Path: emptyPath(undefined), Candidates: [] };
         }
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
+        const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
         const endpointOptions = {
             IncludeProposed: options.IncludeProposed === true,
             AudienceReaders: options.AudienceReaders,
-            ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
             Provider: provider,
         };
         const [start, end] = await Promise.all([
@@ -631,7 +637,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         let firstNoPath: { GraphName: string; Path: GraphPath } | null = null;
         for (const graph of shared) {
             if (useMultiPath) {
-                const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, options, user, provider);
+                const paths = await GraphEngine.Instance.FindPaths(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
                 if (paths.length > 0 && paths[0].Found) {
                     return { Status: 'Found', Path: paths[0], AlternativePaths: paths.slice(1), Candidates: [], GraphName: graph.Name };
                 }
@@ -640,7 +646,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                 }
                 continue;
             }
-            const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, options, user, provider);
+            const path = await GraphEngine.Instance.FindPath(graph.Name, start.Node, end.Node, effectiveOptions, user, provider);
             if (path.Found) {
                 return { Status: 'Found', Path: path, Candidates: [], GraphName: graph.Name };
             }
@@ -909,11 +915,13 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
 
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
+        const effectiveOptions: CanonContextOptions = { ...options, AsOfDate: effectiveAsOf };
         const matched = await this.FindConcepts(question, user, {
             GraphNames: readableGraphs.map((g) => g.Name),
             AudienceReaders: options.AudienceReaders,
             IncludeProposed: options.IncludeProposed,
-            ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
             Provider: effectiveProvider,
         });
         if (matched.length === 0) {
@@ -924,10 +932,10 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             return { Nodes: [], Edges: [] };
         }
         if (groups.length === 1) {
-            return GraphEngine.Instance.Subgraph(groups[0].GraphName, groups[0].Seeds, options, user, effectiveProvider);
+            return GraphEngine.Instance.Subgraph(groups[0].GraphName, groups[0].Seeds, effectiveOptions, user, effectiveProvider);
         }
         const subgraphs = await Promise.all(
-            groups.map((g) => GraphEngine.Instance.Subgraph(g.GraphName, g.Seeds, options, user, effectiveProvider)),
+            groups.map((g) => GraphEngine.Instance.Subgraph(g.GraphName, g.Seeds, effectiveOptions, user, effectiveProvider)),
         );
         return mergeSubgraphs(subgraphs);
     }
@@ -964,6 +972,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
 
         const targetGraphs = readableGraphs.map((g) => g.Name);
         const seed: GraphNodeRef = { EntityName: 'MJ: Entities', RecordID: entityInfo.ID };
+        const effectiveAsOf = ResolveEffectiveAsOfDate(parsed.Options.AsOfDate);
         const traversalOptions: GraphTraversalOptions = {
             Depth: 2,
             MaxNodes: 50,
@@ -971,7 +980,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             EdgeTypes: ['Describes', 'Subsets', 'Reads', 'Measures'],
             AudienceReaders: parsed.Options.AudienceReaders,
             IncludeProposed: parsed.Options.IncludeProposed,
-            ...(parsed.Options.AsOfDate !== undefined ? { AsOfDate: parsed.Options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
         };
         const subgraphs = await Promise.all(
             targetGraphs.map((gName) => GraphEngine.Instance.Subgraph(gName, [seed], traversalOptions, user, parsed.Provider)),
@@ -1036,16 +1045,21 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const conceptEntity = md.EntityByName(CONCEPT_ENTITY);
         const principals = [user, ...(parsed.Options.AudienceReaders ?? [])];
         const canReadName = !conceptEntity || IsFieldReadableByAll(conceptEntity, 'Name', principals);
-        const candidates = this.findMatchingConceptCandidates(trimmed, graphIDs, parsed.IncludeProposed, canReadName, parsed.Options.AsOfDate);
+        const effectiveAsOf = ResolveEffectiveAsOfDate(parsed.Options.AsOfDate);
+        const resolvedParsed: ParsedExplainConceptArgs = {
+            ...parsed,
+            Options: { ...parsed.Options, AsOfDate: effectiveAsOf },
+        };
+        const candidates = this.findMatchingConceptCandidates(trimmed, graphIDs, resolvedParsed.IncludeProposed, canReadName, effectiveAsOf);
         if (candidates.length === 0) {
             return noMatch;
         }
 
         const refs: GraphNodeRef[] = candidates.map((c) => ({ EntityName: CONCEPT_ENTITY, RecordID: c.ID }));
-        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, parsed.Options.AudienceReaders, {
-            IncludeProposed: parsed.IncludeProposed,
-            Provider: parsed.Provider,
-            ...(parsed.Options.AsOfDate !== undefined ? { AsOfDate: parsed.Options.AsOfDate } : {}),
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, user, resolvedParsed.Options.AudienceReaders, {
+            IncludeProposed: resolvedParsed.IncludeProposed,
+            Provider: resolvedParsed.Provider,
+            AsOfDate: effectiveAsOf,
         });
         const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active'));
         const visibleCandidates: Array<{
@@ -1106,7 +1120,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
             conceptEntity?.Icon,
             principals,
             user,
-            parsed,
+            resolvedParsed,
         );
         return {
             Status: 'Matched',
@@ -1204,16 +1218,18 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         const graph = options.GraphName
             ? readableGraphs[0]
             : (readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase()) ?? readableGraphs[0]);
+        const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
+        const effectiveOptions: CanonDocumentOptions = { ...options, AsOfDate: effectiveAsOf };
         return RenderCanonDocumentMarkdown(
             graph.Name,
             user,
-            options,
+            effectiveOptions,
             async (question, resolvedGraphName) => {
                 const matched = await this.FindConcepts(question, user, {
                     GraphNames: [resolvedGraphName],
                     AudienceReaders: options.AudienceReaders,
                     IncludeProposed: options.IncludeProposed,
-                    ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+                    AsOfDate: effectiveAsOf,
                     Provider: options.Provider,
                 });
                 if (matched.length === 0) {
@@ -1233,7 +1249,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
                         IncludeProposed: options.IncludeProposed,
                         StaleMemberPolicy: options.StaleMemberPolicy,
                         AudienceReaders: options.AudienceReaders,
-                        ...(options.AsOfDate !== undefined ? { AsOfDate: options.AsOfDate } : {}),
+                        AsOfDate: effectiveAsOf,
                     },
                     user,
                     options.Provider,
@@ -1362,7 +1378,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         matched: readonly GraphNodeView[],
         allowedGraphIDs: UUIDSet,
     ): Array<{ GraphName: string; Seeds: GraphNodeRef[] }> {
-        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const conceptById = GraphEngine.Instance.ConceptsByID;
         const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active' && allowedGraphIDs.Has(g.ID)));
         const groups = new Map<string, { GraphName: string; Seeds: GraphNodeRef[] }>();
         for (const item of matched) {
@@ -1524,7 +1540,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             AudienceReaders: audienceReaders,
             Provider: provider,
         });
-        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const conceptById = GraphEngine.Instance.ConceptsByID;
         for (const c of concepts) {
             const concept = conceptById.Get(c.RecordID);
             const owningGraph = concept ? activeGraphsById.Get(concept.GraphID) : undefined;
@@ -1549,7 +1565,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             return { Nodes: [], Edges: [] };
         }
         await this.canon.EnsureConfigured(contextUser, provider);
-        const conceptById = IndexByUUID(GraphEngine.Instance.Concepts);
+        const conceptById = GraphEngine.Instance.ConceptsByID;
         const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active'));
         const graphNames =
             params.GraphNames && params.GraphNames.length > 0

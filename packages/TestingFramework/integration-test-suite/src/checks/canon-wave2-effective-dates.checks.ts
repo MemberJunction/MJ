@@ -26,6 +26,10 @@ import {
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
+import {
+    CreateRestrictedRoleAndUser,
+    EnableTemporaryFieldDenials,
+} from './canon-wave2-security.fixtures';
 
 const BUNDLE = 'canon-wave2-effective-dates';
 
@@ -34,7 +38,7 @@ interface SqlExecProvider {
     ExecuteSQL?<T>(query: string): Promise<T[]>;
 }
 
-type CleanupFn = () => Promise<unknown>;
+type CleanupFn = () => Promise<void>;
 
 async function runCleanups(cleanups: CleanupFn[], primaryFailed: boolean): Promise<void> {
     const errors: string[] = [];
@@ -289,7 +293,21 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                         Synonyms: [sharedSynonym],
                         Description: '2024 historical definition',
                         EffectiveFrom: new Date('2024-01-01T00:00:00.000Z'),
-                        EffectiveTo: new Date('2024-12-31T23:59:59.999Z'),
+                        EffectiveTo: new Date('2024-12-31T23:59:59.000Z'),
+                    },
+                    cleanups,
+                );
+                // Finding 248: non-UTC-midnight stored bounds for exact-instant vs date-only checks
+                const intradayName = `W2E1IntradayPolicy_${suffix}`;
+                const intraday = await createEffectiveConcept(
+                    ctx,
+                    seedCtx,
+                    graph.ID,
+                    {
+                        Name: intradayName,
+                        Description: 'Non-UTC-midnight effective window',
+                        EffectiveFrom: new Date('2024-06-15T14:00:00.000Z'),
+                        EffectiveTo: new Date('2024-06-20T09:30:00.000Z'),
                     },
                     cleanups,
                 );
@@ -370,15 +388,50 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                 Assert(explainLegacyPast.Explanation?.EffectiveFrom != null, 'ExplainConcept must expose EffectiveFrom');
                 Assert(explainLegacyPast.Explanation?.EffectiveTo != null, 'ExplainConcept must expose EffectiveTo');
 
-                // RenderCanonDocument filters concepts by AsOfDate and includes effective window
+                // RenderCanonDocument filters concepts by AsOfDate and includes UTC instant effective window (Finding 255)
                 const docPast = await CanonGraphEngine.Instance.RenderCanonDocument(ctx.User, {
                     GraphName: graph.Name,
                     AsOfDate: '2024-06-15',
                     Provider: ctx.Provider,
                 });
                 Assert(docPast.includes(legacy.Name), 'RenderCanonDocument(2024-06-15) must include legacy concept');
-                Assert(docPast.includes('Effective 2024-01-01 to 2024-12-31'), 'RenderCanonDocument(2024-06-15) must include formatted effective window');
+                Assert(
+                    docPast.includes('Effective 2024-01-01T00:00:00Z to 2024-12-31T23:59:59Z'),
+                    'RenderCanonDocument(2024-06-15) must include UTC-formatted effective window',
+                );
                 Assert(!docPast.includes(current.Name), 'RenderCanonDocument(2024-06-15) must exclude 2025+ concept');
+
+                // Finding 248: non-UTC-midnight stored bounds under default "now", date-only AsOfDate, and exact ISO timestamps
+                const intradayNow = await CanonGraphEngine.Instance.ResolveConcepts(intradayName, ctx.User, {
+                    GraphName: graph.Name,
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(intradayNow.Status, 'NoMatch', 'Non-midnight expired concept must be hidden for default now');
+
+                for (const [asOf, expectMatched] of [
+                    ['2024-06-14', false],
+                    ['2024-06-15', true],
+                    ['2024-06-20', true],
+                    ['2024-06-21', false],
+                    ['2024-06-15T13:59:59Z', false],
+                    ['2024-06-15T14:00:00Z', true],
+                    ['2024-06-20T09:30:00Z', true],
+                    ['2024-06-20T09:30:01Z', false],
+                ] as const) {
+                    const res = await CanonGraphEngine.Instance.ResolveConcepts(intradayName, ctx.User, {
+                        GraphName: graph.Name,
+                        AsOfDate: asOf,
+                        Provider: ctx.Provider,
+                    });
+                    AssertEqual(
+                        res.Status,
+                        expectMatched ? 'Matched' : 'NoMatch',
+                        `Non-midnight bounds check for AsOfDate=${asOf} expected ${expectMatched ? 'Matched' : 'NoMatch'}`,
+                    );
+                    if (expectMatched) {
+                        Assert(UUIDsEqual(res.Matches[0].Node.RecordID, intraday.ID), `Expected intraday concept ID for ${asOf}`);
+                    }
+                }
             } catch (err) {
                 failed = true;
                 throw err;
@@ -407,7 +460,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                         Name: `LegacyTariff_${suffix}`,
                         Description: 'Historical entity concept',
                         EffectiveFrom: new Date('2024-01-01T00:00:00.000Z'),
-                        EffectiveTo: new Date('2024-12-31T23:59:59.999Z'),
+                        EffectiveTo: new Date('2024-12-31T23:59:59.000Z'),
                     },
                     cleanups,
                 );
@@ -495,7 +548,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                 );
                 AssertEqual(pathPast.Status, 'Found', 'FindPathBetween(2024-06-15) must find path to legacy concept');
 
-                // DescribeForPrompt shows effective window
+                // DescribeForPrompt shows UTC-formatted effective window (Finding 255)
                 const pastSubgraph = await GraphEngine.Instance.Subgraph(
                     graph.Name,
                     [{ EntityName: 'MJ: Graph Concepts', RecordID: legacy.ID }],
@@ -504,7 +557,43 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     ctx.Provider,
                 );
                 const prompt = GraphEngine.Instance.DescribeForPrompt(pastSubgraph);
-                Assert(prompt.includes('Effective 2024-01-01 to 2024-12-31'), 'DescribeForPrompt must include Effective window');
+                Assert(
+                    prompt.includes('Effective 2024-01-01T00:00:00Z to 2024-12-31T23:59:59Z'),
+                    'DescribeForPrompt must include UTC-formatted Effective window',
+                );
+
+                // Finding 250: Restricted user denied EffectiveFrom & EffectiveTo via real DB FLS
+                const flsDateReader = await CreateRestrictedRoleAndUser(ctx, cleanups, {
+                    Tag: `W2E2_${suffix}`,
+                    ReadEntities: ['MJ: Graphs', 'MJ: Graph Concepts', 'MJ: Graph Edges'],
+                    GraphGrantIDs: [graph.ID],
+                });
+                await EnableTemporaryFieldDenials(ctx, cleanups, {
+                    EntityName: 'MJ: Graph Concepts',
+                    RoleID: flsDateReader.RoleID,
+                    DeniedFieldNames: ['EffectiveFrom', 'EffectiveTo'],
+                });
+
+                const flsVisibleToday = await GraphEngine.Instance.FilterNodesForUser(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', RecordID: legacy.ID },
+                        { EntityName: 'MJ: Graph Concepts', RecordID: current.ID },
+                    ],
+                    flsDateReader.User,
+                    undefined,
+                    { Provider: ctx.Provider },
+                );
+                const flsIds = Array.from(flsVisibleToday.values()).map((n) => n.RecordID);
+                AssertEqual(flsIds.length, 1, 'FLS-denied reader must still have expired concept filtered out for today');
+                Assert(UUIDsEqual(flsIds[0], current.ID), 'FLS-denied reader must see only the currently effective concept');
+                const flsCurrentView = Array.from(flsVisibleToday.values())[0];
+                AssertEqual(flsCurrentView.EffectiveFrom, undefined, 'FLS-denied reader must not receive EffectiveFrom on GraphNodeView');
+                AssertEqual(flsCurrentView.EffectiveTo, undefined, 'FLS-denied reader must not receive EffectiveTo on GraphNodeView');
+                const flsPrompt = GraphEngine.Instance.DescribeForPrompt({ Nodes: [flsCurrentView], Edges: [] });
+                Assert(
+                    !flsPrompt.includes('Effective from 2025-01-01'),
+                    'DescribeForPrompt must not leak FLS-denied effective dates',
+                );
             } catch (err) {
                 failed = true;
                 throw err;
@@ -568,6 +657,10 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     trackedExecutionLogIds,
                 );
                 AssertEqual(todayAction.Result?.ResultCode, 'SUCCESS', 'Get Graph Context(today) must return SUCCESS');
+                Assert(
+                    todayAction.Result?.ResultCode !== 'AMBIGUOUS_CONCEPT',
+                    'Get Graph Context(today) must not return false AMBIGUOUS_CONCEPT (Finding 256)',
+                );
                 const todaySubgraph = todayAction.Params?.find((p) => p.Name === 'Subgraph' && p.Type === 'Output')?.Value as GraphSubgraph | undefined;
                 Assert(
                     todaySubgraph?.Nodes.some((n) => UUIDsEqual(n.RecordID, current.ID)) === true,
@@ -578,7 +671,7 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     'Get Graph Context(today) must exclude expired concept',
                 );
 
-                // Past AsOfDate: returns legacy concept cleanly
+                // Past AsOfDate: returns legacy concept cleanly (not AMBIGUOUS_CONCEPT)
                 const pastAction = await runGetGraphContextAction(
                     [
                         { Name: 'GraphName', Value: graph.Name },
@@ -590,6 +683,10 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     trackedExecutionLogIds,
                 );
                 AssertEqual(pastAction.Result?.ResultCode, 'SUCCESS', 'Get Graph Context(2024-06-15) must return SUCCESS');
+                Assert(
+                    pastAction.Result?.ResultCode !== 'AMBIGUOUS_CONCEPT',
+                    'Get Graph Context(2024-06-15) must not return false AMBIGUOUS_CONCEPT (Finding 256)',
+                );
                 const pastSubgraph = pastAction.Params?.find((p) => p.Name === 'Subgraph' && p.Type === 'Output')?.Value as GraphSubgraph | undefined;
                 Assert(
                     pastSubgraph?.Nodes.some((n) => UUIDsEqual(n.RecordID, legacy.ID)) === true,
@@ -600,23 +697,42 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     'Get Graph Context(2024-06-15) must exclude 2025+ concept',
                 );
 
-                // Invalid AsOfDate: fails closed with MISSING_PARAMETER
-                const invalidAction = await runGetGraphContextAction(
+                // Finding 256: out-of-range AsOfDate returns NO_MATCH
+                const outOfRangeAction = await runGetGraphContextAction(
                     [
                         { Name: 'GraphName', Value: graph.Name },
                         { Name: 'Question', Value: sharedSynonym },
-                        { Name: 'AsOfDate', Value: 'not-a-date' },
+                        { Name: 'AsOfDate', Value: '2023-06-01' },
                     ],
                     ctx.User,
                     ctx.Provider,
                     trackedExecutionLogIds,
                 );
-                AssertEqual(invalidAction.Success, false, 'Get Graph Context(invalid AsOfDate) must fail closed');
                 AssertEqual(
-                    invalidAction.Result?.ResultCode,
-                    'MISSING_PARAMETER',
-                    'Get Graph Context(invalid AsOfDate) must return MISSING_PARAMETER',
+                    outOfRangeAction.Result?.ResultCode,
+                    'NO_MATCH',
+                    'Get Graph Context(out-of-range AsOfDate 2023-06-01) must return NO_MATCH (Finding 256)',
                 );
+
+                // Finding 252: Invalid AsOfDate fails closed with INVALID_PARAMETER
+                for (const badDate of ['not-a-date', '1', '2024-06-15T12:00:00']) {
+                    const invalidAction = await runGetGraphContextAction(
+                        [
+                            { Name: 'GraphName', Value: graph.Name },
+                            { Name: 'Question', Value: sharedSynonym },
+                            { Name: 'AsOfDate', Value: badDate },
+                        ],
+                        ctx.User,
+                        ctx.Provider,
+                        trackedExecutionLogIds,
+                    );
+                    AssertEqual(invalidAction.Success, false, `Get Graph Context(invalid AsOfDate='${badDate}') must fail closed`);
+                    AssertEqual(
+                        invalidAction.Result?.ResultCode,
+                        'INVALID_PARAMETER',
+                        `Get Graph Context(invalid AsOfDate='${badDate}') must return INVALID_PARAMETER (Finding 252)`,
+                    );
+                }
             } catch (err) {
                 failed = true;
                 throw err;

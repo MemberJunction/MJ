@@ -3,6 +3,7 @@ import { GetGlobalObjectStore, IndexByUUID, UUIDMap, UUIDSet } from '@memberjunc
 import type { MJGraphConceptEntity, MJGraphEntity } from '../generated/entity_subclasses';
 import { ApplicationSettingEngine } from '../engines/ApplicationSettingEngine';
 import { FormatGraphNodeKey, type GraphNodeRef } from './BaseGraphEdgeProvider';
+import { IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from './EffectiveDateFilter';
 import { GraphEngine } from './GraphEngine';
 import type { ConceptMatch, ConceptResolution } from '../engines/CanonGraphEngine';
 
@@ -191,13 +192,33 @@ export async function ExecuteSemanticConceptResolution(
     const minScore = input.Options?.MinScore ?? configured.MinScore;
     const includeProposed = input.Options?.IncludeProposed === true;
     const ambiguousWeight = input.Options?.AmbiguousWeight ?? configured.AmbiguousWeight;
+    // Finding 249: resolve "now" ONCE for the entire semantic resolution call.
+    const effectiveAsOf = ResolveEffectiveAsOfDate(input.Options?.AsOfDate);
+
+    // Finding 254: when readable graphs contain concepts outside the effective window at effectiveAsOf,
+    // widen the vector fetch budget so expired/future concepts cannot crowd out effective concepts
+    // before post-search visibility and date filtering, then truncate surviving hits to topK.
+    const allowedGraphIds = new UUIDSet(input.ReadableGraphs.map((g) => g.ID));
+    let ineffectiveInScope = 0;
+    for (const c of GraphEngine.Instance.Concepts) {
+        if (
+            allowedGraphIds.Has(c.GraphID) &&
+            (c.EffectiveFrom != null || c.EffectiveTo != null) &&
+            !IsConceptEffectiveAsOf(c.EffectiveFrom, c.EffectiveTo, effectiveAsOf)
+        ) {
+            ineffectiveInScope++;
+        }
+    }
+    const MAX_OVERFETCH_TOP_K = 200; // Caps vector over-fetch headroom when many expired concepts share the index
+    const providerTopK =
+        ineffectiveInScope > 0 ? Math.min(Math.max(topK, MAX_OVERFETCH_TOP_K), topK + ineffectiveInScope) : topK;
 
     let searchResult: SemanticConceptSearchResult;
     try {
         searchResult = await input.SearchProvider.SearchConcepts({
             QueryText: query,
             GraphIDs: input.ReadableGraphs.map((g) => g.ID),
-            TopK: topK,
+            TopK: providerTopK,
             MinScore: minScore,
             ContextUser: input.ContextUser,
             Provider: input.Provider,
@@ -223,7 +244,6 @@ export async function ExecuteSemanticConceptResolution(
         };
     }
 
-    const allowedGraphIds = new UUIDSet(input.ReadableGraphs.map((g) => g.ID));
     const dedupedHits = deduplicateScopedHits(searchResult.Hits, allowedGraphIds, minScore);
     if (dedupedHits.length === 0) {
         return { Status: 'NoMatch', Matches: [], Candidates: [], CoverageScore: 0 };
@@ -242,12 +262,12 @@ export async function ExecuteSemanticConceptResolution(
         {
             IncludeProposed: includeProposed,
             Provider: input.Provider,
-            ...(input.Options?.AsOfDate !== undefined ? { AsOfDate: input.Options.AsOfDate } : {}),
+            AsOfDate: effectiveAsOf,
         },
     );
 
     const activeGraphsById = IndexByUUID(input.ReadableGraphs);
-    const cachedConceptsById = IndexByUUID<MJGraphConceptEntity>(GraphEngine.Instance.Concepts);
+    const cachedConceptsById = GraphEngine.Instance.ConceptsByID;
     const visibleMatches: ConceptMatch[] = [];
     for (const hit of dedupedHits) {
         const nodeKey = FormatGraphNodeKey(conceptEntity.ID, hit.ConceptID);
@@ -264,6 +284,9 @@ export async function ExecuteSemanticConceptResolution(
             ...(cached ? { Status: cached.Status } : {}),
             ...(owningGraph ? { GraphName: owningGraph.Name, GraphID: owningGraph.ID } : { GraphID: hit.GraphID }),
         });
+        if (visibleMatches.length >= topK) {
+            break;
+        }
     }
 
     const classified = input.ClassifyMatches(visibleMatches);

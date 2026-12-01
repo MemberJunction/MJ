@@ -1,8 +1,6 @@
-import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { LogError, RunView } from '@memberjunction/core';
+import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
-    MJActionEntityType,
-    MJAIAgentEntityType,
     MJAIAgentSkillEntityType,
     MJAISkillActionEntityType,
     MJAISkillEntityType,
@@ -11,15 +9,19 @@ import type {
 import {
     IsCanonStateAdmitted,
     type BaseCanonMemberAdapter,
-    type CanonMemberFieldBag,
+    type CanonMemberFieldValue,
 } from '../canon-members/BaseCanonMemberAdapter';
 import { CanonMemberAdapterRegistry } from '../canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from '../canon-members/CoreCanonMemberAdapters';
+import { FilterViewableAISkillIds } from '../policies/AIAccessHelpers';
 import {
     BaseGraphEdgeProvider,
+    BuildSqlInClause,
     FormatGraphNodeKey,
     MatchesEdgeTypeFilter,
     ResolveMaxRowsPerStep,
+    type AdmittedActionRow,
+    type AdmittedAgentRow,
     type GraphEdgeRequest,
     type GraphEdgeView,
     type GraphNodeRef,
@@ -32,6 +34,7 @@ export interface AISkillMetadataEdgeProviderConfig {
     MaxRowsPerStep?: number;
 }
 
+const PROVIDER_NAME = 'AISkillMetadataEdgeProvider';
 const SKILLS_ENTITY = 'MJ: AI Skills';
 const SKILL_ACTIONS_ENTITY = 'MJ: AI Skill Actions';
 const SKILL_SUB_AGENTS_ENTITY = 'MJ: AI Skill Sub Agents';
@@ -41,28 +44,18 @@ const AGENTS_ENTITY = 'MJ: AI Agents';
 const SKILL_ACTION_WEIGHT = 0.9; // Direct skill-to-action tool binding weight
 const SKILL_AGENT_WEIGHT = 0.85; // Skill-to-agent / agent-to-skill binding weight
 
-type SkillRow = Pick<MJAISkillEntityType, 'ID' | 'Name' | 'Status' | 'CanonApprovedAt' | 'CanonApprovedByUserID'>;
+type SkillField = 'ID' | 'Name' | 'Status' | 'CanonApprovedAt' | 'CanonApprovedByUserID' | 'CreatedByUserID';
+/** Plain-object `MJ: AI Skills` row assignable to `CanonMemberFieldBag` without casts (Finding 236). */
+type SkillRow = {
+    [K in SkillField]: MJAISkillEntityType[K];
+} & { readonly [key: string]: CanonMemberFieldValue };
+
 type SkillActionRow = Pick<MJAISkillActionEntityType, 'ID' | 'SkillID' | 'ActionID' | 'Role' | 'ExposeToModel'>;
 type SkillSubAgentRow = Pick<MJAISkillSubAgentEntityType, 'ID' | 'SkillID' | 'SubAgentID'>;
 type AgentSkillRow = Pick<MJAIAgentSkillEntityType, 'ID' | 'AgentID' | 'SkillID' | 'Status'>;
-type ActionRow = Pick<
-    MJActionEntityType,
-    'ID' | 'Name' | 'Status' | 'Type' | 'Code' | 'RuntimeActionConfiguration' | 'CodeApprovalStatus' | 'CodeApprovedAt' | 'CodeApprovedByUserID'
->;
-type AgentRow = Pick<MJAIAgentEntityType, 'ID' | 'Name' | 'Status'>;
 
 interface AdmittedSkill {
     readonly Row: SkillRow;
-    readonly Status: 'Approved' | 'Proposed';
-}
-
-interface AdmittedAction {
-    readonly Row: ActionRow;
-    readonly Status: 'Approved' | 'Proposed';
-}
-
-interface AdmittedAgent {
-    readonly Row: AgentRow;
     readonly Status: 'Approved' | 'Proposed';
 }
 
@@ -71,9 +64,12 @@ interface AdmittedAgent {
  *
  * Projects `DependsOn` edges between active skills and their approved actions (`MJ: AI Skill Actions`),
  * active sub-agents (`MJ: AI Skill Sub Agents`), and active agent grants (`MJ: AI Agent Skills`).
- * Enforces {@link AISkillCanonMemberAdapter} and {@link ActionCanonMemberAdapter} (D53) on every edge.
+ * Enforces {@link AISkillCanonMemberAdapter}, {@link ActionCanonMemberAdapter} (D53),
+ * `MJ: AI Skill Permissions` (`CanView`), `MJ: AI Agent Permissions` (`CanView`), and
+ * `MJ: AI Agents.IsRestricted` (Finding 231) on every edge so unreadable skills or agents never
+ * appear in edges or edge descriptions.
  */
-@RegisterClass(BaseGraphEdgeProvider, 'AISkillMetadataEdgeProvider')
+@RegisterClass(BaseGraphEdgeProvider, PROVIDER_NAME)
 export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMetadataEdgeProviderConfig> {
     public override async GetEdges(
         request: GraphEdgeRequest,
@@ -116,8 +112,8 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         const agentsMetaId = ctx.Provider.EntityByName(AGENTS_ENTITY)?.ID;
 
         const skillCache = new UUIDMap<AdmittedSkill | null>();
-        const actionCache = new UUIDMap<AdmittedAction | null>();
-        const agentCache = new UUIDMap<AdmittedAgent | null>();
+        const actionCache = new UUIDMap<AdmittedActionRow | null>();
+        const agentCache = new UUIDMap<AdmittedAgentRow | null>();
         const edges: GraphEdgeView[] = [];
 
         if (includeSet.has('Actions') && ((wantOut && skillIds.Size > 0) || (wantIn && actionIds.Size > 0))) {
@@ -156,16 +152,16 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         skillAdapter: BaseCanonMemberAdapter,
         actionAdapter: BaseCanonMemberAdapter,
         skillCache: UUIDMap<AdmittedSkill | null>,
-        actionCache: UUIDMap<AdmittedAction | null>,
+        actionCache: UUIDMap<AdmittedActionRow | null>,
         ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
         edges: GraphEdgeView[],
     ): Promise<void> {
         const clauses: string[] = [];
         if (wantOut && skillIds.Size > 0) {
-            clauses.push(`[SkillID] IN (${Array.from(skillIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('SkillID', skillIds));
         }
         if (wantIn && actionIds.Size > 0) {
-            clauses.push(`[ActionID] IN (${Array.from(actionIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('ActionID', actionIds));
         }
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const res = await rv.RunView<SkillActionRow>(
@@ -179,9 +175,13 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             },
             ctx.User,
         );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) return;
+        if (!res.Success) {
+            LogError(`${PROVIDER_NAME}: failed loading ${SKILL_ACTIONS_ENTITY} in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+            return;
+        }
+        if (!Array.isArray(res.Results) || res.Results.length === 0) return;
         if (res.Results.length >= maxRows) {
-            this.LogTruncation('AISkillMetadataEdgeProvider', SKILL_ACTIONS_ENTITY, maxRows, ctx.Graph.Name);
+            this.LogTruncation(PROVIDER_NAME, SKILL_ACTIONS_ENTITY, maxRows, ctx.Graph.Name);
         }
 
         const needSkills = new UUIDSet();
@@ -192,7 +192,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         }
         await Promise.all([
             needSkills.Size > 0 ? this.loadSkills(needSkills, skillAdapter, includeProposed, maxRows, skillCache, ctx) : Promise.resolve(),
-            needActions.Size > 0 ? this.loadActions(needActions, actionAdapter, includeProposed, maxRows, actionCache, ctx) : Promise.resolve(),
+            needActions.Size > 0 ? this.LoadAndAdmitActions(needActions, actionAdapter, includeProposed, maxRows, actionCache, ctx, PROVIDER_NAME) : Promise.resolve(),
         ]);
 
         for (const r of res.Results) {
@@ -204,7 +204,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             const sKey = FormatGraphNodeKey(sNode.EntityID ?? sNode.EntityName, sNode.RecordID);
             const tKey = FormatGraphNodeKey(tNode.EntityID ?? tNode.EntityName, tNode.RecordID);
             edges.push({
-                ID: `derived:AISkillMetadataEdgeProvider:DependsOn:${sKey}:${tKey}`,
+                ID: `derived:${PROVIDER_NAME}:DependsOn:${sKey}:${tKey}`,
                 GraphName: ctx.Graph.Name,
                 TypeName: 'DependsOn',
                 InverseTypeName: 'RequiredBy',
@@ -232,16 +232,16 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         agentsMetaId: string | undefined,
         skillAdapter: BaseCanonMemberAdapter,
         skillCache: UUIDMap<AdmittedSkill | null>,
-        agentCache: UUIDMap<AdmittedAgent | null>,
+        agentCache: UUIDMap<AdmittedAgentRow | null>,
         ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
         edges: GraphEdgeView[],
     ): Promise<void> {
         const clauses: string[] = [];
         if (wantOut && skillIds.Size > 0) {
-            clauses.push(`[SkillID] IN (${Array.from(skillIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('SkillID', skillIds));
         }
         if (wantIn && agentIds.Size > 0) {
-            clauses.push(`[SubAgentID] IN (${Array.from(agentIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('SubAgentID', agentIds));
         }
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const res = await rv.RunView<SkillSubAgentRow>(
@@ -255,9 +255,13 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             },
             ctx.User,
         );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) return;
+        if (!res.Success) {
+            LogError(`${PROVIDER_NAME}: failed loading ${SKILL_SUB_AGENTS_ENTITY} in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+            return;
+        }
+        if (!Array.isArray(res.Results) || res.Results.length === 0) return;
         if (res.Results.length >= maxRows) {
-            this.LogTruncation('AISkillMetadataEdgeProvider', SKILL_SUB_AGENTS_ENTITY, maxRows, ctx.Graph.Name);
+            this.LogTruncation(PROVIDER_NAME, SKILL_SUB_AGENTS_ENTITY, maxRows, ctx.Graph.Name);
         }
 
         const needSkills = new UUIDSet();
@@ -268,7 +272,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         }
         await Promise.all([
             needSkills.Size > 0 ? this.loadSkills(needSkills, skillAdapter, includeProposed, maxRows, skillCache, ctx) : Promise.resolve(),
-            needAgents.Size > 0 ? this.loadAgents(needAgents, includeProposed, maxRows, agentCache, ctx) : Promise.resolve(),
+            needAgents.Size > 0 ? this.LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
         ]);
 
         for (const r of res.Results) {
@@ -280,7 +284,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             const sKey = FormatGraphNodeKey(sNode.EntityID ?? sNode.EntityName, sNode.RecordID);
             const tKey = FormatGraphNodeKey(tNode.EntityID ?? tNode.EntityName, tNode.RecordID);
             edges.push({
-                ID: `derived:AISkillMetadataEdgeProvider:DependsOn:${sKey}:${tKey}`,
+                ID: `derived:${PROVIDER_NAME}:DependsOn:${sKey}:${tKey}`,
                 GraphName: ctx.Graph.Name,
                 TypeName: 'DependsOn',
                 InverseTypeName: 'RequiredBy',
@@ -307,17 +311,17 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         agentsMetaId: string | undefined,
         skillsMetaId: string | undefined,
         skillAdapter: BaseCanonMemberAdapter,
-        agentCache: UUIDMap<AdmittedAgent | null>,
+        agentCache: UUIDMap<AdmittedAgentRow | null>,
         skillCache: UUIDMap<AdmittedSkill | null>,
         ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
         edges: GraphEdgeView[],
     ): Promise<void> {
         const clauses: string[] = [];
         if (wantOut && agentIds.Size > 0) {
-            clauses.push(`[AgentID] IN (${Array.from(agentIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('AgentID', agentIds));
         }
         if (wantIn && skillIds.Size > 0) {
-            clauses.push(`[SkillID] IN (${Array.from(skillIds).map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+            clauses.push(BuildSqlInClause('SkillID', skillIds));
         }
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const res = await rv.RunView<AgentSkillRow>(
@@ -331,9 +335,13 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             },
             ctx.User,
         );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) return;
+        if (!res.Success) {
+            LogError(`${PROVIDER_NAME}: failed loading ${AGENT_SKILLS_ENTITY} in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+            return;
+        }
+        if (!Array.isArray(res.Results) || res.Results.length === 0) return;
         if (res.Results.length >= maxRows) {
-            this.LogTruncation('AISkillMetadataEdgeProvider', AGENT_SKILLS_ENTITY, maxRows, ctx.Graph.Name);
+            this.LogTruncation(PROVIDER_NAME, AGENT_SKILLS_ENTITY, maxRows, ctx.Graph.Name);
         }
 
         const needAgents = new UUIDSet();
@@ -343,7 +351,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             if (r.SkillID && !skillCache.Has(r.SkillID)) needSkills.Add(r.SkillID);
         }
         await Promise.all([
-            needAgents.Size > 0 ? this.loadAgents(needAgents, includeProposed, maxRows, agentCache, ctx) : Promise.resolve(),
+            needAgents.Size > 0 ? this.LoadAndAdmitAgents(needAgents, null, includeProposed, maxRows, agentCache, ctx, PROVIDER_NAME) : Promise.resolve(),
             needSkills.Size > 0 ? this.loadSkills(needSkills, skillAdapter, includeProposed, maxRows, skillCache, ctx) : Promise.resolve(),
         ]);
 
@@ -356,7 +364,7 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
             const sKey = FormatGraphNodeKey(sNode.EntityID ?? sNode.EntityName, sNode.RecordID);
             const tKey = FormatGraphNodeKey(tNode.EntityID ?? tNode.EntityName, tNode.RecordID);
             edges.push({
-                ID: `derived:AISkillMetadataEdgeProvider:DependsOn:${sKey}:${tKey}`,
+                ID: `derived:${PROVIDER_NAME}:DependsOn:${sKey}:${tKey}`,
                 GraphName: ctx.Graph.Name,
                 TypeName: 'DependsOn',
                 InverseTypeName: 'RequiredBy',
@@ -381,98 +389,36 @@ export class AISkillMetadataEdgeProvider extends BaseGraphEdgeProvider<AISkillMe
         cache: UUIDMap<AdmittedSkill | null>,
         ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
     ): Promise<void> {
-        const quoted = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const rv = RunView.FromMetadataProvider(ctx.Provider);
         const res = await rv.RunView<SkillRow>(
             {
                 EntityName: SKILLS_ENTITY,
-                ExtraFilter: `[ID] IN (${quoted})`,
-                Fields: ['ID', 'Name', 'Status', 'CanonApprovedAt', 'CanonApprovedByUserID'],
+                ExtraFilter: BuildSqlInClause('ID', ids),
+                Fields: ['ID', 'Name', 'Status', 'CanonApprovedAt', 'CanonApprovedByUserID', 'CreatedByUserID'],
                 OrderBy: '[ID]',
                 ResultType: 'simple',
                 MaxRows: maxRows,
             },
             ctx.User,
         );
-        if (res.Success && Array.isArray(res.Results)) {
-            for (const row of res.Results) {
-                const evaluation = await adapter.Evaluate(row as unknown as CanonMemberFieldBag);
-                if (IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed })) {
-                    cache.Set(row.ID, { Row: row, Status: evaluation.State === 'Proposed' ? 'Proposed' : 'Approved' });
-                } else {
-                    cache.Set(row.ID, null);
-                }
-            }
-        }
-        for (const id of ids) {
-            if (!cache.Has(id)) cache.Set(id, null);
-        }
-    }
-
-    private async loadActions(
-        ids: UUIDSet,
-        adapter: BaseCanonMemberAdapter,
-        includeProposed: boolean,
-        maxRows: number,
-        cache: UUIDMap<AdmittedAction | null>,
-        ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
-    ): Promise<void> {
-        const quoted = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const rv = RunView.FromMetadataProvider(ctx.Provider);
-        const res = await rv.RunView<ActionRow>(
-            {
-                EntityName: ACTIONS_ENTITY,
-                ExtraFilter: `[ID] IN (${quoted})`,
-                Fields: ['ID', 'Name', 'Status', 'Type', 'Code', 'RuntimeActionConfiguration', 'CodeApprovalStatus', 'CodeApprovedAt', 'CodeApprovedByUserID'],
-                OrderBy: '[ID]',
-                ResultType: 'simple',
-                MaxRows: maxRows,
-            },
-            ctx.User,
-        );
-        if (res.Success && Array.isArray(res.Results)) {
-            for (const row of res.Results) {
-                const evaluation = await adapter.Evaluate(row as unknown as CanonMemberFieldBag);
-                if (IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed })) {
-                    cache.Set(row.ID, { Row: row, Status: evaluation.State === 'Proposed' ? 'Proposed' : 'Approved' });
-                } else {
-                    cache.Set(row.ID, null);
-                }
-            }
-        }
-        for (const id of ids) {
-            if (!cache.Has(id)) cache.Set(id, null);
-        }
-    }
-
-    private async loadAgents(
-        ids: UUIDSet,
-        includeProposed: boolean,
-        maxRows: number,
-        cache: UUIDMap<AdmittedAgent | null>,
-        ctx: GraphProviderContext<AISkillMetadataEdgeProviderConfig>,
-    ): Promise<void> {
-        const quoted = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-        const rv = RunView.FromMetadataProvider(ctx.Provider);
-        const res = await rv.RunView<AgentRow>(
-            {
-                EntityName: AGENTS_ENTITY,
-                ExtraFilter: `[ID] IN (${quoted})`,
-                Fields: ['ID', 'Name', 'Status'],
-                OrderBy: '[ID]',
-                ResultType: 'simple',
-                MaxRows: maxRows,
-            },
-            ctx.User,
-        );
-        if (res.Success && Array.isArray(res.Results)) {
-            for (const row of res.Results) {
-                if (row.Status === 'Active') {
-                    cache.Set(row.ID, { Row: row, Status: 'Approved' });
-                } else if (includeProposed && row.Status === 'Pending') {
-                    cache.Set(row.ID, { Row: row, Status: 'Proposed' });
-                } else {
-                    cache.Set(row.ID, null);
+        if (!res.Success) {
+            LogError(`${PROVIDER_NAME}: failed loading ${SKILLS_ENTITY} in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+        } else if (Array.isArray(res.Results)) {
+            const viewableIds = await FilterViewableAISkillIds(res.Results, ctx.User, ctx.Provider);
+            if (!viewableIds) {
+                LogError(`${PROVIDER_NAME}: failed checking MJ: AI Skill Permissions in graph "${ctx.Graph.Name}"; hiding affected skills.`);
+            } else {
+                for (const row of res.Results) {
+                    if (!viewableIds.Has(row.ID)) {
+                        cache.Set(row.ID, null);
+                        continue;
+                    }
+                    const evaluation = await adapter.Evaluate(row);
+                    if (IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed })) {
+                        cache.Set(row.ID, { Row: row, Status: evaluation.State === 'Proposed' ? 'Proposed' : 'Approved' });
+                    } else {
+                        cache.Set(row.ID, null);
+                    }
                 }
             }
         }
