@@ -17,7 +17,7 @@ import {
   type IMetadataProvider,
   type RoleInfo,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   type MJMagicLinkInviteEntity,
   type MJMagicLinkRedemptionEntity,
@@ -56,6 +56,21 @@ interface ProvisionResult {
   firstName?: string;
   lastName?: string;
   error?: string;
+}
+
+/**
+ * What redemption does about an application's role rows: `open` (no rows — grant nothing, the app
+ * stays open to everyone), `already-granted` (the role has a row), or `grant` (an allowlist that
+ * lacks the role — add it). Pure.
+ */
+export function DecideAppAccessGrant(
+  applicationRoles: ReadonlyArray<{ RoleID: string }>,
+  roleId: string,
+): 'open' | 'already-granted' | 'grant' {
+  if (applicationRoles.length === 0) {
+    return 'open';
+  }
+  return applicationRoles.some((r) => UUIDsEqual(r.RoleID, roleId)) ? 'already-granted' : 'grant';
 }
 
 /**
@@ -607,20 +622,38 @@ export class MagicLinkService {
     }
   }
 
-  /** Idempotently ensures the role has CanAccess to the application (Application Role). */
+  /**
+   * Ensures the invite's role can reach the application, without changing who else can.
+   *
+   * An application with no `MJ: Application Roles` rows is OPEN: every user reaches it. Writing
+   * its first row would turn it into an allowlist of that one role and revoke it from everyone
+   * else, so redemption never creates the first row; the invitee reaches an open application
+   * through open mode. An application that already has rows (an allowlist) gets the invited role
+   * added once, as before.
+   */
   private async ensureAppAccess(roleId: string, applicationId: string, contextUser: UserInfo): Promise<void> {
     try {
       const rv = new RunView();
-      const res = await rv.RunView(
+      const res = await rv.RunView<{ ID: string; RoleID: string }>(
         {
           EntityName: 'MJ: Application Roles',
-          ExtraFilter: `RoleID = '${roleId}' AND ApplicationID = '${applicationId}'`,
+          ExtraFilter: `ApplicationID = '${EscapeSQLString(applicationId)}'`,
+          Fields: ['ID', 'RoleID'],
           ResultType: 'simple',
         },
         contextUser,
       );
-      if (res.Success && (res.Results?.length ?? 0) > 0) {
-        return; // already granted
+      if (!res.Success) {
+        LogError(`[MagicLink] Could not read Application Roles for application ${applicationId}: ${res.ErrorMessage ?? 'unknown'}`);
+        return;
+      }
+      const decision = DecideAppAccessGrant(res.Results ?? [], roleId);
+      if (decision === 'open') {
+        LogStatus(`[MagicLink] Application ${applicationId} is open (no Application Roles); role ${roleId} reaches it without a grant.`);
+        return;
+      }
+      if (decision === 'already-granted') {
+        return;
       }
       const md = new Metadata(); // global-provider-ok: server-side magic-link provisioning; runs under the server's single default provider
       const appRole = await md.GetEntityObject<MJApplicationRoleEntity>('MJ: Application Roles', contextUser);
@@ -629,7 +662,9 @@ export class MagicLinkService {
       appRole.RoleID = roleId;
       appRole.CanAccess = true;
       appRole.CanAdmin = false;
-      if (!(await appRole.Save())) {
+      if (await appRole.Save()) {
+        LogStatus(`[MagicLink] Granted role ${roleId} access to allowlisted application ${applicationId}.`);
+      } else {
         LogError(`[MagicLink] Failed to grant app access: ${appRole.LatestResult?.CompleteMessage ?? 'unknown'}`);
       }
     } catch (e) {
