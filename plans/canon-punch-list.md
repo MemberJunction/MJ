@@ -25,6 +25,11 @@ Kept by the reviewer. On 2026-12-01 the sponsor asked the run to continue throug
 | A17 | Deleting a graph removes its `MJ: Graph Links` rows by a database cascade. The link deletions leave no Record Changes history. This is in wave 2's migration and is permanent once it merges. | Finding 265, review 6 of wave 2 | You want links removed in code with history kept; say so before wave 2 merges. |
 | A18 | The weighted path search orders by tier, then meaning, then physical cost, then hops; five paths at most; a search that stops at the 200-node limit reports it. | Findings 271 to 276 | — |
 | A19 | Your naming rule for CodeGen indexes applies to what CodeGen creates from now on. Indexes that already exist on hosts are not renamed. | Finding 270 | You want existing indexes renamed, which is a schema change on every host. |
+| A20 | In wave 2 the Developer and Integration roles read all graph links unfiltered; per-graph read rules for every role come in wave 3. | Review 7 | You want links filtered for those roles before wave 3. |
+| A21 | A link may only point at a record its writer can read, including records a node access policy hides or shows redacted. | Findings 294, 336 | You want writers to link records they cannot see. |
+| A22 | A path never reaches a Deprecated or Disabled entity; a concept that describes one can still be crossed. | Finding 323 | You want such concepts skipped too, which needs a lookup per concept. |
+| A23 | On a hidden endpoint an edge keeps no attributes unless its provider declares the key safe; no provider declares any today. | Finding 340 | You want some attribute shown on edges to hidden records. |
+| A24 | An agent or skill is hidden when the reader cannot read any field its access decision uses. | Finding 341 | You want a different default when field security hides those fields. |
 
 Earlier choices from the first night (the gold-label list as applied, D60 targets in configuration, the run gate records then compares, the judge from a different vendor, SG5 as a labelled replay, a metadata push counts as seeded content) are in the plan's change log under 2026-11-29 and 2026-11-30.
 
@@ -61,6 +66,9 @@ Earlier choices from the first night (the gold-label list as applied, D60 target
 | D4 | The PostgreSQL translation of `JSON_VALUE` and `ISJSON` is new for every caller of filters on PostgreSQL, not only Canon. |
 | D5 | If Canon extraction is ever run as a step of an agent run the author owns, that author can read those prompt runs (the `UI` row filter allows a user their own agent runs' prompt steps). |
 | D6 | Open from before this list: an issue for employee interviews as a content source; `ForgetVisitor` archiving notes with no canonical check; the reviewer's readings of D51, D52 and D53; the demonstration videos. |
+
+- PostgreSQL: `vwEntities` omits `EnableFieldLevelSecurity`, so field-level security appears off on PostgreSQL (finding 310). Outside Canon; needs an MJ issue and a view fix.
+- Carried from wave 2 to wave 3: Record Changes for graph links (298), Supersedes and PreferredOver pre-load (319), browser result fields for node limit and unavailable endpoint (320), cache invalidation after commit (334), keyset paging for stored edges (347), and small items 313, 343, 346.
 
 ### CI failures on the wave 2 branch that are not Canon's
 
