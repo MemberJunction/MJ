@@ -69,10 +69,13 @@ export type HtmlEditorMode = 'visual' | 'source';
 
 /**
  * Markup a WYSIWYG editor should not silently normalize by default: whole documents
- * (`<!DOCTYPE>`, `<html>`, `<head>`, `<body>`) and fragments carrying embedded `<style>`
- * blocks. Opening these in Source mode by default keeps author markup intact.
+ * (`<!DOCTYPE>`, `<html>`, `<head>`, `<body>`), fragments carrying embedded `<style>`
+ * blocks, and template expressions (`{{`, `{%`, `{#`) whose operators (e.g. `<`) would
+ * be HTML-escaped on first edit. Opening these in Source mode by default keeps author
+ * markup intact.
  */
-const FULL_DOCUMENT_PATTERN = /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]/i;
+const SOURCE_DEFAULT_HTML_PATTERN =
+  /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]|\{\{|\{%|\{#/i;
 
 /**
  * One extra (non-name, non-PK) column rendered in an FK suggestion row.
@@ -3396,17 +3399,18 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /**
    * Visual or Source for an HTML field, snapshotted when edit mode is entered like
    * {@link EditRichTextMode}. Opens in Visual by default only for fields explicitly declared
-   * `ExtendedType = 'HTML'` whose value is a body fragment without embedded `<style>` blocks.
-   * Whole documents, `<style>`-bearing fragments, and auto-detected long-text fields (such as
-   * template bodies that may contain template expressions like `{% if a < b %}`) open in Source
-   * by default so opening or editing never silently rewrites markup. Users can still toggle
-   * either way.
+   * `ExtendedType = 'HTML'` whose value is a body fragment without embedded `<style>` blocks
+   * or template delimiters (`{{`, `{%`, `{#`). Whole documents, `<style>`-bearing or
+   * template-bearing fragments, and auto-detected long-text fields open in Source by default
+   * so opening or editing never silently rewrites markup. Users can still toggle either way.
    */
   get HtmlEditorMode(): HtmlEditorMode {
     if (this._htmlEditorMode === null) {
       const isExplicitHtml = this.FieldInfo?.ExtendedType === 'HTML';
       this._htmlEditorMode =
-        !isExplicitHtml || FULL_DOCUMENT_PATTERN.test(this.FormatValue()) ? 'source' : 'visual';
+        !isExplicitHtml || SOURCE_DEFAULT_HTML_PATTERN.test(this.FormatValue())
+          ? 'source'
+          : 'visual';
     }
     return this._htmlEditorMode;
   }

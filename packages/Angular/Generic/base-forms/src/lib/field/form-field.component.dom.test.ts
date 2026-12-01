@@ -400,6 +400,35 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(query(f, '.stub-html-editor')).not.toBeNull();
     });
 
+    it('opens an explicit HTML field containing template syntax in Source by default', () => {
+      const record = makeWidget({ Body: '<p>Hello {% if a < b %}world{% endif %}</p>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      expect(query(f, '.stub-html-editor')).toBeNull();
+      expect(query(f, '.stub-code-editor')).not.toBeNull();
+      const buttons = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn');
+      expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    });
+
+    it('wraps the Visual/Source toggle and editor in one flex-control child so the editor gets full width', () => {
+      const record = makeWidget({ Body: '<div>hello</div>' });
+      const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });
+      const control = query(f, '.mj-forms-field-control');
+      expect(control).not.toBeNull();
+      expect(control!.children.length).toBe(1);
+      const wrapper = control!.children[0] as HTMLElement;
+      expect(wrapper.classList.contains('mj-forms-field-rich-edit')).toBe(true);
+      expect(wrapper.querySelector('.mj-forms-field-html-toggle')).not.toBeNull();
+      expect(wrapper.querySelector('mj-html-editor')).not.toBeNull();
+
+      // Same single-child invariant holds after switching to Source mode.
+      const [, source] = queryAll(f, '.mj-forms-field-html-toggle .mj-view-toggle-btn') as HTMLButtonElement[];
+      source.click();
+      f.detectChanges();
+      expect(control!.children.length).toBe(1);
+      expect(wrapper.querySelector('.mj-forms-field-html-toggle')).not.toBeNull();
+      expect(wrapper.querySelector('mj-code-editor')).not.toBeNull();
+    });
+
     it('routes pasted images through MIME/size validation instead of uncapped inline data URIs', async () => {
       const record = makeWidget({ Body: '<div>hello</div>' });
       const f = render({ Record: record, FieldName: 'Body', Type: 'textarea', EditMode: true });

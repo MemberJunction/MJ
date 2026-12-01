@@ -1,4 +1,4 @@
-import DOMPurify from 'dompurify';
+import DOMPurify, { type Config } from 'dompurify';
 import { HtmlEditorSanitizeProfile } from '../../html-editor.types';
 
 /**
@@ -61,11 +61,14 @@ export function SanitizeToFragment(
     if (options.Override) {
         return options.Override(source);
     }
-    return DOMPurify.sanitize(source, buildConfig(source, options)) as unknown as DocumentFragment;
+    return DOMPurify.sanitize(source, buildConfig(source, options));
 }
 
 /** Assemble the DOMPurify config for a profile/source pair. */
-function buildConfig(html: string, options: SanitizeOptions): Record<string, unknown> {
+function buildConfig(
+    html: string,
+    options: SanitizeOptions,
+): Config & { RETURN_DOM_FRAGMENT: true } {
     const preserveEverything = options.Profile === 'email' && options.Source === 'load';
 
     const addTags: string[] = [];

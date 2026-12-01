@@ -137,14 +137,25 @@
   overflow: auto;
 }
 
-/* HTML fields: WYSIWYG editor plus the Visual / Source switch (<mj-view-toggle>) above it */
+/* HTML/rich fields: single wrapper child inside .mj-forms-field-control's flex row so the
+   Visual / Source switch (<mj-view-toggle>) stacks cleanly above a full-width editor. */
+.mj-forms-field-rich-edit {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
 .mj-forms-field-input--rich {
   display: block;
   width: 100%;
+  min-width: 0;
 }
 
 .mj-forms-field-html-toggle {
-  margin-bottom: 6px;
+  align-self: flex-start;
 }
 
 /* Read-only fields in edit mode */

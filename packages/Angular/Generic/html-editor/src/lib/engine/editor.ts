@@ -797,54 +797,33 @@ export class HtmlEditorEngine implements ClipboardHost {
     }
 
     private attachKeyboardListeners(): void {
-        this.listen(this.Root, 'keydown', (keyboard) => {
-            this.guard(() => {
-                if (!this.isEditable()) {
-                    return;
-                }
-                this.nativeDeletePending = false;
-                // keyCode 229 is the legacy "IME is composing" signal some engines still send
-                // without setting isComposing.
-                if (this.composing || keyboard.keyCode === 229) {
-                    return;
-                }
-                if (KeyStringFor(keyboard) === `${this.primaryModifier}Shift-v`) {
-                    // Paste-as-plain-text: let the paste event through, flagged briefly so an
-                    // unbound Cmd/Ctrl+Shift+V never silently downgrades a later normal paste.
-                    this.armPlainTextPasteRequest();
-                    return;
-                }
-                this.clearPlainTextPasteRequest();
-                DispatchKeydown(this, keyboard, this.keyHandlers);
-            });
+        this.listenEditable('keydown', (keyboard) => {
+            this.nativeDeletePending = false;
+            // keyCode 229 is the legacy "IME is composing" signal some engines still send
+            // without setting isComposing.
+            if (this.composing || keyboard.keyCode === 229) {
+                return;
+            }
+            if (KeyStringFor(keyboard) === `${this.primaryModifier}Shift-v`) {
+                // Paste-as-plain-text: let the paste event through, flagged briefly so an
+                // unbound Cmd/Ctrl+Shift+V never silently downgrades a later normal paste.
+                this.armPlainTextPasteRequest();
+                return;
+            }
+            this.clearPlainTextPasteRequest();
+            DispatchKeydown(this, keyboard, this.keyHandlers);
         });
-        this.listen(this.Root, 'beforeinput', (event) => {
-            this.guard(() => {
-                if (!this.isEditable() || this.composing) {
-                    return;
-                }
+        this.listenEditable('beforeinput', (event) => {
+            if (!this.composing) {
                 DispatchBeforeInput(this, event, this.nativeDeletePending);
-            });
+            }
         });
-        this.listen(this.Root, 'input', () => {
-            // Native typing. The browser changed the document; the undo stack must know.
-            this.guard(() => {
-                if (!this.isEditable()) {
-                    return;
-                }
-                this.nativeInputChanged();
-            });
-        });
-        this.listen(this.Root, 'compositionstart', () => {
-            // IME input arrives as a stream of replacements; one checkpoint before it starts
-            // is the difference between "undo the word" and "undo one syllable".
-            this.guard(() => {
-                if (!this.isEditable()) {
-                    return;
-                }
-                this.SaveUndoState();
-                this.composing = true;
-            });
+        // Native typing: the browser changed the document, so the undo stack must know.
+        this.listenEditable('input', () => this.nativeInputChanged());
+        // IME input arrives as a stream of replacements; checkpoint once before it starts.
+        this.listenEditable('compositionstart', () => {
+            this.SaveUndoState();
+            this.composing = true;
         });
         this.listen(this.Root, 'compositionend', () => {
             this.composing = false;
@@ -852,24 +831,12 @@ export class HtmlEditorEngine implements ClipboardHost {
     }
 
     private attachClipboardListeners(): void {
-        this.listen(this.Root, 'cut', (event) =>
-            this.guard(() => {
-                if (!this.isEditable()) {
-                    return;
-                }
-                HandleCut(this, event);
-            }),
-        );
+        this.listenEditable('cut', (event) => HandleCut(this, event));
         this.listen(this.Root, 'copy', (event) => this.guard(() => HandleCopy(this, event)));
-        this.listen(this.Root, 'paste', (event) => {
-            this.guard(() => {
-                if (!this.isEditable()) {
-                    return;
-                }
-                const asPlainText = this.plainTextPasteRequested;
-                this.clearPlainTextPasteRequest();
-                HandlePaste(this, event, asPlainText);
-            });
+        this.listenEditable('paste', (event) => {
+            const asPlainText = this.plainTextPasteRequested;
+            this.clearPlainTextPasteRequest();
+            HandlePaste(this, event, asPlainText);
         });
         this.listen(this.Root, 'dragstart', () => {
             this.internalDrag = true;
@@ -887,6 +854,19 @@ export class HtmlEditorEngine implements ClipboardHost {
                 if (!HandleDrop(this, event, internal) && internal) {
                     // The browser moved content within the editor; tidy the seams it left.
                     this.ScheduleAfterNativeDelete();
+                }
+            });
+        });
+    }
+
+    private listenEditable<K extends keyof HTMLElementEventMap>(
+        type: K,
+        handler: (event: HTMLElementEventMap[K]) => void,
+    ): void {
+        this.listen(this.Root, type, (event) => {
+            this.guard(() => {
+                if (this.isEditable()) {
+                    handler(event);
                 }
             });
         });
