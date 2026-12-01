@@ -22,6 +22,9 @@
  * The installer resolves a dependency that is not in the list, and a failure of that dependency
  * is a failure of the entry. To let the other apps install, name each app in the list.
  *
+ * A version is a published version, or `release`: the newest published version that accepts the
+ * MJ version of the stack.
+ *
  * Every install runs with `--non-interactive`. An empty list does nothing. An entry can name
  * `disableClientPackages`: app packages that the Explorer build must not import.
  *
@@ -35,7 +38,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { DependencyNames, InstallTolerant, LastErrorLine } = require('./lib/open-apps-status.cjs');
+const { DependencyNames, InstallTolerant, InstalledVersion, LastErrorLine } = require('./lib/open-apps-status.cjs');
 
 const LIST_PATH = process.env.OPEN_APPS_FILE || path.resolve(__dirname, '..', 'open-apps.json');
 const SECRET_PATH = '/run/secrets/github_token';
@@ -44,6 +47,7 @@ const ROOT_MANIFEST = 'package.json';
 const PNPM_STORE = 'node_modules/.pnpm';
 const MJ_CONFIG = 'mj.config.cjs';
 const MANIFEST_FILE = 'mj-app.json';
+const RELEASE = 'release';
 const STATUS_FILE = process.env.APPS_STATUS_FILE || '';
 const STRICT = process.env.OPEN_APPS_STRICT === 'true';
 
@@ -86,32 +90,41 @@ function run(command, args, env) {
     }
 }
 
+/**
+ * The installer arguments for a version of the list. With `release` the installer takes the
+ * newest published version of the app that accepts the MJ version of the stack.
+ */
+function versionArgs(version) {
+    return version === RELEASE ? [] : ['--version', version];
+}
+
 /** Runs `mj app install` with the given step flag for every app in `apps`, in order. */
 function installAll(apps, stepFlag, env) {
     for (const app of apps) {
-        run('node', [MJ_CLI, 'app', 'install', app.repo, '--version', app.version, stepFlag, '--non-interactive', '--verbose'], env);
+        run('node', [MJ_CLI, 'app', 'install', app.repo, ...versionArgs(app.version), stepFlag, '--non-interactive', '--verbose'], env);
     }
 }
 
-/** Reads the manifest of an app at its pinned version from GitHub. */
+/** Reads the manifest of an app from GitHub: at its pinned version, or on the default branch for `release`. */
 async function fetchManifest(app, env) {
     const [owner, repo] = new URL(app.repo).pathname.replace(/^\/|\.git$|\/$/g, '').split('/');
-    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${MANIFEST_FILE}?ref=v${app.version}`;
+    const ref = app.version === RELEASE ? '' : `?ref=v${app.version}`;
+    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${MANIFEST_FILE}${ref}`;
     const headers = { Accept: 'application/vnd.github.raw', 'User-Agent': 'mj-regression-stack' };
     if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
     const response = await fetch(url, { headers });
-    if (!response.ok) throw new Error(`Cannot read ${MANIFEST_FILE} of ${app.repo} at v${app.version} (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(`Cannot read ${MANIFEST_FILE} of ${app.repo} (version ${app.version}, HTTP ${response.status})`);
     return response.json();
 }
 
 /** Runs the database step of one app. Prints the installer output and returns `{ Ok, Error }`. */
 function installDatabase(app, env) {
-    const args = [MJ_CLI, 'app', 'install', app.Repo, '--version', app.Version, '--database-only', '--non-interactive', '--verbose'];
+    const args = [MJ_CLI, 'app', 'install', app.Repo, ...versionArgs(app.Version), '--database-only', '--non-interactive', '--verbose'];
     console.log(`$ node ${args.join(' ')}`);
     const result = spawnSync('node', args, { env, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
     const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
     process.stdout.write(output);
-    if (result.status === 0) return { Ok: true };
+    if (result.status === 0) return { Ok: true, Version: InstalledVersion(output) };
     console.error(`The database step of ${app.Name} failed (exit ${result.status ?? result.signal}). The other apps continue.`);
     return { Ok: false, Error: LastErrorLine(output) };
 }

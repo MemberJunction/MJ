@@ -30,7 +30,8 @@ function InstallOrder(apps) {
 }
 
 /**
- * Installs the apps in dependency order with `install(app)`, which returns `{ Ok, Error }`.
+ * Installs the apps in dependency order with `install(app)`, which returns `{ Ok, Error, Version }`.
+ * `Version` is the version the installer chose, when it reports one.
  * A failed app does not stop the others: it is recorded as `failed`, and each app that needs an
  * app that is not installed is recorded as `skipped` and not tried. Returns one status row for
  * each app.
@@ -45,13 +46,18 @@ function InstallTolerant(apps, install) {
             Object.assign(row, { Status: 'skipped', Step: 'database', NeededApp: absent });
         } else {
             const result = install(app);
-            if (result.Ok) row.Status = 'installed';
+            if (result.Ok) Object.assign(row, { Version: result.Version ?? app.Version, Status: 'installed' });
             else Object.assign(row, { Status: 'failed', Step: 'database', Error: result.Error });
         }
         status.set(app.Name, row.Status);
         rows.push(row);
     }
     return rows;
+}
+
+/** The version the installer reports as installed, or undefined. */
+function InstalledVersion(output) {
+    return /Successfully installed \S+ v(\S+)/.exec(output.replace(ANSI, ''))?.[1];
 }
 
 /** The last line of an installer output that names an error, else its last line with text. */
@@ -61,4 +67,4 @@ function LastErrorLine(output) {
     return errors.at(-1) ?? lines.at(-1) ?? '';
 }
 
-module.exports = { DependencyNames, InstallOrder, InstallTolerant, LastErrorLine };
+module.exports = { DependencyNames, InstallOrder, InstallTolerant, InstalledVersion, LastErrorLine };

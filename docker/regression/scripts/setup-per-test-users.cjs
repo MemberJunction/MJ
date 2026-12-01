@@ -10,7 +10,8 @@
  *   2. seeds the extra records listed in test-user-fixtures.json:
  *      - `conversations`: the conversation fixture, owned by the user;
  *      - `lists`: copies of the shared test user's lists and their records;
- *      - `dashboards`: copies of an installed dashboard under a new name.
+ *      - `dashboards`: copies of an installed dashboard under a new name. An entry with `app`
+ *        is made only when that Open App is installed.
  *
  * Runs in db-setup, before MJAPI starts: MJAPI reads the users one time at start, and dev
  * login finds a user only in that cache. Re-runs are harmless.
@@ -114,6 +115,12 @@ async function copyLists(pool, email) {
 }
 
 /** Copies the dashboard named `copyOf` to a dashboard named `name` that the user owns. */
+/** The names of the Open Apps that are installed and active in the database. */
+async function installedOpenApps(pool) {
+    const result = await pool.request().query(`SELECT Name FROM __mj.OpenApp WHERE Status = 'Active'`);
+    return new Set(result.recordset.map((row) => row.Name));
+}
+
 async function copyDashboard(pool, { user, name, copyOf }) {
     const result = await pool.request()
         .input('email', sql.NVarChar, user)
@@ -165,7 +172,12 @@ async function copyDashboard(pool, { user, name, copyOf }) {
     for (const email of fixtures.lists ?? []) {
         console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
     }
+    const installedApps = await installedOpenApps(pool);
     for (const dashboard of fixtures.dashboards ?? []) {
+        if (dashboard.app && !installedApps.has(dashboard.app)) {
+            console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: not made, the Open App ${dashboard.app} is not installed`);
+            continue;
+        }
         const { copied, present } = await copyDashboard(pool, dashboard);
         if (!present) {
             throw new Error(`dashboard '${dashboard.copyOf}' not found — cannot make '${dashboard.name}' for ${dashboard.user}`);

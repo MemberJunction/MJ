@@ -1,15 +1,52 @@
 [
   {
+    "repo": "https://github.com/MemberJunction/bizapps-common",
+    "version": "release"
+  },
+  {
     "repo": "https://github.com/MemberJunction/bizapps-tasks",
-    "version": "1.13.0"
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-accounting",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-orders",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-committees",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-forms",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-issues",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-secure-messaging",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/MemberJunction/bizapps-sonar",
+    "version": "release"
+  },
+  {
+    "repo": "https://github.com/BlueCypress/Skip-Client-Open-App",
+    "version": "release"
   },
   {
     "repo": "https://github.com/MemberJunction/more-cheese",
-    "version": "1.3.2",
+    "version": "release",
     "disableClientPackages": [
       "@mj-biz-apps/secure-messaging-core",
       "@mj-biz-apps/secure-messaging-actions",
-      "@mj-biz-apps/secure-messaging-element"
+      "@mj-biz-apps/secure-messaging-element",
+      "@mj-biz-apps/sonar-ng"
     ]
   }
 ]

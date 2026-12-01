@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 
-const { DependencyNames, InstallOrder, InstallTolerant, LastErrorLine } = createRequire(import.meta.url)('../open-apps-status.cjs');
+const { DependencyNames, InstallOrder, InstallTolerant, InstalledVersion, LastErrorLine } = createRequire(import.meta.url)('../open-apps-status.cjs');
 
 const app = (Name, Needs = []) => ({ Name, Version: '1.0.0', Needs });
 const APPS = [app('more-cheese-demo', ['mj-bizapps-common', 'mj-committees']), app('mj-committees', ['mj-bizapps-common']), app('mj-bizapps-common'), app('mj-bizapps-sonar')];
@@ -39,6 +39,16 @@ describe('InstallTolerant', () => {
             { Name: 'more-cheese-demo', Version: '1.0.0', Status: 'skipped', Step: 'database', NeededApp: 'mj-committees' },
             { Name: 'mj-bizapps-sonar', Version: '1.0.0', Status: 'installed' },
         ]);
+    });
+
+    it('records the version that the installer reports', () => {
+        const rows = InstallTolerant([{ Name: 'mj-bizapps-common', Version: 'release', Needs: [] }], () => ({ Ok: true, Version: '5.67.0' }));
+        expect(rows).toEqual([{ Name: 'mj-bizapps-common', Version: '5.67.0', Status: 'installed' }]);
+    });
+
+    it('reads the installed version from the installer output', () => {
+        expect(InstalledVersion('x\n✔ [Install] Successfully installed mj-bizapps-common v5.67.0\n')).toBe('5.67.0');
+        expect(InstalledVersion('no version here')).toBeUndefined();
     });
 
     it('leaves a needed app that is not in the list to the installer', () => {
