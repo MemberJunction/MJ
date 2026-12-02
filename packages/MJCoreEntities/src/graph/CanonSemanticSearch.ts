@@ -46,6 +46,18 @@ export interface SemanticConceptSearchHit {
     Score: number;
 }
 
+/**
+ * Server-internal telemetry descriptor emitted when a vector-matched concept is dropped by
+ * visibility rules (`Hidden` or `Redacted`). Never surfaced in `ConceptResolution` or prompts
+ * (Frozen Test #7).
+ */
+export interface SemanticWithheldConceptHit {
+    readonly ConceptID: string;
+    readonly GraphID: string;
+    readonly Score: number;
+    readonly Outcome: 'Hidden' | 'Redacted';
+}
+
 /** Result of a semantic concept search call. When `Ok` is `false`, callers must fail closed without lexical fallback. */
 export interface SemanticConceptSearchResult {
     Ok: boolean;
@@ -90,6 +102,12 @@ export interface ResolveConceptsSemanticOptions {
     AmbiguousWeight?: number;
     /** Point-in-time date for filtering concepts by `[EffectiveFrom, EffectiveTo]` (D16; default today). */
     AsOfDate?: Date | string;
+    /**
+     * Optional server-internal callback notified whenever a vector hit is withheld (`Hidden` or
+     * `Redacted`) by visibility rules, enabling `CanonContextResolver` to record `'Withheld'`
+     * telemetry rows without ever leaking hidden concepts into `ConceptResolution` (Frozen Test #7).
+     */
+    OnWithheldHit?: (hit: SemanticWithheldConceptHit) => void;
 }
 
 /** Register (or clear with `null`) the process-wide semantic concept search provider in the MJ Global Object Store. */
@@ -227,6 +245,7 @@ export async function ExecuteSemanticConceptResolution(
 
     const activeGraphsById = IndexByUUID(input.ReadableGraphs);
     const cachedConceptsById = GraphEngine.Instance.ConceptsByID;
+    const reportedWithheld = new UUIDSet();
     let visibleMatches: ConceptMatch[] = [];
     let cachedQueryVector: readonly number[] | undefined;
     let ceilingReached = false;
@@ -292,6 +311,15 @@ export async function ExecuteSemanticConceptResolution(
             const view = visible.get(nodeKey);
             // Finding 392: drop Redacted concepts matched by semantic meaning so searching hidden text cannot confirm them.
             if (!view || view.IsRedacted) {
+                if (input.Options?.OnWithheldHit && !reportedWithheld.Has(hit.ConceptID)) {
+                    reportedWithheld.Add(hit.ConceptID);
+                    input.Options.OnWithheldHit({
+                        ConceptID: hit.ConceptID,
+                        GraphID: hit.GraphID,
+                        Score: ClampCoverageScore(hit.Score),
+                        Outcome: view?.IsRedacted ? 'Redacted' : 'Hidden',
+                    });
+                }
                 continue;
             }
             const owningGraph = activeGraphsById.Get(hit.GraphID);
