@@ -242,6 +242,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this._isEditing = value;
         if (value !== previous) {
             if (!value) {
+                this.pendingCardMoveFocus = null;
                 this.CancelActiveCardGridDrag();
                 this.CancelActiveCardGridResize();
                 this.clearCatalogDragState();
@@ -737,6 +738,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     // ========================================
 
     ngOnDestroy(): void {
+        this.pendingCardMoveFocus = null;
         this.CancelActiveCardGridDrag();
         this.CancelActiveCardGridResize();
         this.clearCatalogDragState();
@@ -1268,6 +1270,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     private async onDashboardChanged(limitSizeWait = true): Promise<void> {
         if (!this._dashboard) return;
+        this.pendingCardMoveFocus = null;
 
         const generation = this.startLayoutReadyCycle();
 
@@ -1620,6 +1623,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     public async ResetToDefault(): Promise<ResetCardGridResult | null> {
         if (!this.config || !this.IsCardGridMode) return null;
+        this.pendingCardMoveFocus = null;
         const resetResult = ResetCardGridToDefault(this.config.cardGrid, {
             userRoleIds: this.effectiveRoleIds(),
             surface: this.WidgetSurface,
@@ -1664,8 +1668,10 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     public PreviewStartNewRowIds: Record<string, boolean> | null = null;
     /** Live rebalanced `colSpan` overrides previewed during drag when dropping `'beside'` into a narrower or full row. */
     public PreviewColSpanOverrides: Readonly<Record<string, number>> | null = null;
-    /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and shows Move Up/Down buttons. */
+    /** True on narrow mobile viewports (<= 768px) or coarse touch pointers: disables drag/resize so scroll is never hijacked and enlarges move touch targets. */
     public IsMobileCardGrid = false;
+    /** Polite live-region status message announced after Card Grid reorder actions. */
+    public CardGridLiveAnnouncement = '';
     public DropTargetPlacementId: string | null = null;
     public DropTargetPosition: 'before' | 'after' | null = null;
     public DropTargetIndex: number | null = null;
@@ -1711,6 +1717,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
     /** Tracks the most recently processed PointerEvent instance to deduplicate element + window listeners. */
     private lastHandledPointerEvent: Event | null = null;
+    /** Pending move-button focus target restored after DOM reordering completes. */
+    private pendingCardMoveFocus: { placementId: string; direction: -1 | 1 } | null = null;
 
     public get EffectiveHasCardGridOverrides(): boolean {
         if (this.CardGridHasOverrides !== null) {
@@ -1735,6 +1743,17 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.PreviewOrderedIds) return fallbackIndex;
         const idx = this.PreviewOrderedIds.indexOf(placementId);
         return idx >= 0 ? idx : fallbackIndex;
+    }
+
+    /** Returns the human-readable display title for a Card Grid placement. */
+    public GetCardGridPlacementTitle(placement: ResolvedCardGridPlacement): string {
+        return (
+            placement.title?.trim()
+            || placement.widgetRef.componentName?.trim()
+            || placement.widgetRef.compiledWidgetClassName?.trim()
+            || placement.config?.type?.trim()
+            || placement.placementId
+        );
     }
 
     public FormatPlacementWidth(colSpan: number): string {
@@ -1938,6 +1957,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const targetIndex = currentIndex + direction;
         if (currentIndex < 0 || targetIndex < 0 || targetIndex >= currentIds.length) return;
         const orderedIds = ComputeReorderedPlacementIds(currentIds, placement.placementId, targetIndex);
+        this.pendingCardMoveFocus = { placementId: placement.placementId, direction };
         this.commitCardGridReorder(placement.placementId, targetIndex, orderedIds);
         this.cdr.markForCheck();
     }
@@ -2093,6 +2113,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (travel < CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX) {
             return false;
         }
+        this.pendingCardMoveFocus = null;
 
         const initialOrder = this.ResolvedCardGrid.Placements.map(p => p.placementId);
         const initialStartNewRow = this.buildCurrentStartNewRowMap();
@@ -2111,7 +2132,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.lastSwapClientY = event.clientY;
         this.DragGhost = {
             PlacementId: placement.placementId,
-            Title: placement.title || placement.widgetRef.componentName || placement.widgetRef.compiledWidgetClassName || placement.placementId,
+            Title: this.GetCardGridPlacementTitle(placement),
             Icon: placement.icon || 'fa-solid fa-grip-vertical',
             DimensionsLabel: this.FormatPlacementSize(placement.colSpan, placement.rowSpan, placement.heightPx),
             ColSpan: placement.colSpan,
@@ -2375,6 +2396,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const captureEl = event.currentTarget as HTMLElement | null;
         const cardEl = captureEl?.closest('.card-grid-item') as HTMLElement | null;
         if (!container || !cardEl) return;
+        this.pendingCardMoveFocus = null;
 
         const cardRect = cardEl.getBoundingClientRect();
         const measuredHeight = cardRect.height >= 40
@@ -2790,6 +2812,8 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         startNewRowOverrides?: Record<string, boolean>,
         colSpanOverrides?: Record<string, number>,
     ): void {
+        const movedPlacement = this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId) ?? null;
+        this.announceCardGridReorder(movedPlacement, placementId, targetIndex, orderedIds.length);
         const payload: CardGridPlacementReorderedEvent = {
             placementId,
             targetIndex,
@@ -2811,14 +2835,102 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         );
         if (res.Applied) {
             this.activeCardGridOverrides = res.Overrides;
+            this.applyResolvedCardGridInPlace(this.activeCardGridOverrides, movedPlacement, placementId, targetIndex);
             void SaveCardGridUserOverrides(
                 this._dashboard?.ID,
                 this.activeCardGridOverrides,
                 this.ProviderToUse,
                 this.UserSettingsStore,
             );
-            void this.initializeCardGridLayout(this._layoutInitGeneration);
         }
+    }
+
+    /**
+     * Applies updated user overrides to `ResolvedCardGrid` synchronously in-place so DOM order,
+     * tab order, and focus follow committed reorders without tearing down mounted widgets.
+     */
+    private applyResolvedCardGridInPlace(
+        overrides: CardGridUserOverrides,
+        movedPlacement: ResolvedCardGridPlacement | null,
+        placementId: string,
+        expectedIndex: number,
+    ): void {
+        if (!this.config) return;
+        const resolved = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: overrides,
+            surface: this.WidgetSurface,
+        });
+        this.ResolvedCardGrid = resolved;
+        const totalColumns = resolved.Columns;
+        for (const placement of resolved.Placements) {
+            const ref = this._cardGridComponents.get(placement.placementId);
+            if (!ref) continue;
+            if (isComponentPartInstance(ref.instance)) {
+                ref.instance.SizeClass = ResolvePlacementSizeClass(placement, totalColumns);
+            }
+            ref.instance.IsEditing = this.IsEditing && this.CanMutateCardGridPlacement(placement);
+        }
+        const actualIdx = resolved.Placements.findIndex(p => p.placementId === placementId);
+        if (actualIdx >= 0 && actualIdx !== expectedIndex) {
+            this.announceCardGridReorder(movedPlacement, placementId, actualIdx, resolved.Placements.length);
+        }
+        this.cdr.detectChanges();
+        this.restorePendingCardMoveFocus();
+    }
+
+    /** Updates the polite live-region announcement text for a Card Grid reorder. */
+    private announceCardGridReorder(
+        movedPlacement: ResolvedCardGridPlacement | null,
+        placementId: string,
+        targetIndex: number,
+        totalCount: number,
+    ): void {
+        if (totalCount <= 0) return;
+        const resolvedPlacement = movedPlacement
+            ?? this.ResolvedCardGrid?.Placements.find(p => p.placementId === placementId)
+            ?? null;
+        const label = resolvedPlacement ? this.GetCardGridPlacementTitle(resolvedPlacement) : placementId;
+        const position = Math.min(Math.max(targetIndex + 1, 1), totalCount);
+        const message = `Moved ${label} to position ${position} of ${totalCount}`;
+        // Toggle a trailing NBSP on identical consecutive messages so the DOM text node mutates and re-announces.
+        this.CardGridLiveAnnouncement = this.CardGridLiveAnnouncement === message
+            ? `${message}\u00A0`
+            : message;
+    }
+
+    /** Restores keyboard focus to the active move button (or its opposite at a boundary) after DOM reorder. */
+    private restorePendingCardMoveFocus(): void {
+        const target = this.pendingCardMoveFocus;
+        if (!target) return;
+        this.pendingCardMoveFocus = null;
+
+        const cardEl = this.findCardGridItemElement(target.placementId);
+        if (!cardEl) return;
+
+        const primarySelector = target.direction === -1 ? '[data-move-up]' : '[data-move-down]';
+        const fallbackSelector = target.direction === -1 ? '[data-move-down]' : '[data-move-up]';
+        const primaryBtn = cardEl.querySelector<HTMLButtonElement>(primarySelector);
+        const fallbackBtn = cardEl.querySelector<HTMLButtonElement>(fallbackSelector);
+
+        const btnToFocus = primaryBtn && !primaryBtn.disabled
+            ? primaryBtn
+            : fallbackBtn && !fallbackBtn.disabled
+                ? fallbackBtn
+                : null;
+        btnToFocus?.focus();
+    }
+
+    private findCardGridItemElement(placementId: string): HTMLElement | null {
+        const container = this.CardGridContainerEl?.nativeElement;
+        if (!container) return null;
+        const items = container.querySelectorAll<HTMLElement>('.card-grid-item');
+        for (let i = 0; i < items.length; i++) {
+            if (items[i].getAttribute('data-placement-id') === placementId) {
+                return items[i];
+            }
+        }
+        return null;
     }
 
     private commitCardGridResize(
@@ -2854,7 +2966,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             interactionType: 'custom',
             payload: {
                 action: 'remove-part-requested',
-                panelTitle: placement?.title || placement?.widgetRef.componentName || placement?.widgetRef.compiledWidgetClassName || placementId,
+                panelTitle: placement ? this.GetCardGridPlacementTitle(placement) : placementId,
                 partTypeName: placement?.config?.type ?? placement?.widgetRef.partTypeName ?? 'Component',
             },
         });
@@ -2922,6 +3034,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
         this.cdr.detectChanges();
         this.mountCardGridSlots();
+        this.restorePendingCardMoveFocus();
         this.emitLayoutLifecycle('ready');
         this.LayoutReady.emit();
         this.resolveLayoutReady(generation);
