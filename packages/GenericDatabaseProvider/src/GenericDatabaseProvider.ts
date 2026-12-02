@@ -2016,6 +2016,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const pkName = this.QuoteIdentifier(entityInfo.FirstPrimaryKey?.Name ?? 'ID');
             sUserSearchSQL = `${pkName} IN (SELECT ${pkName} FROM ${this.QuoteSchemaAndView(entityInfo.SchemaName, entityInfo.FullTextSearchFunction ?? '')}('${u}'))`;
         } else {
+            // Outside a string literal the only safe value is a plain number, so when a format
+            // splices the term unquoted, the term must be one. Anything else there would be read as
+            // SQL, not data (a word becomes a column reference). A format that quotes its slot
+            // (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
+                throw new Error(
+                    `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
+                );
+            }
             const escapedTerm = this.escapeLikeTerm(safeUserSearchString);
             for (const field of entityInfo.Fields) {
                 if (!field.IncludeInUserSearchAPI) continue;
@@ -2029,6 +2040,38 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // A UserSearchParamFormatAPI format may splice the term outside quotes; the term must not end the statement there.
         this.AssertClauseFragmentIsSingleStatement(sUserSearchSQL, 'UserSearchString');
         return sUserSearchSQL;
+    }
+
+    /**
+     * True when a searchable field's custom format puts the term outside a string literal, as
+     * ` = {0}` does.
+     */
+    protected userSearchFieldsSpliceTermUnquoted(entityInfo: EntityInfo): boolean {
+        return entityInfo.Fields.some(
+            f => f.IncludeInUserSearchAPI &&
+                 !!f.UserSearchParamFormatAPI &&
+                 !this.customSearchFormatQuotesTerm(f.UserSearchParamFormatAPI),
+        );
+    }
+
+    /**
+     * True when the `{0}` slot of a custom search format sits inside a single-quoted SQL string
+     * literal, or the format has no slot. Only the first `{0}` is substituted, so only it is read.
+     */
+    protected customSearchFormatQuotesTerm(format: string): boolean {
+        const slot = format.indexOf('{0}');
+        if (slot < 0) return true;
+        const closers: Record<string, string> = { "'": "'", '[': ']', '"': '"' };
+        let openedBy: string | null = null;
+        for (const ch of format.slice(0, slot)) {
+            if (openedBy === null) {
+                if (ch in closers) openedBy = ch;
+            } else if (ch === closers[openedBy]) {
+                // A doubled quote inside a literal closes and reopens it, which leaves the state right.
+                openedBy = null;
+            }
+        }
+        return openedBy === "'";
     }
 
     /**

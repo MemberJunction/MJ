@@ -261,6 +261,32 @@ describe('createViewUserSearchSQL — UserSearchParamFormatAPI override', () => 
     });
 });
 
+describe('createViewUserSearchSQL — unquoted UserSearchParamFormatAPI takes only plain numbers', () => {
+    const customFormatEntity = (): EntityInfo => makeEntity({ fields: [makeField({
+        name: 'Year',
+        type: 'int',
+        predicate: 'Contains',
+        paramFormat: ' = {0}',
+    })] });
+
+    // An unquoted term must be a plain number.
+    for (const term of ['two words', 'two\twords', 'two\nwords', 'abc', '1+2', '1/2', '1e5', 'a$b', '0x1F', '1.', '(1)', "1'"]) {
+        it(`refuses the non-number ${JSON.stringify(term)} when the format splices the term unquoted`, () => {
+            expect(() => provider.buildSQL(customFormatEntity(), term)).toThrow(/structural SQL characters/);
+        });
+    }
+
+    it('allows plain numbers on an unquoted format', () => {
+        expect(provider.buildSQL(customFormatEntity(), '-2026.5')).toBe(`(([Year]  = -2026.5))`);
+        expect(provider.buildSQL(customFormatEntity(), '.5')).toBe(`(([Year]  = .5))`);
+    });
+
+    it('still allows text when the format quotes its slot', () => {
+        const e = makeEntity({ fields: [makeField({ name: 'Code', paramFormat: " = '{0}'" })] });
+        expect(provider.buildSQL(e, 'two words')).toBe(`(([Code]  = 'two words'))`);
+    });
+});
+
 describe('createViewUserSearchSQL — type guards', () => {
     it('Non-text fields (int, uniqueidentifier, etc.) are skipped', () => {
         const e = makeEntity({ fields: [

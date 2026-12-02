@@ -26,12 +26,15 @@ import type { FileStorageBase, ByteRange } from '@memberjunction/storage';
 import { getSystemUser } from '../auth/index.js';
 import { MediaAccessKeyManager } from './MediaAccessKeys.js';
 import { parseRange, parseRangeHeaderLoose } from './mediaRange.js';
+import { ContentDispositionFor } from './mediaContentDisposition.js';
 
 /** A located bytes source for a file: the driver + the provider key to read. */
 interface FileBytesSource {
   driver: FileStorageBase;
   providerKey: string;
   contentType: string;
+  /** The file's display name, for the Content-Disposition filename. */
+  fileName: string;
 }
 
 
@@ -64,6 +67,8 @@ async function handleMediaRequest(req: Request, res: Response): Promise<void> {
 
   // Never let CDNs or shared caches retain authorized media bytes.
   res.setHeader('Cache-Control', 'private, no-store');
+  // The capability token travels in the query string; never leak it via the Referer header.
+  res.setHeader('Referrer-Policy', 'no-referrer');
 
   try {
     const source = await resolveFileBytesSource(fileId);
@@ -136,6 +141,7 @@ async function resolveFileBytesSource(fileId: string): Promise<FileBytesSource |
     driver,
     providerKey: file.ProviderKey,
     contentType: file.ContentType ?? 'application/octet-stream',
+    fileName: file.Name || 'file',
   };
 }
 
@@ -165,7 +171,10 @@ async function serveViaStream(res: Response, source: FileBytesSource, rangeHeade
   const result = await source.driver.GetObjectStream({ fullPath: source.providerKey, Range: streamRange });
 
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', result.ContentType ?? source.contentType);
+  const streamContentType = result.ContentType ?? source.contentType;
+  res.setHeader('Content-Type', streamContentType);
+  res.setHeader('Content-Disposition', ContentDispositionFor(streamContentType, source.fileName));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (result.ContentLength != null) {
     res.setHeader('Content-Length', String(result.ContentLength));
   }
@@ -198,6 +207,8 @@ async function serveViaBuffer(res: Response, source: FileBytesSource, rangeHeade
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', source.contentType);
+  res.setHeader('Content-Disposition', ContentDispositionFor(source.contentType, source.fileName));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   if (!rangeHeader) {
     res.status(200);
