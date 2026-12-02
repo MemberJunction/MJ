@@ -18,6 +18,7 @@ import {
     ConversationPostRunViewHook,
     EnsureConversationReadSecurityHooksRegistered,
     UserCanReadConversation,
+    UserCanWriteConversation,
 } from '../custom/ConversationReadSecurityHook';
 import { AnchoredConversationPostRunViewHook } from '../custom/AnchoredConversationReadSecurityHook';
 import {
@@ -435,61 +436,150 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
         expect(auditSaved[0]['UserID']).toBe(USER_S_ID);
     });
 
-    it('enforces verified MagicLinkScope on anonymous widget conversation access', async () => {
+    it('enforces verified MagicLinkScope even when anonymous guests share the same UserID', async () => {
         const provider = makeProvider();
-        const guestA = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        const sharedAnonId = '55555555-5555-4555-8555-555555555555';
+        const guestA = makeUser(sharedAnonId, 'Anon', ['Widget Guest']);
         guestA.IsMagicLinkAnonymous = true;
         guestA.MagicLinkScope = { ResourceID: 'scope-a' };
 
-        const guestB = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        const guestB = makeUser(sharedAnonId, 'Anon', ['Widget Guest']);
         guestB.IsMagicLinkAnonymous = true;
         guestB.MagicLinkScope = { ResourceID: 'scope-b' };
 
-        const unscoped = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        const unscoped = makeUser(sharedAnonId, 'Anon', ['Widget Guest']);
         unscoped.IsMagicLinkAnonymous = true;
 
-        const convRow = {
+        const scopedAnonUi = makeUser(sharedAnonId, 'AnonUI', ['UI']);
+        scopedAnonUi.IsMagicLinkAnonymous = true;
+        scopedAnonUi.MagicLinkScope = { ResourceID: 'scope-ui' };
+
+        const sharedAnonConv = {
             ID: CONV_A_ID,
-            UserID: USER_A_ID,
+            UserID: sharedAnonId,
             AnchorType: null,
             ParentID: null,
             ExternalID: 'scope-a',
         };
+        const unstampedAnonConv = {
+            ID: CONV_B_ID,
+            UserID: sharedAnonId,
+            AnchorType: null,
+            ParentID: null,
+            ExternalID: null,
+        };
 
-        await expect(UserCanReadConversation(provider, guestA, convRow)).resolves.toBe(true);
-        await expect(UserCanReadConversation(provider, guestB, convRow)).resolves.toBe(false);
-        await expect(UserCanReadConversation(provider, unscoped, convRow)).resolves.toBe(false);
+        await expect(UserCanReadConversation(provider, guestA, sharedAnonConv)).resolves.toBe(true);
+        await expect(UserCanReadConversation(provider, guestB, sharedAnonConv)).resolves.toBe(false);
+        await expect(UserCanReadConversation(provider, unscoped, sharedAnonConv)).resolves.toBe(false);
+        await expect(UserCanWriteConversation(provider, guestA, sharedAnonConv)).resolves.toBe(true);
+        await expect(UserCanWriteConversation(provider, guestB, sharedAnonConv)).resolves.toBe(false);
+        await expect(UserCanWriteConversation(provider, unscoped, sharedAnonConv)).resolves.toBe(false);
+
+        // Unstamped anonymous conversation denied for Widget Guest, permitted for scoped anon holding UI
+        await expect(UserCanReadConversation(provider, guestA, unstampedAnonConv)).resolves.toBe(false);
+        await expect(UserCanReadConversation(provider, scopedAnonUi, unstampedAnonConv)).resolves.toBe(true);
+        await expect(UserCanWriteConversation(provider, scopedAnonUi, unstampedAnonConv)).resolves.toBe(true);
     });
 
-    it('denies Support & Compliance when allowSupportRead is false and blocks cross-user ConversationSkill Save', async () => {
+    it('denies View-only shares, Public folders, and Support & Compliance on UserCanWriteConversation while allowing Owner and Edit grants', async () => {
         const provider = makeProvider();
         const dualSupportUser = makeUser(USER_S_ID, 'SupportUI', ['UI', 'Support & Compliance']);
+        const projId = '77777777-7777-4777-8777-777777777777';
 
-        await expect(
-            UserCanReadConversation(
-                provider,
-                dualSupportUser,
-                { ID: CONV_A_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null },
-                undefined,
-                { allowSupportRead: false }
-            )
-        ).resolves.toBe(false);
+        const viewPerm = {
+            ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427',
+            ResourceRecordID: CONV_A_ID,
+            Type: 'User',
+            UserID: USER_B_ID,
+            Status: 'Approved',
+            PermissionLevel: 'View',
+            StartSharingAt: null,
+            EndSharingAt: null,
+        };
+        const editPerm = {
+            ...viewPerm,
+            UserID: USER_C_ID,
+            PermissionLevel: 'Edit',
+        };
+        vi.spyOn(ResourcePermissionEngine, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn().mockResolvedValue(undefined),
+            Permissions: [viewPerm, editPerm],
+        } as unknown as ResourcePermissionEngine);
 
+        const convInPublicFolder = {
+            ID: CONV_A_ID,
+            UserID: USER_A_ID,
+            ProjectID: projId,
+            AdditionalData: JSON.stringify({ inheritFolderAccess: true }),
+            AnchorType: null,
+            ParentID: null,
+        };
+
+        await expect(UserCanWriteConversation(provider, userA, convInPublicFolder)).resolves.toBe(true);
+        await expect(UserCanWriteConversation(provider, userC, convInPublicFolder)).resolves.toBe(true);
+        await expect(UserCanWriteConversation(provider, userB, convInPublicFolder)).resolves.toBe(false);
+        await expect(UserCanWriteConversation(provider, dualSupportUser, convInPublicFolder)).resolves.toBe(false);
+    });
+
+    it('blocks reparenting, transaction variables, invalid IDs, and hydration throws in MJConversationSkillEntityServer.Save', async () => {
+        const provider = makeProvider();
+        const skillId = '66666666-6666-4666-8666-666666666666';
+
+        const makeSkill = (opts: {
+            user: UserInfo;
+            isSaved: boolean;
+            id: string;
+            convId: string;
+            txVarField?: string;
+        }): MJConversationSkillEntityServer => {
+            const skill = Object.create(MJConversationSkillEntityServer.prototype) as MJConversationSkillEntityServer;
+            Object.defineProperty(skill, 'ProviderToUse', { value: provider, configurable: true });
+            Object.defineProperty(skill, 'ContextCurrentUser', { value: opts.user, configurable: true });
+            Object.defineProperty(skill, 'IsSaved', { value: opts.isSaved, configurable: true });
+            Object.defineProperty(skill, 'ID', { value: opts.id, configurable: true });
+            Object.defineProperty(skill, 'ConversationID', { value: opts.convId, configurable: true });
+            if (opts.txVarField) {
+                Object.defineProperty(skill, 'TransactionGroup', {
+                    value: { Variables: [{ EntityObject: skill, Type: 'Use', FieldName: opts.txVarField }] },
+                    configurable: true,
+                });
+            }
+            vi.spyOn(skill, 'RegisterResultHistoryEntry').mockImplementation(() => {});
+            return skill;
+        };
+
+        // 1. TransactionGroup 'Use' variable on ConversationID is refused
+        const txSkill = makeSkill({ user: userA, isSaved: false, id: skillId, convId: CONV_A_ID, txVarField: 'ConversationID' });
+        await expect(txSkill.Save()).resolves.toBe(false);
+
+        // 2. Saved row with missing/non-UUID ID fails closed
+        const badIdSkill = makeSkill({ user: userA, isSaved: true, id: 'not-a-uuid', convId: CONV_A_ID });
+        await expect(badIdSkill.Save()).resolves.toBe(false);
+
+        // 3. Reparenting saved row from CONV_A_ID to CONV_B_ID is refused even if actor owns both
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn().mockResolvedValue({
-                Success: true,
-                Results: [{ ID: CONV_A_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null }],
+            RunView: vi.fn().mockImplementation(async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: Conversation Skills') {
+                    return { Success: true, Results: [{ ID: skillId, ConversationID: CONV_A_ID }] };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: CONV_A_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null },
+                        { ID: CONV_B_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null },
+                    ],
+                };
             }),
         } as unknown as RunView);
+        const reparentSkill = makeSkill({ user: userA, isSaved: true, id: skillId, convId: CONV_B_ID });
+        await expect(reparentSkill.Save()).resolves.toBe(false);
 
-        const skill = Object.create(MJConversationSkillEntityServer.prototype) as MJConversationSkillEntityServer;
-        Object.defineProperty(skill, 'ProviderToUse', { value: provider, configurable: true });
-        Object.defineProperty(skill, 'ContextCurrentUser', { value: dualSupportUser, configurable: true });
-        Object.defineProperty(skill, 'IsSaved', { value: false, configurable: true });
-        Object.defineProperty(skill, 'ID', { value: '66666666-6666-4666-8666-666666666666', configurable: true });
-        Object.defineProperty(skill, 'ConversationID', { value: CONV_A_ID, configurable: true });
-        vi.spyOn(skill, 'RegisterResultHistoryEntry').mockImplementation(() => {});
-
-        await expect(skill.Save()).resolves.toBe(false);
+        // 4. Hydration throw fails closed (returns false rather than throwing unhandled error)
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockRejectedValue(new Error('DB transient failure')),
+        } as unknown as RunView);
+        const throwingSkill = makeSkill({ user: userA, isSaved: true, id: skillId, convId: CONV_A_ID });
+        await expect(throwingSkill.Save()).resolves.toBe(false);
     });
 });

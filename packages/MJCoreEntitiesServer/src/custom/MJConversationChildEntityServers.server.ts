@@ -1,4 +1,4 @@
-import { BaseEntity, BaseEntityResult, CompositeKey, EntitySaveOptions, IMetadataProvider, WellKnownUserSource } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, CompositeKey, EntitySaveOptions, IMetadataProvider, LogError, WellKnownUserSource } from '@memberjunction/core';
 import {
     MJAgentChannelEntity,
     MJConversationArtifactEntity,
@@ -7,11 +7,11 @@ import {
     MJConversationDetailRatingEntity,
     MJConversationSkillEntity,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import {
-    EnforceConversationEntityRecordReadAccess,
-    UserCanReadConversationEntityRecord,
-} from './ConversationSingleRecordReadHelper';
+import { IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { HydrateChildForeignKeyByRowIds } from './ConversationChildReadHelpers';
+import { HydrateConversationRows, UserCanWriteConversation } from './ConversationReadSecurityHook';
+import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 @RegisterClass(BaseEntity, 'MJ: Agent Channels')
 export class MJAgentChannelEntityServer extends MJAgentChannelEntity {
@@ -105,45 +105,59 @@ export class MJConversationSkillEntityServer extends MJConversationSkillEntity {
                 return false;
             }
             if (!WellKnownUserSource.Instance.IsSystemUser(actor)) {
-                const mdProvider = provider as IMetadataProvider;
-                const targetAllowed = await UserCanReadConversationEntityRecord(
-                    mdProvider,
-                    actor,
-                    'MJ: Conversation Skills',
-                    { ConversationID: this.ConversationID },
-                    { allowSupportRead: false }
-                );
-                if (!targetAllowed) {
-                    this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
-                    return false;
-                }
-                if (this.IsSaved && this.ID) {
-                    const existingAllowed = await UserCanReadConversationEntityRecord(
-                        mdProvider,
-                        actor,
-                        'MJ: Conversation Skills',
-                        { ID: this.ID },
-                        { allowSupportRead: false }
-                    );
-                    if (!existingAllowed) {
-                        this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
+                try {
+                    if (IsSetByTransactionVariable(this, ['ID', 'ConversationID'])) {
+                        this.recordSaveDenied('Conversation skill identity fields cannot be assigned via transaction variables.');
                         return false;
                     }
-                    const oldConvField = this.GetFieldByName('ConversationID');
-                    const oldConvId = typeof oldConvField?.OldValue === 'string' ? oldConvField.OldValue : null;
-                    if (oldConvId && !UUIDsEqual(oldConvId, this.ConversationID)) {
-                        const oldAllowed = await UserCanReadConversationEntityRecord(
+                    const targetConvId = this.ConversationID?.trim();
+                    if (!targetConvId || !IsValidUUID(targetConvId)) {
+                        this.recordSaveDenied('A valid ConversationID is required to modify conversation skills.');
+                        return false;
+                    }
+                    const mdProvider = provider as IMetadataProvider;
+                    if (this.IsSaved) {
+                        const rowId = this.ID?.trim();
+                        if (!rowId || !IsValidUUID(rowId)) {
+                            this.recordSaveDenied('Unable to verify existing conversation skill record.');
+                            return false;
+                        }
+                        const storedFk = await HydrateChildForeignKeyByRowIds(
                             mdProvider,
                             actor,
                             'MJ: Conversation Skills',
-                            { ConversationID: oldConvId },
-                            { allowSupportRead: false }
+                            'ConversationID',
+                            [rowId]
                         );
-                        if (!oldAllowed) {
+                        const storedConvId = storedFk.get(NormalizeUUID(rowId))?.trim();
+                        if (!storedConvId || !IsValidUUID(storedConvId)) {
                             this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
                             return false;
                         }
+                        if (!UUIDsEqual(storedConvId, targetConvId)) {
+                            this.recordSaveDenied('ConversationID cannot be changed on an existing conversation skill.');
+                            return false;
+                        }
                     }
+                    const parents = await HydrateConversationRows(mdProvider, actor, [targetConvId]);
+                    const parent = parents.get(NormalizeUUID(targetConvId));
+                    if (!parent) {
+                        this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
+                        return false;
+                    }
+                    const allowed = await UserCanWriteConversation(mdProvider, actor, parent);
+                    if (!allowed) {
+                        this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
+                        return false;
+                    }
+                } catch (error) {
+                    LogError(
+                        `MJConversationSkillEntityServer: write permission check failed for conversation skill ${this.ID}: ${
+                            error instanceof Error ? error.message : String(error)
+                        }`
+                    );
+                    this.recordSaveDenied('Unable to verify permission to modify skills for this conversation.');
+                    return false;
                 }
             }
         }

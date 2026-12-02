@@ -289,6 +289,23 @@ async function fetchPublicOrOwnedFolderIds(
     return out;
 }
 
+function isAnonymousConversationAccessAllowed(user: UserInfo, row: ConversationSecurityRow): boolean {
+    const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
+    if (!expectedScope) {
+        return false;
+    }
+    if (row.ExternalID) {
+        return !row.ParentID && row.ExternalID === expectedScope;
+    }
+    // Unstamped (ExternalID = null) conversations owned by the anonymous user are allowed
+    // only when the principal holds a non-Widget-Guest role (e.g. an mj_anon session claiming UI).
+    const roles = user.UserRoles ?? [];
+    const isWidgetGuestOnly =
+        roles.length === 0 ||
+        roles.every((ur) => (ur.Role ?? '').trim().toLowerCase() === 'widget guest');
+    return !isWidgetGuestOnly && !row.ParentID && Boolean(row.UserID && UUIDsEqual(row.UserID, user.ID));
+}
+
 /**
  * Evaluates whether `user` may read a single conversation row `row`.
  *
@@ -301,12 +318,13 @@ export async function UserCanReadConversation(
     provider: IMetadataProvider,
     user: UserInfo,
     row: ConversationSecurityRow,
-    batchContext?: BatchReadContext,
-    options?: { allowSupportRead?: boolean }
+    batchContext?: BatchReadContext
 ): Promise<boolean> {
-    const allowSupportRead = options?.allowSupportRead !== false;
     if (!row.ID) {
         return false;
+    }
+    if (user.IsMagicLinkAnonymous) {
+        return isAnonymousConversationAccessAllowed(user, row);
     }
     if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
         return true;
@@ -330,7 +348,7 @@ export async function UserCanReadConversation(
         if (ctx.AgentChannelIDs.has(NormalizeUUID(row.ID))) {
             return true;
         }
-        if (allowSupportRead && UserHasSupportComplianceRole(user)) {
+        if (UserHasSupportComplianceRole(user)) {
             return RecordConversationSupportReadAudit(
                 provider,
                 user,
@@ -351,15 +369,8 @@ export async function UserCanReadConversation(
             return true;
         }
     }
-    // Anonymous widget sessions isolate via ExternalID matching their verified session scope
-    if (user.IsMagicLinkAnonymous && !row.ParentID) {
-        const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
-        if (expectedScope && row.ExternalID === expectedScope) {
-            return true;
-        }
-    }
     // Support & Compliance role: permitted only for read paths with an audited MJ: Audit Logs entry
-    if (allowSupportRead && UserHasSupportComplianceRole(user)) {
+    if (UserHasSupportComplianceRole(user)) {
         return RecordConversationSupportReadAudit(
             provider,
             user,
@@ -368,6 +379,92 @@ export async function UserCanReadConversation(
             batchContext?.AuditedSupportKeys
         );
     }
+    return false;
+}
+
+/**
+ * Evaluates whether `user` may write child state (such as conversation skills) belonging to `row`.
+ * Enforces strict write authorization — read-only `View` grants, Public folders, disabled-comment
+ * anchored threads, and `Support & Compliance` read-only access are always denied.
+ */
+export async function UserCanWriteConversation(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow
+): Promise<boolean> {
+    if (!row.ID) {
+        return false;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+    if (user.IsMagicLinkAnonymous) {
+        return isAnonymousConversationAccessAllowed(user, row);
+    }
+    if (row.AnchorType && row.LinkedEntityID && row.LinkedRecordID) {
+        const entityInfo =
+            (typeof provider.EntityByID === 'function' ? provider.EntityByID(row.LinkedEntityID) : undefined) ??
+            provider.Entities?.find((e) => UUIDsEqual(e.ID, row.LinkedEntityID)) ??
+            null;
+        if (!entityInfo || entityInfo.AllowRecordComments === false) {
+            return false;
+        }
+        if (typeof entityInfo.CanUserComment === 'function' && !entityInfo.CanUserComment(user)) {
+            return false;
+        }
+        const allowed = await FilterAnchoredConversationsForUser(provider, user, [
+            {
+                ID: row.ID,
+                LinkedEntityID: row.LinkedEntityID,
+                LinkedRecordID: row.LinkedRecordID,
+                AnchorType: row.AnchorType,
+                AnchorKey: row.AnchorKey ?? null,
+                AnchorMetadata: row.AnchorMetadata ?? null,
+                AnchorMetadataObject: row.AnchorMetadataObject ?? null,
+            },
+        ]);
+        return allowed.length > 0;
+    }
+    if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
+        return true;
+    }
+    if (row.TypeID && UUIDsEqual(row.TypeID, BUILT_IN_CONVERSATION_TYPE_IDS.AGENT_CHANNEL)) {
+        const enrolled = await fetchEnrolledChannelIds(provider, user, [row.ID]);
+        return enrolled.has(NormalizeUUID(row.ID));
+    }
+    const now = new Date();
+    const engine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+        provider,
+        ResourcePermissionEngine
+    ) as ResourcePermissionEngine;
+    await engine.Config(false, user);
+
+    const hasConversationWriteGrant = engine.Permissions.some(
+        (p) =>
+            UUIDsEqual(p.ResourceTypeID, CONVERSATIONS_RESOURCE_TYPE_ID) &&
+            Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, row.ID)) &&
+            (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+            isPermissionWindowActive(p, now) &&
+            userMatchesGrantTarget(p, user)
+    );
+    if (hasConversationWriteGrant) {
+        return true;
+    }
+
+    if (!row.ParentID && row.ProjectID && IsInheritingFolderAccess(row)) {
+        const hasFolderWriteGrant = engine.Permissions.some(
+            (p) =>
+                UUIDsEqual(p.ResourceTypeID, PROJECTS_RESOURCE_TYPE_ID) &&
+                Boolean(p.ResourceRecordID && UUIDsEqual(p.ResourceRecordID, row.ProjectID)) &&
+                (p.PermissionLevel === 'Edit' || p.PermissionLevel === 'Owner') &&
+                isPermissionWindowActive(p, now) &&
+                userMatchesGrantTarget(p, user)
+        );
+        if (hasFolderWriteGrant) {
+            return true;
+        }
+    }
+
     return false;
 }
 
