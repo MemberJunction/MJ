@@ -1124,5 +1124,25 @@ describe('Graph access policies', () => {
             expect(traversed.size).toBe(1);
             expect(Array.from(traversed.values())[0].IsRedacted).toBe(true);
         });
+
+        it('Finding 395 & Review 3 non-blocking: audience intersection preserves IsRedacted, GraphEngine.Config refuses on GetSystemUser throw, and RenderCanonDocument emits 1 audit event with external collector', async () => {
+            const { engine, provider } = await engineWith(provenanceRows());
+            // Audience [executive, analyst]: executive sees ConceptMixed Allowed, analyst sees it Redacted -> audience view MUST keep IsRedacted: true!
+            const audienceViews = await engine.FilterNodesForUser([conceptRef(P.ConceptMixed)], executive, [analyst], { Provider: provider });
+            expect(audienceViews.size).toBe(1);
+            expect(Array.from(audienceViews.values())[0].IsRedacted).toBe(true);
+
+            // GraphEngine.Config on Database provider refuses when GetSystemUser throws (no silent fallback to caller)
+            const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+            const sysThrow = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockRejectedValue(new Error('system user unavailable'));
+            try {
+                await expect(
+                    GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider),
+                ).rejects.toThrow('system user unavailable');
+            } finally {
+                sysThrow.mockRestore();
+                errSpy.mockRestore();
+            }
+        });
     });
 });

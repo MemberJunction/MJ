@@ -136,6 +136,29 @@ export const GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION = 'ContentPipeline.GraphStag
  */
 export const GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION = 'ContentPipeline.Delete.RetractInferredEdges';
 /**
+ * Server operation key under which the Content Pipeline attaches the very first `SourcedFrom`
+ * provenance edge to a brand-new `Inferred` `Proposed` concept created in the same run.
+ *
+ * A brand-new `Inferred` concept has zero `SourcedFrom` edges before its initial edge is saved, so
+ * `InferredConceptProvenancePolicy` hides it from non-Owner callers until that edge lands.
+ * `MJGraphEdgeEntityServer` honours this scope ONLY for a newly created `Inferred` + `Proposed`
+ * `SourcedFrom` edge whose source concept is `Inferred` + `Proposed` in the same graph AND has
+ * zero existing `SourcedFrom` edges (so an existing hidden concept sourced from private documents
+ * can never be bound or revealed), while still checking the target chunk/item strictly as the caller.
+ */
+export const GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION = 'ContentPipeline.GraphStage.AttachInitialSourcedFrom';
+/**
+ * Server operation key under which a steward's synchronous proposal settlement updates the
+ * ledger row (`Status = 'Applied' | 'Rejected'`, `ReviewedByUserID`, `ReviewedAt`,
+ * `HumanOverruleReason`) inside `LearningCycleProposalMaterializer` (Findings 415 & 421).
+ *
+ * Scoped via `ServerOperationScopeFrame.targetRecordId` to the exact proposal being settled after
+ * explicit per-graph `Approve` authorization, allowing plain UI-role stewards (who do not hold
+ * general Update permission on `MJ: AI Agent Learning Cycle Proposals`) to settle proposals while
+ * blocking direct client writes to `Applied`/`Rejected` or frozen fields.
+ */
+export const GRAPH_PROPOSAL_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.Settle';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */
@@ -483,9 +506,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                     loadUser = systemUser;
                 }
             } catch (err: unknown) {
-                LogError(
-                    `GraphEngine.Config: failed resolving system user for shared cache load: ${err instanceof Error ? err.message : String(err)}`,
-                );
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine.Config: failed resolving system user for shared cache load; refusing fallback to caller: ${msg}`);
+                throw err;
             }
         }
         const configs: Partial<BaseEnginePropertyConfig>[] = [
@@ -959,10 +982,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!trimmed) {
             return undefined;
         }
+        // Finding 434: always match ID before Name so a graph named with another graph's UUID
+        // can never capture an ID-based binding.
+        const byId = this.Graphs.find((g) => g.Status === 'Active' && UUIDsEqual(g.ID, trimmed));
+        if (byId) {
+            return byId;
+        }
         const lower = trimmed.toLowerCase();
-        return this.Graphs.find(
-            (g) => g.Status === 'Active' && (g.Name.trim().toLowerCase() === lower || UUIDsEqual(g.ID, trimmed)),
-        );
+        return this.Graphs.find((g) => g.Status === 'Active' && g.Name.trim().toLowerCase() === lower);
     }
 
     /**
@@ -3051,15 +3078,24 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 distinctIds.Add(raw.trim());
             }
         }
-        const allowed = new UUIDSet();
-        await Promise.all(
-            Array.from(distinctIds).map(async (graphId) => {
-                if (await this.CheckGraphPermission(principal, graphId, 'Read', provider)) {
-                    allowed.Add(graphId);
-                }
-            }),
-        );
-        return allowed;
+        const ids = Array.from(distinctIds);
+        if (ids.length === 0) {
+            return new UUIDSet();
+        }
+        if (!provider.EntityByName(GRAPH_PERMISSIONS_ENTITY)) {
+            return new UUIDSet(ids);
+        }
+        try {
+            // Finding 385: single batched RunView for explicit user-direct 'None' denies across all
+            // distinct graph IDs instead of N per-graph CheckGraphPermission round-trips.
+            const permProvider = new GraphPermissionProvider();
+            const denied = await permProvider.GetDirectUserDeniedGraphIds(principal, ids, provider);
+            return new UUIDSet(ids.filter((gid) => !denied.Has(gid)));
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEngine.resolveAdminAllowedGraphIds: failed checking graph denies for '${principal.ID}'; failing closed: ${msg}`);
+            return new UUIDSet();
+        }
     }
 
     private async loadReadableGraphIdsForPrincipal(
@@ -3403,10 +3439,20 @@ function sharedNodeText(view: GraphNodeView, other: GraphNodeView): GraphNodeVie
     const description = view.Description === other.Description ? view.Description : null;
     const sameFrom = sameOptionalDate(view.EffectiveFrom, other.EffectiveFrom);
     const sameTo = sameOptionalDate(view.EffectiveTo, other.EffectiveTo);
-    if (label === view.Label && description === view.Description && sameFrom && sameTo) {
+    const isRedacted = Boolean(view.IsRedacted || other.IsRedacted);
+    if (
+        label === view.Label &&
+        description === view.Description &&
+        sameFrom &&
+        sameTo &&
+        isRedacted === Boolean(view.IsRedacted)
+    ) {
         return view;
     }
     const next: GraphNodeView = { ...view, Label: label, Description: description };
+    if (isRedacted) {
+        next.IsRedacted = true;
+    }
     if (!sameFrom) {
         delete next.EffectiveFrom;
     }
