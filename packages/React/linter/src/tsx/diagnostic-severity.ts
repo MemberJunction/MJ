@@ -13,7 +13,7 @@ const OPTIONAL_UTILITY_PATTERN = /(^|\.)(ai|search)$/;
 /** Inputs to {@link AssignTsxDiagnosticSeverity} that come from the generated contract. */
 export interface TsxSeverityContext {
   /** Fields known to entity metadata but not declared on the spec, by row interface name. */
-  undeclaredEntityFields: Readonly<Record<string, readonly string[]>>;
+  UndeclaredEntityFields: Readonly<Record<string, readonly string[]>>;
 }
 
 function isUndeclaredRealField(diagnostic: TsxDiagnostic, context: TsxSeverityContext): boolean {
@@ -27,7 +27,7 @@ function isUndeclaredRealField(diagnostic: TsxDiagnostic, context: TsxSeverityCo
   const [, fieldName, typeName] = match;
   // A RunView with `Fields` narrows rows to `Pick<EntityRow_X, ...>`; the row interface is inside.
   const interfaceName = /^(?:Pick<)?([A-Za-z0-9_$]+)/.exec(typeName)?.[1] ?? typeName;
-  return context.undeclaredEntityFields[interfaceName]?.includes(fieldName) === true;
+  return context.UndeclaredEntityFields[interfaceName]?.includes(fieldName) === true;
 }
 
 function isOptionalUtilityAccess(diagnostic: TsxDiagnostic): boolean {

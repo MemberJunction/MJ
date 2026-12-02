@@ -350,7 +350,7 @@ export function TypeCheckTsxComponentSpec(
 
   const diagnostics = AssignTsxDiagnosticSeverity(
     runTypeCheck(spec, generated, ambientSources, langInfo),
-    { undeclaredEntityFields: generated.undeclaredEntityFields },
+    { UndeclaredEntityFields: generated.undeclaredEntityFields },
     options,
   );
   const valid = diagnostics.every((d) => d.severity !== 'critical' && d.severity !== 'high');

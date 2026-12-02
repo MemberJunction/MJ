@@ -1517,7 +1517,7 @@ function emitRootPropsInterface(
   propMap.set('components', { required: true, type: componentsMapType });
   const hostRoleProps = ResolveHostRoleProps(spec);
   for (const [name, declaration] of hostRoleProps) {
-    propMap.set(name, declaration);
+    propMap.set(name, { required: declaration.Required, type: declaration.Type });
   }
 
   if (Array.isArray(spec.properties)) {

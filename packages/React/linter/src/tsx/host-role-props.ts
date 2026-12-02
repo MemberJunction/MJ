@@ -11,8 +11,8 @@ import type { FormHostProps, FormPanelHostProps } from '@memberjunction/interact
  */
 export interface HostRolePropDeclaration {
   /** TypeScript type text, written against the generated declaration prelude. */
-  type: string;
-  required: boolean;
+  Type: string;
+  Required: boolean;
 }
 
 function literalUnion(values: readonly string[]): string {
@@ -27,17 +27,17 @@ const FORM_RECORD_TYPE = 'Record<string, MJRunViewCellValue>';
  * the runtime contract fails this package's build until the declaration learns about it.
  */
 const FORM_HOST_PROPS: Readonly<Record<keyof FormHostProps, HostRolePropDeclaration>> = {
-  entityName: { type: 'string', required: true },
-  primaryKey: { type: `${FORM_RECORD_TYPE} | null`, required: true },
-  record: { type: FORM_RECORD_TYPE, required: true },
+  entityName: { Type: 'string', Required: true },
+  primaryKey: { Type: `${FORM_RECORD_TYPE} | null`, Required: true },
+  record: { Type: FORM_RECORD_TYPE, Required: true },
   entityMetadata: {
-    type: '{ fields: Array<{ Name: string; Type?: string; AllowsNull?: boolean; [key: string]: MJJsonValue | undefined }>; displayName: string; nameField?: string }',
-    required: true,
+    Type: '{ fields: Array<{ Name: string; Type?: string; AllowsNull?: boolean; [key: string]: MJJsonValue | undefined }>; displayName: string; nameField?: string }',
+    Required: true,
   },
-  mode: { type: "'view' | 'edit' | 'create'", required: true },
-  canEdit: { type: 'boolean', required: true },
-  canDelete: { type: 'boolean', required: true },
-  canCreate: { type: 'boolean', required: true },
+  mode: { Type: "'view' | 'edit' | 'create'", Required: true },
+  canEdit: { Type: 'boolean', Required: true },
+  canDelete: { Type: 'boolean', Required: true },
+  canCreate: { Type: 'boolean', Required: true },
 };
 
 /** Props {@link FormPanelHostProps} adds on top of {@link FormHostProps}. */
@@ -46,15 +46,15 @@ type FormPanelExtraKeys = Exclude<keyof FormPanelHostProps, keyof FormHostProps>
 /** Text twin of the form-panel-only props of {@link FormPanelHostProps}. */
 const FORM_PANEL_EXTRA_PROPS: Readonly<Record<FormPanelExtraKeys, HostRolePropDeclaration>> = {
   contribution: {
-    type: "{ key: string; slot: string; title: string; presentation: string; configuration: Record<string, MJJsonValue> }",
-    required: true,
+    Type: "{ key: string; slot: string; title: string; presentation: string; configuration: Record<string, MJJsonValue> }",
+    Required: true,
   },
   related: {
-    type: '{ entityName: string; joinField?: string; viewParams: { EntityName: string; ExtraFilter: string; OrderBy?: string }; newRecordValues: Record<string, MJJsonValue> }',
-    required: false,
+    Type: '{ entityName: string; joinField?: string; viewParams: { EntityName: string; ExtraFilter: string; OrderBy?: string }; newRecordValues: Record<string, MJJsonValue> }',
+    Required: false,
   },
-  isExpanded: { type: 'boolean', required: true },
-  layout: { type: "'accordion' | 'left-nav'", required: true },
+  isExpanded: { Type: 'boolean', Required: true },
+  layout: { Type: "'accordion' | 'left-nav'", Required: true },
 };
 
 const WIDGET_RECORD_KEY_TYPE =
@@ -62,29 +62,29 @@ const WIDGET_RECORD_KEY_TYPE =
 
 /** Text twin of {@link WidgetHostProps}; same drift guarantee as {@link FORM_HOST_PROPS}. */
 const WIDGET_HOST_PROPS: Readonly<Record<keyof WidgetHostProps, HostRolePropDeclaration>> = {
-  componentRole: { type: "'widget'", required: true },
-  surface: { type: literalUnion(WIDGET_SURFACES), required: true },
-  placementId: { type: 'string', required: true },
-  sizeClass: { type: `MJOpenAxis<${literalUnion(WIDGET_STANDARD_SIZE_CLASSES)}>`, required: true },
+  componentRole: { Type: "'widget'", Required: true },
+  surface: { Type: literalUnion(WIDGET_SURFACES), Required: true },
+  placementId: { Type: 'string', Required: true },
+  sizeClass: { Type: `MJOpenAxis<${literalUnion(WIDGET_STANDARD_SIZE_CLASSES)}>`, Required: true },
   hostContext: {
-    type: "{ applicationId?: string; applicationName?: string; dashboardId?: string; organizationId?: string; userId?: string; themeMode?: 'light' | 'dark' | 'system'; locale?: string; timezone?: string; isReadOnly?: boolean; isCompact?: boolean; metadata?: Readonly<Record<string, MJJsonValue>> }",
-    required: true,
+    Type: "{ applicationId?: string; applicationName?: string; dashboardId?: string; organizationId?: string; userId?: string; themeMode?: 'light' | 'dark' | 'system'; locale?: string; timezone?: string; isReadOnly?: boolean; isCompact?: boolean; metadata?: Readonly<Record<string, MJJsonValue>> }",
+    Required: true,
   },
-  userSettings: { type: 'Readonly<Record<string, MJJsonValue>>', required: true },
-  settingsSchema: { type: 'Record<string, MJJsonValue>', required: false },
+  userSettings: { Type: 'Readonly<Record<string, MJJsonValue>>', Required: true },
+  settingsSchema: { Type: 'Record<string, MJJsonValue>', Required: false },
   onOpenRecord: {
-    type: `(request: { entityName: string; primaryKey: ${WIDGET_RECORD_KEY_TYPE}; openMode?: 'default' | 'tab' | 'drawer' | 'modal' }) => void | Promise<void>`,
-    required: true,
+    Type: `(request: { entityName: string; primaryKey: ${WIDGET_RECORD_KEY_TYPE}; openMode?: 'default' | 'tab' | 'drawer' | 'modal' }) => void | Promise<void>`,
+    Required: true,
   },
   onInvokeAction: {
-    type: '(request: { actionName: string; actionId?: string; params?: Record<string, MJJsonValue> }) => Promise<{ success: boolean; resultCode?: string; message?: string; output?: Record<string, MJJsonValue> }>',
-    required: true,
+    Type: '(request: { actionName: string; actionId?: string; params?: Record<string, MJJsonValue> }) => Promise<{ success: boolean; resultCode?: string; message?: string; output?: Record<string, MJJsonValue> }>',
+    Required: true,
   },
   onNotify: {
-    type: "(request: { message: string; severity?: 'none' | 'success' | 'error' | 'warning' | 'info'; hideAfterMs?: number }) => void",
-    required: true,
+    Type: "(request: { message: string; severity?: 'none' | 'success' | 'error' | 'warning' | 'info'; hideAfterMs?: number }) => void",
+    Required: true,
   },
-  onSaveUserSettings: { type: '(settings: Record<string, MJJsonValue>) => Promise<void> | void', required: true },
+  onSaveUserSettings: { Type: '(settings: Record<string, MJJsonValue>) => Promise<void> | void', Required: true },
 };
 
 /**
