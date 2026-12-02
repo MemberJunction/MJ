@@ -6858,6 +6858,9 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
     `excluded-fields-oracle.test.ts` red 1/3 → 3/3.
   - **F-033** (`c74f068f78`, `1deec554de`): the G4.5 check wiring committed; a non-JSON `Configuration` is reported.
   - **F-034, F-035, F-036:** see the worker report (F-035 wrong; F-034 and F-036 not fixed in the timebox).
+  - **sql-parser shipped goldens** regenerated for the four `.pg.sql` files and the four `.sql` comment edits
+    (allowlist `packages/SQLParser/src/__tests__/legacy-goldens/__snapshots__/legacy/shipped/**`, D5-B1-5): only those
+    eight corpus ids change; SQLParser `pnpm test` 63 files / 2175 passed (the pre-push mirror had failed 29 on them).
   - **Tests:** FeaturePipelines 24 files / 390 passed; FeaturePipelinesEngine 18 / 340; PS Engine 161 / 2441;
     Sidecar 5 / 41; integration-test-suite 81 / 1194; 0 failed, 0 skipped. Builds 0 errors; `check:guards` exit 0;
     `check:changeset` ok. LLM spend: $0.
