@@ -1609,7 +1609,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (119 classes)
+// @memberjunction/core-entities-server (123 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1619,8 +1619,11 @@ import {
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
@@ -1718,6 +1721,7 @@ import {
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
+    MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3282,8 +3286,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
@@ -3345,13 +3352,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJGraphConceptEntityServer,
     MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
-    MJGraphEdgeTypeEntityServer,
-    MJGraphEntityServer,
-    MJGraphLinkEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphEdgeTypeEntityServer,
+    MJGraphEntityServer,
+    MJGraphLinkEntityServer,
     MJGraphPermissionEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
@@ -3385,6 +3392,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
+    MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3548,14 +3556,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
-    GetMetadataAction,
-    GetMyAgentContextAction,
-    GetMyCalendarAndAvailabilityAction,
-    GetObjectAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GetMetadataAction,
+    GetMyAgentContextAction,
+    GetMyCalendarAndAvailabilityAction,
+    GetObjectAction,
     GetRecordAction,
     GetRecordListMembershipAction,
     GetRecordsAction,
@@ -3742,7 +3750,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1568;
+export const CLASS_REGISTRATIONS_COUNT = 1572;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

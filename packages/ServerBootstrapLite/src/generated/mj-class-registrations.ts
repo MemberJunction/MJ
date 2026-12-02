@@ -1302,7 +1302,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (119 classes)
+// @memberjunction/core-entities-server (123 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1312,8 +1312,11 @@ import {
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
@@ -1411,6 +1414,7 @@ import {
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
+    MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -2751,15 +2755,18 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
-    MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentModalityEntityServer,
+    MJAIAgentNoteEntityServer,
+    MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -2854,6 +2861,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJScheduledJobEntityServer,
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
+    MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -2956,14 +2964,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetMetadataAction,
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
-    GetObjectAction,
-    GetRecordAction,
-    GetRecordListMembershipAction,
-    GetRecordsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GetObjectAction,
+    GetRecordAction,
+    GetRecordListMembershipAction,
+    GetRecordsAction,
     GetRoutineRunResultsAction,
     GetSignatureStatusAction,
     GetSkillDetailsAction,
@@ -3161,7 +3169,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1380;
+export const CLASS_REGISTRATIONS_COUNT = 1384;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

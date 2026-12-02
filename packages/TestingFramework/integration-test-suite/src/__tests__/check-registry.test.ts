@@ -155,6 +155,10 @@ import { CanonWave2EffectiveDatesChecks } from '../checks/canon-wave2-effective-
 import { CanonWave2PathRankingChecks } from '../checks/canon-wave2-path-ranking.checks';
 import { CanonWave2GraphLinksChecks } from '../checks/canon-wave2-graph-links.checks';
 import { CanonWave3AccessControlChecks } from '../checks/canon-wave3-access-control.checks';
+import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.checks';
+import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
+import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
+import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
 import { ConversationReadHardeningChecks } from '../checks/conversation-read-hardening.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
@@ -334,7 +338,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['video-studio-handoff', VideoStudioHandoffChecks, 3], // VSH1-VSH3 top-level transfer to shipped Video Studio agent, preset resolution (Standard/High), and conversation continuity (IT150)
         ['video-studio-production', VideoStudioProductionChecks, 5], // VSP1-VSP5 end-to-end Video Studio production pipeline with fakes (IT151)
         ['video-studio-live-smoke', VideoStudioLiveSmokeChecks, 1], // VSLS1 live Draft 15s Social Short smoke test (IT152)
-        ['query-extraction', QueryExtractionChecks, 15], // QE1-QE15 exact fields, entities, parameters, doc comments and dependencies a query save extracts, both platforms (IT138)
+        ['query-extraction', QueryExtractionChecks, 17], // QE1-QE17 exact fields, entities, parameters, doc comments and dependencies a query save extracts, both platforms (IT138)
         ['query-refresh', QueryRefreshChecks, 16], // QR1-QR16 refresh and re-bind against a fixture schema the checks alter, dry run, order, drift, nullability, field deletes, authorization (IT139)
         ['metadata-sync-queries', MetadataSyncQueriesChecks, 11], // MSQ1-MSQ11 declared query children through PushService, re-push, pull, shipped-tree no-ops and the fingerprint after related dialect rows (IT140)
         ['query-api-lifecycle', QueryApiLifecycleChecks, 12], // QAL1-QAL12 create / edit / refresh through GraphQL, every column of every child row (IT141)
@@ -375,7 +379,11 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
         ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
         ['canon-wave3-access-control', CanonWave3AccessControlChecks, 4], // W3A1-W3A4 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, and visibility audit logs (IT211)
-        ['conversation-read-hardening', ConversationReadHardeningChecks, 9], // CRH1-CRH9 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL (IT212)
+        ['canon-wave4-scope-graphs', CanonWave4ScopeGraphsChecks, 1], // W4S1 Wave 4 Slice 4.1 MJ: Search Scope Graphs governed Graph lane, empty-scope isolation, legacy fallback & ExplainScope (IT212)
+        ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
+        ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
+        ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['conversation-read-hardening', ConversationReadHardeningChecks, 9], // CRH1-CRH9 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL (IT216)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -483,7 +491,10 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave2-path-ranking': 5,
         'canon-wave2-u2': 2,
         'canon-wave3-access-control': 4,
-        'conversation-read-hardening': 9,
+        'canon-wave4-context-resolver': 4,
+        'canon-wave4-instance-precedence': 3,
+        'canon-wave4-proposal-ledger': 3,
+        'canon-wave4-scope-graphs': 1,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -505,6 +516,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
+        'conversation-read-hardening': 9,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 10,
@@ -662,7 +674,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'ps-truth-datasets': 68,
         'query-api-lifecycle': 12,
         'query-approvals': 10,
-        'query-extraction': 15,
+        'query-extraction': 17,
         'query-metadata-client': 3,
         'query-refresh': 16,
         'query-security': 10,
@@ -758,7 +770,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(312);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(316);
     });
 });
 

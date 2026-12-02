@@ -265,7 +265,12 @@ async function runGetGraphContextAction(
     runParams.Action = action!;
     runParams.ContextUser = user;
     runParams.Provider = provider;
-    runParams.Params = paramsList.map((p) => ({ Name: p.Name, Value: p.Value, Type: 'Input' as const }));
+    // W2E3 exercises Wave 2 lexical AsOfDate filtering without a semantic search provider;
+    // opt out of D64 semantic-only CanonContextResolver so W2E3 stays deterministic when the host flag is ON.
+    runParams.Params = [
+        ...paramsList.map((p) => ({ Name: p.Name, Value: p.Value, Type: 'Input' as const })),
+        { Name: 'UseCanonContextResolver', Value: false, Type: 'Input' as const },
+    ];
     const result = await ActionEngineServer.Instance.RunAction(runParams);
     if (result.LogEntry?.ID) {
         trackedExecutionLogIds.push(result.LogEntry.ID);

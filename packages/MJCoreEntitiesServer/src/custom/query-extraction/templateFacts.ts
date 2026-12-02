@@ -12,6 +12,7 @@ import {
 } from "@memberjunction/sql-parser";
 import type {
     CompositionArgument,
+    CompositionForward,
     CompositionReference,
     CompositionTarget,
     DeclaredTemplateParameter,
@@ -84,10 +85,11 @@ export function AnalyzeQueryTemplate(input: QueryExtractionInput): TemplateAnaly
     const resolved = resolveReferences(template.CompositionReferences().Value, input.Queries);
     const structure = readStructure(input.SQL, dialect, input);
     const diagnostics = [...validation.Diagnostics, ...docs.Diagnostics];
+    const parameters = parameterFacts(template, resolved.References, input.ParameterHints);
     return {
         Template: template,
         UsesTemplate: template.Tokens.HasTemplate,
-        Parameters: parameterFacts(template, resolved.References, input.ParameterHints),
+        Parameters: parameters.Facts,
         Dependencies: resolved.Complete ? resolved.References.map(r => dependencyFact(r, input.SQL)) : null,
         Entities: structure.Entities,
         DuplicateOutputNames: structure.DuplicateOutputNames,
@@ -95,7 +97,7 @@ export function AnalyzeQueryTemplate(input: QueryExtractionInput): TemplateAnaly
         FieldDocs: new Map(docs.Value.Fields.map(f => [f.Name.toLowerCase(), f.Description])),
         Errors: diagnostics.filter(d => d.Severity === 'Error'),
         Warnings: diagnostics.filter(d => d.Severity === 'Warning'),
-        Notes: [...resolved.Notes, ...structure.Notes],
+        Notes: [...resolved.Notes, ...parameters.Notes, ...structure.Notes],
     };
 }
 
@@ -209,21 +211,59 @@ function argumentText(argument: CompositionArgument, sql: string): string {
 
 // ─── Parameters ─────────────────────────────────────────────────────────────
 
-/** The template's parameters, typed and described from the composed query a pass-through argument feeds. */
-function parameterFacts(template: QueryTemplate, references: readonly ResolvedReference[], hints?: ReadonlyMap<string, string>): QueryParameterFact[] {
+/**
+ * The template's parameters, typed and described from the composed query a pass-through argument
+ * feeds, with notes about pass-throughs whose composed query could not be read.
+ */
+function parameterFacts(template: QueryTemplate, references: readonly ResolvedReference[], hints?: ReadonlyMap<string, string>): { Facts: QueryParameterFact[]; Notes: string[] } {
     const docs = new Map(template.DocComments().Value.Parameters.map(p => [p.Name.toLowerCase(), p.Description]));
-    return template.Parameters().Value.map(p => {
+    const notes: string[] = [];
+    const facts = template.Parameters().Value.map(p => {
         const fed = passThroughTarget(p.Name, references);
         return {
             Name: p.Name,
             Type: inferredType(p) ?? (fed ? fed.Type : arithmeticTargetType(p.Name, references)),
-            IsRequired: p.IsRequired,
+            IsRequired: p.IsRequired || forwardedRequired(p, references, notes),
             DefaultValue: p.DefaultValue === null ? null : String(p.DefaultValue),
             SampleValue: hintFor(p.Name, hints) ?? fed?.SampleValue ?? null,
             DocDescription: docs.get(p.Name.toLowerCase()) ?? null,
             InheritedDescription: fed ? inheritedDescription(fed) : null,
         };
     });
+    return { Facts: facts, Notes: notes };
+}
+
+/**
+ * Whether a parameter is required because a composed query it is passed straight to requires the
+ * value: a pass-through with no value passes nothing, so the composed query's own parameter row
+ * decides. That row was set the same way when the composed query was saved, so a chain of
+ * pass-throughs resolves one level at a time. A server-set row never requires an argument. A
+ * composed query that cannot be read requires nothing, as it then cannot be run either; a note says
+ * so.
+ */
+function forwardedRequired(parameter: TemplateParameter, references: readonly ResolvedReference[], notes: string[]): boolean {
+    let required = false;
+    for (const forward of parameter.ForwardedTo) {
+        const target = forwardTarget(forward, references);
+        if (target === undefined) {
+            notes.push(`"${parameter.Name}" is passed to "${forward.QueryPath}", which could not be read, so it is recorded as optional.`);
+        } else if (target !== null && target.IsRequired === true && !target.IsServerSet) {
+            required = true;
+        }
+    }
+    return required;
+}
+
+/**
+ * The composed query's parameter a forward names: `undefined` when the composed query was not
+ * resolved, `null` when it has no such parameter.
+ */
+function forwardTarget(forward: CompositionForward, references: readonly ResolvedReference[]): CompositionCandidateParameter | null | undefined {
+    const path = forward.QueryPath.toLowerCase();
+    const resolved = references.find(r => r.Reference.FullPath.toLowerCase() === path);
+    if (!resolved) return undefined;
+    const name = forward.ParameterName.toLowerCase();
+    return resolved.Target.QueryParameters.find(tp => tp.Name.toLowerCase() === name) ?? null;
 }
 
 function inferredType(parameter: TemplateParameter): QueryParameterType | null {
