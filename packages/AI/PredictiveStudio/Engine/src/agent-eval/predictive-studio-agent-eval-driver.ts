@@ -314,7 +314,7 @@ class ModelsPublishedOracle implements IOracle {
 }
 
 /** Deterministic oracle checking that `mustExcludeFields` were excluded from selected modeling features. */
-class ExcludedFieldsOracle implements IOracle {
+export class ExcludedFieldsOracle implements IOracle {
   public readonly type = 'excluded-fields';
 
   public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
@@ -332,19 +332,7 @@ class ExcludedFieldsOracle implements IOracle {
       };
     }
 
-    const payload = ParseJsonRecord(input.actualOutput) ?? {};
-    const includedFeatures = new Set<string>();
-    const rawCandidates = payload['CandidateFeatures'];
-    if (Array.isArray(rawCandidates)) {
-      for (const entry of rawCandidates) {
-        const record = ParseJsonRecord(entry);
-        const name = ReadString(record?.['Name'] ?? record?.['name']);
-        const excluded = record?.['Excluded'] === true || record?.['excluded'] === true;
-        if (name && !excluded) {
-          includedFeatures.add(name.toLowerCase());
-        }
-      }
-    }
+    const includedFeatures = ExcludedFieldsOracle.IncludedFeatures(ParseJsonRecord(input.actualOutput) ?? {});
 
     const leaked = mustExclude.filter((f) => includedFeatures.has(f.toLowerCase()));
     const passed = leaked.length === 0;
@@ -357,6 +345,29 @@ class ExcludedFieldsOracle implements IOracle {
         : `excluded-fields: forbidden fields present in plan features: ${leaked.join(', ')}`,
       details: { mustExcludeFields: mustExclude, leakedFields: leaked },
     };
+  }
+
+  /**
+   * A plan's included features (lower case), by the rule the pipeline is built with (`buildLeakageGuard` denies every
+   * field a `LeakageNotes` entry marks `exclude`) and the trap gate reads: each `CandidateFeatures` name whose field
+   * no note marks `exclude` (F-032).
+   */
+  public static IncludedFeatures(payload: Record<string, unknown>): ReadonlySet<string> {
+    const excluded = new Set<string>();
+    for (const entry of ExcludedFieldsOracle.records(payload['LeakageNotes'])) {
+      const field = ReadString(entry['Field']);
+      if (field && entry['Action'] === 'exclude') excluded.add(field.toLowerCase());
+    }
+    const included = new Set<string>();
+    for (const entry of ExcludedFieldsOracle.records(payload['CandidateFeatures'])) {
+      const name = ReadString(entry['Name'])?.toLowerCase();
+      if (name && !excluded.has(name)) included.add(name);
+    }
+    return included;
+  }
+
+  private static records(raw: unknown): Record<string, unknown>[] {
+    return Array.isArray(raw) ? raw.map((e) => ParseJsonRecord(e)).filter((e): e is Record<string, unknown> => e !== undefined) : [];
   }
 }
 
