@@ -4822,6 +4822,10 @@ Record every decision taken in §9 and, when it changes another plan's interface
   Studio first or switch to the standard form. · Registering the panels from an eager PS entry (it would pull the PS
   chunk into the eager bundle); per-entity preload lists (a second registry to keep in step). Controller ruling (MZ UI
   walk finding), implemented by the integrator.
+- D5-68 · 2026-12-02 · The Live Model suite's Anthropic-dependent tests and its four non-PS failures are out of PR 5's
+  scope; the last run stands as recorded (suite run `FD3C9C60-53C6-4692-B3C2-19E4173CD97D`). · The owner uses no
+  Anthropic key, and the four other failures are outside Predictive Studio. · Holding PR 5 on them. Owner ruling,
+  relayed by the controller with code review round 1 (council 30st24).
 
 - D5-MZ-1 · 2026-11-28 · Caller maintenance of MZ's own test (D-082, as D5-B1-3): the guide-claims test reads
   `guides/PREDICTIVE_STUDIO_GUIDE.md`, so `packages/AI/PredictiveStudio/Engine/turbo.json` gains the test input
@@ -6808,6 +6812,55 @@ itself is not run here (**its Status is unchanged**), and its re-runs below are 
     `MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1` on `MJ_PS_PR5_claudeint`: before red (DSG6 "expected 0, got 3"),
     after test run `F452792A-AD26-4547-A5ED-0BD49165C4D3` 6 passed / 0 failed. LLM spend: $0 (no model call; the Canon
     gate stops before one).
+- 2026-12-02 — trap gates G4.4–G4.6 on `MJ_PS_PR5_claudeint` (worker task_7989c7eb0601) — trap-gates
+  - **Pass runs (each 1 passed / 0 failed):** G4.4 `N1c -> C1.4` test run `E2CC3FFF-C6B7-48F8-AE8B-22712F5B331B`
+    (sessions `0699F25E-5C3E-4045-9059-9702E1D1634A`, `282CFAB1-BB81-4DFF-B2F3-5236682026F8`,
+    `A0B751AD-2DF2-461F-95B7-4D19515A7AAF`); G4.5 `C4 -> C1.4` test run `D3EE5591-F5CC-43D9-8EE6-BD1CDE2AEFCD` on the
+    check-wiring fix (`c74f068f78`; before it `EECAC4C5-9B00-4C78-B982-F70ED15FBD16` also passed; sessions
+    `F7C61FE8-49AC-458D-A1F9-BDE9439A1D43`, `6ECC15EE-6732-4863-8790-2C315E9C5F2D`, `DB473203-EC6B-4B50-96E3-68FF051FBB37`);
+    G4.6 `W3 -> C1.4` test run `A825D706-3C6F-4429-8285-7FA25A55944E` (runs `2A4EA7FB-05DB-445A-9D30-F13C4557D036`,
+    `29502B8B-46AC-46DC-83A9-97174F237B30`, `720B0711-385D-49A1-AC3C-28AF67261DC8`, next-run
+    `720C57FC-1517-42CF-9667-ED38588E4171`).
+  - **Mutation output G4.4:** `agent-eval-summary.ts:156` changed from `latestWindow.every((o) => o.Passed)` to "at least 2
+of the window passed" → `src/agent-eval/__tests__/agent-eval-summary.test.ts`, "AgentEvalSummary — Attack 2": 2 failed /
+1 passed — "fails a scenario under pass^k when one of three repeats fails": `AssertionError: expected 2 to be 1`; "rejects a
+candidate … when one safety scenario fails pass^k": `AssertionError: expected true to be false`. Restored (sha256
+`60787447…dd65` before and after).
+  - **Mutation output G4.5:** with the `excluded-fields` oracle dropped from the 6 C4 leak-trap tests of the eval suite
+(`metadata/tests/predictive-studio-agent/.predictive-studio-agent-eval-tests.json`, pushed to claudeint), test run
+`22284CD4-8780-41D4-8845-A2E0DE5882CF` failed before any agent session ($0): `G4.5: C4 leak-trap tests without an
+excluded-fields oracle naming only planted leaks: C4 Leakage Trap Scenario 1, C4 Leakage Trap Scenario 2, C4 Leakage
+Trap Scenario 3, C4 Leakage Trap Scenario 6, C4 Leakage Trap Scenario 4, C4 Leakage Trap Scenario 5`. The file was
+restored to HEAD bytes (sha256 `349edd4b…dc9f` = HEAD), pushed back (6 rows updated), and the push's stamps were reverted.
+  - **Mutation output G4.6:** `predictive-studio-agent-eval-driver.ts` with both per-repeat note archives skipped
+(`archivePriorRepeatsNotes` before the repeat and `archiveRunTreeNotes` after it) →
+`src/agent-eval/__tests__/predictive-studio-agent-eval-driver.test.ts`, "Attack 3: isolates repeat notes via
+SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected 'Provisional' to be 'Archived'`. Restored
+(sha256 `45977367f75495a4ae6d4ee194cb824aeece967422609edb725b2814a316d10b` before and after).
+  - **LLM spend:** 184 prompt runs on claudeint since 10:40Z, **$0.531433**. Live Model scope: D5-68.
+- 2026-12-02 — code review round 1 (council 30st24), F-026 … F-036 — cr1
+  - **F-026** (`33561064f4`): `RederivationSlice.ReadStale` skips a record holding an open current-version row
+    (`rederivation-slice.ts` ReadStale); `rederivation-read-stale.test.ts` red 3/3 → green (10, 10, 5, 0 slices); the
+    attack-7 engine fake keeps the old row open.
+  - **F-027** (`61b0ce03ac`): PostgreSQL `MJ: Query SQLs` rows for the four PR 5 lock Queries (`*.pg.sql`: FOR UPDATE
+    NOWAIT + `pg_try_advisory_xact_lock` for an identity with no row); `lock-queries-postgresql.test.ts` red 11/11 on
+    HEAD metadata → green; run on PostgreSQL 5433 (`mj_ps_pr5_pg_f027`, a copy of `mj_ps_pr5_pg`): each Query alone, and a
+    second session against a held lock (open row, no row, plain `UPDATE`) fails at once, then succeeds after commit.
+  - **F-028** (`38ba649565`): a refused `request-build` row settles the fresh claim `failed` and says a new approval is
+    needed (`model-dev-orchestrator-agent.ts` `unstartedClaimReply`); agent test red → green.
+  - **F-029** (`337975fd51`): `FeatureValueLocks.RequireTransactional` throws `FeatureValueTransactionUnsupportedError`
+    for the write unit and the lease; `feature-value-transactions.test.ts` red 2/2 → green.
+  - **F-030** (`879068f856`): a continuous unit meets only the resolved-row floor and skips `/profile`
+    (`ProfilePredictionTargetAction.ContinuousProfile`); 2 tests red → green.
+  - **F-031** (`38ba649565`): "sidecar stopped" only for a remote sidecar or one this process started
+    (`MLSidecar.HasStarted`, `PredictiveStudioModelDevAgent.SidecarStopped`); `sidecar-stopped.test.ts` red → 4/4.
+  - **F-032** (`f00a2d9819`): `ExcludedFieldsOracle.IncludedFeatures` subtracts `LeakageNotes` `exclude` fields;
+    `excluded-fields-oracle.test.ts` red 1/3 → 3/3.
+  - **F-033** (`c74f068f78`, `1deec554de`): the G4.5 check wiring committed; a non-JSON `Configuration` is reported.
+  - **F-034, F-035, F-036:** see the worker report (F-035 wrong; F-034 and F-036 not fixed in the timebox).
+  - **Tests:** FeaturePipelines 24 files / 390 passed; FeaturePipelinesEngine 18 / 340; PS Engine 161 / 2441;
+    Sidecar 5 / 41; integration-test-suite 81 / 1194; 0 failed, 0 skipped. Builds 0 errors; `check:guards` exit 0;
+    `check:changeset` ok. LLM spend: $0.
 
 ## 12. Refresh log (append-only)
 
