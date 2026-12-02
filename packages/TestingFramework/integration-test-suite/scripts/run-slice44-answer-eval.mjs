@@ -52,6 +52,7 @@ if (existsSync(envPath)) {
 // Official USD per 1M tokens pricing
 const PRICING_PER_1M = {
     'gpt-4o-mini': { input: 0.15, output: 0.60 },
+    'mistral-large-2512': { input: 2.00, output: 6.00 },
     'mistral-large-latest': { input: 2.00, output: 6.00 },
     'gemini-4-neon': { input: 3.00, output: 15.00 },
     'google/gemini-4-neon': { input: 3.00, output: 15.00 },
@@ -68,7 +69,7 @@ const D50_TARGETS = {
 };
 
 const ANSWERING_MODEL = { ModelName: 'GPT-4o-mini', VendorName: 'OpenAI', APIName: 'gpt-4o-mini' };
-const JUDGE_MODEL = { ModelName: 'Mistral Large', VendorName: 'Mistral AI', APIName: 'mistral-large-latest' };
+const JUDGE_MODEL = { ModelName: 'Mistral Large 2512', VendorName: 'Mistral AI', APIName: 'mistral-large-2512' };
 const EMBEDDING_MODEL = { ModelName: 'text-embedding-3-small', VendorName: 'OpenAI', APIName: 'text-embedding-3-small' };
 const MJ_CANON_GRAPH_ID = '5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44';
 const MJ_CANON_GRAPH_NAME = 'MJ Canon';
@@ -243,7 +244,6 @@ async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 1800
                 },
                 body: JSON.stringify({
                     model: JUDGE_MODEL.APIName,
-                    reasoning_effort: 'low',
                     temperature: 0,
                     max_tokens: maxOutputTokens,
                     response_format: { type: 'json_object' },
