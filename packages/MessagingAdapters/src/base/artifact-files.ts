@@ -10,8 +10,11 @@ import { MJGlobal } from '@memberjunction/global';
 import { ArtifactFile, ArtifactFileSource, ArtifactFileType, BaseArtifactFileExporter } from './artifact-file-exporter.js';
 import { LoadLatestArtifact, ResolveViewerDriverClass } from './artifact-source.js';
 // The exporters of this package register themselves when their modules load.
+import './component-artifact-file-exporter.js';
 import './data-artifact-file-exporter.js';
 import './markdown-artifact-file-exporter.js';
+import './slide-deck-artifact-file-exporter.js';
+import './spreadsheet-artifact-file-exporter.js';
 import './stored-file-artifact-file-exporter.js';
 import './text-artifact-file-exporters.js';
 

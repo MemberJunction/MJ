@@ -87,10 +87,8 @@ import {
   type DocumentDiffResult,
   type VerifiedArtifactPermissions,
 } from '../../services/document-collaboration.service';
-import {
-  SlideDeckExportService,
-  type PptxExportPackage,
-} from '../../services/slide-deck-export.service';
+import { SlideDeckExportService } from '../../services/slide-deck-export.service';
+import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 import { EscapeHtml } from '../previews/office-preview.logic';
 import type { ContextMenuItem } from '../context-menu/context-menu.types';
 import type { ArtifactCommandPaletteItem } from './artifact-command-palette.component';
@@ -4218,7 +4216,7 @@ export class SlideDeckArtifactViewerComponent
   private popoutAudienceWindow: Window | null = null;
 
   // Last Exported .pptx Package Audit Summary (for deterministic E2E & unit verification)
-  public LastExportedPptxPackage: PptxExportPackage | null = null;
+  public LastExportedPptxPackage: SlideDeckPptxPackage | null = null;
   public LastExportedPptxSummary: {
     SlideCount: number;
     FrozenBlockCount: number;
@@ -7926,7 +7924,7 @@ export class SlideDeckArtifactViewerComponent
    * Exports the presentation as an OpenXML `.pptx` file, freezing live MJ blocks (`Accept #2`)
    * and emitting editable `<p:sp>` text shapes, `<a:tbl>` tables, and speaker notes (`Accept #5`).
    */
-  public OnExportPptx(): PptxExportPackage {
+  public OnExportPptx(): SlideDeckPptxPackage {
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
     const verifiedBlockIds = new Set<string>();
     for (const slide of deckToExport.Slides) {

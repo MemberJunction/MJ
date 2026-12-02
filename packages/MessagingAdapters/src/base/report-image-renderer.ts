@@ -7,10 +7,9 @@
 import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { BrowserManager, ComponentExecutionResult } from '@memberjunction/react-test-harness';
+import { CloseHarnessBrowser, HarnessPage, LoadTestHarness } from './headless-harness.js';
 import { EmbedRegistryComponents } from './registry-components.js';
 
-type TestHarnessModule = typeof import('@memberjunction/react-test-harness');
-type HarnessPage = Awaited<ReturnType<BrowserManager['GetPage']>>;
 type PageArea = { x: number; y: number; width: number; height: number };
 
 /** The element that holds a mockup on its page. */
@@ -25,21 +24,6 @@ function mockupDocument(mockupHtml: string): string {
         + `<meta http-equiv="Content-Security-Policy" content="${MOCKUP_CONTENT_SECURITY_POLICY}">`
         + `<style>body { margin: 0; } #${MOCKUP_ELEMENT_ID} { display: inline-block; padding: 16px; }</style>`
         + `</head><body><div id="${MOCKUP_ELEMENT_ID}">${mockupHtml}</div></body></html>`;
-}
-
-/**
- * The test harness, loaded on first use. Bundle-size deferral: it brings the TypeScript compiler,
- * Babel and Playwright, measured at about 1.5 s and 400 MB of memory when loaded. A server that
- * never makes report pictures does not pay that at startup.
- */
-let harnessModule: Promise<TestHarnessModule> | null = null;
-
-function loadHarness(): Promise<TestHarnessModule> {
-    harnessModule ??= import('@memberjunction/react-test-harness').catch((error: unknown) => {
-        harnessModule = null;
-        throw error;
-    });
-    return harnessModule;
 }
 
 /**
@@ -95,7 +79,7 @@ export class ReportImageRenderer {
     private async renderOnce(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
         let browser: BrowserManager | null = null;
         try {
-            const harness = await loadHarness();
+            const harness = await LoadTestHarness();
             browser = new harness.BrowserManager({ viewport: ReportImageRenderer.VIEWPORT });
             await browser.Initialize();
             const result = await new harness.ComponentRunner(browser).ExecuteComponent({
@@ -119,7 +103,7 @@ export class ReportImageRenderer {
     private async renderMockupOnce(mockupHtml: string): Promise<string | null> {
         let browser: BrowserManager | null = null;
         try {
-            const harness = await loadHarness();
+            const harness = await LoadTestHarness();
             browser = new harness.BrowserManager({ viewport: ReportImageRenderer.VIEWPORT });
             await browser.Initialize();
             const page = await browser.GetPage();
@@ -176,10 +160,6 @@ export class ReportImageRenderer {
     }
 
     private async closeBrowser(browser: BrowserManager | null): Promise<void> {
-        try {
-            await browser?.Close();
-        } catch (error) {
-            LogError('Could not close the report picture browser', undefined, error);
-        }
+        await CloseHarnessBrowser(browser, 'report picture');
     }
 }

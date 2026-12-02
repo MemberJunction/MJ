@@ -2,10 +2,13 @@
  * Unit tests for artifact-files.ts — the files a user can get for an artifact, made as that user.
  */
 import { inflateRawSync } from 'node:zlib';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, UserInfo } from '@memberjunction/core';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
-import { DocumentLiveBlockEngine } from '@memberjunction/core-entities';
+import {
+    DocumentBlockSpec, DocumentLiveBlockEngine, RegisterSpreadsheetWorkerRunner, SetSpreadsheetWorkerIsolationRequired, SlideDeckEngine,
+    SpreadsheetEngine, WorkbookSpec,
+} from '@memberjunction/core-entities';
 import { BuildArtifactFile, ListArtifactFileTypes } from '../base/artifact-files.js';
 
 const state = vi.hoisted(() => ({
@@ -20,6 +23,8 @@ const state = vi.hoisted(() => ({
     downloads: [] as Array<{ FileID: string; User: unknown }>,
     canRead: true,
     permissionChecks: [] as Array<{ ArtifactID: string; User: unknown; Action: string }>,
+    printedHtml: [] as string[],
+    printedReports: [] as Array<{ Spec: { name: string }; User: unknown; Orientation: string }>,
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -77,9 +82,26 @@ vi.mock('@memberjunction/aiengine', () => ({
     }),
 }));
 
-const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
+vi.mock('../base/headless-pdf-printer.js', () => ({
+    HeadlessPdfPrinter: {
+        Instance: {
+            PrintHtml: vi.fn(async (html: string) => {
+                state.printedHtml.push(html);
+                return new TextEncoder().encode('%PDF-html');
+            }),
+            PrintReport: vi.fn(async (spec: { name: string }, user: unknown, orientation: string) => {
+                state.printedReports.push({ Spec: spec, User: user, Orientation: orientation });
+                return new TextEncoder().encode('%PDF-report');
+            }),
+        },
+    },
+}));
+
+const sender = { ID: 'user-alice', Name: 'Alice', Email: 'alice@example.com' } as UserInfo;
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const SQL = 'SELECT a.Name AS ActionName, COUNT(p.ID) AS ParamCount FROM __mj.vwActions a JOIN __mj.vwActionParams p ON p.ActionID = a.ID GROUP BY a.Name';
 
@@ -93,25 +115,31 @@ function isZip(data: Uint8Array): boolean {
     return String.fromCharCode(data[0], data[1]) === 'PK';
 }
 
-/** The text runs of `word/document.xml` in a .docx file. */
-function wordText(docx: Uint8Array): string[] {
-    const view = new DataView(docx.buffer, docx.byteOffset, docx.byteLength);
-    let end = docx.byteLength - 22;
+/** The text of one entry in a ZIP archive, or `null` when the archive has no such entry. */
+function zipEntryText(zip: Uint8Array, entryName: string): string | null {
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    let end = zip.byteLength - 22;
     while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) {
         end--;
     }
     let offset = view.getUint32(end + 16, true);
     for (let i = 0; i < view.getUint16(end + 10, true); i++) {
         const nameLength = view.getUint16(offset + 28, true);
-        if (new TextDecoder().decode(docx.subarray(offset + 46, offset + 46 + nameLength)) === 'word/document.xml') {
+        if (new TextDecoder().decode(zip.subarray(offset + 46, offset + 46 + nameLength)) === entryName) {
             const local = view.getUint32(offset + 42, true);
             const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
-            const xml = new TextDecoder().decode(inflateRawSync(docx.subarray(start, start + view.getUint32(offset + 20, true))));
-            return [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((match) => match[1]);
+            const stored = zip.subarray(start, start + view.getUint32(offset + 20, true));
+            return new TextDecoder().decode(view.getUint16(offset + 10, true) === 0 ? stored : inflateRawSync(stored));
         }
         offset += 46 + nameLength + view.getUint16(offset + 30, true) + view.getUint16(offset + 32, true);
     }
-    return [];
+    return null;
+}
+
+/** The text runs of `word/document.xml` in a .docx file. */
+function wordText(docx: Uint8Array): string[] {
+    const xml = zipEntryText(docx, 'word/document.xml') ?? '';
+    return [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((match) => match[1]);
 }
 
 /** Makes the artifact one of the given type, with the given content in its latest version. */
@@ -138,6 +166,10 @@ beforeEach(() => {
         { ID: 'type-component', ParentID: null, DriverClass: 'ComponentArtifactViewerPlugin', Name: 'Component', ContentType: 'application/vnd.mj.component' },
         { ID: 'type-docx', ParentID: null, DriverClass: 'DocxArtifactViewerPlugin', Name: 'Word Document', ContentType: DOCX_MIME },
         { ID: 'type-pdf', ParentID: null, DriverClass: 'PdfArtifactViewerPlugin', Name: 'PDF', ContentType: 'application/pdf' },
+        { ID: 'type-xlsx', ParentID: null, DriverClass: 'XlsxArtifactViewerPlugin', Name: 'Excel File', ContentType: XLSX_MIME },
+        { ID: 'type-slides', ParentID: null, DriverClass: 'SlideDeckArtifactViewerPlugin', Name: 'Presentation', ContentType: 'application/vnd.mj.slides' },
+        { ID: 'type-other', ParentID: null, DriverClass: 'OtherArtifactViewerPlugin', Name: 'Other', ContentType: 'application/vnd.mj.other' },
+        { ID: 'type-sheet', ParentID: null, DriverClass: 'SpreadsheetArtifactViewerPlugin', Name: 'Excel Spreadsheet', ContentType: 'application/vnd.mj.spreadsheet' },
     ];
     useArtifact('type-data', JSON.stringify({
         title: 'Actions: more than 7 parameters',
@@ -160,6 +192,8 @@ beforeEach(() => {
     state.downloads = [];
     state.canRead = true;
     state.permissionChecks = [];
+    state.printedHtml = [];
+    state.printedReports = [];
     vi.mocked(RunView).mockImplementation(() => ({
         RunViews: vi.fn(async (params: Array<{ EntityName: string; Fields?: string[] }>) => {
             state.versionFields = params.find((view) => view.EntityName === 'MJ: Artifact Versions')?.Fields ?? [];
@@ -240,11 +274,24 @@ describe('Markdown documents', () => {
         useArtifact('type-md', ['# AI Impact on Healthcare', '', `See ${link}.`, '', liveBlock].join('\n'), 'AI Impact on Healthcare');
     });
 
-    it('offers Word and Markdown', async () => {
+    it('offers Word, Markdown and PDF, in the order of the MJ Explorer Export menu', async () => {
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
             { Key: 'docx', Name: 'Word' },
             { Key: 'md', Name: 'Markdown' },
+            { Key: 'pdf', Name: 'PDF' },
         ]);
+    });
+
+    it('prints a portrait PDF, with record links as their labels and a note where live data would be', async () => {
+        const file = await BuildArtifactFile('art-1', 'pdf', sender);
+
+        expect(file?.FileName).toBe('AI Impact on Healthcare.pdf');
+        expect(fileText(file!.Data)).toBe('%PDF-html');
+        const html = state.printedHtml[0];
+        expect(html).toContain('size: A4 portrait');
+        expect(html).toContain('Pricing Policy');
+        expect(html).not.toContain('mj-record-link');
+        expect(html).toContain('Open the document in MJ Explorer to see live data.');
     });
 
     it('builds a Word file, with record links as their labels and a note where live data would be', async () => {
@@ -318,6 +365,16 @@ describe('stored files', () => {
         expect([...file!.Data]).toEqual([...wordBytes]);
     });
 
+    it('offers the Excel file the agent made', async () => {
+        state.storedFile = Buffer.from(wordBytes).toString('base64');
+        useStoredFile('type-xlsx', { Content: null, ContentMode: 'File', FileID: 'file-3', FileName: 'Budget.xlsx', MimeType: XLSX_MIME });
+
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'xlsx', Name: 'Excel' }]);
+        const file = await BuildArtifactFile('art-1', 'xlsx', sender);
+        expect(file?.FileName).toBe('Budget.xlsx');
+        expect([...file!.Data]).toEqual([...wordBytes]);
+    });
+
     it('reads a file kept in MJ storage as the user', async () => {
         state.storedFile = Buffer.from(pdfBytes).toString('base64');
         useStoredFile('type-pdf', { Content: null, ContentMode: 'File', FileID: 'file-1', FileName: 'Q3 report.pdf', MimeType: 'application/pdf' });
@@ -327,6 +384,149 @@ describe('stored files', () => {
         expect(state.downloads).toEqual([{ FileID: 'file-1', User: sender }]);
         expect(file?.FileName).toBe('Q3 report.pdf');
         expect([...file!.Data]).toEqual([...pdfBytes]);
+    });
+});
+
+describe('spreadsheets', () => {
+    const engine = SpreadsheetEngine.Instance;
+
+    /** A workbook with a formula on its active sheet and a second sheet. */
+    function salesWorkbook(): WorkbookSpec {
+        const workbook = engine.CreateEmptyWorkbook('Q3 Sales', ['Totals', 'Notes'], 3, 3);
+        const totals = workbook.Worksheets[0].SheetID;
+        engine.SetCell(workbook, totals, 'A1', { Value: 'Region' }, false);
+        engine.SetCell(workbook, totals, 'B1', { Value: 'Sales' }, false);
+        engine.SetCell(workbook, totals, 'A2', { Value: 'East' }, false);
+        engine.SetCell(workbook, totals, 'B2', { Value: 100 }, false);
+        engine.SetCell(workbook, totals, 'A3', { Value: 'West' }, false);
+        engine.SetCell(workbook, totals, 'B3', { Formula: '=B2*2' }, false);
+        engine.SetCell(workbook, workbook.Worksheets[1].SheetID, 'A1', { Value: 'Draft' }, false);
+        workbook.ActiveSheetID = totals;
+        return workbook;
+    }
+
+    /** Runs the work as the server's spreadsheet worker does, where the engine may evaluate formulas. */
+    function inWorker<T>(work: () => T): T {
+        SetSpreadsheetWorkerIsolationRequired(false);
+        try {
+            return work();
+        } finally {
+            SetSpreadsheetWorkerIsolationRequired(true);
+        }
+    }
+
+    beforeEach(() => {
+        SetSpreadsheetWorkerIsolationRequired(true);
+        RegisterSpreadsheetWorkerRunner({
+            EvaluateWorkbook: async (workbook) => inWorker(() => {
+                engine.EvaluateWorkbook(workbook);
+                return { Workbook: workbook, EvaluatedFormulaCount: 1 };
+            }),
+            ImportFromXlsxBytes: async (bytes, configuration, options) => inWorker(() => engine.ImportFromXlsxBytes(bytes, configuration, options)),
+            PatchXlsxBytes: async (bytes, workbook) => inWorker(() => engine.PatchXlsxBytes(bytes, workbook)),
+        });
+        useArtifact('type-sheet', JSON.stringify(salesWorkbook()), 'Q3 Sales');
+    });
+
+    afterEach(() => {
+        SetSpreadsheetWorkerIsolationRequired(false);
+        RegisterSpreadsheetWorkerRunner(null);
+    });
+
+    it('offers Excel and CSV, in the order of the MJ Explorer Export menu', async () => {
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
+            { Key: 'xlsx', Name: 'Excel' },
+            { Key: 'csv', Name: 'CSV' },
+        ]);
+        expect(state.versionFields).toEqual(expect.arrayContaining(['Configuration']));
+    });
+
+    it('builds an Excel workbook with every sheet and its formulas', async () => {
+        const file = await BuildArtifactFile('art-1', 'xlsx', sender);
+
+        expect(file?.FileName).toBe('Q3 Sales.xlsx');
+        expect(isZip(file!.Data)).toBe(true);
+        const sheets = [...(zipEntryText(file!.Data, 'xl/workbook.xml') ?? '').matchAll(/<sheet [^>]*name="([^"]*)"/g)].map((m) => m[1]);
+        expect(sheets).toEqual(expect.arrayContaining(['Totals', 'Notes']));
+        expect(zipEntryText(file!.Data, 'xl/worksheets/sheet1.xml')).toContain('<f>B2*2</f>');
+    });
+
+    it('builds a CSV file of the active sheet with the computed values', async () => {
+        const file = await BuildArtifactFile('art-1', 'csv', sender);
+
+        expect(file?.FileName).toBe('Q3 Sales.csv');
+        expect(fileText(file!.Data).split(/\r?\n/).filter((line) => line !== '')).toEqual(['Region,Sales', 'East,100', 'West,200']);
+    });
+
+    it('reads a workbook kept as an Excel file in MJ storage as the user', async () => {
+        const xlsx = inWorker(() => engine.ExportToXlsxBytes(salesWorkbook(), true));
+        state.storedFile = Buffer.from(xlsx).toString('base64');
+        useStoredFile('type-sheet', {
+            Content: null, ContentMode: 'File', FileID: 'file-2', FileName: 'Q3 Sales.xlsx',
+            MimeType: XLSX_MIME,
+        });
+
+        const file = await BuildArtifactFile('art-1', 'csv', sender);
+        expect(state.downloads).toEqual([{ FileID: 'file-2', User: sender }]);
+        expect(fileText(file!.Data)).toContain('West,200');
+    });
+});
+
+describe('presentations', () => {
+    const liveBlock: DocumentBlockSpec = { BlockID: 'blk-live', Kind: 'EntityView', Mode: 'Live', Title: 'Open Opportunities', EntityName: 'Opportunities' };
+
+    beforeEach(() => {
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Q3 Review', 'deck-1');
+        deck.Slides[2] = {
+            ...deck.Slides[2],
+            Regions: [{ RegionID: 'live', Label: 'Open Opportunities', Kind: 'mj-block', MarkdownContent: '', BlockSpec: liveBlock }],
+        };
+        useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
+    });
+
+    it('offers PowerPoint and PDF, in the order of the MJ Explorer Export menu', async () => {
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([
+            { Key: 'pptx', Name: 'PowerPoint' },
+            { Key: 'pdf', Name: 'PDF' },
+        ]);
+    });
+
+    it('builds a PowerPoint file with every slide and a note where live data would be', async () => {
+        const file = await BuildArtifactFile('art-1', 'pptx', sender);
+
+        expect(file?.FileName).toBe('Q3 Review.pptx');
+        expect(isZip(file!.Data)).toBe(true);
+        expect(zipEntryText(file!.Data, 'ppt/slides/slide1.xml')).toContain('Q3 Review');
+        expect(zipEntryText(file!.Data, 'ppt/slides/slide3.xml')).toContain('Open the presentation in MJ Explorer to see live data.');
+    });
+
+    it('prints a PDF of the slides, with a note where live data would be', async () => {
+        const file = await BuildArtifactFile('art-1', 'pdf', sender);
+
+        expect(file?.FileName).toBe('Q3 Review.pdf');
+        expect(fileText(file!.Data)).toBe('%PDF-html');
+        expect(state.printedHtml[0]).toContain('Q3 Review');
+        expect(state.printedHtml[0]).toContain('Open the presentation in MJ Explorer to see live data.');
+    });
+});
+
+describe('reports', () => {
+    const spec = { name: 'SalesByRegion', title: 'Sales by Region', code: 'function SalesByRegion() {}' };
+
+    beforeEach(() => {
+        useArtifact('type-component', JSON.stringify(spec), 'v1');
+    });
+
+    it('offers a PDF, as the MJ Explorer Export menu does', async () => {
+        expect(await ListArtifactFileTypes('art-1', sender)).toEqual([{ Key: 'pdf', Name: 'PDF' }]);
+    });
+
+    it('prints the report as the user on landscape pages, named by its title', async () => {
+        const file = await BuildArtifactFile('art-1', 'pdf', sender);
+
+        expect(file?.FileName).toBe('Sales by Region.pdf');
+        expect(fileText(file!.Data)).toBe('%PDF-report');
+        expect(state.printedReports).toEqual([{ Spec: expect.objectContaining({ name: 'SalesByRegion' }), User: sender, Orientation: 'landscape' }]);
     });
 });
 
@@ -343,7 +543,7 @@ describe('artifact read access', () => {
 
 describe('artifacts without a file exporter', () => {
     it('offers no file and builds none', async () => {
-        useArtifact('type-component', '{"name":"Report"}');
+        useArtifact('type-other', '{"name":"Report"}');
 
         expect(await ListArtifactFileTypes('art-1', sender)).toEqual([]);
         expect(await BuildArtifactFile('art-1', 'pdf', sender)).toBeNull();

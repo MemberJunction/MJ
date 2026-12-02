@@ -1,0 +1,115 @@
+import { describe, it, expect } from 'vitest';
+import {
+  SlideDeckEngine,
+  SpreadsheetEngine,
+  type DocumentBlockExecutionResult,
+  type DocumentBlockSpec,
+  type SlideDeckSpec,
+  type SlideRegionSpec,
+} from '@memberjunction/core-entities';
+import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx } from '../slide-deck-export';
+
+const LIVE_NOTE = 'Open the presentation in MJ Explorer to see live data.';
+
+const liveBlock: DocumentBlockSpec = {
+  BlockID: 'blk-live-opps',
+  Kind: 'EntityView',
+  Mode: 'Live',
+  Title: 'Open Opportunities',
+  EntityName: 'Opportunities',
+};
+
+const frozenBlock: DocumentBlockSpec = {
+  BlockID: 'blk-frozen-members',
+  Kind: 'EntityView',
+  Mode: 'Frozen',
+  Title: 'Member Snapshot',
+  EntityName: 'Members',
+  FrozenSnapshot: {
+    FrozenAt: '2026-11-01T00:00:00.000Z',
+    FrozenByUserID: 'user-1',
+    FrozenByUserName: 'Alice',
+    Columns: [{ Name: 'Name', DisplayName: 'Member Name', Type: 'nvarchar' }],
+    Rows: [{ Name: 'Saved Member Row' }],
+    TotalRowCount: 1,
+  },
+};
+
+function blockRegion(regionId: string, block: DocumentBlockSpec): SlideRegionSpec {
+  return { RegionID: regionId, Label: block.Title ?? regionId, Kind: 'mj-block', MarkdownContent: '', BlockSpec: block };
+}
+
+/** The default deck, with its third slide holding one live block and one frozen block. */
+function buildDeck(): SlideDeckSpec {
+  const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Board Deck', 'deck-server-1');
+  const slides = deck.Slides.map((slide, idx) =>
+    idx === 2 ? { ...slide, Regions: [blockRegion('live', liveBlock), blockRegion('frozen', frozenBlock)] } : slide,
+  );
+  return { ...deck, Slides: slides };
+}
+
+function slideXml(bytes: Uint8Array, slideNumber: number): string {
+  const entry = SpreadsheetEngine.Instance.ExtractZipArchive(bytes).get(`ppt/slides/slide${slideNumber}.xml`);
+  return entry ? new TextDecoder('utf-8').decode(entry) : '';
+}
+
+const noResults = new Map<string, DocumentBlockExecutionResult>();
+
+describe('BuildSlideDeckPptx', () => {
+  it('makes a .pptx archive with the deck title and frozen live results', () => {
+    const results = new Map<string, DocumentBlockExecutionResult>([
+      [
+        'blk-live-opps',
+        {
+          Success: true,
+          BlockID: 'blk-live-opps',
+          Kind: 'EntityView',
+          Mode: 'Live',
+          Columns: [{ Name: 'Name', DisplayName: 'Opportunity', Type: 'nvarchar' }],
+          Rows: [{ Name: 'Renewal Deal' }],
+          TotalRowCount: 1,
+        },
+      ],
+    ]);
+    const pkg = BuildSlideDeckPptx(buildDeck(), results, { ExportedBy: { ID: 'user-1', Name: 'Alice' } });
+    expect(pkg.Bytes[0]).toBe(0x50);
+    expect(pkg.Bytes[1]).toBe(0x4b);
+    expect(pkg.SlideCount).toBe(3);
+    expect(pkg.FrozenBlockCount).toBe(2);
+    expect(slideXml(pkg.Bytes, 1)).toContain('Board Deck');
+    expect(slideXml(pkg.Bytes, 3)).toContain('Renewal Deal');
+  });
+
+  it('shows the block title and LiveBlockNote for a live block without results', () => {
+    const pkg = BuildSlideDeckPptx(buildDeck(), noResults, { LiveBlockNote: LIVE_NOTE });
+    const xml = slideXml(pkg.Bytes, 3);
+    expect(xml).toContain('Open Opportunities');
+    expect(xml).toContain(LIVE_NOTE);
+    expect(xml).not.toContain('EntityView • Live');
+  });
+
+  it('keeps the live block placeholder when LiveBlockNote is not set', () => {
+    const pkg = BuildSlideDeckPptx(buildDeck(), noResults);
+    const xml = slideXml(pkg.Bytes, 3);
+    expect(xml).toContain('EntityView • Live');
+    expect(xml).not.toContain(LIVE_NOTE);
+  });
+});
+
+describe('BuildPrintableSlideDeckHtml', () => {
+  it('makes a complete printable HTML document with print CSS and speaker notes', () => {
+    const html = BuildPrintableSlideDeckHtml(buildDeck(), noResults, { IncludeSpeakerNotes: true });
+    expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+    expect(html).toContain('<title>Board Deck</title>');
+    expect(html).toContain('@page { size: 16in 9in; margin: 0; }');
+    expect(html).toContain('Speaker Notes:');
+  });
+
+  it('shows the block title and LiveBlockNote for a live block without results, and keeps frozen rows', () => {
+    const html = BuildPrintableSlideDeckHtml(buildDeck(), noResults, { LiveBlockNote: LIVE_NOTE });
+    expect(html).toContain('Open Opportunities');
+    expect(html).toContain(LIVE_NOTE);
+    expect(html).not.toContain('Artifact / Block ID: blk-live-opps');
+    expect(html).toContain('Saved Member Row');
+  });
+});

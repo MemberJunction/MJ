@@ -47,7 +47,7 @@ export async function LoadReportArtifact(artifactId: string, contextUser: UserIn
         if (!latest || (await ResolveViewerDriverClass(latest.Artifact.TypeID, contextUser)) !== REPORT_VIEWER_DRIVER_CLASS) {
             return null;
         }
-        const spec = parseSpec(latest.Version.Content);
+        const spec = ParseComponentSpec(latest.Version.Content);
         if (!spec) {
             return null;
         }
@@ -59,7 +59,7 @@ export async function LoadReportArtifact(artifactId: string, contextUser: UserIn
 }
 
 /** Reads the component spec from version content, or `null` when it holds none. */
-function parseSpec(content: string | null): ComponentSpec | null {
+export function ParseComponentSpec(content: string | null): ComponentSpec | null {
     if (!content) {
         return null;
     }

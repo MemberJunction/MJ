@@ -5,15 +5,22 @@
  */
 
 import type * as DocxModule from 'docx';
-import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
-import {
-  DocumentLiveBlockEngine,
-  ValidateFrozenBlockSnapshot,
-  type DocumentBlockExecutionResult,
-  type DocumentBlockSpec,
-} from '@memberjunction/core-entities';
+import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
 import { IsHtmlCommentLine } from './markdown-export';
+import {
+  IsFrozenSnapshotVerified,
+  IsHorizontalRuleLine,
+  IsMarkdownTableStart,
+  ParseMarkdownDocumentLines,
+  ParseMarkdownHeading,
+  ParseMarkdownListItem,
+  ReadFencedCode,
+  ReadMarkdownTable,
+  SplitInlineMarkdown,
+  type BlockRows,
+  type InlineMarkdownToken,
+} from './markdown-document-parts';
 
 /** Options for pictures, live block rows, snapshot checks and live block notes in a `.docx` export. */
 export interface DocxExportOptions {
@@ -30,7 +37,6 @@ export interface DocxExportOptions {
 type Docx = typeof DocxModule;
 type DocxChild = DocxModule.Paragraph | DocxModule.Table;
 type DocxInlineRun = DocxModule.TextRun | DocxModule.ExternalHyperlink;
-type BlockRows = NonNullable<DocumentBlockSpec['FrozenSnapshot']>['Rows'];
 
 /** Size of a block picture in the Word file, in pixels: about the text width of a page, at 2:1. */
 const BLOCK_PICTURE_WIDTH = 520;
@@ -76,10 +82,7 @@ export async function ConvertMarkdownToDocxBytes(
 
 /** The paragraphs and tables of the document, in order. */
 async function buildDocumentChildren(docx: Docx, markdown: string, options?: DocxExportOptions): Promise<DocxChild[]> {
-  const normalizedMarkdown = StripDocRecordLinksToPlainText((markdown ?? '').replace(/\r\n?/g, '\n'));
-  const lines = normalizedMarkdown.split('\n');
-  const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalizedMarkdown);
-  const blockByStartLine = new Map(segments.filter((s) => s.Type === 'mj-block' && s.BlockSpec).map((s) => [s.StartLine, s]));
+  const { Lines: lines, BlockByStartLine: blockByStartLine } = ParseMarkdownDocumentLines(markdown);
   const children: DocxChild[] = [];
   let lineIdx = 0;
   while (lineIdx < lines.length) {
@@ -126,21 +129,11 @@ function blockModeText(block: DocumentBlockSpec, options?: DocxExportOptions): s
     return 'Live MJ Block';
   }
   const frozenAt = block.FrozenSnapshot?.FrozenAt ?? 'recorded';
-  if (!isFrozenSnapshotVerified(block, options)) {
+  if (!IsFrozenSnapshotVerified(block, options?.VerifyFrozenSnapshot)) {
     return `Frozen snapshot (${frozenAt}) — Unverified Snapshot (signature missing or invalid)`;
   }
   const frozenBy = block.FrozenSnapshot?.FrozenByUserName || block.FrozenSnapshot?.FrozenByUserID;
   return `Frozen snapshot (${frozenAt}${frozenBy ? ` by ${frozenBy}` : ''})`;
-}
-
-function isFrozenSnapshotVerified(block: DocumentBlockSpec, options?: DocxExportOptions): boolean {
-  if (options?.VerifyFrozenSnapshot) {
-    return options.VerifyFrozenSnapshot(block);
-  }
-  return (
-    ValidateFrozenBlockSnapshot(block.FrozenSnapshot).Valid &&
-    Boolean(block.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'))
-  );
 }
 
 /** The picture of a chart or whiteboard block, or `null` for other blocks. */
@@ -195,7 +188,7 @@ function appendMarkdownLines(docx: Docx, lines: string[], lineIdx: number, child
   if (trimmed.length === 0 || IsHtmlCommentLine(trimmed)) {
     return lineIdx + 1;
   }
-  if (isMarkdownTableStart(lines, lineIdx)) {
+  if (IsMarkdownTableStart(lines, lineIdx)) {
     return appendMarkdownTable(docx, lines, lineIdx, children);
   }
   if (trimmed.startsWith('```')) {
@@ -205,63 +198,39 @@ function appendMarkdownLines(docx: Docx, lines: string[], lineIdx: number, child
   return lineIdx + 1;
 }
 
-function isMarkdownTableStart(lines: string[], lineIdx: number): boolean {
-  const trimmed = lines[lineIdx].trim();
-  return (
-    trimmed.startsWith('|') &&
-    trimmed.includes('|', 1) &&
-    (trimmed.endsWith('|') ||
-      (lineIdx + 1 < lines.length && isMarkdownTableSeparatorLine(lines[lineIdx + 1].trim())))
-  );
-}
-
 function appendMarkdownTable(docx: Docx, lines: string[], lineIdx: number, children: DocxChild[]): number {
-  const tableLines: string[] = [];
-  let next = lineIdx;
-  while (next < lines.length && lines[next].trim().startsWith('|')) {
-    tableLines.push(lines[next].trim());
-    next++;
+  const { Value: table, NextLineIndex } = ReadMarkdownTable(lines, lineIdx);
+  if (table.Headers.length > 0) {
+    children.push(buildDocxTableFromCells(docx, table.Headers, table.Rows));
   }
-  const parsedTable = parseMarkdownTableLines(tableLines);
-  if (parsedTable.headers.length > 0) {
-    children.push(buildDocxTableFromCells(docx, parsedTable.headers, parsedTable.rows));
-  }
-  return next;
+  return NextLineIndex;
 }
 
 function appendFencedCodeBlock(docx: Docx, lines: string[], lineIdx: number, children: DocxChild[]): number {
-  const codeLines: string[] = [];
-  let next = lineIdx + 1;
-  while (next < lines.length && !lines[next].trim().startsWith('```')) {
-    codeLines.push(lines[next]);
-    next++;
-  }
-  if (next < lines.length) {
-    next++; // skip the closing fence
-  }
+  const { Value: code, NextLineIndex } = ReadFencedCode(lines, lineIdx);
   children.push(
     new docx.Paragraph({
-      children: [new docx.TextRun({ text: codeLines.join('\n'), font: 'Courier New', size: 20 })],
+      children: [new docx.TextRun({ text: code, font: 'Courier New', size: 20 })],
       spacing: { before: 120, after: 120 },
     }),
   );
-  return next;
+  return NextLineIndex;
 }
 
 /** One Markdown line as a paragraph: a rule, heading, list item, quote or plain text. */
 function buildLineParagraph(docx: Docx, trimmed: string): DocxModule.Paragraph {
   const { Paragraph, TextRun } = docx;
-  if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+  if (IsHorizontalRuleLine(trimmed)) {
     return new Paragraph({
       children: [new TextRun({ text: HORIZONTAL_RULE_TEXT, color: '999999' })],
       spacing: { before: 120, after: 120 },
     });
   }
-  const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
-  if (headingMatch) {
+  const heading = ParseMarkdownHeading(trimmed);
+  if (heading) {
     return new Paragraph({
-      children: parseInlineTextRuns(docx, headingMatch[2].trim()),
-      heading: mapHeadingLevel(docx, headingMatch[1].length),
+      children: parseInlineTextRuns(docx, heading.Text),
+      heading: mapHeadingLevel(docx, heading.Level),
       spacing: { before: 200, after: 100 },
     });
   }
@@ -282,20 +251,19 @@ function buildLineParagraph(docx: Docx, trimmed: string): DocxModule.Paragraph {
 /** A bullet, task or numbered list item, or `null` when the line is not one. */
 function buildListItemParagraph(docx: Docx, trimmed: string): DocxModule.Paragraph | null {
   const { Paragraph, TextRun } = docx;
-  const bulletMatch = /^[-*+]\s+(?:\[([ xX])\]\s+)?(.+)$/.exec(trimmed);
-  if (bulletMatch) {
-    const checkbox = bulletMatch[1] !== undefined ? (bulletMatch[1].toLowerCase() === 'x' ? '☑ ' : '☐ ') : '';
-    return new Paragraph({ children: parseInlineTextRuns(docx, `${checkbox}${bulletMatch[2]}`), bullet: { level: 0 } });
+  const item = ParseMarkdownListItem(trimmed);
+  if (!item) {
+    return null;
   }
-  const orderedMatch = /^(\d+)\.\s+(.+)$/.exec(trimmed);
-  if (orderedMatch) {
-    return new Paragraph({
-      children: [new TextRun({ text: `${orderedMatch[1]}. `, bold: true }), ...parseInlineTextRuns(docx, orderedMatch[2])],
-      indent: { left: 360 },
-      spacing: { after: 60 },
-    });
+  if (!item.Ordered) {
+    const checkbox = item.Checked === undefined ? '' : item.Checked ? '☑ ' : '☐ ';
+    return new Paragraph({ children: parseInlineTextRuns(docx, `${checkbox}${item.Text}`), bullet: { level: 0 } });
   }
-  return null;
+  return new Paragraph({
+    children: [new TextRun({ text: `${item.Number}. `, bold: true }), ...parseInlineTextRuns(docx, item.Text)],
+    indent: { left: 360 },
+    spacing: { after: 60 },
+  });
 }
 
 function mapHeadingLevel(docx: Docx, level: number): (typeof DocxModule.HeadingLevel)[keyof typeof DocxModule.HeadingLevel] {
@@ -318,85 +286,29 @@ function mapHeadingLevel(docx: Docx, level: number): (typeof DocxModule.HeadingL
 
 /** Bold, italic, strikethrough, code and link runs of one line of Markdown text. */
 function parseInlineTextRuns(docx: Docx, text: string): DocxInlineRun[] {
-  const { TextRun } = docx;
-  const runs: DocxInlineRun[] = [];
-  const tokenRegex = /(\*\*([^*]+)\*\*|\*([^*]+)\*|~~([^~]+)~~|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      runs.push(new TextRun({ text: text.slice(lastIndex, match.index) }));
-    }
-    runs.push(inlineRun(docx, match));
-    lastIndex = tokenRegex.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    runs.push(new TextRun({ text: text.slice(lastIndex) }));
-  }
-  return runs.length > 0 ? runs : [new TextRun({ text })];
+  const runs = SplitInlineMarkdown(text).map((token) => inlineRun(docx, token));
+  return runs.length > 0 ? runs : [new docx.TextRun({ text })];
 }
 
-/** The run of one inline Markdown token found by {@link parseInlineTextRuns}. */
-function inlineRun(docx: Docx, match: RegExpExecArray): DocxInlineRun {
+/** The run of one inline Markdown token. */
+function inlineRun(docx: Docx, token: InlineMarkdownToken): DocxInlineRun {
   const { TextRun, ExternalHyperlink } = docx;
-  if (match[2] !== undefined) {
-    return new TextRun({ text: match[2], bold: true });
+  switch (token.Kind) {
+    case 'bold':
+      return new TextRun({ text: token.Text, bold: true });
+    case 'italic':
+      return new TextRun({ text: token.Text, italics: true });
+    case 'strike':
+      return new TextRun({ text: token.Text, strike: true });
+    case 'code':
+      return new TextRun({ text: token.Text, font: 'Courier New' });
+    case 'link':
+      return token.Url && ExternalHyperlink
+        ? new ExternalHyperlink({ link: token.Url, children: [new TextRun({ text: token.Text, style: 'Hyperlink' })] })
+        : new TextRun({ text: token.Text });
+    default:
+      return new TextRun({ text: token.Text });
   }
-  if (match[3] !== undefined) {
-    return new TextRun({ text: match[3], italics: true });
-  }
-  if (match[4] !== undefined) {
-    return new TextRun({ text: match[4], strike: true });
-  }
-  if (match[5] !== undefined) {
-    return new TextRun({ text: match[5], font: 'Courier New' });
-  }
-  if (match[7] !== undefined && ExternalHyperlink) {
-    return new ExternalHyperlink({ link: match[7], children: [new TextRun({ text: match[6], style: 'Hyperlink' })] });
-  }
-  return new TextRun({ text: match[6] });
-}
-
-function isMarkdownTableSeparatorLine(line: string): boolean {
-  const cells = splitEscapedPipeRow(line);
-  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
-}
-
-/** The cells of a Markdown table row. `\|` is a pipe inside a cell. */
-function splitEscapedPipeRow(line: string): string[] {
-  let trimmed = line.trim();
-  if (trimmed.startsWith('|')) {
-    trimmed = trimmed.slice(1);
-  }
-  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
-    trimmed = trimmed.slice(0, -1);
-  }
-  const cells: string[] = [];
-  let current = '';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === '\\' && i + 1 < trimmed.length && trimmed[i + 1] === '|') {
-      current += '|';
-      i++;
-    } else if (ch === '|') {
-      cells.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  cells.push(current.trim());
-  return cells;
-}
-
-function parseMarkdownTableLines(lines: string[]): { headers: string[]; rows: string[][] } {
-  if (lines.length === 0) {
-    return { headers: [], rows: [] };
-  }
-  const headers = splitEscapedPipeRow(lines[0]);
-  const bodyStart = lines.length > 1 && isMarkdownTableSeparatorLine(lines[1]) ? 2 : 1;
-  const rows = lines.slice(bodyStart).map((line) => splitEscapedPipeRow(line));
-  return { headers, rows };
 }
 
 function buildDocxTable(docx: Docx, columns: string[], rows: BlockRows): DocxModule.Table {

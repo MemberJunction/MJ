@@ -23,11 +23,12 @@ const FILE_TYPE_NAMES: Readonly<Record<string, string>> = {
 const BASE64_DATA_URL = /^data:[^,]*;base64,(.*)$/s;
 
 /**
- * Offers the file of a Word, PDF, image, audio or video artifact. The version keeps the file in its
+ * Offers the file of a Word, PDF, Excel, image, audio or video artifact. The version keeps the file in its
  * text as a base64 data URL, or in MJ storage, which is read with the user's permissions.
  */
 @RegisterClass(BaseArtifactFileExporter, 'DocxArtifactViewerPlugin')
 @RegisterClass(BaseArtifactFileExporter, 'PdfArtifactViewerPlugin')
+@RegisterClass(BaseArtifactFileExporter, 'XlsxArtifactViewerPlugin')
 @RegisterClass(BaseArtifactFileExporter, 'ImageArtifactViewerPlugin')
 @RegisterClass(BaseArtifactFileExporter, 'AudioArtifactViewerPlugin')
 @RegisterClass(BaseArtifactFileExporter, 'VideoArtifactViewerPlugin')
@@ -44,7 +45,7 @@ export class StoredFileArtifactFileExporter extends BaseArtifactFileExporter {
         if (fileType.Key !== fileExtension(source)) {
             return null;
         }
-        const data = await readStoredFile(source, contextUser);
+        const data = await ReadStoredArtifactFile(source, contextUser);
         if (!data) {
             return null;
         }
@@ -64,8 +65,13 @@ function hasStoredFile(source: ArtifactFileSource): boolean {
     return version.ContentMode === 'File' ? !!version.FileID : BASE64_DATA_URL.test(version.Content ?? '');
 }
 
-/** The bytes of the stored file, or `null` when the file cannot be read. */
-async function readStoredFile(source: ArtifactFileSource, contextUser: UserInfo): Promise<Uint8Array | null> {
+/**
+ * The bytes of the file that the artifact version keeps in MJ storage or in its text as a base64
+ * data URL. A file in MJ storage is read with the user's permissions.
+ *
+ * @returns The bytes, or `null` when the version has no file or the file cannot be read.
+ */
+export async function ReadStoredArtifactFile(source: ArtifactFileSource, contextUser: UserInfo): Promise<Uint8Array | null> {
     const version = source.Latest.Version;
     const base64 = version.ContentMode === 'File'
         ? version.FileID ? await GetAttachmentService().DownloadFileContent(version.FileID, contextUser) : null

@@ -1,0 +1,130 @@
+/**
+ * Unit tests for markdown-to-printable-html.ts — the printable HTML page of a Markdown document.
+ */
+import { describe, it, expect } from 'vitest';
+import { ConversationUtility } from '@memberjunction/ai-core-plus';
+import { DocumentLiveBlockEngine, type DocumentBlockSpec } from '@memberjunction/core-entities';
+import { ConvertMarkdownToPrintableHtml } from '../markdown-to-printable-html';
+
+function blockDirective(block: DocumentBlockSpec): string {
+    return DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(block);
+}
+
+describe('ConvertMarkdownToPrintableHtml', () => {
+    it('makes a full HTML document with the title and the A4 portrait page size', async () => {
+        const html = await ConvertMarkdownToPrintableHtml('Hello', 'Q3 Report');
+
+        expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
+        expect(html).toContain('<meta charset="utf-8">');
+        expect(html).toContain('<title>Q3 Report</title>');
+        expect(html).toContain('@page { size: A4 portrait; margin: 18mm; }');
+        expect(html).toContain('<p>Hello</p>');
+    });
+
+    it('uses the landscape page size when the options ask for it', async () => {
+        const html = await ConvertMarkdownToPrintableHtml('Hello', 'Wide', { Orientation: 'landscape' });
+
+        expect(html).toContain('@page { size: A4 landscape; margin: 18mm; }');
+    });
+
+    it('writes headings, paragraphs, lists, tables and code', async () => {
+        const markdown = [
+            '# Overview',
+            '',
+            'First line with **bold** text.',
+            '',
+            '- Apples',
+            '- Pears',
+            '',
+            '1. One',
+            '2. Two',
+            '',
+            '| Region | Sales |',
+            '| --- | --- |',
+            '| East | 12 |',
+            '',
+            '```ts',
+            'const a = 1 < 2;',
+            '```',
+        ].join('\n');
+
+        const html = await ConvertMarkdownToPrintableHtml(markdown, 'Overview');
+
+        expect(html).toContain('<h1>Overview</h1>');
+        expect(html).toContain('<p>First line with <strong>bold</strong> text.</p>');
+        expect(html).toContain('<ul><li>Apples</li><li>Pears</li></ul>');
+        expect(html).toContain('<ol><li>One</li><li>Two</li></ol>');
+        expect(html).toContain('<table><thead><tr><th>Region</th><th>Sales</th></tr></thead><tbody><tr><td>East</td><td>12</td></tr></tbody></table>');
+        expect(html).toContain('<pre><code>const a = 1 &lt; 2;</code></pre>');
+    });
+
+    it('writes a callout as a quote with its type', async () => {
+        const html = await ConvertMarkdownToPrintableHtml('> [!WARNING]\n> Back up the data first.', 'Callout');
+
+        expect(html).toContain('<blockquote><strong>WARNING:</strong> Back up the data first.</blockquote>');
+    });
+
+    it('escapes HTML in the document text and the title', async () => {
+        const html = await ConvertMarkdownToPrintableHtml('Text <script>alert(1)</script> here', '<script>x</script>');
+
+        expect(html).not.toContain('<script');
+        expect(html).toContain('Text &lt;script&gt;alert(1)&lt;/script&gt; here');
+        expect(html).toContain('<title>&lt;script&gt;x&lt;/script&gt;</title>');
+    });
+
+    it('writes record links as their labels', async () => {
+        const link = ConversationUtility.CreateRecordLink('MJ: Artifacts', 'Pricing Policy', { ID: 'art-1' });
+
+        const html = await ConvertMarkdownToPrintableHtml(`See ${link}.`, 'Links');
+
+        expect(html).toContain('<p>See Pricing Policy.</p>');
+        expect(html).not.toContain('art-1');
+    });
+
+    it('leaves out lines that are HTML comments', async () => {
+        const markdown = ['# Overview', '<!-- mj-block-id: blk-c1edfbca -->', '## Benefits', '<!-- mj-lock: owner-only -->', 'Faster care.'].join('\n');
+
+        const html = await ConvertMarkdownToPrintableHtml(markdown, 'Overview');
+
+        expect(html).not.toContain('mj-block-id');
+        expect(html).not.toContain('mj-lock');
+        expect(html).toContain('<h1>Overview</h1>\n<h2>Benefits</h2>\n<p>Faster care.</p>');
+    });
+
+    it('writes the title and the note of a live block', async () => {
+        const block: DocumentBlockSpec = { BlockID: 'blk-1', Kind: 'SavedQuery', Mode: 'Live', Title: 'Open orders', QueryName: 'Open Orders' };
+
+        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Status', { LiveBlockNote: 'Open the document in MJ Explorer to see live data.' });
+
+        expect(html).toContain(
+            '<div class="mj-print-block"><h3>Open orders</h3><p><em>Live MJ Block (SavedQuery)</em></p><p><em>Open the document in MJ Explorer to see live data.</em></p></div>',
+        );
+    });
+
+    it('writes the rows of a frozen block', async () => {
+        const block: DocumentBlockSpec = {
+            BlockID: 'blk-2',
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            Title: 'Members',
+            EntityName: 'Members',
+            FrozenSnapshot: {
+                FrozenAt: '2026-11-30T10:00:00.000Z',
+                FrozenByUserID: 'user-1',
+                FrozenByUserName: 'Ana',
+                Columns: [
+                    { Name: 'Name', DisplayName: 'Member Name' },
+                    { Name: 'City', DisplayName: 'City' },
+                ],
+                Rows: [{ Name: 'Ana <A>', City: 'Oslo' }],
+                TotalRowCount: 1,
+                SecurityWarningAcknowledged: true,
+            },
+        };
+
+        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Members');
+
+        expect(html).toContain('<h3>Members</h3>');
+        expect(html).toContain('<thead><tr><th>Member Name</th><th>City</th></tr></thead><tbody><tr><td>Ana &lt;A&gt;</td><td>Oslo</td></tr></tbody>');
+    });
+});

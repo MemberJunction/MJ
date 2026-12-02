@@ -17,3 +17,5 @@ export { ExportEngine } from './export-engine';
 export * from './markdown-to-docx';
 export * from './markdown-export';
 export * from './diagram-png-encoder';
+export * from './markdown-to-printable-html';
+export * from './slide-deck-export';
