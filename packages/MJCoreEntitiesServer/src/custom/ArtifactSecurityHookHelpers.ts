@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     BaseEntityResult,
     EntityInfo,
@@ -1248,10 +1249,7 @@ export async function PrepareScopedPreRunView(
     );
 
     if (!contextUser) {
-        updatedParams = {
-            ...updatedParams,
-            ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, '1 = 0')
-        };
+        updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
         if (updatedParams !== params && config.OriginalFieldsMap.has(params)) {
             config.OriginalFieldsMap.set(updatedParams, config.OriginalFieldsMap.get(params)!);
         }
@@ -1358,10 +1356,11 @@ export async function PrepareScopedPreRunView(
         if (clauses.length > 0) {
             const combinedClause = clauses.length === 1 ? clauses[0] : clauses.map((c) => `(${c})`).join(' AND ');
             const priorOrigFields = config.OriginalFieldsMap.get(updatedParams);
-            updatedParams = {
-                ...updatedParams,
-                ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, combinedClause)
-            };
+            // Finding 427: attach server-authored security predicates through the unforgeable
+            // AttachServerSecurityPredicate Symbol channel instead of mutating caller ExtraFilter.
+            // GenericDatabaseProvider keeps ValidateUserProvidedSQLClause strictly enforced on
+            // caller ExtraFilter and ANDs server security predicates beside Row-Level Security.
+            updatedParams = AttachServerSecurityPredicate(updatedParams, combinedClause);
             if (priorOrigFields) {
                 config.OriginalFieldsMap.set(updatedParams, priorOrigFields);
             }

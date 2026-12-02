@@ -6,6 +6,7 @@ import {
     DatabaseProviderBase,
     EntityInfo,
     ExecuteSQLOptions,
+    GetServerSecurityPredicates,
     IMetadataProvider,
     InMemoryLocalStorageProvider,
     IRunViewProvider,
@@ -518,6 +519,7 @@ class TestServerVersionProvider extends DatabaseProviderBase {
         EntityName?: string;
         Fields?: string[];
         ExtraFilter?: RunViewParams['ExtraFilter'];
+        ServerSecurityPredicates?: string[];
     }> = [];
     private readonly _entities: EntityInfo[];
     private readonly _roles: RoleInfo[];
@@ -700,7 +702,8 @@ class TestServerVersionProvider extends DatabaseProviderBase {
         this.internalRunViewCalls.push({
             EntityName: params.EntityName,
             Fields: Array.isArray(params.Fields) ? [...params.Fields] : undefined,
-            ExtraFilter: params.ExtraFilter
+            ExtraFilter: params.ExtraFilter,
+            ServerSecurityPredicates: [...GetServerSecurityPredicates(params)]
         });
         const res = await this._handler(params, contextUser);
         return res as RunViewResult<T>;
@@ -1012,7 +1015,7 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
             intruderUser
         );
         expect(provider.internalRunViewCalls).toHaveLength(2);
-        expect(String(provider.internalRunViewCalls[1]?.ExtraFilter)).toContain('1 = 0');
+        expect((provider.internalRunViewCalls[1]?.ServerSecurityPredicates ?? []).join(' AND ')).toContain('1 = 0');
         expect(deniedCacheHit.Results).toEqual([]);
         expect(deniedCacheHit.RowCount).toBe(0);
 
@@ -1735,10 +1738,11 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
             ResultType: 'simple'
         };
         const hooked = await ArtifactVersionPreRunViewHook(mixedParams, reader, provider);
-        expect(String(hooked.ExtraFilter)).toContain('EXISTS (');
-        expect(String(hooked.ExtraFilter)).toContain('vwArtifacts');
-        expect(String(hooked.ExtraFilter)).toContain('ArtifactID');
-        expect(String(hooked.ExtraFilter)).toContain(reader.ID);
+        const hookedPred = GetServerSecurityPredicates(hooked).join(' AND ');
+        expect(hookedPred).toContain('EXISTS (');
+        expect(hookedPred).toContain('vwArtifacts');
+        expect(hookedPred).toContain('ArtifactID');
+        expect(hookedPred).toContain(reader.ID);
 
         // When SQL-scoped and removedCount === 0 under MaxRows: 1, TotalRowCount (42) is preserved!
         const pagedRes = await ArtifactVersionPostRunViewHook(

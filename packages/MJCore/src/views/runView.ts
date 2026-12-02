@@ -876,6 +876,12 @@ export class RunViewParams {
         // Compare Aggregates array
         if (!RunViewParams.aggregatesEqual(a.Aggregates, b.Aggregates)) return false;
 
+        // Compare server-attached security predicates (Finding 427)
+        if (!RunViewParams.arraysEqual(
+            GetServerSecurityPredicates(a) as string[],
+            GetServerSecurityPredicates(b) as string[],
+        )) return false;
+
         return true;
     }
 
@@ -1092,4 +1098,41 @@ export class RunView  {
         else
             return null;
     }
+}
+
+const SERVER_SECURITY_PREDICATES_SYMBOL = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__');
+
+/**
+ * Attaches a server-authored SQL security predicate to a shallow copy of `params` using an own
+ * enumerable Symbol property (Finding 427).
+ *
+ * Security invariants:
+ * - **Unforgeable from client input**: JSON / GraphQL / REST transports cannot construct or transmit
+ *   Symbol-keyed properties, so caller-supplied payloads can never populate this channel.
+ * - **Preserved across `{ ...params }` copies**: own enumerable Symbols survive object spread in
+ *   downstream `PreRunView` hooks while remaining invisible to `Object.keys` and `JSON.stringify`.
+ * - **Separates trusted hook SQL from untrusted caller SQL**: `GenericDatabaseProvider` keeps
+ *   `ValidateUserProvidedSQLClause` and field-security screening strictly enforced on caller-supplied
+ *   `params.ExtraFilter`, and ANDs these server predicates alongside Row-Level Security.
+ */
+export function AttachServerSecurityPredicate(params: RunViewParams, sqlPredicate: string): RunViewParams {
+    const trimmed = sqlPredicate.trim();
+    if (!trimmed) {
+        return params;
+    }
+    const existing = GetServerSecurityPredicates(params);
+    const next: RunViewParams = { ...params };
+    (next as unknown as Record<symbol, readonly string[]>)[SERVER_SECURITY_PREDICATES_SYMBOL] = [...existing, trimmed];
+    return next;
+}
+
+/**
+ * Reads any server-authored SQL security predicates attached via {@link AttachServerSecurityPredicate}.
+ */
+export function GetServerSecurityPredicates(params: RunViewParams | null | undefined): readonly string[] {
+    if (!params || typeof params !== 'object') {
+        return [];
+    }
+    const list = (params as unknown as Record<symbol, unknown>)[SERVER_SECURITY_PREDICATES_SYMBOL];
+    return Array.isArray(list) ? (list as readonly string[]) : [];
 }

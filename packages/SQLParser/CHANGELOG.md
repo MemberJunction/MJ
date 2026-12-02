@@ -1,5 +1,13 @@
 # @memberjunction/sql-parser
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [ee1eeae]
+- Updated dependencies [22ed572]
+  - @memberjunction/sql-dialect@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes
