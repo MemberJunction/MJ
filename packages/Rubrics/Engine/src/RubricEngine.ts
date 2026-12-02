@@ -110,6 +110,8 @@ export interface EvaluateRecordResult {
     criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
     /** Score mapped onto the version's display range. Null when the normalized score is null. */
     displayScore: number | null;
+    /** Total judge prompt cost in USD when reported by the evaluator (G-I). */
+    costUSD?: number | null;
 }
 
 /**
@@ -269,6 +271,18 @@ export class RubricEngine {
         }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];
+        let costUSD: number | undefined;
+        const evalMeta = (done.evaluation as { metadata?: Record<string, unknown>; evaluatorMetadataJson?: string | null });
+        if (typeof evalMeta.metadata?.CostUSD === 'number' && Number.isFinite(evalMeta.metadata.CostUSD)) {
+            costUSD = evalMeta.metadata.CostUSD;
+        } else if (evalMeta.evaluatorMetadataJson) {
+            try {
+                const parsed = JSON.parse(evalMeta.evaluatorMetadataJson) as Record<string, unknown>;
+                if (typeof parsed?.CostUSD === 'number' && Number.isFinite(parsed.CostUSD)) {
+                    costUSD = parsed.CostUSD;
+                }
+            } catch { /* ignore malformed metadata json */ }
+        }
         return {
             evaluationId: done.evaluation.id,
             score: result?.normalizedScore ?? null,
@@ -280,6 +294,7 @@ export class RubricEngine {
                     : { key: node.key, normalizedScore: node.normalizedScore };
             }),
             displayScore: result?.normalizedScore == null ? null : version.scoreDisplayMin + result.normalizedScore * (version.scoreDisplayMax - version.scoreDisplayMin),
+            ...(costUSD !== undefined ? { costUSD } : {}),
         };
     }
 

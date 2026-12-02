@@ -70,6 +70,10 @@ export class RubricContentRegistry extends BaseSingleton<RubricContentRegistry> 
         this.providers.set(entityName, provider);
     }
 
+    public Has(entityName: string): boolean {
+        return this.providers.has(entityName);
+    }
+
     public Shape(entityName: string, record: Record<string, unknown>, canRead?: (fieldName: string) => boolean): RubricSubjectContent {
         const provider = this.providers.get(entityName);
         if (provider) return provider(record, canRead);
