@@ -14,6 +14,7 @@ import { IsPhoneViewport } from '../chrome/phone-viewport';
 import { BaseFormComponent } from '../base-form-component';
 import { BaseFormSectionComponent } from '../base-form-section-component';
 import { InteractiveFormComponent } from '../interactive-form/interactive-form.component';
+import { LoadLazyFormPanels } from '../panel-slot/collect-form-contribution-registrations';
 import {
   EntityFormMode, FormResolution, FormResolverService,
   HasStandardFormAlternative as hasStandardFormAlternative
@@ -475,6 +476,9 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
         return;
       }
 
+      // Panels other chunks register for this entity load alongside the resolve and the record, and must be
+      // registered before the form's slots first render (PR 5, D5-67).
+      const lazyPanels = this.loadLazyFormPanels(entityName);
       const resolution = await this.formResolver.ResolveFormForEntity(entity, md.CurrentUser, md);
       if (this.isSuperseded(generation)) return;
       this.HasStandardFormAlternative = hasStandardFormAlternative(resolution);
@@ -486,6 +490,8 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
 
       const record = await this.obtainRecord(entityName, generation, md);
       if (!record || this.isSuperseded(generation)) return; // a failure already called fail()
+      await lazyPanels;
+      if (this.isSuperseded(generation)) return;
 
       // Emit Saved on the record's own save event (covers all save paths).
       this._saveHandlerSub = record.RegisterEventHandler((e: BaseEntityEvent) => {
@@ -535,6 +541,18 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     } finally {
       // The load that replaced this one owns Loading, change detection and focus.
       if (!this.isSuperseded(generation)) this.settleLoad();
+    }
+  }
+
+  /**
+   * Loads the lazily loaded chunks that register form panels for `entityName` (PR 5, D5-67). A failed chunk load
+   * costs only those panels, never the form, so it is logged and the load goes on.
+   */
+  private async loadLazyFormPanels(entityName: string): Promise<void> {
+    try {
+      await LoadLazyFormPanels(entityName);
+    } catch (err) {
+      LogError(`MjEntityFormHost: loading the lazy form panels of "${entityName}" failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

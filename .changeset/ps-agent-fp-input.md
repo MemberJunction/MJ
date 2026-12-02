@@ -9,6 +9,7 @@
 "@memberjunction/feature-pipelines": minor
 "@memberjunction/feature-pipelines-engine": minor
 "@memberjunction/graphql-dataprovider": minor
+"@memberjunction/ng-base-forms": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-bootstrap-lite": minor
 "@memberjunction/ng-core-entity-forms": minor
@@ -27,3 +28,7 @@
 ---
 
 Predictive Studio PR 5: the agent as a drafter, and Feature Pipelines as a Predictive Studio input.
+
+Form panels registered in a lazily loaded chunk now load with the form: the entity form host asks the lazy loaders for
+`form-panel:<Entity>:*` before it mounts, and the AI Agent Run form hosts a panel slot, so Predictive Studio's decision
+log shows on a run's default view.

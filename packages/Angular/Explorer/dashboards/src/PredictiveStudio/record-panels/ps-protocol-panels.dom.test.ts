@@ -3,10 +3,11 @@ import { Component, EventEmitter, Input, Output, type Type } from '@angular/core
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import type { CompositeKey } from '@memberjunction/core';
-import type { FormContext } from '@memberjunction/ng-base-forms';
+import { BaseFormPanel, type FormContext, type FormPanelRegistrationMetadata } from '@memberjunction/ng-base-forms';
+import { MJGlobal } from '@memberjunction/global';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { AfterVersionSavedEventArgs } from '../components/ps-widget-events';
-import { PSAgentDecisionLogPanel, PSModelEvaluationPanel, PSPipelineBindingsPanel, PSProtocolVersionsPanel, PSUnitVersionsPanel } from './ps-protocol-panels';
+import { PS_RECORD_PANELS, PSAgentDecisionLogPanel, PSModelEvaluationPanel, PSPipelineBindingsPanel, PSProtocolVersionsPanel, PSUnitVersionsPanel } from './ps-protocol-panels';
 
 /**
  * DOM coverage for the Predictive Studio record-form panels: what each passes its widget, and how the versions panels
@@ -197,5 +198,27 @@ describe('PSAgentDecisionLogPanel (DOM)', () => {
       expect(fixture.debugElement.query(By.directive(CollapsiblePanelStub))).toBeNull();
       TestBed.resetTestingModule();
     }
+  });
+});
+
+/**
+ * The panels ship in the lazily loaded Predictive Studio chunk, and the forms they join (`MJ: AI Agent Runs`,
+ * `MJ: ML Models`, …) are not in it. A form host loads an entity's lazy panels by asking for `form-panel:<Entity>:*`
+ * (PR 5, D5-67), so a panel is found only when its key starts with `form-panel:<its metadata entity>:`. Under the old
+ * keys (`form-panel:MJAIAgentRuns:decision-log`) a deep link or a reload showed no decision log.
+ */
+describe('Predictive Studio record panels — registration keys (D5-67)', () => {
+  const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseFormPanel)
+    .filter((r) => (PS_RECORD_PANELS as readonly Type<BaseFormPanel>[]).includes(r.SubClass));
+
+  it('registers every one of the five panels', () => {
+    expect(registrations).toHaveLength(PS_RECORD_PANELS.length);
+  });
+
+  it.each(PS_RECORD_PANELS.map((p) => [p.name, p] as const))('%s keys as form-panel:<its entity>:<name>', (_name, panel) => {
+    const reg = registrations.find((r) => r.SubClass === panel);
+    const entity = (reg?.Metadata as Partial<FormPanelRegistrationMetadata> | undefined)?.entity ?? '';
+    expect(entity.length).toBeGreaterThan(0);
+    expect(reg?.Key ?? '').toMatch(new RegExp(`^form-panel:${entity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:[^:*]+$`));
   });
 });

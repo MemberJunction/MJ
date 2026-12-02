@@ -1,7 +1,9 @@
 /**
  * The Predictive Studio record-form panels (L3): each mounts one of the Studio widgets on an entity's record form and
  * turns the widget's events into navigation. They register when the Predictive Studio chunk loads
- * (`PSStudioResourceComponent.RecordPanels` keeps them in it), so a record form opened after that chunk shows them.
+ * (`PSStudioResourceComponent.RecordPanels` keeps them in it). A form host loads that chunk for its entity by asking for
+ * `form-panel:<Entity>:*` (PR 5, D5-67), so every key here is `form-panel:<its metadata entity>:<name>`: a key in any
+ * other shape is never found, and its panel shows only once something else has loaded the chunk.
  */
 import { Component, inject } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
@@ -22,7 +24,7 @@ function savedId(record: { IsSaved: boolean; ID: string }): string | null {
 }
 
 @RegisterClassEx(BaseFormPanel, {
-  key: 'form-panel:MJMLEvaluationProtocols:versions',
+  key: 'form-panel:MJ: ML Evaluation Protocols:versions',
   metadata: { entity: 'MJ: ML Evaluation Protocols', slot: 'before-fields', sortKey: 100, contributionKey: 'ps-protocol-versions', inclusion: 'Primary' },
 })
 @Component({
@@ -49,7 +51,7 @@ export class PSProtocolVersionsPanel extends BaseFormPanel<MJMLEvaluationProtoco
 }
 
 @RegisterClassEx(BaseFormPanel, {
-  key: 'form-panel:MJMLPredictionUnits:versions',
+  key: 'form-panel:MJ: ML Prediction Units:versions',
   metadata: { entity: 'MJ: ML Prediction Units', slot: 'before-fields', sortKey: 100, contributionKey: 'ps-unit-versions', inclusion: 'Primary' },
 })
 @Component({
@@ -81,7 +83,7 @@ export class PSUnitVersionsPanel extends BaseFormPanel<MJMLPredictionUnitEntity>
  * merges the new binding into the record's clean fields and keeps the user's unsaved edits.
  */
 @RegisterClassEx(BaseFormPanel, {
-  key: 'form-panel:MJMLTrainingPipelines:bindings',
+  key: 'form-panel:MJ: ML Training Pipelines:bindings',
   metadata: { entity: 'MJ: ML Training Pipelines', slot: 'before-fields', sortKey: 95, contributionKey: 'ps-pipeline-bindings', inclusion: 'Primary' },
 })
 @Component({
@@ -101,7 +103,7 @@ export class PSPipelineBindingsPanel extends BaseFormPanel<MJMLTrainingPipelineE
 }
 
 @RegisterClassEx(BaseFormPanel, {
-  key: 'form-panel:MJMLModels:evaluation',
+  key: 'form-panel:MJ: ML Models:evaluation',
   metadata: { entity: 'MJ: ML Models', slot: 'before-fields', sortKey: 90, contributionKey: 'ps-model-evaluation', inclusion: 'Primary' },
 })
 @Component({
@@ -129,7 +131,7 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
  * entries it took only from that first run's form. Runs of every other agent show no panel.
  */
 @RegisterClassEx(BaseFormPanel, {
-  key: 'form-panel:MJAIAgentRuns:decision-log',
+  key: 'form-panel:MJ: AI Agent Runs:decision-log',
   metadata: { entity: 'MJ: AI Agent Runs', slot: 'after-fields', sortKey: 100, contributionKey: 'ps-agent-decision-log', inclusion: 'Primary' },
 })
 @Component({

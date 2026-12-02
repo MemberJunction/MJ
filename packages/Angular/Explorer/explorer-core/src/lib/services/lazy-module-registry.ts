@@ -21,6 +21,18 @@ function subclassKeyOf(compoundKey: string): string {
   return separator < 0 ? compoundKey : compoundKey.slice(separator + 2);
 }
 
+/** The wildcard suffix of a prefix request: `form-panel:MJ: AI Agent Runs:*` asks for every `form-panel:MJ: AI Agent Runs:…` key. */
+const PREFIX_WILDCARD = ':*';
+
+/**
+ * The prefix a subclass key requests when it ends in {@link PREFIX_WILDCARD} (`form-panel:<Entity>:` for
+ * `form-panel:<Entity>:*`), else null. The prefix keeps its trailing `:`, so `MJ: AI Agent Runs` never matches
+ * `MJ: AI Agent Run Steps`.
+ */
+function wildcardPrefixOf(subclassKey: string): string | null {
+  return subclassKey.endsWith(PREFIX_WILDCARD) ? subclassKey.slice(0, -1) : null;
+}
+
 /**
  * Registry that maps compound keys (BaseClassName::Key) to the chunk that provides them.
  *
@@ -159,7 +171,13 @@ export class LazyModuleRegistry {
     // across build modes (see `chunksBySubclassKey`). Subclass keys are unique per chunk in
     // practice; if several chunks ever claim one, load them all so resolution can't silently
     // pick wrong — ClassFactory still decides the winner by base class afterwards.
-    const candidates = this.candidateChunksFor(subclassKeyOf(compoundKey));
+    //
+    // A subclass key ending in `:*` is a prefix request: a caller that knows only part of the
+    // keys it needs — a form host knows its entity, never the keys of the panels other chunks
+    // register for it (`form-panel:<Entity>:<name>`) — gets every chunk under that prefix.
+    const subclassKey = subclassKeyOf(compoundKey);
+    const prefix = wildcardPrefixOf(subclassKey);
+    const candidates = prefix ? this.candidateChunksForPrefix(prefix) : this.candidateChunksFor(subclassKey);
     if (candidates.length === 0) return false;
 
     // One candidate failing must not skip the rest — a later one may hold the class. Only
@@ -188,6 +206,16 @@ export class LazyModuleRegistry {
     const distinct = new Map<string, LazyFeatureChunk>();
     for (const chunk of byCompoundKey.values()) {
       distinct.set(chunk.chunkId, chunk);
+    }
+    return Array.from(distinct.values());
+  }
+
+  /** The distinct chunks (by `chunkId`) registered under any subclass key that starts with `prefix`. */
+  private candidateChunksForPrefix(prefix: string): LazyFeatureChunk[] {
+    const distinct = new Map<string, LazyFeatureChunk>();
+    for (const [subclassKey, byCompoundKey] of this.chunksBySubclassKey) {
+      if (!subclassKey.startsWith(prefix)) continue;
+      for (const chunk of byCompoundKey.values()) distinct.set(chunk.chunkId, chunk);
     }
     return Array.from(distinct.values());
   }
