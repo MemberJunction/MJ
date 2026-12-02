@@ -40,7 +40,7 @@ import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { AuthorizeConversationTurn } from '../realtimeSessions/sessionAccess.js';
 import { IsTrustedAgentRunCaller } from './agent-run-data-guard.js';
-import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { NotificationEngine } from '@memberjunction/notifications';
 
@@ -1089,26 +1089,47 @@ export class RunAIAgentResolver extends ResolverBase {
         try {
             const branches = branchId ? await ConversationEngine.LoadBranchesFresh(conversationId, contextUser, provider) : [];
             const presentingRuns = MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(conversationId, agentId, branchId, branches);
-            const result = await RunView.FromMetadataProvider(provider).RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'OriginatingAgentRunID'>>({
-                EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `AgentID='${EscapeSQLString(agentId)}' AND Status='Requested' AND OriginatingTaskID IS NULL ` +
-                    `AND OriginatingAgentRunStepID IN (SELECT ID FROM [__mj].[vwAIAgentRunSteps] WHERE StepType='Plan') ` +
-                    `AND OriginatingAgentRunID IN (SELECT ID FROM [__mj].[vwAIAgentRuns] WHERE ${presentingRuns})`,
-                OrderBy: '__mj_CreatedAt DESC',
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                Fields: ['ID', 'OriginatingAgentRunID'],
-                ResultType: 'simple',
-                // The request was raised by the presenting run moments ago; read the database, not a cache.
-                BypassCache: true,
-            }, contextUser);
-            const request = result.Success ? result.Results?.[0] : undefined;
+            const request = await this.newestOpenPlanRequest(agentId, presentingRuns, contextUser, provider);
             if (!request?.OriginatingAgentRunID) return null;
             return { runId: request.OriginatingAgentRunID, reason: 'plan-answer', answer: { RequestID: request.ID, ...card } };
         } catch (error) {
             LogError(`findPlanAnswerPredecessor failed; the turn is chained as before: ${error instanceof Error ? error.message : String(error)}`);
             return null;
         }
+    }
+
+    /**
+     * The newest open Plan-step request of `agentId` raised by a presenting run (`presentingRuns`, a filter on MJ: AI Agent
+     * Runs). Read as three entity views (requests, their steps, their runs), never a subquery naming a schema, so it holds
+     * on every platform and core schema (code review F-036).
+     */
+    private async newestOpenPlanRequest(
+        agentId: string, presentingRuns: string, contextUser: UserInfo, provider: IMetadataProvider,
+    ): Promise<Pick<MJAIAgentRequestEntity, 'ID' | 'OriginatingAgentRunID' | 'OriginatingAgentRunStepID'> | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const requests = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'OriginatingAgentRunID' | 'OriginatingAgentRunStepID'>>({
+            EntityName: 'MJ: AI Agent Requests',
+            ExtraFilter: `AgentID='${EscapeSQLString(agentId)}' AND Status='Requested' AND OriginatingTaskID IS NULL ` +
+                `AND OriginatingAgentRunStepID IS NOT NULL AND OriginatingAgentRunID IS NOT NULL`,
+            OrderBy: '__mj_CreatedAt DESC',
+            SkipTotalRowCount: true,
+            Fields: ['ID', 'OriginatingAgentRunID', 'OriginatingAgentRunStepID'],
+            ResultType: 'simple',
+            // The request was raised by the presenting run moments ago; read the database, not a cache.
+            BypassCache: true,
+        }, contextUser);
+        const open = requests.Success ? requests.Results ?? [] : [];
+        if (open.length === 0) return null;
+        const inList = (ids: string[]) => ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const [steps, runs] = await rv.RunViews<{ ID: string }>([
+            { EntityName: 'MJ: AI Agent Run Steps', ExtraFilter: `StepType='Plan' AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunStepID!))})`,
+                Fields: ['ID'], ResultType: 'simple', SkipTotalRowCount: true, BypassCache: true },
+            { EntityName: 'MJ: AI Agent Runs', ExtraFilter: `(${presentingRuns}) AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunID!))})`,
+                Fields: ['ID'], ResultType: 'simple', SkipTotalRowCount: true, BypassCache: true },
+        ], contextUser);
+        const planSteps = new UUIDSet((steps?.Success ? steps.Results ?? [] : []).map((r) => r.ID));
+        const presenting = new UUIDSet((runs?.Success ? runs.Results ?? [] : []).map((r) => r.ID));
+        return open.find((r) => planSteps.Has(r.OriginatingAgentRunStepID!) && presenting.Has(r.OriginatingAgentRunID!)) ?? null;
     }
 
     /**

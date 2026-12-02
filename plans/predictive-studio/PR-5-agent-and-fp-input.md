@@ -6857,7 +6857,17 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
   - **F-032** (`f00a2d9819`): `ExcludedFieldsOracle.IncludedFeatures` subtracts `LeakageNotes` `exclude` fields;
     `excluded-fields-oracle.test.ts` red 1/3 → 3/3.
   - **F-033** (`c74f068f78`, `1deec554de`): the G4.5 check wiring committed; a non-JSON `Configuration` is reported.
-  - **F-034, F-035, F-036:** see the worker report (F-035 wrong; F-034 and F-036 not fixed in the timebox).
+  - **F-035** (controller): real. `InferProcessor` marks a record re-derived from two write paths (`:525`, `:1637`), so
+    the counter double-counted, and the slice keyed records by `.toLowerCase()` while effective dating uses
+    `RecordIDs.Key`. The re-derived set is now keyed by `RecordIDs.Key` (`rederivation-slice.ts`);
+    `rederivation-run-count.test.ts`; FeaturePipelines 391/391.
+  - **F-036** (controller): real. `findPlanAnswerPredecessor` named `[__mj].[vwAIAgentRunSteps]`/`[vwAIAgentRuns]`; it now
+    reads requests, their steps and their runs as entity views (`newestOpenPlanRequest`), with no schema on any
+    platform. Two tests (no schema-qualified view in this resolver's reads; a non-Plan step is not chained); MJServer
+    4513 passed / 67 skipped. Owner follow-up: CorePlus `BuildStoppedPredecessorFilter` (shared, on `next`) still embeds
+    `[__mj].[vwConversationDetails]`.
+  - **F-034** deferred (minor): the run-tree expansion/`InList` duplication across four PS modules is a refactor with no
+    behaviour change; recorded for PR 6.
   - **sql-parser shipped goldens** regenerated for the four `.pg.sql` files and the four `.sql` comment edits
     (allowlist `packages/SQLParser/src/__tests__/legacy-goldens/__snapshots__/legacy/shipped/**`, D5-B1-5): only those
     eight corpus ids change; SQLParser `pnpm test` 63 files / 2175 passed (the pre-push mirror had failed 29 on them).

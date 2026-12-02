@@ -17,6 +17,7 @@ import type { MJFeatureValueEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsPlainObject, SafeJSONParse } from '@memberjunction/global';
 import { RederivationEstimator, type RederivationChange, type RederivationEstimate } from './rederivation-estimator.js';
 import { RederivationLease } from './rederivation-lease.js';
+import { RecordIDs } from '@memberjunction/record-set-processor-base';
 import type { FeaturePipelineRederivationResult } from './feature-pipeline-run-results.js';
 
 /** The per-run budget of a pipeline's re-derivation (`rederivation` in the Record Process configuration, D5-14). */
@@ -130,10 +131,10 @@ export class RederivationSlice {
         for (const r of [old, current]) {
             if (!r?.Success) throw new Error(`RederivationSlice: reading the stale Feature Values of Record Process '${recordProcessId}' failed: ${r?.ErrorMessage || 'unknown error'}`);
         }
-        const seen = new Set<string>((current.Results || []).map((row) => row.RecordID.toLowerCase()));
+        const seen = new Set<string>((current.Results || []).map((row) => RecordIDs.Key(row.RecordID)));
         const out: StaleRederivationRecord[] = [];
         for (const row of old.Results || []) {
-            const key = row.RecordID.toLowerCase();
+            const key = RecordIDs.Key(row.RecordID);
             if (seen.has(key)) continue;
             seen.add(key);
             out.push({ RecordID: row.RecordID, EffectiveAsOf: row.EffectiveAsOf ? new Date(row.EffectiveAsOf) : null });
@@ -151,7 +152,8 @@ export class RederivationRun {
     private readonly stale = new Set<string>();
     private readonly slice = new Set<string>();
     private readonly budget: RederivationBudgetState;
-    private rederived = 0;
+    /** The stale records re-derived so far, by record key: a record writing several values counts once (F-035). */
+    private readonly rederived = new Set<string>();
     private leaseLost = false;
     private renewTimer: ReturnType<typeof setInterval> | null = null;
     private ended: Promise<void> | null = null;
@@ -163,9 +165,9 @@ export class RederivationRun {
         private readonly leaseId: string | null,
     ) {
         this.budget = RederivationSlice.NewBudget(options.Config);
-        for (const s of staleRecords) this.stale.add(s.RecordID.toLowerCase());
+        for (const s of staleRecords) this.stale.add(RecordIDs.Key(s.RecordID));
         if (leaseId !== null) {
-            for (const s of staleRecords.slice(0, options.Config.maxValuesPerRun)) this.slice.add(s.RecordID.toLowerCase());
+            for (const s of staleRecords.slice(0, options.Config.maxValuesPerRun)) this.slice.add(RecordIDs.Key(s.RecordID));
         }
     }
 
@@ -191,12 +193,12 @@ export class RederivationRun {
 
     /** True when `recordID`'s open value is stale (it is budgeted). */
     public IsStale(recordID: string): boolean {
-        return this.stale.has(recordID.toLowerCase());
+        return this.stale.has(RecordIDs.Key(recordID));
     }
 
     /** True when the run may compute `recordID`: it is not stale, or it is in the slice of a run that holds the lease. */
     public Admits(recordID: string): boolean {
-        const key = recordID.toLowerCase();
+        const key = RecordIDs.Key(recordID);
         return !this.stale.has(key) || (this.HoldsLease && this.slice.has(key));
     }
 
@@ -219,7 +221,7 @@ export class RederivationRun {
 
     /** Counts a stale record re-derived (its value written under the current version). */
     public MarkRederived(recordID: string): void {
-        if (this.IsStale(recordID)) this.rederived++;
+        if (this.IsStale(recordID)) this.rederived.add(RecordIDs.Key(recordID));
     }
 
     /** Renews the lease (before each batch, and every {@link RederivationLease.RENEW_SECONDS}); a lost lease stops further calls. */
@@ -241,8 +243,8 @@ export class RederivationRun {
     public Result(): FeaturePipelineRederivationResult {
         return {
             Estimate: this.estimate,
-            Rederived: this.rederived,
-            Remaining: Math.max(0, this.stale.size - this.rederived),
+            Rederived: this.rederived.size,
+            Remaining: Math.max(0, this.stale.size - this.rederived.size),
             ReservedUsd: this.budget.ReservedUsd,
             SpentUsd: this.budget.SpentUsd,
             Yielded: this.leaseId === null,

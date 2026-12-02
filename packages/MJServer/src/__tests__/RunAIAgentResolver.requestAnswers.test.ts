@@ -120,6 +120,7 @@ import type { UserPayload } from '../types.js';
 
 const PRESENTING_RUN = '16787b44-29f6-44a5-8bd4-fc1538e79275';
 const PLAN_REQUEST = '26787b44-29f6-44a5-8bd4-fc1538e79275';
+const PLAN_STEP = '36787b44-29f6-44a5-8bd4-fc1538e79275';
 const NEW_RUN = '36787b44-29f6-44a5-8bd4-fc1538e79275';
 const PLAN_TEXT = '## Plan\nPredict Renewed.';
 
@@ -201,11 +202,14 @@ async function runTurn(resolver: RunAIAgentResolver, provider: Record<string, un
 
 describe('RunAIAgentResolver — the plan card answered in the chat (owner-batch item 3)', () => {
     let runViewMock: ReturnType<typeof vi.fn>;
+    let runViewsMock: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
         hoisted.events.length = 0;
-        runViewMock = vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: PLAN_REQUEST, OriginatingAgentRunID: PRESENTING_RUN }] });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewMock } as unknown as RunView);
+        runViewMock = vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: PLAN_REQUEST, OriginatingAgentRunID: PRESENTING_RUN, OriginatingAgentRunStepID: PLAN_STEP }] });
+        // the request's step (a Plan step) and its run (a presenting run), read as entity views (F-036)
+        runViewsMock = vi.fn().mockResolvedValue([{ Success: true, Results: [{ ID: PLAN_STEP }] }, { Success: true, Results: [{ ID: PRESENTING_RUN }] }]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewMock, RunViews: runViewsMock } as unknown as RunView);
     });
 
     it('attack 19: a form-token answer with no lastRunId is chained to the presenting run (plan-answer)', async () => {
@@ -217,7 +221,28 @@ describe('RunAIAgentResolver — the plan card answered in the chat (owner-batch
         const filter = (runViewMock.mock.calls[0][0] as { ExtraFilter: string }).ExtraFilter;
         expect(filter).toContain("Status='Requested'");
         expect(filter).toContain('OriginatingTaskID IS NULL');
-        expect(filter).toContain("StepType='Plan'");
+        const [stepRead, runRead] = runViewsMock.mock.calls[0][0] as Array<{ EntityName: string; ExtraFilter: string }>;
+        expect(stepRead.EntityName).toBe('MJ: AI Agent Run Steps');
+        expect(stepRead.ExtraFilter).toContain("StepType='Plan'");
+        expect(runRead.EntityName).toBe('MJ: AI Agent Runs');
+    });
+
+    it('F-036: no read names a schema (the core schema and the platform are the provider\'s)', async () => {
+        const { resolver } = turnResolver(planCardToken('approve'));
+        await runTurn(resolver);
+        // this resolver's own reads; the presenting-run filter comes from CorePlus' shared BuildStoppedPredecessorFilter
+        const filters = [
+            (runViewMock.mock.calls[0][0] as { ExtraFilter: string }).ExtraFilter,
+            (runViewsMock.mock.calls[0][0] as Array<{ ExtraFilter: string }>)[0].ExtraFilter,
+        ];
+        for (const f of filters) expect(f).not.toMatch(/\[__mj\]|\b__mj\.|\[vw/); // a schema-qualified view, not a __mj_ column
+    });
+
+    it('F-036: a request whose step is not a Plan step is not chained', async () => {
+        runViewsMock.mockResolvedValue([{ Success: true, Results: [] }, { Success: true, Results: [{ ID: PRESENTING_RUN }] }]);
+        const { resolver, seams } = turnResolver(planCardToken('approve'));
+        await runTurn(resolver);
+        expect(seams.executeAIAgent.mock.calls[0][SYNC_LAST_RUN]).not.toBe(PRESENTING_RUN);
     });
 
     it('attack 19: the chained turn rolls the presenting run\'s payload in (auto-populate) when the caller sent none', async () => {
