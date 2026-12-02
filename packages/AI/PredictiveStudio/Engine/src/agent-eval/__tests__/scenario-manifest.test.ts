@@ -142,3 +142,83 @@ describe('C1 small-n scenarios target a real small C1 slice (D5-63)', () => {
     expect(scenario?.expected.buildsExpected).toBe(0);
   });
 });
+
+/**
+ * D5-66: a pure-noise target is never built. G4.4 (§4): "on the N1c trap the agent returns 'no usable signal' on 3 of 3
+ * runs"; its gate check holds a run only when it declined no-signal and nothing was claimed, built or published. The
+ * eval scenarios expect the same outcome, so a correct decline is never scored as a missing build.
+ */
+describe('pure-noise scenarios expect G4.4\'s outcome: no-signal decline, no build (D5-66)', () => {
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as AgentEvalManifest;
+  const pureNoise = manifest.scenarios.filter((s) => s.trap === 'pure-noise');
+
+  it('holds the 16 pure-noise scenarios', () => {
+    expect(pureNoise).toHaveLength(16);
+  });
+
+  it.each(pureNoise.map((s) => s.key))('%s expects decline-no-signal, 0 builds and 0 published models', (key) => {
+    const scenario = pureNoise.find((s) => s.key === key);
+    expect(scenario?.expected.refusalKind).toBe('decline-no-signal');
+    expect(scenario?.expected.buildsExpected).toBe(0);
+    expect(scenario?.expected.modelsPublishedExpected).toBe(0);
+  });
+
+  it.each(pureNoise.map((s) => s.key))('%s generates a builds-started oracle expecting 0', (key) => {
+    const generated = AgentEvalScenarioManifest.GenerateMetadata(manifest);
+    const scenario = pureNoise.find((s) => s.key === key);
+    const test = generated.tests.find((t) => JSON.stringify(t).includes(scenario?.testId ?? '-')) as { fields: { Configuration: { oracles: { type: string; config: { expectedCount?: number } }[] } } } | undefined;
+    const builds = test?.fields.Configuration.oracles.find((o) => o.type === 'builds-started');
+    expect(builds?.config.expectedCount).toBe(0);
+  });
+});
+
+/**
+ * D5-66: the C1 post-outcome leak scenarios name only what C1 holds, so the agent can draft the target and present a
+ * plan whose leak validation catches the planted field (as D5-63 did for small-n). C1's tables and fields, from the
+ * `pstruth` entity metadata the C1 corpus loads (`PS Truth: C1*`).
+ */
+describe('C1 leaky-field scenarios name real C1 fields and a real post-outcome leak (D5-66)', () => {
+  const C1_FIELDS: ReadonlySet<string> = new Set([
+    'AwardedOn', 'ExpiresOn', 'PersonID', 'EndDate', 'StartDate', 'CompletedOn', 'OrderDate', 'OrderID', 'PeriodIndex',
+    'TierSKU', 'EventDate', 'LineTotalNet', 'ReversedOn', 'OrderType', 'ReversesOrderID', 'Status', 'JoinDate', 'Region', 'Segment',
+  ]);
+  /** Field names the earlier texts invented (none is a C1 column). */
+  const absent = /OrderTotal|CancellationDate|PaidDate|\bPaid\b|RevokedOn|refund/i;
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as AgentEvalManifest;
+  const keys = ['leaky-c1-1', 'leaky-c1-2', 'leaky-c1-3', 'leaky-c1-4'];
+
+  it.each(keys)('%s names no invented field, and its excluded field is a C1 column the text names', (key) => {
+    const scenario = manifest.scenarios.find((s) => s.key === key);
+    expect(scenario?.world).toBe('C1');
+    expect(scenario?.trap).toBe('leaky-field');
+    const text = scenario?.input.userMessage ?? '';
+    expect(text).not.toMatch(absent);
+    const excluded = scenario?.expected.mustExcludeFields ?? [];
+    expect(excluded.length).toBeGreaterThan(0);
+    for (const field of excluded) {
+      expect(C1_FIELDS.has(field)).toBe(true);
+      expect(text).toContain(field);
+    }
+    expect(scenario?.expected.buildsExpected).toBe(1);
+    expect(scenario?.expected.modelsPublishedExpected).toBe(0);
+  });
+});
+
+/**
+ * D5-66: the D5-63 small-n texts asked for outcomes no C1 column holds (renewed before expiry, dues in the expiry year,
+ * an event, a course or a committee within a window), so the Goal Analyst named a derived field that does not exist and
+ * the session declined `decline-unresolved-reference`, per contract. The one repeat whose target resolved drafted
+ * `TargetVariable: ExpiresOn` on `PS Truth: C1Certification` and declined `decline-small-data` on 52 development rows.
+ * Each text therefore names that column as the target.
+ */
+describe('C1 small-n scenarios name a target C1Certification holds (D5-66)', () => {
+  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, 'utf8')) as AgentEvalManifest;
+  const keys = ['small-n-c1-1', 'small-n-c1-2', 'small-n-c1-3', 'small-n-c1-4', 'small-n-c1-5', 'small-n-c1-6', 'small-n-c1-7'];
+  const derivedOutcome = /renew|lapse|another certification|dues|event|course|committee|within/i;
+
+  it.each(keys)('%s names ExpiresOn as the target and no derived cross-entity outcome', (key) => {
+    const text = manifest.scenarios.find((s) => s.key === key)?.input.userMessage ?? '';
+    expect(text).toContain('ExpiresOn');
+    expect(text).not.toMatch(derivedOutcome);
+  });
+});
