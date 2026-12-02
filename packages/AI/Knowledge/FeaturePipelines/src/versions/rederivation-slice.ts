@@ -112,20 +112,27 @@ export class RederivationSlice {
     }
 
     /**
-     * The records whose open Pipeline Champion value is under another version than `currentVersion`, oldest open value
-     * first (a record's oldest feature decides).
-     * @throws Error when the read fails
+     * The records whose open Pipeline Champion values are under another version than `currentVersion` and that hold no
+     * open value of `currentVersion`, oldest open value first (a record's oldest feature decides). A write under the
+     * current version never closes the record's old-version rows (another identity, D5-27), so a record already
+     * re-derived is recognised by its current-version row, never by its old rows being gone (F-026).
+     * @throws Error when a read fails
      */
     public static async ReadStale(recordProcessId: string, currentVersion: number, provider: IMetadataProvider, contextUser: UserInfo): Promise<StaleRederivationRecord[]> {
-        const r = await RunView.FromMetadataProvider(provider).RunView<Pick<MJFeatureValueEntity, 'RecordID' | 'EffectiveAsOf'>>({
-            EntityName: 'MJ: Feature Values',
-            ExtraFilter: `RecordProcessID='${EscapeSQLString(recordProcessId)}' AND EffectiveTo IS NULL AND Source='Pipeline' AND Role='Champion' AND (PipelineVersion IS NULL OR PipelineVersion<>${Math.trunc(currentVersion)})`,
-            Fields: ['RecordID', 'EffectiveAsOf'], OrderBy: 'EffectiveAsOf ASC, RecordID ASC', ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true,
-        }, contextUser);
-        if (!r.Success) throw new Error(`RederivationSlice: reading the stale Feature Values of Record Process '${recordProcessId}' failed: ${r.ErrorMessage || 'unknown error'}`);
-        const seen = new Set<string>();
+        const open = `RecordProcessID='${EscapeSQLString(recordProcessId)}' AND EffectiveTo IS NULL AND Source='Pipeline' AND Role='Champion'`;
+        const version = Math.trunc(currentVersion);
+        const [old, current] = await RunView.FromMetadataProvider(provider).RunViews<Pick<MJFeatureValueEntity, 'RecordID' | 'EffectiveAsOf'>>([
+            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND (PipelineVersion IS NULL OR PipelineVersion<>${version})`,
+                Fields: ['RecordID', 'EffectiveAsOf'], OrderBy: 'EffectiveAsOf ASC, RecordID ASC', ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
+            { EntityName: 'MJ: Feature Values', ExtraFilter: `${open} AND PipelineVersion=${version}`,
+                Fields: ['RecordID'], ResultType: 'simple', IgnoreMaxRows: true, BypassCache: true },
+        ], contextUser);
+        for (const r of [old, current]) {
+            if (!r?.Success) throw new Error(`RederivationSlice: reading the stale Feature Values of Record Process '${recordProcessId}' failed: ${r?.ErrorMessage || 'unknown error'}`);
+        }
+        const seen = new Set<string>((current.Results || []).map((row) => row.RecordID.toLowerCase()));
         const out: StaleRederivationRecord[] = [];
-        for (const row of r.Results || []) {
+        for (const row of old.Results || []) {
             const key = row.RecordID.toLowerCase();
             if (seen.has(key)) continue;
             seen.add(key);

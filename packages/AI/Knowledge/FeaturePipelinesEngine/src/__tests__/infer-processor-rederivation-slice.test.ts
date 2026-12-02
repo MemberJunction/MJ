@@ -56,9 +56,13 @@ const spec: DataFeatureSpec = {
 };
 const cachedSpec: DataFeatureSpec = { ...spec, Caching: { Cacheable: true, KeyFields: ['ID'], Scope: 'pipeline' } };
 
-/** The fake database the statics read: open values by record (version + EffectiveAsOf), the lease, the stored summaries. */
+/**
+ * The fake database the statics read: by record, the pipeline versions it holds an open value of (a write under a new
+ * version opens a row and leaves the old version's row open, as the real store does, F-026) and its oldest open
+ * value's EffectiveAsOf; the lease; the stored summaries.
+ */
 const world = {
-    values: new Map<string, { Version: number; EffectiveAsOf: Date }>(),
+    values: new Map<string, { Versions: number[]; EffectiveAsOf: Date }>(),
     leaseHolder: null as string | null,
     leaseRenews: true,
     stored: [] as Array<{ ProcessRunID: string; Summary: FeaturePipelineRunResult }>,
@@ -71,7 +75,7 @@ function seed(n: number): RecordRef[] {
     world.values.clear();
     const refs: RecordRef[] = [];
     for (let i = 0; i < n; i++) {
-        world.values.set(`r-${i}`, { Version: 1, EffectiveAsOf: new Date(Date.UTC(2026, 0, 1 + i)) });
+        world.values.set(`r-${i}`, { Versions: [1], EffectiveAsOf: new Date(Date.UTC(2026, 0, 1 + i)) });
         refs.push({ EntityID: 'ENT-P', RecordID: `r-${i}`, Record: { ID: `r-${i}`, Title: `Title ${i}` } });
     }
     // the run loop hands records over in source order, not oldest first
@@ -122,15 +126,17 @@ beforeEach(() => {
     vi.spyOn(FeatureValueCacheService.Instance, 'Store').mockResolvedValue({ ID: 'cache-1' } as MJFeatureValueCacheEntity);
     vi.spyOn(FeaturePipelineVersionService.Instance, 'ResolveForRun').mockResolvedValue({ Version: 2, Status: 'Active' });
     vi.spyOn(FeatureValueCacheService.Instance, 'RecordFeatureValues').mockImplementation(async (params) => {
-        world.values.set(params.recordID, { Version: 2, EffectiveAsOf: new Date() });
+        const held = world.values.get(params.recordID);
+        if (held && !held.Versions.includes(2)) held.Versions.push(2);
+        if (!held) world.values.set(params.recordID, { Versions: [2], EffectiveAsOf: new Date() });
         return OUTCOME;
     });
     vi.spyOn(RederivationSlice, 'ReadStale').mockImplementation(async (_rp: string, version: number): Promise<StaleRederivationRecord[]> =>
-        [...world.values.entries()].filter(([, v]) => v.Version !== version)
+        [...world.values.entries()].filter(([, v]) => !v.Versions.includes(version))
             .sort((a, b) => a[1].EffectiveAsOf.getTime() - b[1].EffectiveAsOf.getTime())
             .map(([RecordID, v]) => ({ RecordID, EffectiveAsOf: v.EffectiveAsOf })));
     vi.spyOn(RederivationEstimator, 'Estimate').mockImplementation(async (): Promise<RederivationEstimate> => {
-        const stale = [...world.values.values()].filter((v) => v.Version !== 2).length;
+        const stale = [...world.values.values()].filter((v) => !v.Versions.includes(2)).length;
         world.events.push('estimate');
         return { affectedValues: stale, affectedRecords: stale, expectedCacheHits: 0, projectedCalls: stale, projectedUsd: stale * MEAN, basis: { meanCostPerCall: MEAN, sampleSize: 200 } };
     });
@@ -161,7 +167,7 @@ describe('attack 7: three runs re-derive 10, 10 and 5 values, oldest first; a fo
             const before = world.calls.length;
             // the run loop's watermark skips a record already computed under the current pin (its basis hash holds
             // the pin), so a later run is handed only the records not yet at version 2
-            const handed = records.filter((x) => world.values.get(x.RecordID)?.Version !== 2);
+            const handed = records.filter((x) => !world.values.get(x.RecordID)?.Versions.includes(2));
             const r = await runOnce(run, handed, { maxValuesPerRun: 10 });
             done.push(world.calls.slice(before));
             if (run !== 'run-4') {
@@ -202,7 +208,7 @@ describe('attack 7: three runs re-derive 10, 10 and 5 values, oldest first; a fo
 
     it('a record whose value is already the current version is not budgeted', async () => {
         const records = seed(5);
-        world.values.set('r-0', { Version: 2, EffectiveAsOf: new Date() });
+        world.values.set('r-0', { Versions: [1, 2], EffectiveAsOf: new Date(Date.UTC(2026, 0, 1)) });
         await runOnce('run-1', records, { maxValuesPerRun: 1 });
         // r-0 is current (computed outside the slice), r-1 is the oldest stale value
         expect([...world.calls].sort(byIndex)).toEqual(['r-0', 'r-1']);
