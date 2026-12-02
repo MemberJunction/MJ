@@ -12,6 +12,7 @@ import {
     RunViewParams,
     RunViewResult,
     UserInfo,
+    UserRoleInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
 import {
@@ -289,7 +290,11 @@ async function fetchPublicOrOwnedFolderIds(
     return out;
 }
 
-function isAnonymousConversationAccessAllowed(user: UserInfo, row: ConversationSecurityRow): boolean {
+function isAnonymousConversationAccessAllowed(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    row: ConversationSecurityRow
+): boolean {
     const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
     if (!expectedScope) {
         return false;
@@ -297,13 +302,26 @@ function isAnonymousConversationAccessAllowed(user: UserInfo, row: ConversationS
     if (row.ExternalID) {
         return !row.ParentID && row.ExternalID === expectedScope;
     }
+    if (user.WidgetGuestContext?.WidgetID) {
+        return false;
+    }
     // Unstamped (ExternalID = null) conversations owned by the anonymous user are allowed
-    // only when the principal holds a non-Widget-Guest role (e.g. an mj_anon session claiming UI).
+    // only when the principal positively resolves at least one non-Widget-Guest role (e.g. UI).
+    // Blank or unresolved role entries fail closed.
     const roles = user.UserRoles ?? [];
-    const isWidgetGuestOnly =
-        roles.length === 0 ||
-        roles.every((ur) => (ur.Role ?? '').trim().toLowerCase() === 'widget guest');
-    return !isWidgetGuestOnly && !row.ParentID && Boolean(row.UserID && UUIDsEqual(row.UserID, user.ID));
+    const hasNonWidgetGuestRole = roles.some((ur) => {
+        const withOptionalRoleName = ur as UserRoleInfo & { RoleName?: string };
+        const resolvedName = (
+            ur.Role ||
+            withOptionalRoleName.RoleName ||
+            provider.Roles?.find((r) => UUIDsEqual(r.ID, ur.RoleID))?.Name ||
+            ''
+        )
+            .trim()
+            .toLowerCase();
+        return resolvedName.length > 0 && resolvedName !== 'widget guest';
+    });
+    return hasNonWidgetGuestRole && !row.ParentID && Boolean(row.UserID && UUIDsEqual(row.UserID, user.ID));
 }
 
 /**
@@ -324,7 +342,7 @@ export async function UserCanReadConversation(
         return false;
     }
     if (user.IsMagicLinkAnonymous) {
-        return isAnonymousConversationAccessAllowed(user, row);
+        return isAnonymousConversationAccessAllowed(provider, user, row);
     }
     if (row.UserID && UUIDsEqual(row.UserID, user.ID)) {
         return true;
@@ -399,7 +417,7 @@ export async function UserCanWriteConversation(
         return true;
     }
     if (user.IsMagicLinkAnonymous) {
-        return isAnonymousConversationAccessAllowed(user, row);
+        return isAnonymousConversationAccessAllowed(provider, user, row);
     }
     if (row.AnchorType && row.LinkedEntityID && row.LinkedRecordID) {
         const entityInfo =

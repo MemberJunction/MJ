@@ -104,12 +104,12 @@ export class MJConversationSkillEntityServer extends MJConversationSkillEntity {
                 this.recordSaveDenied('You do not have permission to modify skills for this conversation.');
                 return false;
             }
+            if (IsSetByTransactionVariable(this, ['ID', 'ConversationID'])) {
+                this.recordSaveDenied('Conversation skill identity fields cannot be assigned via transaction variables.');
+                return false;
+            }
             if (!WellKnownUserSource.Instance.IsSystemUser(actor)) {
                 try {
-                    if (IsSetByTransactionVariable(this, ['ID', 'ConversationID'])) {
-                        this.recordSaveDenied('Conversation skill identity fields cannot be assigned via transaction variables.');
-                        return false;
-                    }
                     const targetConvId = this.ConversationID?.trim();
                     if (!targetConvId || !IsValidUUID(targetConvId)) {
                         this.recordSaveDenied('A valid ConversationID is required to modify conversation skills.');

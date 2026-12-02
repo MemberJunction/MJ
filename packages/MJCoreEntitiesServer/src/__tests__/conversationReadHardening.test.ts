@@ -454,6 +454,29 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
         scopedAnonUi.IsMagicLinkAnonymous = true;
         scopedAnonUi.MagicLinkScope = { ResourceID: 'scope-ui' };
 
+        // Mirrors BuildMagicLinkSessionUser / makeWidgetGuest shape where only RoleName (not Role) is set
+        const roleNameWidgetGuest = new UserInfo(provider, {
+            ID: sharedAnonId,
+            Name: 'Anon',
+            Email: 'anonymous@magic-link.local',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: sharedAnonId, RoleID: '4B790B85-FEBA-4AA2-ACE4-E4A70EB9C292', RoleName: 'Widget Guest' }],
+        });
+        roleNameWidgetGuest.IsMagicLinkAnonymous = true;
+        roleNameWidgetGuest.MagicLinkScope = { ResourceID: 'scope-a' };
+
+        const roleNameAnonUi = new UserInfo(provider, {
+            ID: sharedAnonId,
+            Name: 'AnonUI',
+            Email: 'anonymous@magic-link.local',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ UserID: sharedAnonId, RoleID: 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E', RoleName: 'UI' }],
+        });
+        roleNameAnonUi.IsMagicLinkAnonymous = true;
+        roleNameAnonUi.MagicLinkScope = { ResourceID: 'scope-ui' };
+
         const sharedAnonConv = {
             ID: CONV_A_ID,
             UserID: sharedAnonId,
@@ -476,10 +499,14 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
         await expect(UserCanWriteConversation(provider, guestB, sharedAnonConv)).resolves.toBe(false);
         await expect(UserCanWriteConversation(provider, unscoped, sharedAnonConv)).resolves.toBe(false);
 
-        // Unstamped anonymous conversation denied for Widget Guest, permitted for scoped anon holding UI
+        // Unstamped anonymous conversation denied for Widget Guest (both Role and RoleName shapes), permitted for scoped anon holding UI
         await expect(UserCanReadConversation(provider, guestA, unstampedAnonConv)).resolves.toBe(false);
+        await expect(UserCanReadConversation(provider, roleNameWidgetGuest, unstampedAnonConv)).resolves.toBe(false);
+        await expect(UserCanWriteConversation(provider, roleNameWidgetGuest, unstampedAnonConv)).resolves.toBe(false);
         await expect(UserCanReadConversation(provider, scopedAnonUi, unstampedAnonConv)).resolves.toBe(true);
         await expect(UserCanWriteConversation(provider, scopedAnonUi, unstampedAnonConv)).resolves.toBe(true);
+        await expect(UserCanReadConversation(provider, roleNameAnonUi, unstampedAnonConv)).resolves.toBe(true);
+        await expect(UserCanWriteConversation(provider, roleNameAnonUi, unstampedAnonConv)).resolves.toBe(true);
     });
 
     it('denies View-only shares, Public folders, and Support & Compliance on UserCanWriteConversation while allowing Owner and Edit grants', async () => {
