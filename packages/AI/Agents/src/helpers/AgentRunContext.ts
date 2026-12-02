@@ -78,6 +78,7 @@ import type { AIEngine } from '@memberjunction/aiengine';
 import type { ActionCompactMode, ActionLifecycleResolver } from '../ActionLifecycleResolver';
 import type { ActionResultSpilloverManager } from '../ActionResultSpilloverManager';
 import type { AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
+import type { CanonContextResult } from '../canon/canon-context-resolver.types';
 import type { AgentMemoryObservability } from '../agent-memory-context-builder';
 import type { BaseAgentType } from '../agent-types/base-agent-type';
 import type { AgentContextAssembler } from '../AgentContextAssembler';
@@ -375,6 +376,8 @@ export interface AgentRunContext {
     InjectedMemory: { notes: MJAIAgentNoteEntity[]; examples: MJAIAgentExampleEntity[] };
     /** Pre-execution RAG result captured during Phase 2. */
     InjectedRAG: AgentPreExecutionRAGResult | null;
+    /** Unified CanonContextResolver result captured during Phase 2 when `useCanonContextResolver` is true. */
+    CanonContext?: CanonContextResult | null;
     /** Opening user request text extracted at run start. */
     OpeningRequest: string;
     /** True when this run is answering the conversation's opening turn. */

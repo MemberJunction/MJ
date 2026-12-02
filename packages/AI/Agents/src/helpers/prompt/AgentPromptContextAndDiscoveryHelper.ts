@@ -29,6 +29,7 @@ import { IsPlainObject, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
 import { AgentMemoryContextBuilder, type AgentMemoryObservability } from '../../agent-memory-context-builder';
 import { BuildAgentPersonaAndInstructionsBlock } from '../../agent-persona-prompt';
+import { IsPersonalInstanceAllowedForRun } from '../../canon/CanonContextFormatting';
 import type { AgentPreExecutionRAGResult } from '../../agent-pre-execution-rag';
 import { AgentDecisionService } from '../../AgentDecisionService';
 import {
@@ -184,8 +185,17 @@ export class AgentPromptContextAndDiscoveryHelper {
     ): void {
         try {
             const engine = AIEngine.Instance;
+            // Finding 512 (A40 / D62): owner isolation of personal instance instructions & persona
+            // applies on BOTH the CanonContextResolver path AND the legacy path (when flag is OFF).
+            const isolation = IsPersonalInstanceAllowedForRun({
+                BaseAgentID: agent.BaseAgentID,
+                OwnerUserID: agent.OwnerUserID,
+                ContextUser: contextUser,
+                AudienceReaders: ctx.AudienceReaders,
+            });
+            const personalSuppressed = Boolean(agent.OwnerUserID?.trim()) && !isolation.Allowed;
             const resolvedPersona =
-                typeof engine.ResolveAgentPersona === 'function'
+                !personalSuppressed && typeof engine.ResolveAgentPersona === 'function'
                     ? engine.ResolveAgentPersona(agent.ID, {
                           preferredPersonaId: userPolicy?.PreferredPersonaID ?? null,
                       })
@@ -194,10 +204,8 @@ export class AgentPromptContextAndDiscoveryHelper {
                 resolvedPersona && (resolvedPersona.AgentPersona != null || Boolean(userPolicy?.PreferredPersonaID))
                     ? resolvedPersona
                     : null;
-            const stackedInstructions =
-                typeof engine.GetStackedAdditionalInstructions === 'function'
-                    ? engine.GetStackedAdditionalInstructions(agent.ID)
-                    : agent.AdditionalInstructions?.trim()
+            const fallbackInstructions =
+                !personalSuppressed && agent.AdditionalInstructions?.trim()
                     ? [
                           {
                               AgentID: agent.ID,
@@ -207,6 +215,15 @@ export class AgentPromptContextAndDiscoveryHelper {
                           },
                       ]
                     : [];
+            const rawStacked =
+                typeof engine.GetStackedAdditionalInstructions === 'function'
+                    ? engine.GetStackedAdditionalInstructions(agent.ID)
+                    : fallbackInstructions;
+            const stackedInstructions = personalSuppressed
+                ? rawStacked.filter((layer) => layer.IsRootOrTemplate)
+                : rawStacked.length > 0
+                ? rawStacked
+                : fallbackInstructions;
             const effectiveAgentName = agent.BaseAgentID
                 ? agent.Name || userPolicy?.DisplayNameOverride?.trim() || 'Assistant'
                 : userPolicy?.DisplayNameOverride?.trim() || agent.Name || 'Assistant';
