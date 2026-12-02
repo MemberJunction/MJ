@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "a169edec",
-  "RecordedAt": "2026-11-22T18:51:23.847Z",
+  "RecordedAt": "2026-12-02T08:38:55.457Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "The current page is Knowledge Hub -> Classify. The instructions state: 'click 'Feature Pipelines' in the left nav (fa-diagram-project icon).' Let's look at the left nav or top nav, or see if 'Feature ",
+      "Instruction": "We are already in Knowledge Hub. 'Feature Pipelines' is not visible in the top nav bar (Classify, Tags, Visualize) or the left nav of Classify. Let's click 'More navigation items' (Index 6) to find 'F",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub",
       "Action": {
         "Method": "click",
@@ -25,10 +25,10 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 642,
+            "XMin": 649,
             "YMin": 13,
-            "XMax": 757,
-            "YMax": 46
+            "XMax": 766,
+            "YMax": 47
           }
         }
       },
@@ -39,7 +39,7 @@
       }
     },
     {
-      "Instruction": "Click on 'Feature Pipelines' link inside the 'More' dropdown menu (index 8).",
+      "Instruction": "The More navigation items menu is open and 'Feature Pipelines' is visible at Index 8. Clicking it to navigate to Feature Pipelines.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub",
       "Action": {
         "Method": "click",
@@ -50,10 +50,10 @@
           "Name": "Feature Pipelines",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 625,
-            "YMin": 96,
-            "XMax": 823,
-            "YMax": 133
+            "XMin": 581,
+            "YMin": 98,
+            "XMax": 779,
+            "YMax": 136
           }
         }
       },
@@ -67,18 +67,18 @@
       }
     },
     {
-      "Instruction": "We have navigated to Feature Pipelines. The pipelines screen renders as a card grid (showing target entity, output attribute, last-run status, and Run/View buttons). Now we test typing into the 'Searc",
+      "Instruction": "The Feature Pipelines page has loaded, showing 3 pipeline cards with target entity, output attribute, last-run status, and Run/View buttons. Setting checkpointReached to 'pipelines-list-search' and ty",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
       "Action": {
         "Method": "type",
-        "Text": "Activity",
+        "Text": "Sentiment",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search by name, entity, or attribute\u2026",
+          "Name": "Search by name, entity, or attribute…",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-feature-pipelines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 1020,
+            "XMin": 1041,
             "YMin": 193,
             "XMax": 1243,
             "YMax": 216
@@ -92,7 +92,7 @@
       }
     },
     {
-      "Instruction": "The search box has 'Activity' typed in it and the pipeline grid correctly filtered from 3 items down to 1 item ('Activity Tagging and Sentiment'). Checkpoint 'pipelines-list-search' is reached! Now I ",
+      "Instruction": "The search box 'Sentiment' successfully narrowed the card grid to '1 of 3 pipelines'. Now clicking '+ New Pipeline' (Index 13) to open the pipeline editor dialog.",
       "UrlBefore": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
       "Action": {
         "Method": "click",
@@ -103,7 +103,7 @@
           "Name": "New Pipeline",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-feature-pipelines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1128,
+            "XMin": 1119,
             "YMin": 101,
             "XMax": 1256,
             "YMax": 134
@@ -117,20 +117,46 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new"
+      }
+    },
+    {
+      "Instruction": "The Record Processes entity record form has opened for the new pipeline ('New Record Processes Record', 'Untitled Process'). Setting checkpointReached to 'pipeline-editor-dialog' and clicking 'Back to",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back to where you opened this record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-record-origin-crumb[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 164,
+            "YMin": 105,
+            "XMax": 284,
+            "YMax": 127
+          }
+        }
       },
-      "CheckpointsSeen": [
-        "pipelines-list-search"
-      ]
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines"
+      }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/knowledge-hub/record/MJ:%20Record%20Processes/new",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Feature%20Pipelines",
       "Description": "final URL of the passing run"
     }
   ],
   "EndCheckpoints": [
+    "pipelines-list-search",
     "pipeline-editor-dialog"
   ]
 }

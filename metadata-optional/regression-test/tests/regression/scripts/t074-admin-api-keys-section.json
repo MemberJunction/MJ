@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "92974288",
-  "RecordedAt": "2026-11-23T05:11:38.704Z",
+  "RecordedAt": "2026-12-02T09:27:20.829Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are already in the Admin app under 'Identity & Access'. We need to select the 'API Keys' sub-section from the left navigation. The interactive element index for API Keys is 15.",
+      "Instruction": "We are already in Admin -> Identity & Access. I will click 'API Keys' in the left navigation to open the API Keys sub-section.",
       "UrlBefore": "http://localhost:4200/app/admin",
       "Action": {
         "Method": "click",
@@ -26,9 +26,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[6]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 437,
+            "YMin": 514,
             "XMax": 231,
-            "YMax": 490
+            "YMax": 567
           }
         }
       },
@@ -42,21 +42,21 @@
       }
     },
     {
-      "Instruction": "We are now on the API Keys overview page. We can see the health-score banner ('100 Excellent Security') and clickable KPI cards (Total Keys, Active, Expiring Soon, Revoked, Scope Categories). To compl",
+      "Instruction": "We are on the API Keys overview page. I see the health-score banner ('100 Excellent Security') and the clickable KPI cards (Total Keys, Active, Expiring Soon, Revoked, Scope Categories). I will set ch",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Name": "0\nActive\n100%",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/div[2]/div[2]",
+          "Role": "button",
+          "Name": "Active: 0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-surface[1]/div[1]/mj-stat-tile[2]",
           "BoundingBox": {
             "XMin": 470,
-            "YMin": 462,
+            "YMin": 539,
             "XMax": 653,
-            "YMax": 542
+            "YMax": 653
           }
         }
       },
@@ -67,7 +67,7 @@
       }
     },
     {
-      "Instruction": "We are now on the list view after drilling down from the Active KPI card. The 'Back to Overview' button is visible, and the 'Active' filter tab is selected.",
+      "Instruction": "We have drilled into the API Keys list view with 'Back to Overview' visible and the 'Active' filter tab selected. All status filter tabs (All, Active, Expiring Soon, Expired, Never Used, Revoked) with",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -76,12 +76,12 @@
         "Target": {
           "Role": "button",
           "Name": "Revoked\n0",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[2]/button[6]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[2]/button[6]",
           "BoundingBox": {
             "XMin": 954,
-            "YMin": 445,
+            "YMin": 522,
             "XMax": 1089,
-            "YMax": 477
+            "YMax": 552
           }
         }
       },
@@ -92,21 +92,21 @@
       }
     },
     {
-      "Instruction": "The list view finished loading, displaying the 'Back to Overview' button and active filters/headers. Checkpoint 1 (overview-drilldown) is now fully confirmed. I will emit checkpointReached: 'overview-",
+      "Instruction": "The API Keys list has finished loading and 'Revoked' is now highlighted. This completes checkpoint (2) status-filter-tabs. Next, for checkpoint (3) column-sort, I will click the 'OWNER' column header ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Active\n0",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[2]/button[2]",
+          "Role": "div",
+          "Name": "OWNER",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[3]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 377,
-            "YMin": 445,
-            "XMax": 495,
-            "YMax": 491
+            "XMin": 505,
+            "YMin": 583,
+            "XMax": 604,
+            "YMax": 597
           }
         }
       },
@@ -116,11 +116,11 @@
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
       },
       "CheckpointsSeen": [
-        "overview-drilldown"
+        "status-filter-tabs"
       ]
     },
     {
-      "Instruction": "Checkpoint status-filter-tabs is reached because we clicked 'Active' and 'Revoked' tabs, confirming the filter tabs narrow the grid (showing valid empty-state 'No revoked keys found' and 'No active ke",
+      "Instruction": "The 'OWNER' column header now shows a sort indicator. I will click 'OWNER' again to toggle the sort direction and mark the 'column-sort' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -129,87 +129,12 @@
         "Target": {
           "Role": "div",
           "Name": "OWNER",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[3]/div[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[3]/div[1]/div[2]",
           "BoundingBox": {
             "XMin": 505,
-            "YMin": 506,
+            "YMin": 583,
             "XMax": 604,
-            "YMax": 520
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
-    },
-    {
-      "Instruction": "Now testing checkpoint (3) column-sort. I will click on a sortable column header, e.g. 'OWNER' (element [38]) to see the sort direction change / sort indicator update.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "div",
-          "Name": "OWNER",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[3]/div[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 505,
-            "YMin": 506,
-            "XMax": 604,
-            "YMax": 520
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
-    },
-    {
-      "Instruction": "In the previous step, I clicked the 'OWNER' column header to test column-sort. Comparing the screenshot from step 6 to the current screenshot, the small arrow next to OWNER changed from up/down chevro",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "div",
-          "Name": "OWNER",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[3]/div[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 505,
-            "YMin": 506,
-            "XMax": 604,
-            "YMax": 520
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
-    },
-    {
-      "Instruction": "Clicking the OWNER header toggled the sort direction indicator arrow (up to down / active sort verified). This completes checkpoint (3) column-sort. Now signaling column-sort.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Generate Key",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[1]/div[2]/button[1]",
-          "BoundingBox": {
-            "XMin": 1073,
-            "YMin": 387,
-            "XMax": 1224,
-            "YMax": 423
+            "YMax": 597
           }
         }
       },
@@ -223,21 +148,21 @@
       ]
     },
     {
-      "Instruction": "Since there are 0 active keys (no key row exists to click/revoke), section (4) revoke-gate is skipped per feedback instructions. We clicked 'Generate Key' and opened the creation wizard on step 1 (Con",
+      "Instruction": "There are 0 API keys in the list ('0 of 0'), so there is no key row to click for the 'revoke-gate' checkpoint. Noting this empty-data state and proceeding to checkpoint (5) 'creation-wizard' by clicki",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
-        "Method": "type",
-        "Text": "Test Key Label",
-        "PressEnter": false,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "e.g., ElevenLabs Integration, CI/CD Pipeline",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[3]/div[1]/div[1]/input[1]",
+          "Role": "button",
+          "Name": "Generate Key",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-key-list[1]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 784,
-            "YMin": 385,
-            "XMax": 1256,
-            "YMax": 424
+            "XMin": 1073,
+            "YMin": 464,
+            "XMax": 1224,
+            "YMax": 500
           }
         }
       },
@@ -245,14 +170,35 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      },
-      "CheckpointsSeen": [
-        "status-filter-tabs",
-        "revoke-gate"
-      ]
+      }
     },
     {
-      "Instruction": "Since there are 0 active keys (no key row exists to click/revoke), section (4) revoke-gate is skipped per feedback instructions. We clicked 'Generate Key' and opened the creation wizard on step 1 (Con",
+      "Instruction": "The 'Generate New API Key' slide-out is open on step 1 (Configure) with the Key Label field and step indicator. I will type a label into the Key Label field and click 'Next: Permissions' to advance to",
+      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
+      "Action": {
+        "Method": "type",
+        "Text": "Test API Key",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "e.g., ElevenLabs Integration, CI/CD Pipeline",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[3]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 784,
+            "YMin": 438,
+            "XMax": 1256,
+            "YMax": 477
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
+      }
+    },
+    {
+      "Instruction": "The 'Generate New API Key' slide-out is open on step 1 (Configure) with the Key Label field and step indicator. I will type a label into the Key Label field and click 'Next: Permissions' to advance to",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -261,11 +207,11 @@
         "Target": {
           "Role": "button",
           "Name": "Next: Permissions",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 784,
             "YMin": 660,
-            "XMax": 974,
+            "XMax": 977,
             "YMax": 704
           }
         }
@@ -276,7 +222,7 @@
       }
     },
     {
-      "Instruction": "The creation wizard has advanced to Step 2: Permissions (scope category step), confirming checkpoint (5) creation-wizard. Now I emit checkpointReached: 'creation-wizard' and close the modal (or naviga",
+      "Instruction": "The 'Generate New API Key' wizard has advanced from step 1 (Configure) to step 2 (Permissions), completing checkpoint (5) creation-wizard. I will close the slide-out and click the 'Applications' L2 ta",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -285,12 +231,12 @@
         "Target": {
           "Role": "button",
           "Name": "Close (Esc)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-api-key-edit-panel[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1740,
-            "YMin": 161,
-            "XMax": 1776,
-            "YMax": 197
+            "XMin": 1220,
+            "YMin": 237,
+            "XMax": 1256,
+            "YMax": 273
           }
         }
       },
@@ -300,36 +246,13 @@
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
       },
       "CheckpointsSeen": [
+        "overview-drilldown",
+        "revoke-gate",
         "creation-wizard"
       ]
     },
     {
-      "Instruction": "We need to close the 'Generate New API Key' slide-out panel, then navigate to the 'Applications' L2 tab to test checkpoint (6) applications-create.",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Close (Esc)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-api-key-create-dialog[1]/div[2]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 980,
-            "YMin": 161,
-            "XMax": 1016,
-            "YMax": 197
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
-    },
-    {
-      "Instruction": "The 'Generate New API Key' slide-out has closed. Now I will click the 'Applications' L2 tab (element [18]) to open the API Applications panel and proceed with checkpoint (6) applications-create.",
+      "Instruction": "The 'Generate New API Key' wizard has advanced from step 1 (Configure) to step 2 (Permissions), completing checkpoint (5) creation-wizard. I will close the slide-out and click the 'Applications' L2 ta",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -337,25 +260,24 @@
         "ClickCount": 1,
         "Target": {
           "Role": "tab",
-          "Name": "Applications\n3",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[2]",
+          "Name": "Applications\n0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[2]",
           "Scope": "region:API Keys",
           "BoundingBox": {
-            "XMin": 562,
-            "YMin": 246,
-            "XMax": 717,
-            "YMax": 278
+            "XMin": 789,
+            "YMin": 323,
+            "XMax": 952,
+            "YMax": 355
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "We clicked on the 'Applications' L2 tab and arrived at the API Applications panel, which displays app cards (A2AServer, MCPServer, MJAPI) with scope counts and a '+ New Application' button. This confi",
+      "Instruction": "We are on the Applications L2 tab showing 'No applications configured' and the '+ New Application' button. I will click '+ New Application' to open the create slide-out and verify its fields, marking ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -364,12 +286,12 @@
         "Target": {
           "Role": "button",
           "Name": "New Application",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-applications-panel[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-applications-panel[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 839,
-            "YMin": 316,
-            "XMax": 1008,
-            "YMax": 352
+            "XMin": 848,
+            "YMin": 393,
+            "XMax": 1017,
+            "YMax": 429
           }
         }
       },
@@ -380,7 +302,7 @@
       }
     },
     {
-      "Instruction": "First signal checkpointReached: 'applications-create'. Then close the 'New Application' slide-out by clicking 'Cancel' (element [29]), and click the 'Scopes' L2 tab (element [19]) to proceed to checkp",
+      "Instruction": "The 'New Application' dialog is open showing Application Name, Description, and the Active checkbox (in the DOM/interactive elements), confirming the 'applications-create' checkpoint. I will close the",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -389,11 +311,11 @@
         "Target": {
           "Role": "button",
           "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-applications-panel[1]/div[1]/div[4]/div[3]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-applications-panel[1]/div[1]/div[4]/div[3]/button[2]",
           "BoundingBox": {
-            "XMin": 662,
+            "XMin": 680,
             "YMin": 628,
-            "XMax": 751,
+            "XMax": 772,
             "YMax": 672
           }
         }
@@ -402,10 +324,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys"
-      }
+      },
+      "CheckpointsSeen": [
+        "applications-create"
+      ]
     },
     {
-      "Instruction": "First signal checkpointReached: 'applications-create'. Then close the 'New Application' slide-out by clicking 'Cancel' (element [29]), and click the 'Scopes' L2 tab (element [19]) to proceed to checkp",
+      "Instruction": "The 'New Application' dialog is open showing Application Name, Description, and the Active checkbox (in the DOM/interactive elements), confirming the 'applications-create' checkpoint. I will close the",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -413,14 +338,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "tab",
-          "Name": "Scopes\n87",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[3]",
+          "Name": "Scopes\n0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[3]",
           "Scope": "region:API Keys",
           "BoundingBox": {
-            "XMin": 721,
-            "YMin": 246,
-            "XMax": 850,
-            "YMax": 278
+            "XMin": 725,
+            "YMin": 323,
+            "XMax": 851,
+            "YMax": 355
           }
         }
       },
@@ -430,7 +355,7 @@
       }
     },
     {
-      "Instruction": "We have navigated to the 'Scopes' L2 tab, revealing the hierarchical scope tree with expand/collapse controls. To complete checkpoint (7) scopes-tree, I will emit `checkpointReached: 'scopes-tree'`, c",
+      "Instruction": "We are on the Scopes L2 tab showing the hierarchical scope tree (92 total, 92 active) with Expand All / Collapse All and New Scope buttons. I will click 'Expand All' and then '+ New Scope' to open the",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -438,12 +363,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/div[2]/div[1]/div[1]/button[1]",
+          "Name": "Expand All",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/div[1]/div[2]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 48,
-            "YMin": 400,
-            "XMax": 72,
-            "YMax": 424
+            "XMin": 797,
+            "YMin": 395,
+            "XMax": 829,
+            "YMax": 427
           }
         }
       },
@@ -454,7 +380,7 @@
       }
     },
     {
-      "Instruction": "We have navigated to the 'Scopes' L2 tab, revealing the hierarchical scope tree with expand/collapse controls. To complete checkpoint (7) scopes-tree, I will emit `checkpointReached: 'scopes-tree'`, c",
+      "Instruction": "We are on the Scopes L2 tab showing the hierarchical scope tree (92 total, 92 active) with Expand All / Collapse All and New Scope buttons. I will click 'Expand All' and then '+ New Scope' to open the",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -463,12 +389,12 @@
         "Target": {
           "Role": "button",
           "Name": "New Scope",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/div[1]/div[2]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/div[1]/div[2]/button[1]",
           "BoundingBox": {
-            "XMin": 872,
-            "YMin": 316,
-            "XMax": 1008,
-            "YMax": 352
+            "XMin": 881,
+            "YMin": 393,
+            "XMax": 1017,
+            "YMax": 429
           }
         }
       },
@@ -478,7 +404,7 @@
       }
     },
     {
-      "Instruction": "The 'New Scope' dialog is visible showing Scope Name, Parent Scope, Category, Resource Type, Description, and Active checkbox. This confirms the scopes-tree requirements. Now I will close this dialog ",
+      "Instruction": "The 'New Scope' dialog is open showing Scope Name, Parent Scope dropdown, Category, and Description, confirming the 'scopes-tree' checkpoint. I will close the dialog by clicking Cancel and then click ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -487,12 +413,12 @@
         "Target": {
           "Role": "button",
           "Name": "Cancel",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/mj-window[1]/div[1]/div[10]/div[1]/div[6]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-scopes-panel[1]/div[1]/mj-window[1]/div[1]/div[10]/div[1]/div[6]/button[2]",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 749,
-            "XMax": 591,
-            "YMax": 793
+            "XMin": 506,
+            "YMin": 701,
+            "XMax": 598,
+            "YMax": 745
           }
         }
       },
@@ -506,7 +432,7 @@
       ]
     },
     {
-      "Instruction": "The 'New Scope' dialog is visible showing Scope Name, Parent Scope, Category, Resource Type, Description, and Active checkbox. This confirms the scopes-tree requirements. Now I will close this dialog ",
+      "Instruction": "The 'New Scope' dialog is open showing Scope Name, Parent Scope dropdown, Category, and Description, confirming the 'scopes-tree' checkpoint. I will close the dialog by clicking Cancel and then click ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -515,13 +441,13 @@
         "Target": {
           "Role": "tab",
           "Name": "Usage Analytics",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[4]",
           "Scope": "region:API Keys",
           "BoundingBox": {
-            "XMin": 854,
-            "YMin": 246,
-            "XMax": 1002,
-            "YMax": 278
+            "XMin": 855,
+            "YMin": 323,
+            "XMax": 1011,
+            "YMax": 355
           }
         }
       },
@@ -531,7 +457,7 @@
       }
     },
     {
-      "Instruction": "We have reached the Usage Analytics section (checkpoint 8: usage-time-range). The screenshot displays the KPI grid (Total Requests, Success Rate, Errors, Avg Response Time, Active Keys, Unique Endpoin",
+      "Instruction": "We are on the Usage Analytics L2 tab showing the KPI grid, Request Volume chart, and time-range buttons (24 Hours / 7 Days / 30 Days / All Time) with '7 Days' currently highlighted. I will click 'All ",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=api-keys",
       "Action": {
         "Method": "click",
@@ -540,12 +466,12 @@
         "Target": {
           "Role": "button",
           "Name": "All Time",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-usage-panel[1]/div[1]/div[1]/div[2]/button[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-identity-access[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-api-keys-resource[1]/mj-page-body-interior[1]/mj-api-usage-panel[1]/div[1]/div[1]/div[2]/button[4]",
           "BoundingBox": {
-            "XMin": 902,
-            "YMin": 344,
-            "XMax": 980,
-            "YMax": 375
+            "XMin": 911,
+            "YMin": 421,
+            "XMax": 989,
+            "YMax": 452
           }
         }
       },
@@ -564,7 +490,6 @@
     }
   ],
   "EndCheckpoints": [
-    "applications-create",
     "usage-time-range"
   ]
 }

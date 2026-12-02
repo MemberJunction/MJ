@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f37414a3",
-  "RecordedAt": "2026-11-21T13:00:23.190Z",
+  "RecordedAt": "2026-12-02T07:27:17.645Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to navigate to Data Explorer to access entity search. I'll click the 'Data Explorer' tile on the Home page.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "We are on the Home page. I will click 'Data Explorer' to access the entity browser and search for an entity with a code/SQL/markdown field like 'MJ: Queries' or 'Templates'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -26,102 +26,24 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
           "BoundingBox": {
             "XMin": 364,
-            "YMin": 579,
+            "YMin": 581,
             "XMax": 634,
-            "YMax": 665
+            "YMax": 668
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "I am in Data Explorer. I will use the 'Search your data...' box to search for 'Templates' or 'MJ: Queries' to find an entity with large code/markdown/SQL fields.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "type",
-        "Text": "Templates",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search your data...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 340,
-            "YMin": 222,
-            "XMax": 940,
-            "YMax": 273
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "I searched for 'Templates' in Data Explorer. In the filtered results under Admin (Deprecated), there is a 'Templates' record type. I will click on 'Templates' to open its grid.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "div",
-          "Name": "Templates are used for dynamic expansion of a static template with data from a given context. Templates can be used to create documents, messages and anything else that requires dynamic document creation merging together static text, data and lightweight logic",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[6]",
-          "BoundingBox": {
-            "XMin": 405,
-            "YMin": 626,
-            "XMax": 657,
-            "YMax": 682
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates"
-      }
-    },
-    {
-      "Instruction": "I have navigated to 'Templates' grid view. I need to click on a row (e.g., 'ActionSmith Agent Prompt') to open its preview or full record form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "row",
-          "Name": "ActionSmith Agent Prompt\nTemplate for AI Prompt: ActionSmith Agent Prompt\nB61B01C3-2DD1-4FFA-AE77-6DE9765BCA68\n\u2014\nECAFCCE",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 50,
-            "YMin": 406,
-            "XMax": 1278,
-            "YMax": 446
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates"
-      }
-    },
-    {
-      "Instruction": "The preview panel on the right has opened for 'ActionSmith Agent Prompt'. I will click 'Open Full Record' (element 121 / bottom right blue button) to open the full form tab.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates",
+      "Instruction": "Click 'Open Full Record' at the bottom right of the preview panel to open the full record form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -131,9 +53,9 @@
           "Name": "Open Full Record",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 1027,
+            "XMin": 901,
             "YMin": 664,
-            "XMax": 1386,
+            "XMax": 1260,
             "YMax": 704
           }
         }
@@ -141,14 +63,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The record form is currently using a custom view ('Custom view. Some fields may only be editable in the standard form.'). I need to switch to the standard form by clicking 'Open standard form' (elemen",
+      "Instruction": "We are on the ActionSmith Agent Prompt record in read mode, where Template Content is shown with line numbers. I will click 'Edit this Record' (index 16) to enter edit mode and verify the multi-line c",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -156,269 +78,57 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open standard form",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 1113,
-            "YMin": 140,
-            "XMax": 1264,
-            "YMax": 174
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}?form=standard"
-      }
-    },
-    {
-      "Instruction": "I need to click the Edit button (pencil icon, element 15) to enter edit mode, as requested by the feedback.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}?form=standard",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
           "Name": "Edit this Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjtemplate-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-templates-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 16,
-            "YMin": 203,
+            "YMin": 193,
             "XMax": 65,
-            "YMax": 236
+            "YMax": 226
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}?form=standard"
-      }
-    },
-    {
-      "Instruction": "We need to verify that a code/SQL/JSON/markdown field uses a rich formatted rendering in read mode and a multi-line syntax-highlighted code editor in edit mode. On this Templates record ('ActionSmith ",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}?form=standard",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Back to custom view",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 1107,
-            "YMin": 140,
-            "XMax": 1264,
-            "YMax": 174
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}?form=standard"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "We need to check MJ: Queries to confirm SQL field rendering in read and edit mode as suggested by feedback.",
+      "Instruction": "We are now in edit mode on ActionSmith Agent Prompt. I will scroll down to view the Template Content field and confirm it renders as a multi-line code editor.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Data",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 293,
-            "YMin": 13,
-            "XMax": 380,
-            "YMax": 46
-          }
-        }
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
       }
     },
     {
-      "Instruction": "I need to open the sidebar to search for 'MJ: Queries'. The sidebar panel on the left is currently collapsed (icon at top left, index 10 or 11/sidebar toggle at X=18, Y=115). Let's click the expand bu",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
+      "Instruction": "We are in edit mode on ActionSmith Agent Prompt. The previous scroll did not reveal the Template Content field, so I will scroll down over the form area (X: 500, Y: 500) to bring Template Content into",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Expand",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 10,
-            "YMin": 72,
-            "XMax": 38,
-            "YMax": 100
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
-      }
-    },
-    {
-      "Instruction": "The sidebar is now expanded. I will click the 'Search record types...' box (index 17) and type 'MJ: Queries' to filter for the query entity.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
-      "Action": {
-        "Method": "type",
-        "Text": "MJ: Queries",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search record types...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/mj-accordion-panel[3]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/input[1]",
-          "Scope": "region:Record Types661",
-          "BoundingBox": {
-            "XMin": 31,
-            "YMin": 411,
-            "XMax": 248,
-            "YMax": 448
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
-      }
-    },
-    {
-      "Instruction": "The text 'MJ: Queries' has been typed into the left sidebar 'Search record types...' input field, but the entity tree below hasn't updated yet or needs to be clicked. Let's look at the sidebar or hit ",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Enter"
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360,
+        "PointX": 640,
+        "PointY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
-      }
-    },
-    {
-      "Instruction": "The sidebar search for 'MJ: Queries' is active, but the matching tree node hasn't appeared or been clicked. Let's navigate directly to the MJ: Queries entity URL via browser navigation, which is the r",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}",
-      "Action": {
-        "Method": "navigate",
-        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Templates&record=ID|{uuid}"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
-      }
-    },
-    {
-      "Instruction": "We are now on the Queries entity grid (78 records). I will click the first row ('Sonar: Band Trend', index 31) to open its preview panel, then click 'Open Full Record'.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "row",
-          "Name": "Sonar: Band Trend\n\u2014\n\u2014\nPer-recompute band mix for a model: one row per (snapshot day, band) with the member count. Dedupe",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 282,
-            "YMin": 406,
-            "XMax": 1772,
-            "YMax": 446
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
-      }
-    },
-    {
-      "Instruction": "The preview panel for 'Sonar: Band Trend' is open on the right. I will click 'Open Full Record' (index 87) to open the full record form.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 919,
-            "YMin": 664,
-            "XMax": 1278,
-            "YMax": 704
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Queries"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "We opened full record for 'Sonar: Band Trend'. In read mode, the SQL field renders with line numbers and syntax highlighting (a formatted code block). Now we need to click the Edit button (pencil icon",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Edit this Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/mj-query-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 16,
-            "YMin": 203,
-            "XMax": 65,
-            "YMax": 236
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Queries/ID%7C{uuid}",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Templates/ID%7C{uuid}",
       "Description": "final URL of the passing run"
     }
   ]

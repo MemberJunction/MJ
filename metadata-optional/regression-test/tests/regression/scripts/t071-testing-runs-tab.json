@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e5b8414c",
-  "RecordedAt": "2026-11-23T00:47:18.045Z",
+  "RecordedAt": "2026-12-02T07:49:27.617Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,35 +14,61 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the application switcher dropdown next to the logo (or click the Testing application tile/dropdown item) and choose 'Testing'. Element [42] is the 'Testing' button in the application gr",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher button to open the dropdown and select 'Testing'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Testing",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[29]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 82,
-            "YMin": 1265,
-            "XMax": 352,
-            "YMax": 1351
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Testing' is listed as element [32]. I will click it to switch to the Testing app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Testing",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 989,
+            "XMax": 492,
+            "YMax": 1068
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/testing/Overview"
       }
     },
     {
-      "Instruction": "We are now in the Testing app. Next, we need to click the 'Runs' tab at index 5.",
+      "Instruction": "We are now in the Testing application on the Overview tab. I will click the 'Runs' tab [5] to navigate to the Runs view.",
       "UrlBefore": "http://localhost:4200/app/testing/Overview",
       "Action": {
         "Method": "click",
@@ -53,10 +79,10 @@
           "Name": "Runs",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 490,
+            "XMin": 503,
             "YMin": 13,
-            "XMax": 579,
-            "YMax": 46
+            "XMax": 595,
+            "YMax": 47
           }
         }
       },
@@ -70,7 +96,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Runs tab of the Testing app. We need to complete section (1) 'runs-status-filter'. The goal states: 'click Passed then Failed, confirming the active chip highlights and the runs tabl",
+      "Instruction": "We are on the Test Runs tab with the status filter bar visible (All, Running, Passed, Failed, Error). This is the 'runs-status-filter' section. I will signal the checkpoint and click the 'Passed' filt",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -95,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The 'Passed' filter chip was clicked and is now active (green background, showing 14 results). Now I need to click 'Failed', then 'All' to finish section 1.",
+      "Instruction": "Clicking 'Passed' highlighted the chip in green and updated the results count to 19 results. Next, I will click the 'Failed' status chip [17] to verify it filters to failed runs.",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -120,7 +146,7 @@
       }
     },
     {
-      "Instruction": "The 'Failed' chip is selected and the results narrowed to 3. Now click 'All' (index 14) to restore, completing section (1) 'runs-status-filter'. Then set checkpointReached to 'runs-status-filter'.",
+      "Instruction": "Clicking 'Failed' highlighted the chip in red and filtered the table to 8 results. Next, I will click 'All' [14] to restore all test runs before moving to the search and time-range section.",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -145,11 +171,11 @@
       }
     },
     {
-      "Instruction": "The 'All' filter chip was clicked and restored all results (20 results). This completes section (1) 'runs-status-filter'. Next, I will proceed to section (2) 'runs-search-time-range' by setting checkp",
+      "Instruction": "We are on the Test Runs tab with 'All' selected (30 results). I will now start the 'runs-search-time-range' section by typing 'T071' into the 'Search by test name...' box [20].",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "type",
-        "Text": "Query",
+        "Text": "T071",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -167,10 +193,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Runs"
-      }
+      },
+      "CheckpointsSeen": [
+        "runs-status-filter"
+      ]
     },
     {
-      "Instruction": "Section (2) runs-search-time-range requires: type search term (done, narrowed to 4 results), clear it with X (element [21]), then change time-range dropdown [19] (e.g. to 'Today' or 'This Week') and c",
+      "Instruction": "Typing 'T071' narrowed the table to 1 result. Now I will clear the search box using the X button [21] and change the time-range dropdown [19] to 'Today' to complete the 'runs-search-time-range' sectio",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -194,11 +223,11 @@
       }
     },
     {
-      "Instruction": "Section (2) runs-search-time-range requires: type search term (done, narrowed to 4 results), clear it with X (element [21]), then change time-range dropdown [19] (e.g. to 'Today' or 'This Week') and c",
+      "Instruction": "Typing 'T071' narrowed the table to 1 result. Now I will clear the search box using the X button [21] and change the time-range dropdown [19] to 'Today' to complete the 'runs-search-time-range' sectio",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "select",
-        "Text": "This Week",
+        "Text": "Today",
         "Target": {
           "Role": "combobox",
           "Name": "Today\nThis Week\nThis Month\nLast 90 Days",
@@ -217,7 +246,7 @@
       }
     },
     {
-      "Instruction": "We are now at section (3) 'run-detail-panel'. The search was cleared and time range changed. Now I need to click the 'View details' eye icon on a run row to open the slide-in detail panel, set checkpo",
+      "Instruction": "We are on the Test Runs tab with 32 results. I will now click the 'View details' (eye) button [21] on the first run row to open the slide-in detail panel, and signal the 'run-detail-panel' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -226,12 +255,12 @@
         "Target": {
           "Role": "button",
           "Name": "View details",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[3]/div[2]/div[7]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[2]/div[7]/button[1]",
           "BoundingBox": {
             "XMin": 1138,
-            "YMin": 515,
+            "YMin": 595,
             "XMax": 1170,
-            "YMax": 547
+            "YMax": 627
           }
         }
       },
@@ -239,10 +268,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Runs"
-      }
+      },
+      "CheckpointsSeen": [
+        "runs-search-time-range"
+      ]
     },
     {
-      "Instruction": "The run detail panel is open, showing the test name ('T078 - Admin ERD Viewer'), metrics grid (Score, Duration, Cost, Started), Evaluation section, and Human Feedback section. Now clicking the close b",
+      "Instruction": "The slide-in detail panel is open and displays the test name (T080 - Admin System Diagnostics), the metrics grid (Score, Duration, Cost, Started), the Evaluation section, and the Human Feedback area. ",
       "UrlBefore": "http://localhost:4200/app/testing/Runs",
       "Action": {
         "Method": "click",
@@ -250,7 +282,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[5]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[4]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 1220,
             "YMin": 20,
@@ -263,10 +295,7 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/testing/Runs"
-      },
-      "CheckpointsSeen": [
-        "run-detail-panel"
-      ]
+      }
     }
   ],
   "GoalPostconditions": [
@@ -277,7 +306,6 @@
     }
   ],
   "EndCheckpoints": [
-    "runs-status-filter",
-    "runs-search-time-range"
+    "run-detail-panel"
   ]
 }

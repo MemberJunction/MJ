@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "9644a8b5",
-  "RecordedAt": "2026-11-23T18:43:50.387Z",
+  "RecordedAt": "2026-12-02T08:25:58.630Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,35 +14,61 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking the Admin application card to navigate to the Admin app.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "I am on the Home page. I need to open the application switcher dropdown to switch to the Admin app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Admin",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[23]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 646,
-            "YMin": 1069,
-            "XMax": 916,
-            "YMax": 1155
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "We are currently in the Admin app. We need to open the 'Developer Tools' section. Looking at the top nav bar, we see 'Identity & Access', 'Data & Schema', and '... More 2'. Let's click '... More 2' (i",
+      "Instruction": "The application switcher modal is open, and 'Admin' is available as element [26]. I will click it to switch to the Admin application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[22]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 811,
+            "XMax": 492,
+            "YMax": 890
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+      }
+    },
+    {
+      "Instruction": "We are in the Admin app. 'Developer Tools' is likely under the 'More 3' navigation menu [5] in the top bar. Let's click it.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -53,10 +79,10 @@
           "Name": "More navigation items",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 582,
+            "XMin": 601,
             "YMin": 13,
-            "XMax": 697,
-            "YMax": 46
+            "XMax": 718,
+            "YMax": 47
           }
         }
       },
@@ -67,7 +93,7 @@
       }
     },
     {
-      "Instruction": "The 'More' menu is open, showing 'Developer Tools' (element [7]). Clicking 'Developer Tools' will navigate to the Developer Tools section where we start checkpoint 1 (graphql-run-query).",
+      "Instruction": "The More navigation menu is open and 'Developer Tools' is visible as element [7]. I will click it to open the Developer Tools section.",
       "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
       "Action": {
         "Method": "click",
@@ -78,10 +104,10 @@
           "Name": "Developer Tools",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 583,
-            "YMin": 96,
-            "XMax": 781,
-            "YMax": 133
+            "XMin": 581,
+            "YMin": 98,
+            "XMax": 779,
+            "YMax": 136
           }
         }
       },
@@ -95,8 +121,8 @@
       }
     },
     {
-      "Instruction": "We have arrived at GraphQL Console in Developer Tools. Reaching checkpoint 1 (graphql-run-query): First step is to click 'Clear editor' as the ONLY action of this step.",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
+      "Instruction": "We are in Developer Tools -> GraphQL Console. Following the instructions for graphql-run-query, I will click 'Clear editor' [47] as the only action of this step.",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -104,23 +130,26 @@
         "Target": {
           "Role": "button",
           "Name": "Clear editor",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[1]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 1200,
-            "YMin": 276,
+            "XMin": 1197,
+            "YMin": 306,
             "XMax": 1264,
-            "YMax": 300
+            "YMax": 330
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools"
+      },
+      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
       }
     },
     {
-      "Instruction": "The editor is now empty after clicking 'Clear editor'. Now typing `query { __typename }` into the editor and clicking 'Run' to complete checkpoint 1 (graphql-run-query).",
+      "Instruction": "The GraphQL editor is now clear. I will type `query { __typename }` into the editor [48] and click the 'Run' button [50].",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "type",
@@ -128,13 +157,13 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Enter your GraphQL query\u2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[1]/mj-code-editor[1]/div[1]/div[1]/div[1]/div[2]/div[2]",
+          "Name": "Enter your GraphQL query…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[1]/mj-code-editor[1]/div[1]/div[1]/div[1]/div[2]/div[2]",
           "BoundingBox": {
             "XMin": 553,
-            "YMin": 310,
+            "YMin": 340,
             "XMax": 1279,
-            "YMax": 492
+            "YMax": 507
           }
         }
       },
@@ -145,7 +174,7 @@
       }
     },
     {
-      "Instruction": "The editor is now empty after clicking 'Clear editor'. Now typing `query { __typename }` into the editor and clicking 'Run' to complete checkpoint 1 (graphql-run-query).",
+      "Instruction": "The GraphQL editor is now clear. I will type `query { __typename }` into the editor [48] and click the 'Run' button [50].",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -154,12 +183,12 @@
         "Target": {
           "Role": "button",
           "Name": "Run",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[4]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/div[2]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 540,
-            "YMin": 537,
-            "XMax": 618,
-            "YMax": 571
+            "YMin": 552,
+            "XMax": 622,
+            "YMax": 586
           }
         }
       },
@@ -169,21 +198,21 @@
       }
     },
     {
-      "Instruction": "Checkpoint 1 (graphql-run-query) is complete: we ran `query { __typename }` and saw the response JSON with '200 OK'. Now we move to (2) graphql-entity-template: reveal the History/Entities sidebar (al",
+      "Instruction": "The query `query { __typename }` ran and returned 200 OK with `{ \"__typename\": \"Query\" }`, completing checkpoint 1 (graphql-run-query). Now for checkpoint 2 (graphql-entity-template), the Entities tab",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "type",
+        "Text": "Users",
+        "PressEnter": false,
         "Target": {
-          "Role": "button",
-          "Name": "Entities",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[1]/button[2]",
+          "Role": "textbox",
+          "Name": "Search entities…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 333,
-            "YMin": 268,
-            "XMax": 427,
-            "YMax": 304
+            "XMin": 248,
+            "YMin": 343,
+            "XMax": 376,
+            "YMax": 372
           }
         }
       },
@@ -197,57 +226,7 @@
       ]
     },
     {
-      "Instruction": "Now on Entities tab. We need to set checkpointReached to 'graphql-entity-template'. Instructions for step (2): 'reveal the History/Entities sidebar (click the 'History' toggle if needed), open the 'En",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
-      "Action": {
-        "Method": "type",
-        "Text": "Users",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search entities\u2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[2]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 248,
-            "YMin": 313,
-            "XMax": 376,
-            "YMax": 342
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
-      }
-    },
-    {
-      "Instruction": "We typed 'Users' into the 'Search entities\u2026' input box. Now we see matching results in the sidebar list (e.g. MJ: Users or MJ: Authorization Roles, etc.). Let's look at element [43] 'MJ: Roles' or scr",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
-      "Action": {
-        "Method": "type",
-        "Text": "User",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search entities\u2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[2]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 248,
-            "YMin": 313,
-            "XMax": 376,
-            "YMax": 342
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql"
-      }
-    },
-    {
-      "Instruction": "I need to expand an entity in the Entities sidebar list (e.g., 'MJ_BizApps_Common: People' or scroll to find 'MJ: Users') to reveal its operation buttons (Run view / Get by ID), then click an operatio",
+      "Instruction": "The Entities list is filtered to 26 entities matching 'Users'. I will click on 'MJ: AI Agent Configurations' [28] to expand it and reveal its operation buttons.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -255,13 +234,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "MJ_BizApps_Common: People\nmjBizAppsCommonPerson\n__MJ_BIZAPPSCOMMON",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[4]/div[2]/button[1]",
+          "Name": "MJ: AI Agent Configurations\nMJAIAgentConfiguration\n__MJ",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[4]/div[2]/button[1]",
           "BoundingBox": {
             "XMin": 247,
-            "YMin": 439,
+            "YMin": 469,
             "XMax": 513,
-            "YMax": 488
+            "YMax": 518
           }
         }
       },
@@ -272,7 +251,7 @@
       }
     },
     {
-      "Instruction": "We expanded the entity 'MJ_BizApps_Common: People' and now see its operation buttons ('Run view', 'Get by ID', 'Create', 'Update', 'Delete'). We will click 'Run view' (index 28) to insert the query te",
+      "Instruction": "The 'MJ: AI Agent Configurations' entity is expanded, revealing the 'Run view' operation button [29]. I will click it to insert a query template into the editor, completing the graphql-entity-template",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -281,12 +260,12 @@
         "Target": {
           "Role": "button",
           "Name": "Insert a Run View template (Shift-click to append)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[4]/div[2]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-graphql-console[1]/div[1]/div[1]/aside[1]/div[4]/div[2]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 277,
-            "YMin": 495,
-            "XMax": 360,
-            "YMax": 521
+            "YMin": 525,
+            "XMax": 363,
+            "YMax": 551
           }
         }
       },
@@ -297,7 +276,7 @@
       }
     },
     {
-      "Instruction": "We clicked 'Run view' under 'MJ_BizApps_Common: People', which successfully inserted the query template into the editor. Checkpoint (2) 'graphql-entity-template' is now completed! Next checkpoint is (",
+      "Instruction": "The Run view query template is now populated in the editor, completing the graphql-entity-template checkpoint. Next, I will click 'Class Registry' [13] in the left sub-navigation.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=graphql",
       "Action": {
         "Method": "click",
@@ -309,9 +288,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[3]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 258,
+            "YMin": 288,
             "XMax": 231,
-            "YMax": 311
+            "YMax": 341
           }
         }
       },
@@ -328,7 +307,7 @@
       ]
     },
     {
-      "Instruction": "We have navigated to Class Registry. Setting checkpointReached to 'class-registry-search'. For step (3), we need to type 'Entity' into the search box, confirm it narrows, then type 'zzzznotaclass' to ",
+      "Instruction": "We are on the Class Registry page. I will type 'Entity' into the search box [24] to filter the grouped list.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "type",
@@ -336,13 +315,13 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search base class, subclass, or key\u2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/input[1]",
+          "Name": "Search base class, subclass, or key…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 840,
-            "YMin": 268,
+            "YMin": 298,
             "XMax": 1260,
-            "YMax": 304
+            "YMax": 334
           }
         }
       },
@@ -353,7 +332,7 @@
       }
     },
     {
-      "Instruction": "The search input currently has 'Entity' in it, and we see the list narrows/expands group headers like '_BaseEntity'. Now to complete step (3) 'class-registry-search', we need to type nonsense like 'zz",
+      "Instruction": "Typing 'Entity' narrowed the list. Now I will type 'zzzznotaclass' into the search box [24] to confirm the 'No registrations match' empty state.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "type",
@@ -361,13 +340,13 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search base class, subclass, or key\u2026",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/input[1]",
+          "Name": "Search base class, subclass, or key…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/input[1]",
           "BoundingBox": {
             "XMin": 840,
-            "YMin": 268,
+            "YMin": 298,
             "XMax": 1260,
-            "YMax": 304
+            "YMax": 334
           }
         }
       },
@@ -378,7 +357,7 @@
       }
     },
     {
-      "Instruction": "The empty state 'No registrations match \"zzzznotaclass\"' is clearly visible, completing checkpoint 3 (class-registry-search). Now proceeding to checkpoint 4 (class-registry-expand): clear search or ty",
+      "Instruction": "The 'No registrations match “zzzznotaclass”' empty state is visible, completing the class-registry-search checkpoint. Now I will click the Clear button [25] to reset the search so I can expand and col",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -387,12 +366,12 @@
         "Target": {
           "Role": "button",
           "Name": "Clear",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-class-registry-inspector[1]/div[1]/div[1]/div[4]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 1230,
-            "YMin": 275,
+            "YMin": 305,
             "XMax": 1252,
-            "YMax": 297
+            "YMax": 327
           }
         }
       },
@@ -406,7 +385,7 @@
       ]
     },
     {
-      "Instruction": "We cleared the search input, so the group headers are visible again. Now to complete step (4) class-registry-expand: expand a base-class group header (e.g. '_BaseEntity') to reveal its registrations t",
+      "Instruction": "The search is cleared and the base-class groups are visible. I will click the first base-class group header ('i' with 920 registrations and overrides) [25] to expand it and reveal its registrations ta",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -414,13 +393,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "_BaseEntity\n713\n662 keys\noverrides",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-class-registry-inspector[1]/div[1]/div[2]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "Name": "i\n920\n874 keys\noverrides",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-class-registry-inspector[1]/div[1]/div[2]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 261,
-            "YMin": 344,
+            "YMin": 374,
             "XMax": 1223,
-            "YMax": 381
+            "YMax": 411
           }
         }
       },
@@ -431,7 +410,7 @@
       }
     },
     {
-      "Instruction": "The '_BaseEntity' header is expanded, revealing the registrations table with KEY, SUBCLASS, PRIORITY, and winner badges. I will set checkpointReached to 'class-registry-expand' on this frame, then col",
+      "Instruction": "The base-class group 'i' is expanded, revealing the registrations table with KEY, SUBCLASS, and PRIORITY columns. This satisfies the class-registry-expand checkpoint. I will now click the group header",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -439,13 +418,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "_BaseEntity\n713\n662 keys\noverrides",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-class-registry-inspector[1]/div[1]/div[2]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "Name": "i\n920\n874 keys\noverrides",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-class-registry-inspector[1]/div[1]/div[2]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 261,
-            "YMin": 344,
+            "YMin": 374,
             "XMax": 1223,
-            "YMax": 381
+            "YMax": 411
           }
         }
       },
@@ -456,7 +435,7 @@
       }
     },
     {
-      "Instruction": "Checkpoint (4) class-registry-expand was verified when _BaseEntity was expanded (and collapsed). Now proceeding to checkpoint (5) event-monitor-controls: click 'Event Monitor' in the left sub-navigati",
+      "Instruction": "The base-class group 'i' is now collapsed. Next, I will click 'Event Monitor' [12] in the left sub-navigation to proceed to the event-monitor-controls checkpoint.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=classes",
       "Action": {
         "Method": "click",
@@ -468,9 +447,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[2]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 203,
+            "YMin": 233,
             "XMax": 231,
-            "YMax": 256
+            "YMax": 286
           }
         }
       },
@@ -484,7 +463,7 @@
       }
     },
     {
-      "Instruction": "We are on Event Monitor and set checkpointReached to 'event-monitor-controls'. We see status LIVE with 14 TOTAL CAPTURED. Now we need to click 'Pause' [19], confirm status becomes PAUSED (and button c",
+      "Instruction": "We are on Event Monitor, which shows 'LIVE' and '27 TOTAL CAPTURED'. I will click 'Pause capture' [20] to verify it switches to PAUSED with a 'Resume' button.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -493,13 +472,13 @@
         "Target": {
           "Role": "button",
           "Name": "Pause capture",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "Scope": "region:Event monitor",
           "BoundingBox": {
-            "XMin": 1072,
-            "YMin": 176,
-            "XMax": 1152,
-            "YMax": 210
+            "XMin": 1068,
+            "YMin": 206,
+            "XMax": 1151,
+            "YMax": 240
           }
         }
       },
@@ -507,10 +486,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=events"
-      }
+      },
+      "CheckpointsSeen": [
+        "class-registry-expand"
+      ]
     },
     {
-      "Instruction": "The status is now PAUSED and the button shows 'Resume'. I will click 'Resume capture' [19], then click 'Clear all captured events' [20] to complete the event-monitor-controls sequence.",
+      "Instruction": "The Event Monitor status is now PAUSED and the button shows Resume. I will click 'Resume capture' [20] to return to LIVE, and then click 'Clear all captured events' [21] to reset the buffered count, c",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -519,13 +501,13 @@
         "Target": {
           "Role": "button",
           "Name": "Resume capture",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "Scope": "region:Event monitor",
           "BoundingBox": {
-            "XMin": 1057,
-            "YMin": 176,
-            "XMax": 1152,
-            "YMax": 210
+            "XMin": 1051,
+            "YMin": 206,
+            "XMax": 1151,
+            "YMax": 240
           }
         }
       },
@@ -536,7 +518,7 @@
       }
     },
     {
-      "Instruction": "The status is now PAUSED and the button shows 'Resume'. I will click 'Resume capture' [19], then click 'Clear all captured events' [20] to complete the event-monitor-controls sequence.",
+      "Instruction": "The Event Monitor status is now PAUSED and the button shows Resume. I will click 'Resume capture' [20] to return to LIVE, and then click 'Clear all captured events' [21] to reset the buffered count, c",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -545,13 +527,13 @@
         "Target": {
           "Role": "button",
           "Name": "Clear all captured events",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-event-monitor[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[2]",
           "Scope": "region:Event monitor",
           "BoundingBox": {
-            "XMin": 1164,
-            "YMin": 176,
+            "XMin": 1163,
+            "YMin": 206,
             "XMax": 1247,
-            "YMax": 210
+            "YMax": 240
           }
         }
       },
@@ -561,7 +543,7 @@
       }
     },
     {
-      "Instruction": "Event Monitor pause, resume, and clear controls have all been demonstrated and verified. Now moving to checkpoint (6) lazy-loading-filter by clicking 'Lazy Loading' in the sub-nav.",
+      "Instruction": "Event Monitor is back to LIVE and the buffer is cleared (0 / 500 IN BUFFER), completing event-monitor-controls. Now I will click 'Lazy Loading' [14] in the left sub-navigation.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=events",
       "Action": {
         "Method": "click",
@@ -573,9 +555,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[4]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 313,
+            "YMin": 343,
             "XMax": 231,
-            "YMax": 366
+            "YMax": 396
           }
         }
       },
@@ -586,10 +568,13 @@
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy"
-      }
+      },
+      "CheckpointsSeen": [
+        "event-monitor-controls"
+      ]
     },
     {
-      "Instruction": "We are now on Lazy Loading page. I will set checkpointReached to 'lazy-loading-filter' on this step. Then I will click through the filter pills ('Loaded', 'Not loaded', 'All') to test filtering chunk ",
+      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
       "Action": {
         "Method": "click",
@@ -597,13 +582,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Loaded\n0",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-lazy-module-status[1]/div[1]/div[2]/button[2]",
+          "Name": "Loaded\n2",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-lazy-module-status[1]/div[1]/div[2]/button[2]",
           "BoundingBox": {
-            "XMin": 341,
-            "YMin": 344,
-            "XMax": 454,
-            "YMax": 373
+            "XMin": 340,
+            "YMin": 375,
+            "XMax": 455,
+            "YMax": 404
           }
         }
       },
@@ -614,7 +599,55 @@
       }
     },
     {
-      "Instruction": "We clicked 'Loaded' filter pill, which showed 'No chunks match the current filter.' because 0 chunks are loaded. Now clicking 'All' [20] or 'Not loaded' to complete the filter demonstration, then movi",
+      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not loaded\n28",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-lazy-module-status[1]/div[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 461,
+            "YMin": 375,
+            "XMax": 605,
+            "YMax": 404
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "All\n30",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-lazy-module-status[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 375,
+            "XMax": 334,
+            "YMax": 404
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are on Lazy Loading showing the progress bar (7%, 2 of 30 chunks loaded) and the chunk grid. I will click the 'Loaded', 'Not loaded', and 'All' filter pills to verify filtering, signal the lazy-loa",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy",
       "Action": {
         "Method": "click",
@@ -626,23 +659,22 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[5]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 368,
+            "YMin": 398,
             "XMax": 231,
-            "YMax": 421
+            "YMax": 451
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=lazy"
+        "ReadyBeacon": false
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
       }
     },
     {
-      "Instruction": "We are now on Settings Explorer. I will set checkpointReached to 'settings-explorer-scope'. Then I will click the 'Instance Configurations' tab [21] to switch scope, and click a setting row to open it",
+      "Instruction": "We are on Settings Explorer, which opened on 'User Settings' with a table. Next, I will click the 'Instance Configurations' tab [22] to switch scope.",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
       "Action": {
         "Method": "click",
@@ -651,37 +683,12 @@
         "Target": {
           "Role": "button",
           "Name": "Instance Configurations\n37",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-settings-explorer[1]/div[1]/div[1]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-settings-explorer[1]/div[1]/div[1]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 417,
-            "YMin": 254,
-            "XMax": 642,
-            "YMax": 281
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
-      }
-    },
-    {
-      "Instruction": "I have switched to the 'Instance Configurations' tab on Settings Explorer. Now I will click a setting row (e.g. element [23] 'BizApps.BusinessTimeZone') to open its detail panel, and then click 'App S",
-      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "td",
-          "Name": "BizApps.BusinessTimeZone\nBizApps \u00b7 Business time zone",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-settings-explorer[1]/div[1]/div[2]/div[1]/table[1]/tbody[1]/tr[1]/td[1]",
-          "BoundingBox": {
-            "XMin": 240,
-            "YMin": 328,
-            "XMax": 1025,
-            "YMax": 378
+            "XMin": 425,
+            "YMin": 284,
+            "XMax": 663,
+            "YMax": 311
           }
         }
       },
@@ -691,13 +698,36 @@
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
       },
       "CheckpointsSeen": [
-        "class-registry-expand",
-        "event-monitor-controls",
         "lazy-loading-filter"
       ]
     },
     {
-      "Instruction": "I have switched to the 'Instance Configurations' tab on Settings Explorer. Now I will click a setting row (e.g. element [23] 'BizApps.BusinessTimeZone') to open its detail panel, and then click 'App S",
+      "Instruction": "We switched to the 'Instance Configurations' tab on Settings Explorer. Next, I will click a setting row ('Diagnostics.Capture.Enabled' [27]) to open its detail panel showing the full key/value, comple",
+      "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "td",
+          "Name": "Diagnostics.Capture.Enabled\nDiagnostics · Enable Diagnostic Session Capture",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-settings-explorer[1]/div[1]/div[2]/div[1]/table[1]/tbody[1]/tr[2]/td[1]",
+          "BoundingBox": {
+            "XMin": 240,
+            "YMin": 409,
+            "XMax": 1018,
+            "YMax": 459
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
+      }
+    },
+    {
+      "Instruction": "The detail panel for Diagnostics.Capture.Enabled is now open on the right showing its full key, type, and value ('true'), completing settings-explorer-scope. Next, I will click 'App State' [16] in the",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=settings",
       "Action": {
         "Method": "click",
@@ -709,22 +739,26 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[6]",
           "BoundingBox": {
             "XMin": 8,
-            "YMin": 423,
+            "YMin": 453,
             "XMax": 231,
-            "YMax": 490
+            "YMax": 520
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=settings"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/admin/Developer%20Tools?section=app-state"
-      }
+      },
+      "CheckpointsSeen": [
+        "settings-explorer-scope"
+      ]
     },
     {
-      "Instruction": "We have reached the App State inspector (checkpoint 8: app-state-inspector). I will set checkpointReached to 'app-state-inspector'. To complete the inspector instructions, I will switch tabs to 'Provi",
+      "Instruction": "We are on App State Inspector, which shows the section tab-nav and a read-only JSON snapshot for 'Current User'. I will click the 'Provider' tab [24] to switch sections and confirm the section title a",
       "UrlBefore": "http://localhost:4200/app/admin/Developer%20Tools?section=app-state",
       "Action": {
         "Method": "click",
@@ -733,13 +767,13 @@
         "Target": {
           "Role": "tab",
           "Name": "Provider",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-app-state-inspector[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-dev-tools-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-app-state-inspector[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-tab-nav[1]/div[1]/button[2]",
           "Scope": "region:App State inspector",
           "BoundingBox": {
-            "XMin": 528,
-            "YMin": 246,
-            "XMax": 626,
-            "YMax": 276
+            "XMin": 498,
+            "YMin": 276,
+            "XMax": 599,
+            "YMax": 306
           }
         }
       },
@@ -758,7 +792,6 @@
     }
   ],
   "EndCheckpoints": [
-    "settings-explorer-scope",
     "app-state-inspector"
   ]
 }

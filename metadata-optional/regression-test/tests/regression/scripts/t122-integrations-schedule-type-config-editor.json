@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "cbb0da31",
-  "RecordedAt": "2026-11-22T00:01:28.958Z",
+  "RecordedAt": "2026-12-02T08:15:46.104Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Open the application switcher dropdown to switch to Integrations.",
+      "Instruction": "Click the application switcher dropdown next to the logo to find and open the Integrations application.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,12 +22,12 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -42,7 +42,7 @@
       }
     },
     {
-      "Instruction": "The application launcher dialog is open with a search box 'Find an app...'. I can select Integrations directly from element [37] or type into the search box.",
+      "Instruction": "The application switcher is open and 'Integrations' is visible under RECENT (element [4]). I will click it to open the Integrations application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +51,13 @@
         "Target": {
           "Role": "link",
           "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[33]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
-            "XMin": 788,
-            "YMin": 1057,
-            "XMax": 1063,
-            "YMax": 1135
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
           }
         }
       },
@@ -71,7 +71,32 @@
       }
     },
     {
-      "Instruction": "I am in Integrations application Overview tab. I need to navigate to 'Schedules' section. Element [6] is the 'Schedules' tab.",
+      "Instruction": "We are in the Integrations application on the Overview tab. 'Schedules' is likely under the 'More navigation items' menu (element [5]). I will click it.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 562,
+            "YMin": 13,
+            "XMax": 679,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
+      }
+    },
+    {
+      "Instruction": "The More navigation menu is open and 'Schedules' is visible as element [7]. I will click it to navigate to the Schedules section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -80,12 +105,12 @@
         "Target": {
           "Role": "link",
           "Name": "Schedules",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 656,
-            "YMin": 13,
-            "XMax": 780,
-            "YMax": 46
+            "XMin": 563,
+            "YMin": 98,
+            "XMax": 761,
+            "YMax": 136
           }
         }
       },
@@ -99,7 +124,7 @@
       }
     },
     {
-      "Instruction": "I have navigated to Schedules tab. Now I need to turn on the 'Auto-sync' toggle (element index 12) so schedule config controls become visible.",
+      "Instruction": "We are on the Integration Schedules page and see the 'File Feed' schedule card with the 'Auto-sync' toggle currently off. I will click the Auto-sync switch (element [12]) to turn it on and reveal the ",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -109,9 +134,9 @@
           "Role": "switch",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[1]/label[1]/button[1]",
           "BoundingBox": {
-            "XMin": 400,
+            "XMin": 403,
             "YMin": 214,
-            "XMax": 440,
+            "XMax": 443,
             "YMax": 236
           }
         }
@@ -123,7 +148,7 @@
       }
     },
     {
-      "Instruction": "Auto-sync toggle is now ON. The type pills (Manual, Interval, Cron) are visible. I will click the 'Interval' pill (element [14]).",
+      "Instruction": "Auto-sync is now enabled and the schedule type pills (Manual, Interval, Cron) are visible. I will click the 'Interval' pill (element [14]) to verify the interval presets and custom-minutes input appea",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -134,9 +159,9 @@
           "Name": "Interval",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/button[2]",
           "BoundingBox": {
-            "XMin": 399,
+            "XMin": 400,
             "YMin": 251,
-            "XMax": 467,
+            "XMax": 468,
             "YMax": 275
           }
         }
@@ -148,7 +173,7 @@
       }
     },
     {
-      "Instruction": "Clicked 'Interval' pill, confirming interval presets (5m, 15m, 30m, 1h, 6h, 12h, 24h) and custom min input appeared. Now clicking 'Cron' pill (element index 15).",
+      "Instruction": "The Interval pill is selected and the interval preset buttons (5m, 15m, 30m, 1h, 6h, 12h, 24h) plus the 'Custom min' input are visible. Next, I will click the 'Cron' pill (element [15]) to reveal the ",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -159,9 +184,9 @@
           "Name": "Cron",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/button[3]",
           "BoundingBox": {
-            "XMin": 471,
+            "XMin": 472,
             "YMin": 251,
-            "XMax": 525,
+            "XMax": 526,
             "YMax": 275
           }
         }
@@ -173,7 +198,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'Every hour' preset button to populate the cron expression input and display its human-readable description.",
+      "Instruction": "The Cron pill is selected and the cron presets ('Every hour', 'Every 6 hours', 'Daily midnight', 'Weekdays 9am') and cron expression input are visible. I will now click the 'Every hour' preset button ",
       "UrlBefore": "http://localhost:4200/app/integrations/Schedules",
       "Action": {
         "Method": "click",
@@ -184,9 +209,9 @@
           "Name": "Every hour",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-schedules[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 325,
+            "XMin": 326,
             "YMin": 290,
-            "XMax": 409,
+            "XMax": 410,
             "YMax": 314
           }
         }

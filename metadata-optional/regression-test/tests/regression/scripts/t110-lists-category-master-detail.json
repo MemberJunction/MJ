@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "fd41bcc0",
-  "RecordedAt": "2026-11-13T09:04:36.000Z",
+  "RecordedAt": "2026-12-02T08:12:12.741Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "I am on the Home page. I need to open the application switcher dropdown next to the logo to select the Lists application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -27,7 +27,7 @@
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open and the 'Lists' app is visible in the grid (element index 17 or button index 66). I will click on the 'Lists' app.",
+      "Instruction": "The application switcher is open and 'Lists' is visible. Clicking 'Lists' to open the Lists application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Lists",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[10]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 574,
+            "YMin": 186,
             "XMax": 492,
-            "YMax": 652
+            "YMax": 265
           }
         }
       },
@@ -71,7 +68,32 @@
       }
     },
     {
-      "Instruction": "The Lists app is loaded. Now I need to open the 'Categories' section in its top/left nav, which is element index 6.",
+      "Instruction": "We are in the Lists application. The top navigation shows Lists, Refreshes, Operations, and 'More 2'. I will click 'More navigation items' (index 6) to find and open the Categories section.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 598,
+            "YMin": 13,
+            "XMax": 715,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'More 2' dropdown is open and 'Categories' is visible at index 8. Clicking it to open the Categories section.",
       "UrlBefore": "http://localhost:4200/app/lists/Lists",
       "Action": {
         "Method": "click",
@@ -80,12 +102,12 @@
         "Target": {
           "Role": "link",
           "Name": "Categories",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 627,
-            "YMin": 13,
-            "XMax": 756,
-            "YMax": 46
+            "XMin": 581,
+            "YMin": 98,
+            "XMax": 779,
+            "YMax": 136
           }
         }
       },
@@ -99,7 +121,7 @@
       }
     },
     {
-      "Instruction": "I have navigated to the Categories section in the Lists app. Now I will click the 'Meetings' category node in the left tree panel to populate the Category Details panel on the right.",
+      "Instruction": "We are on the List Categories page. The left 'Categories' tree panel shows 'Companies' (index 13) and 'My Employees' (index 14). Clicking 'Companies' to view its details in the right-hand panel.",
       "UrlBefore": "http://localhost:4200/app/lists/Categories",
       "Action": {
         "Method": "click",
@@ -107,13 +129,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "treeitem",
-          "Name": "Meetings - 1 lists",
+          "Name": "Companies - 0 lists",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-categories-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 48,
             "YMin": 224,
             "XMax": 632,
-            "YMax": 257
+            "YMax": 258
           }
         }
       },

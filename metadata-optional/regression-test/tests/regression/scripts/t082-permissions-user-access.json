@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "ef35896e",
-  "RecordedAt": "2026-11-23T06:12:39.983Z",
+  "RecordedAt": "2026-12-02T08:00:07.476Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are currently on the 'User Access' tab of the Permissions app. The 'User Access Report' surface is fully rendered with a 'User:' picker dropdown pre-selected to `cu-t082@regression.test`, displayin",
+      "Instruction": "The Permissions app is already open on the User Access tab, showing the User Access Report with the auto-selected user cu-t082@regression.test and '733 permissions across 3 domains' with collapsible d",
       "UrlBefore": "http://localhost:4200/app/permissions",
       "Action": {
         "Method": "select",
-        "Text": "%authUsername% \u2014 %authUsername%",
+        "Text": "%authUsername% — %authUsername%",
         "Target": {
           "Role": "combobox",
           "Name": "User:",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/select[1]",
           "BoundingBox": {
             "XMin": 24,
-            "YMin": 197,
+            "YMin": 196,
             "XMax": 1256,
-            "YMax": 235
+            "YMax": 234
           }
         }
       },
@@ -41,7 +41,7 @@
       ]
     },
     {
-      "Instruction": "The user was changed to '%authUsername% \u2014 %authUsername%' (or we selected it from options), satisfying access-switch-user. Next, we need to expand a domain accordion panel (or collapse one). In the sc",
+      "Instruction": "The User: dropdown now shows '%authUsername% — %authUsername%' and the report updated, completing the 'access-switch-user' checkpoint. Next, I will click the 'Application Roles' domain accordion panel",
       "UrlBefore": "http://localhost:4200/app/permissions",
       "Action": {
         "Method": "click",
@@ -49,13 +49,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Entity Permissions\n662",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
+          "Name": "Application Roles\n49",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 25,
-            "YMin": 319,
+            "YMin": 372,
             "XMax": 1219,
-            "YMax": 355
+            "YMax": 409
           }
         }
       },
@@ -63,35 +63,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/permissions"
-      }
-    },
-    {
-      "Instruction": "Entity Permissions is now expanded showing the table with Resource, Type, Actions, Effect. Now I will click the header again to collapse it, completing sub-action (3).",
-      "UrlBefore": "http://localhost:4200/app/permissions",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Entity Permissions\n662",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[1]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 25,
-            "YMin": 319,
-            "XMax": 1219,
-            "YMax": 355
-          }
-        }
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/permissions"
-      }
+      "CheckpointsSeen": [
+        "access-switch-user"
+      ]
     },
     {
-      "Instruction": "We need to collapse the expanded panel 'Query Permissions'. Currently 'Query Permissions' is expanded. Clicking on element [18] (Query Permissions button) will collapse it.",
+      "Instruction": "The 'Application Roles' domain accordion panel is now expanded, revealing the permissions table with Resource, Type, Actions, and Effect (ALLOW) columns. I will click the 'Application Roles' panel hea",
       "UrlBefore": "http://localhost:4200/app/permissions",
       "Action": {
         "Method": "click",
@@ -99,13 +77,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Query Permissions\n3",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[4]/div[1]/div[1]/button[1]",
+          "Name": "Application Roles\n49",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 25,
-            "YMin": 483,
+            "YMin": 372,
             "XMax": 1219,
-            "YMax": 520
+            "YMax": 409
           }
         }
       },
@@ -125,8 +103,5 @@
       "UrlPattern": "http://localhost:4200/app/permissions",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "access-switch-user"
   ]
 }

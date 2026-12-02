@@ -1,0 +1,459 @@
+{
+  "TestId": "B759BB16-8968-4179-A41B-1ECB7C93D2B1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "db91ff52",
+  "RecordedAt": "2026-12-02T09:00:46.331Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are on Version History -> Labels. Starting checkpoint 1 (view-toggle): clicking List view button [16] to switch to list view.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 192,
+            "XMax": 1252,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "List view is now active (the list icon is highlighted), though because there are 0 labels the empty state is shown instead of table headers. Now switching back to Card view [15] to complete the view-t",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Card view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1194,
+            "YMin": 192,
+            "XMax": 1222,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "Card view is now active. Moving to checkpoint 2 (search-narrows): typing 'zzzqqx' into the search labels box [13] to observe the no-results state.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzqqx",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search labels by name, description, or entity...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 849,
+            "YMin": 195,
+            "XMax": 1051,
+            "YMax": 218
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "The search for 'zzzqqx' narrowed the view to 'No labels found' with a 'Reset filters' button [17]. Clicking 'Reset filters' to return to the base state and marking checkpoint 'search-narrows' as reach",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-empty-state[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 564,
+            "YMin": 562,
+            "XMax": 716,
+            "YMax": 606
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "The search has been reset and we are back to the base empty state. Now moving to checkpoint 3 (filter-popover): clicking the Filters button [14] to open the filter popover.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 190,
+            "XMax": 1178,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "The filter popover is open showing Scope and Status filters. Marking checkpoint 'filter-popover' as reached and clicking the Status combobox [19] to select a value.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Status",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[2]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 362,
+            "XMax": 1161,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown only shows 'All Statuses'. Let's click the Scope combobox [18] to see if it has options we can select.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Scope",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 290,
+            "XMax": 1161,
+            "YMax": 328
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "Both Scope and Status dropdowns only contain 'All Scopes' and 'All Statuses' since there are 0 labels. Clicking 'Reset filters' [20] to clear/close the filters, then we will proceed to column-sort in ",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 425,
+            "XMax": 1161,
+            "YMax": 454
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "Filters have been reset. Now moving to checkpoint 4 (column-sort): clicking 'List view' [16] to switch to the table layout.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 192,
+            "XMax": 1252,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "There are currently 0 labels, so list view does not render table column headers. Let's click 'Create Label' [12] to see if we can create a label and then test column-sort.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1124,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      },
+      "CheckpointsSeen": [
+        "view-toggle",
+        "search-narrows",
+        "filter-popover"
+      ]
+    },
+    {
+      "Instruction": "We are in Step 1 (Entity) of the Create Version Label wizard. Let's select 'MJ_BizApps_Accounting: Currencies' [23] since it is seeded via metadata and should have records.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MJ_BizApps_Accounting: Currencies\nISO-4217 currency reference data owned by BizAppsAccounting; seeded via metadata",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[2]/div[4]",
+          "BoundingBox": {
+            "XMin": 365,
+            "YMin": 483,
+            "XMax": 915,
+            "YMax": 543
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "We are in Step 2 (Records) of the Create Version Label wizard. Selecting 'Australian Dollar' [24] and clicking 'Continue' [23] to proceed to Step 3 (Details).",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Australian Dollar",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[3]/div[1]",
+          "BoundingBox": {
+            "XMin": 365,
+            "YMin": 300,
+            "XMax": 915,
+            "YMax": 341
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "We are in Step 2 (Records) of the Create Version Label wizard. Selecting 'Australian Dollar' [24] and clicking 'Continue' [23] to proceed to Step 3 (Details).",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Continue",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[4]/button[1]",
+          "BoundingBox": {
+            "XMin": 795,
+            "YMin": 603,
+            "XMax": 916,
+            "YMax": 639
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are in Step 3 (Details) of the Create Version Label wizard with Label Name pre-filled as 'Australian Dollar v1.0'. Clicking 'Create Label' [22] to save the label.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[5]/button[1]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 561,
+            "XMax": 508,
+            "YMax": 599
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "The label was successfully created. Clicking 'Done' [19] to close the modal and return to the Version Labels list view.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Done",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 603,
+            "YMin": 469,
+            "XMax": 678,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "We are on the Version Labels list view with 1 label ('Australian Dollar v1.0') and sortable column headers visible (NAME, ENTITY, STATUS, ITEMS, CREATED). Clicking 'NAME' [17] to sort by Name and veri",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/span[2]",
+          "BoundingBox": {
+            "XMin": 81,
+            "YMin": 390,
+            "XMax": 797,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    },
+    {
+      "Instruction": "Clicking 'NAME' [17] showed the ascending sort indicator (blue up-arrow). Clicking 'NAME' [17] again to toggle the sort direction to descending, and marking the 'column-sort' checkpoint as reached.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/span[2]",
+          "BoundingBox": {
+            "XMin": 81,
+            "YMin": 390,
+            "XMax": 797,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/version-history",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "column-sort"
+  ]
+}

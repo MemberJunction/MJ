@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "fd1e96c7",
-  "RecordedAt": "2026-11-22T18:56:43.351Z",
+  "RecordedAt": "2026-12-02T08:26:26.563Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the application switcher dropdown next to the logo (or click on the app dropdown) to switch to the Routines app. Looking at element [1] 'Switch application \u2014 current: Home', I will clic",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher dropdown button next to the logo to find and switch to the Routines app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open and the 'Find an app...' input field is focused (or element [45] 'Routines' link exists in the DOM). I can click on Routines directly (element [45]) or type 'Ro",
+      "Instruction": "The application switcher modal is open and 'Routines' is visible under RECENT at index [4]. Click it to switch to the Routines app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Routines",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[41]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 1321,
-            "XMax": 778,
-            "YMax": 1399
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
           }
         }
       },
@@ -71,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We switched to Routines app. Checkpoint (1) routine-run-history specifies: 'if at least one routine card is present, click its run-history icon... (if there are no routine cards at all, that is accept",
+      "Instruction": "We are in the Routines app and the list is empty ('0 of 0 routines', 'No Routines Yet'). Per the instructions, if there are no routine cards at all, that is acceptable for routine-run-history. I will ",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "type",
@@ -82,9 +79,9 @@
           "Name": "Search routines...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 909,
+            "XMin": 927,
             "YMin": 194,
-            "XMax": 1132,
+            "XMax": 1129,
             "YMax": 217
           }
         }
@@ -99,7 +96,7 @@
       ]
     },
     {
-      "Instruction": "Now I need to click the 'Filters' popover (element [11]) to test opening the filters dropdown.",
+      "Instruction": "We are in the Routines app and the list is empty ('0 of 0 routines', 'No Routines Yet'). Per the instructions, if there are no routine cards at all, that is acceptable for routine-run-history. I will ",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
@@ -110,7 +107,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1157,
+            "XMin": 1154,
             "YMin": 188,
             "XMax": 1256,
             "YMax": 222
@@ -119,12 +116,11 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The filters popover is open. I will click on the status combobox (element [13] 'All statuses') to change status filter, then click 'Reset filters' (element [14]), and clear the search box.",
+      "Instruction": "The Filters popover is open with the Status combobox [14] showing 'All statuses'. Click it to open the status options.",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
@@ -132,7 +128,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "combobox",
-          "Name": "All statuses",
+          "Name": "Status",
           "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
@@ -150,7 +146,7 @@
       }
     },
     {
-      "Instruction": "I need to select an option from the Status dropdown (e.g. 'Active', element [16]), then click 'Reset filters' (element [14]) to complete sub-action (2).",
+      "Instruction": "The Status dropdown is open. Click 'Active' [17] to select a status other than 'All statuses'.",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
@@ -160,6 +156,7 @@
           "Role": "option",
           "Name": "Active",
           "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Status",
           "BoundingBox": {
             "XMin": 954,
             "YMin": 368,
@@ -175,7 +172,7 @@
       }
     },
     {
-      "Instruction": "I need to select an option from the Status dropdown (e.g. 'Active', element [16]), then click 'Reset filters' (element [14]) to complete sub-action (2).",
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
@@ -187,35 +184,10 @@
           "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 1128,
-            "YMin": 352,
+            "XMin": 1125,
+            "YMin": 358,
             "XMax": 1239,
-            "YMax": 381
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "I need to pick a Status (e.g., Active) from the dropdown list. But wait, in the current screenshot the dropdown options closed or need to be opened again. Let's click on the combobox 'All statuses' (o",
-      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "combobox",
-          "Name": "All statuses",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
-          "Scope": "dialog:Filters",
-          "BoundingBox": {
-            "XMin": 953,
-            "YMin": 289,
-            "XMax": 1239,
-            "YMax": 327
+            "YMax": 387
           }
         }
       },
@@ -226,57 +198,7 @@
       }
     },
     {
-      "Instruction": "The status dropdown is currently open showing options: 'All statuses', 'Active', 'Paused', 'Disabled'. I will click 'Active' (element [16]), then click 'Reset filters' (element [14]), and clear the se",
-      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "option",
-          "Name": "Active",
-          "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 954,
-            "YMin": 368,
-            "XMax": 1238,
-            "YMax": 404
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
-      }
-    },
-    {
-      "Instruction": "The status dropdown is currently open showing options: 'All statuses', 'Active', 'Paused', 'Disabled'. I will click 'Active' (element [16]), then click 'Reset filters' (element [14]), and clear the se",
-      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Reset filters",
-          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
-          "Scope": "dialog:Filters",
-          "BoundingBox": {
-            "XMin": 1128,
-            "YMin": 352,
-            "XMax": 1239,
-            "YMax": 381
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The status dropdown is currently open showing options: 'All statuses', 'Active', 'Paused', 'Disabled'. I will click 'Active' (element [16]), then click 'Reset filters' (element [14]), and clear the se",
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "click",
@@ -287,9 +209,9 @@
           "Name": "Search routines...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 909,
+            "XMin": 901,
             "YMin": 194,
-            "XMax": 1132,
+            "XMax": 1103,
             "YMax": 217
           }
         }
@@ -300,7 +222,7 @@
       }
     },
     {
-      "Instruction": "The status dropdown is currently open showing options: 'All statuses', 'Active', 'Paused', 'Disabled'. I will click 'Active' (element [16]), then click 'Reset filters' (element [14]), and clear the se",
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "keypress",
@@ -312,7 +234,7 @@
       }
     },
     {
-      "Instruction": "In the previous batch, clicking 'Active' selected Active status, then clicking 'Reset filters' reset the filters popover, and typing selected the search box text. Now we just need to press Backspace t",
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
       "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
       "Action": {
         "Method": "keypress",
@@ -320,8 +242,7 @@
       },
       "Precondition": {
         "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+        "ReadyBeacon": false
       }
     }
   ],

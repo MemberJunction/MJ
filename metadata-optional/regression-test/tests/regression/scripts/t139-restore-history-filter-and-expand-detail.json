@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "f1a1abd9",
-  "RecordedAt": "2026-11-13T09:11:19.821Z",
+  "RecordedAt": "2026-12-02T08:28:48.514Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the application switcher dropdown to locate the Version History app.",
+      "Instruction": "We are on the Home page. The Interactive Elements list shows [49] button 'Version History'. Clicking it will open the Version History app.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "Name": "Version History",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[35]",
           "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 168,
-            "YMax": 48
+            "XMin": 646,
+            "YMin": 1357,
+            "XMax": 916,
+            "YMax": 1444
           }
         }
       },
@@ -38,40 +38,36 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/home/Home"
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
       }
     },
     {
-      "Instruction": "The application launcher dialog is open. I need to select 'Version History'. I can type 'Version History' into the 'Find an app...' textbox [index 2].",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Instruction": "We are in the Version History app on the Labels tab. Restore History is likely under the 'More navigation items' menu ([5]) in the top bar. Let's click it.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
       "Action": {
-        "Method": "type",
-        "Text": "Version History",
-        "PressEnter": true,
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
         "Target": {
-          "Role": "textbox",
-          "Name": "Find an app",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
-          "Scope": "dialog:Application launcher",
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 256,
-            "YMin": 113,
-            "XMax": 1000,
-            "YMax": 135
+            "XMin": 556,
+            "YMin": 13,
+            "XMax": 673,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/version-history/Labels"
       }
     },
     {
-      "Instruction": "I am in the Version History application. Now I need to navigate to 'Restore History' in the navigation bar at the top.",
+      "Instruction": "The 'More 2' dropdown is open, showing 'Restore History' ([6]). Clicking it will navigate to Restore History.",
       "UrlBefore": "http://localhost:4200/app/version-history/Labels",
       "Action": {
         "Method": "click",
@@ -80,12 +76,12 @@
         "Target": {
           "Role": "link",
           "Name": "Restore History",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 546,
-            "YMin": 13,
-            "XMax": 705,
-            "YMax": 46
+            "XMin": 557,
+            "YMin": 60,
+            "XMax": 760,
+            "YMax": 98
           }
         }
       },
@@ -99,7 +95,7 @@
       }
     },
     {
-      "Instruction": "I need to open the Filters popover to check its status chips, confirm four KPI cards (Total Restores, Successful, Failed, Partial), confirm empty state (since 0 restores exist), and test status filter",
+      "Instruction": "We are on the Restore History page. I can see the four KPI cards (Total Restores, Successful, Failed, Partial) and the empty state ('No restore operations found'). Next, I will click the 'Filters' but",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",
@@ -110,7 +106,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-restore-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1157,
+            "XMin": 1154,
             "YMin": 188,
             "XMax": 1256,
             "YMax": 222
@@ -124,7 +120,7 @@
       }
     },
     {
-      "Instruction": "Clicking the 'Complete' filter chip to apply a status filter and confirm the list/UI responds.",
+      "Instruction": "The Filters popover is open showing status chips (All, Complete, Error, Partial) and Reset filters. I will click 'Complete' ([14]) to apply a status filter and confirm the list responds.",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",
@@ -136,9 +132,9 @@
           "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[2]/button[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
-            "XMin": 980,
+            "XMin": 971,
             "YMin": 289,
-            "XMax": 1077,
+            "XMax": 1073,
             "YMax": 318
           }
         }

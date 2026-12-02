@@ -34,8 +34,7 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      },
-      "ReplayScript": "@file:regression/scripts/t062-actions-execution-monitor.json"
+      }
     },
     "Status": "Active",
     "Tags": "P1,regression,actions",

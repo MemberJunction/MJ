@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "75317739",
-  "RecordedAt": "2026-11-23T06:14:26.778Z",
+  "RecordedAt": "2026-12-02T08:03:49.839Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the 'Chat' card in the 'My applications' section to navigate to the Chat application.",
+      "Instruction": "I am on the Home page. I need to open the application switcher to choose 'Chat'.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Chat",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 82,
-            "YMin": 579,
-            "XMax": 352,
-            "YMax": 665
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
@@ -38,11 +38,40 @@
         "UrlPattern": "http://localhost:4200/"
       },
       "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and 'Chat' is visible at index 6. I will click it to switch to the Chat application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[2]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 201,
+            "XMax": 778,
+            "YMax": 280
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/chat/Conversations"
       }
     },
     {
-      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "Instruction": "We are in the Chat application's Conversations workspace. I will click the message composer box, type 'Hello, what can you help me with?', and press Enter to send it.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
@@ -53,9 +82,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/mj-conversation-empty-state[1]/div[1]/div[1]/div[3]/mj-message-input[1]/div[1]/mj-ai-composer[1]/mj-message-input-box[1]/div[1]/div[1]/mj-mention-editor[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 247,
-            "YMin": 507,
+            "YMin": 506,
             "XMax": 1033,
-            "YMax": 564
+            "YMax": 563
           }
         }
       },
@@ -66,7 +95,7 @@
       }
     },
     {
-      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "Instruction": "We are in the Chat application's Conversations workspace. I will click the message composer box, type 'Hello, what can you help me with?', and press Enter to send it.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "type",
@@ -78,7 +107,7 @@
       }
     },
     {
-      "Instruction": "We are now in the Chat workspace, which shows 'Welcome to Conversations' and a composer box at the bottom ('Type your message to start a new conversation...'). I will click into the composer box, type",
+      "Instruction": "We are in the Chat application's Conversations workspace. I will click the message composer box, type 'Hello, what can you help me with?', and press Enter to send it.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "keypress",

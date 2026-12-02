@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "19d61146",
-  "RecordedAt": "2026-11-23T01:10:35.136Z",
+  "RecordedAt": "2026-12-02T08:47:43.977Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "Clicking the application switcher dropdown next to the logo to select Communication app.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications and switch to Communication.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open with a 'Find an app...' search box focused. I will click or type into 'Communication' or select link 33 / button 90.",
+      "Instruction": "The application switcher is open and Communication is visible under RECENT at index 4. Click it to open the Communication app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Communication",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[29]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 969,
-            "XMax": 778,
-            "YMax": 1047
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
           }
         }
       },
@@ -71,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We are now in the Communication application on the Monitor tab. Goal step 2 is to open its New Communication / New Message section. I will click on 'New Message' (index 3).",
+      "Instruction": "We are in the Communication app. Click 'New Message' (index 3) in the top navigation bar to open the New Communication section.",
       "UrlBefore": "http://localhost:4200/app/communication/Monitor",
       "Action": {
         "Method": "click",
@@ -82,10 +79,10 @@
           "Name": "New Message",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[1]",
           "BoundingBox": {
-            "XMin": 310,
+            "XMin": 319,
             "YMin": 13,
-            "XMax": 463,
-            "YMax": 46
+            "XMax": 475,
+            "YMax": 47
           }
         }
       },
@@ -99,20 +96,20 @@
       }
     },
     {
-      "Instruction": "We are now on the New Communication page. First checkpoint to complete is 'channel-cascade': open the 'Channel' dropdown and confirm it renders/interactive, select a channel and observe the 'Message t",
+      "Instruction": "We are on the New Communication page. I will select 'Gmail' from the Channel dropdown (index 13) to test the channel-cascade checkpoint and see if the Message type dropdown appears/updates.",
       "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
       "Action": {
         "Method": "select",
-        "Text": "SendGrid",
+        "Text": "Gmail",
         "Target": {
           "Role": "combobox",
-          "Name": "Select a channel\u2026\nGmail\nMicrosoft Graph\nSendGrid\nTwilio",
+          "Name": "Select a channel…\nGmail\nMicrosoft Graph\nSendGrid\nTwilio",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/select[1]",
           "BoundingBox": {
             "XMin": 41,
-            "YMin": 217,
+            "YMin": 218,
             "XMax": 843,
-            "YMax": 255
+            "YMax": 256
           }
         }
       },
@@ -123,7 +120,7 @@
       }
     },
     {
-      "Instruction": "We are currently on the page and ready to demonstrate section (2) send-gating. Both 'Preview Audience' and 'Send' buttons in the top right header are disabled. We will type text into From, Subject, an",
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
       "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
       "Action": {
         "Method": "type",
@@ -135,9 +132,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/input[1]",
           "BoundingBox": {
             "XMin": 41,
-            "YMin": 359,
+            "YMin": 289,
             "XMax": 843,
-            "YMax": 398
+            "YMax": 328
           }
         }
       },
@@ -147,37 +144,59 @@
         "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
       },
       "CheckpointsSeen": [
-        "channel-cascade",
-        "send-gating"
+        "channel-cascade"
       ]
     },
     {
-      "Instruction": "Checkpoint 'send-gating' has been observed (Preview Audience and Send remain disabled despite typing into From field). Now setting checkpointReached to 'send-gating', then we will move to 'audience-pi",
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
       "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "type",
+        "Text": "Test Subject",
+        "PressEnter": false,
         "Target": {
-          "Role": "button",
-          "Name": "View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[1]/button[2]",
+          "Role": "textbox",
+          "Name": "Message subject",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/input[2]",
           "BoundingBox": {
-            "XMin": 979,
-            "YMin": 200,
-            "XMax": 1052,
-            "YMax": 228
+            "XMin": 41,
+            "YMin": 361,
+            "XMax": 843,
+            "YMax": 400
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "We need to verify section (3) audience-picker: confirm the audience-source picker renders with selectable options (List, View, Ad-hoc Filter), and if a source is selected confirm a 'Recipient field' t",
+      "Instruction": "Channel 'Gmail' is selected and the Message type dropdown remains hidden (no message types for Gmail). This completes the 'channel-cascade' checkpoint. Next, for 'send-gating', I observe that both 'Pr",
+      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
+      "Action": {
+        "Method": "type",
+        "Text": "Hello, this is a test.",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Hi {{FirstName}},...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[1]/div[2]/textarea[1]",
+          "BoundingBox": {
+            "XMin": 41,
+            "YMin": 433,
+            "XMax": 843,
+            "YMax": 661
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "From, Subject, and Body are filled, and both 'Preview Audience' and 'Send' remain disabled, confirming the 'send-gating' checkpoint. Next, I will click 'Ad-hoc Filter' (index 19) in the Audience panel",
       "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
       "Action": {
         "Method": "click",
@@ -189,9 +208,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[1]/button[3]",
           "BoundingBox": {
             "XMin": 1058,
-            "YMin": 200,
+            "YMin": 201,
             "XMax": 1174,
-            "YMax": 228
+            "YMax": 229
           }
         }
       },
@@ -199,154 +218,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "Feedback asked us to select 'List' or 'View' in the Audience panel (or pick an entity/list/view) to verify if a 'Recipient field' text input appears beneath the picker, then set checkpointReached to '",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "List",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 909,
-            "YMin": 200,
-            "XMax": 973,
-            "YMax": 228
-          }
-        }
       },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "We clicked 'List' and now see the entity picker, list search, and list selection interface under Audience. Let's select 'View' or choose an entity to check for 'Recipient field' or set 'audience-picke",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "View",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[1]/button[2]",
-          "BoundingBox": {
-            "XMin": 979,
-            "YMin": 200,
-            "XMax": 1052,
-            "YMax": 228
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "We need to select an entity that has saved views or lists (e.g., People / MJ_BizApps_Common: People) in the ENTITY dropdown so that an audience list/view item can be selected, causing the 'Recipient f",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "select",
-        "Text": "MJ_BizApps_Common: People",
-        "Target": {
-          "Role": "combobox",
-          "Name": "Committees: Agenda Items\nCommittees: Artifact Types\nCommittees: Artifacts\nCommittees: Attendances\nCommittees: Ballots\nCo",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[2]/select[1]",
-          "BoundingBox": {
-            "XMin": 909,
-            "YMin": 269,
-            "XMax": 1149,
-            "YMax": 307
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "Now that 'MJ_BizApps_Common: People' is selected as the ENTITY under View in the Audience panel, we see views like 'All Active People' and 'All People'. Clicking one of these views will select it, rev",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "div",
-          "Name": "All People\nLIVE\nDefault view of all people",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communications-new-message-resource[1]/div[1]/div[2]/div[2]/div[2]/mj-audience-source-picker[1]/div[1]/div[4]/div[2]",
-          "BoundingBox": {
-            "XMin": 910,
-            "YMin": 428,
-            "XMax": 1222,
-            "YMax": 481
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "We need to verify if a 'Recipient field' input/dropdown rendered below the view options in the Audience panel. Let's scroll down inside the right panel (Audience pane) to bring the lower area of the A",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 216,
-        "PointX": 1062,
-        "PointY": 432
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "We scrolled down inside the views container, but the outer Audience panel itself holds the Recipient field further down. Let's scroll down the Audience panel itself (e.g. at X=800, Y=700) or check ele",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 288,
-        "PointX": 1088,
-        "PointY": 576
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
-    },
-    {
-      "Instruction": "We need to scroll the outer Audience panel down (below the views card and callout banner) to locate the Recipient field. Let's perform a scroll on the outer Audience panel container (e.g. at X=830, Y=",
-      "UrlBefore": "http://localhost:4200/app/communication/New%20Message",
-      "Action": {
-        "Method": "scroll",
-        "DeltaX": 0,
-        "DeltaY": 360,
-        "PointX": 1062,
-        "PointY": 360
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/communication/New%20Message"
-      }
+      "CheckpointsSeen": [
+        "send-gating"
+      ]
     }
   ],
   "GoalPostconditions": [

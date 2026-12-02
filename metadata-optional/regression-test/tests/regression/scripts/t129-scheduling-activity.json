@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "8642444d",
-  "RecordedAt": "2026-11-22T21:12:20.408Z",
+  "RecordedAt": "2026-12-02T08:54:23.993Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "Open the application switcher dropdown to switch to the 'Scheduling' application.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Open the application switcher dropdown next to the logo to switch to the 'Scheduling' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to switch to 'Scheduling'. I can see Scheduling in the interactive elements list (index 32 or 89) or type 'Scheduling' in the search box / scroll down.",
+      "Instruction": "The application switcher is open and 'Scheduling' is visible under RECENT at index 4. Click it to switch to Scheduling.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Scheduling",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[28]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 969,
+            "YMin": 186,
             "XMax": 492,
-            "YMax": 1047
+            "YMax": 265
           }
         }
       },
@@ -71,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We are now in the Scheduling application. The next step is to click the 'Activity' section link in the top nav bar.",
+      "Instruction": "We are in the Scheduling application. Now I need to open the 'Activity' section by clicking the 'Activity' link in the top navigation.",
       "UrlBefore": "http://localhost:4200/app/scheduling/Dashboard",
       "Action": {
         "Method": "click",
@@ -82,10 +79,10 @@
           "Name": "Activity",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
           "BoundingBox": {
-            "XMin": 502,
+            "XMin": 515,
             "YMin": 13,
-            "XMax": 610,
-            "YMax": 46
+            "XMax": 624,
+            "YMax": 47
           }
         }
       },
@@ -99,7 +96,53 @@
       }
     },
     {
-      "Instruction": "We are now on the Activity page of the Scheduling application. The summary cards, Execution Trends chart, and Execution History table are visible. To complete checkpoint (1) 'activity-history', I need",
+      "Instruction": "We are on the Scheduling Activity page showing the job-type summary cards. I need to scroll down to view the Execution Trends chart, time-range chips, and Execution History table.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "The previous Scroll without X/Y did not scroll the inner content pane. I will scroll at X=500, Y=500 with DeltaY=600 to bring the Execution Trends chart, time-range chips, and Execution History table ",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "The page scrolled down and now shows the Execution Trends bar chart. I will scroll down further to bring the Execution History table and time-range chips into view.",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "The Execution History table is visible with Status, Job Name, Started, Duration, and Error columns. I will click the first execution row (index 14) to expand its inline detail area.",
       "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
       "Action": {
         "Method": "click",
@@ -107,13 +150,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "tr",
-          "Name": "Completed\tForms \u2014 Automation Outbox Sweep (every 30 s)\t11/22/26, 9:11 PM\t0s\t-",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-activity-resource[1]/app-scheduling-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/div[2]/table[1]/tbody[1]/tr[1]",
+          "Name": "Completed\n\tForms — Automation Outbox Sweep (every 30 s)\t12/2/26, 8:49 AM\t0s\t-",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-activity-resource[1]/app-scheduling-activity[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/mj-card[2]/div[2]/table[1]/tbody[1]/tr[1]",
           "BoundingBox": {
             "XMin": 25,
-            "YMin": 987,
+            "YMin": 475,
             "XMax": 1255,
-            "YMax": 1028
+            "YMax": 518
           }
         }
       },
@@ -124,12 +167,14 @@
       }
     },
     {
-      "Instruction": "The execution row is expanded showing fields like Started, Completed, Duration, Status, and buttons 'Open Run Record' and 'Open Job'. Checkpoint (1) 'activity-history' is fulfilled. Now I need to emit",
+      "Instruction": "The first execution row is expanded, showing the inline detail area with Started, Completed, Duration, Status, 'Open Run Record', and 'Open Job' buttons. This completes the 'activity-history' checkpoi",
       "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
       "Action": {
         "Method": "scroll",
         "DeltaX": 0,
-        "DeltaY": -288
+        "DeltaY": -432,
+        "PointX": 640,
+        "PointY": 360
       },
       "Precondition": {
         "WaitForTarget": false,
@@ -141,7 +186,23 @@
       ]
     },
     {
-      "Instruction": "I need to set `checkpointReached` to 'activity-history' first as instructed by feedback, but wait, the prompt asks to exercise time-range-chips now. Let's look for where the time-range chips ('24 Hour",
+      "Instruction": "The page scrolled up partway, showing the job-type summary cards and Execution Trends. I will scroll up further to reach the top of the Scheduling Activity content where the time-range chips should be",
+      "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/scheduling/Activity"
+      }
+    },
+    {
+      "Instruction": "I am at the top of the Scheduling Activity page and don't see the time-range chips directly visible. I will click the 'Filters' button (index 13) to check if the time-range chips ('24 Hours', '7 Days'",
       "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
       "Action": {
         "Method": "click",
@@ -152,7 +213,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-scheduling-activity-resource[1]/app-scheduling-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1157,
+            "XMin": 1154,
             "YMin": 154,
             "XMax": 1256,
             "YMax": 187
@@ -166,7 +227,7 @@
       }
     },
     {
-      "Instruction": "The Filters panel is open, revealing the TIME RANGE chips ('24 Hours', '7 Days', '30 Days', '90 Days'). First, I will set checkpointReached to 'activity-history' since checkpoint 1 was completed in th",
+      "Instruction": "The Filters dropdown is open and shows the TIME RANGE chips: '24 Hours', '7 Days' (currently active), '30 Days', and '90 Days'. I will click '30 Days' (index 16) to change the active time-range window",
       "UrlBefore": "http://localhost:4200/app/scheduling/Activity",
       "Action": {
         "Method": "click",

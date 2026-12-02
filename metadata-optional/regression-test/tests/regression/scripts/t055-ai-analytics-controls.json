@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "a863aade",
-  "RecordedAt": "2026-11-22T19:01:20.343Z",
+  "RecordedAt": "2026-12-02T07:34:11.124Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "Open the AI application using the application switcher dropdown next to the logo as specified in the instructions.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "I am on the Home page. I need to open the AI application using the application switcher dropdown next to the logo.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open with a 'Find an app...' search box focused or available. I can click 'AI' directly or type 'AI' to find it, or click the AI link/button from the list.",
+      "Instruction": "The application switcher modal is open and 'AI' is visible under RECENT. I will click it to open the AI application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "AI",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
-            "XMin": 502,
-            "YMin": 881,
-            "XMax": 778,
-            "YMax": 959
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 252
           }
         }
       },
@@ -71,7 +68,7 @@
       }
     },
     {
-      "Instruction": "We are now in the AI app. The goal requires opening the Analytics section. We can click 'Open Analytics' or the Analytics card.",
+      "Instruction": "We are in the AI application Overview page. There is an 'Open Analytics' button [12] right on the page. I will click it to open the Analytics section.",
       "UrlBefore": "http://localhost:4200/app/ai/Overview",
       "Action": {
         "Method": "click",
@@ -80,12 +77,12 @@
         "Target": {
           "Role": "button",
           "Name": "Open Analytics",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-overview-hub[1]/div[1]/div[3]/div[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-overview-hub[1]/div[1]/div[2]/mj-card[1]",
           "BoundingBox": {
             "XMin": 64,
-            "YMin": 247,
+            "YMin": 317,
             "XMax": 435,
-            "YMax": 467
+            "YMax": 575
           }
         }
       },
@@ -99,7 +96,32 @@
       }
     },
     {
-      "Instruction": "We are now on AI Analytics and Executive Summary section is active. The first checkpoint 'section-switching' requires clicking at least two different sections on the left nav rail (e.g. Executive Summ",
+      "Instruction": "We are in AI Analytics, currently on Model Performance. To exercise (1) section-switching, I will click 'Executive Summary' [12] in the left navigation rail, then next click another section like 'Cost",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Executive Summary",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 149,
+            "XMax": 231,
+            "YMax": 184
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "Executive Summary is now loaded. To complete (1) section-switching, I will click 'Cost & Budget' [16] in the left navigation rail and signal the 'section-switching' checkpoint.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -124,7 +146,35 @@
       }
     },
     {
-      "Instruction": "I clicked 'Cost & Budget' which successfully swapped the content area from 'Executive Summary' to 'Cost & Budget'. Now I will click back to 'Executive Summary' (or another section like 'Prompt Runs') ",
+      "Instruction": "We are now on Cost & Budget after switching from Executive Summary, completing (1) section-switching. Next, I will click the '30d' time-range chip [26] to exercise (2) time-range-chips.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "30d",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-chip[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1008,
+            "YMin": 241,
+            "XMax": 1057,
+            "YMax": 270
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "CheckpointsSeen": [
+        "section-switching"
+      ]
+    },
+    {
+      "Instruction": "The 30d time-range chip is now active and the Cost & Budget metrics refreshed, completing (2) time-range-chips. Next, for (3) compare-toggle, Cost & Budget does not have a Compare button in its toolba",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -148,36 +198,11 @@
         "UrlPattern": "http://localhost:4200/app/ai/Analytics"
       },
       "CheckpointsSeen": [
-        "section-switching"
+        "time-range-chips"
       ]
     },
     {
-      "Instruction": "Checkpoint (1) section-switching is complete (we navigated Executive Summary -> Cost & Budget -> Executive Summary). Now set checkpointReached: 'section-switching' and proceed to checkpoint (2) time-r",
-      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "7d",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-chip[4]/button[1]",
-          "BoundingBox": {
-            "XMin": 1147,
-            "YMin": 241,
-            "XMax": 1186,
-            "YMax": 270
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
-      }
-    },
-    {
-      "Instruction": "The 7d time-range chip is now active (7d is highlighted blue), confirming the time-range-chips section. Next, exercise the Compare toggle button, set checkpointReached to 'time-range-chips' (or track ",
+      "Instruction": "Executive Summary has the 'Compare' button [24] in its toolbar. I will click it to turn comparison mode on, then click it again next step to turn it off.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -188,7 +213,7 @@
           "Name": "Compare",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1141,
+            "XMin": 1138,
             "YMin": 176,
             "XMax": 1247,
             "YMax": 210
@@ -202,7 +227,7 @@
       }
     },
     {
-      "Instruction": "We clicked the Compare button, turning comparison mode on (blue state with 'Compare'). To complete step (3) compare-toggle, we should click Compare again to turn it off, confirming its selected/presse",
+      "Instruction": "The Compare button [24] is now active (blue) and comparison deltas are visible. I will click Compare [24] again to turn comparison mode off, completing the compare-toggle checkpoint.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -213,7 +238,7 @@
           "Name": "Compare",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1141,
+            "XMin": 1138,
             "YMin": 176,
             "XMax": 1247,
             "YMax": 210
@@ -227,7 +252,7 @@
       }
     },
     {
-      "Instruction": "The Compare button was toggled off (now un-highlighted/gray). I will report checkpointReached: 'compare-toggle' and navigate to 'Model Performance' (Index 14) to begin testing its controls.",
+      "Instruction": "The Compare button is now turned off (grey/unselected state). Next, I will click 'Model Performance' [15] in the left navigation rail to exercise its Sort By and Vendor filter controls.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -252,7 +277,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Model Performance section. We need to set checkpointReached: 'compare-toggle' (which was toggled off on the previous frame) or 'model-performance-controls'. Wait, the previous checkp",
+      "Instruction": "We are now on the Model Performance section. I will click the 'Filters' button [24] to reveal the Sort By and Vendor filter controls.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -263,7 +288,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1148,
+            "XMin": 1145,
             "YMin": 176,
             "XMax": 1247,
             "YMax": 210
@@ -280,7 +305,7 @@
       ]
     },
     {
-      "Instruction": "I need to change the Sort By dropdown or Vendor dropdown in the Model Performance view to exercise model-performance-controls and emit the final checkpoint.",
+      "Instruction": "The Filters popover is open, showing Sort By [28] and Vendor [29] comboboxes. I will click Sort By [28] to open its options and select a different sort order.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -288,7 +313,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "combobox",
-          "Name": "By Performance",
+          "Name": "Sort By",
           "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
           "Scope": "dialog:Filters",
           "BoundingBox": {
@@ -306,7 +331,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'By Cost' from the open Sort By dropdown to update the Model Performance controls.",
+      "Instruction": "The Sort By dropdown is open. I will click 'By Cost' [32] to change the sort order and observe the Model Performance Leaderboard update.",
       "UrlBefore": "http://localhost:4200/app/ai/Analytics",
       "Action": {
         "Method": "click",
@@ -316,6 +341,7 @@
           "Role": "option",
           "Name": "By Cost",
           "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Sort By",
           "BoundingBox": {
             "XMin": 945,
             "YMin": 356,
@@ -339,7 +365,6 @@
     }
   ],
   "EndCheckpoints": [
-    "model-performance-controls",
-    "time-range-chips"
+    "model-performance-controls"
   ]
 }

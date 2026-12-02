@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "0370c464",
-  "RecordedAt": "2026-11-22T18:52:44.450Z",
+  "RecordedAt": "2026-12-02T08:21:35.518Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,35 +14,86 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click on the Integrations app button visible on the Home page grid (or application switcher).",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[32]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 928,
-            "YMin": 1265,
-            "XMax": 1198,
-            "YMax": 1351
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Integrations' is listed as interactive element [35]. I will click it to open the Integrations application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Integrations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[31]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 1078,
+            "XMax": 492,
+            "YMax": 1157
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/integrations/Overview"
       }
     },
     {
-      "Instruction": "I have navigated to the Integrations application. Now I need to click on the 'Activity' link in the top bar to open its Activity section.",
+      "Instruction": "We are in the Integrations app on the Overview tab. The 'Activity' tab is likely under the 'More' navigation items button ([5]). I will click it to reveal 'Activity'.",
+      "UrlBefore": "http://localhost:4200/app/integrations/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 562,
+            "YMin": 13,
+            "XMax": 679,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown is open and 'Activity' is visible as element [6]. I will click it to open the Activity section.",
       "UrlBefore": "http://localhost:4200/app/integrations/Overview",
       "Action": {
         "Method": "click",
@@ -51,12 +102,12 @@
         "Target": {
           "Role": "link",
           "Name": "Activity",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 544,
-            "YMin": 13,
-            "XMax": 652,
-            "YMax": 46
+            "XMin": 563,
+            "YMin": 60,
+            "XMax": 761,
+            "YMax": 98
           }
         }
       },
@@ -70,7 +121,7 @@
       }
     },
     {
-      "Instruction": "We are on the Integrations -> Activity section. Since there are no runs found, a 'No runs found' empty state is acceptable for checkpoint (1) 'run-detail-tabs'. Next, for (2) 'activity-filter-popover'",
+      "Instruction": "We are on the Integration Activity page, which shows 'No runs found for the selected filters.' This is an acceptable empty state for the run-detail-tabs checkpoint. I will signal 'run-detail-tabs' and",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
       "Action": {
         "Method": "click",
@@ -81,7 +132,7 @@
           "Name": "Filters",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-activity[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1157,
+            "XMin": 1154,
             "YMin": 154,
             "XMax": 1256,
             "YMax": 187
@@ -98,7 +149,7 @@
       ]
     },
     {
-      "Instruction": "The Filters panel is open showing DATE RANGE, STATUS (All, Success, Failed, Cancelled, In Progress, Queued, Pending), and INTEGRATION. I will click a status filter value, e.g. 'Success' [19], to fulfi",
+      "Instruction": "The filter popover is open showing Date Range, Status, and Integration fields. I will click the 'Success' status filter ([19]) to select and apply it.",
       "UrlBefore": "http://localhost:4200/app/integrations/Activity",
       "Action": {
         "Method": "click",

@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "4425609f",
-  "RecordedAt": "2026-12-02T00:47:23.197Z",
+  "RecordedAt": "2026-12-02T08:34:39.926Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I am on the Home page and see the 'Data Explorer' application card/button at index 16. I will click it to open Data Explorer.",
+      "Instruction": "We are on the Home page. I will click the 'Data Explorer' button to open the Data Explorer app.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -42,60 +42,7 @@
       }
     },
     {
-      "Instruction": "Data Explorer is open. I will type 'Companies' into the 'Search your data...' box (index 13) and press Enter.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "type",
-        "Text": "Companies",
-        "PressEnter": true,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search your data...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 504,
-            "YMin": 222,
-            "XMax": 777,
-            "YMax": 273
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      }
-    },
-    {
-      "Instruction": "The search results for 'Companies' are displayed. Element [37] is the 'Companies' entity card ('A list of organizational units within your business...'). I will click it to open the Companies grid.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "mj-card",
-          "Name": "A list of organizational units within your business. These can be subsidiaries or divisions or other units. Companies are used to organizae employee records and also for separating integrations if you have multiple integrations of the same type of system.",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[4]/div[2]/div[1]/mj-card[4]",
-          "BoundingBox": {
-            "XMin": 933,
-            "YMin": 852,
-            "XMax": 1185,
-            "YMax": 910
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
-      }
-    },
-    {
-      "Instruction": "The Companies grid is open. I will click the '+ New' (Create new record) button at index 23 to open a new Companies form.",
+      "Instruction": "We are on the Companies grid in Data Explorer. I will click the '+ New' button (element 21) to open a new Companies form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
       "Action": {
         "Method": "click",
@@ -123,7 +70,7 @@
       }
     },
     {
-      "Instruction": "I am on the New Companies Record form. I will fill the Name field (index 32) with 'Regression Tab Return', the Description field (index 33) with 'REG-TAB-RETURN', and then click 'Save Changes' (index ",
+      "Instruction": "We are on the New Companies Record form. Name and Description are the two required fields (marked with red underlines). I will fill Name with 'Regression Tab Return' and Description with 'REG-TAB-RETU",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "type",
@@ -147,7 +94,7 @@
       }
     },
     {
-      "Instruction": "I am on the New Companies Record form. I will fill the Name field (index 32) with 'Regression Tab Return', the Description field (index 33) with 'REG-TAB-RETURN', and then click 'Save Changes' (index ",
+      "Instruction": "We are on the New Companies Record form. Name and Description are the two required fields (marked with red underlines). I will fill Name with 'Regression Tab Return' and Description with 'REG-TAB-RETU",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "type",
@@ -170,7 +117,7 @@
       }
     },
     {
-      "Instruction": "I am on the New Companies Record form. I will fill the Name field (index 32) with 'Regression Tab Return', the Description field (index 33) with 'REG-TAB-RETURN', and then click 'Save Changes' (index ",
+      "Instruction": "Name and Description are filled. I will now click 'Save Changes' (element 15) as the only action of this step.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "click",
@@ -190,11 +137,198 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new"
       }
     },
     {
-      "Instruction": "The record 'Regression Tab Return' is now saved. Next, I need to switch back to the Data Explorer Companies grid by clicking 'Data' in the top navigation bar (index 3).",
+      "Instruction": "Following the feedback, I need to go to the Companies grid in Data Explorer to find and delete the existing 'Regression Tab Return' record. I will click the 'Back to where you opened this record' butt",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Back to where you opened this record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/mj-record-origin-crumb[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 148,
+            "YMin": 105,
+            "XMax": 193,
+            "YMax": 127
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
+      }
+    },
+    {
+      "Instruction": "I see the existing 'Regression Tab Return' row (element 38) in the Companies grid. I will click it to open it so I can delete it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "row",
+          "Name": "Regression Tab Return\nREG-TAB-RETURN\n—\n—\n—",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[7]",
+          "BoundingBox": {
+            "XMin": 50,
+            "YMin": 646,
+            "XMax": 1278,
+            "YMax": 686
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Regression Tab Return' opened its preview panel on the right. I will now click 'Open Full Record' (element 60) to open the full record form so I can delete it.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 664,
+            "XMax": 1260,
+            "YMax": 704
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on the existing 'Regression Tab Return' record. To delete it, I will click the '... More' actions button (element 20) to find the Delete option.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[2]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 183,
+            "YMin": 156,
+            "XMax": 271,
+            "YMax": 189
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The '... More' menu is open and shows 'Delete record' (element 39). I will click it to delete the pre-existing 'Regression Tab Return' record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete this Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[2]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "Scope": "group:More actions",
+          "BoundingBox": {
+            "XMin": 188,
+            "YMin": 459,
+            "XMax": 438,
+            "YMax": 487
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Confirm Deletion dialog is open. I will click the 'Delete' button (element 23) to delete the pre-existing 'Regression Tab Return' record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[2]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/mj-confirm-dialog[2]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Confirm Deletion",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 415,
+            "XMax": 551,
+            "YMax": 459
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The pre-existing 'Regression Tab Return' record has been deleted, and we are now back on the 'New Companies Record' tab with Name 'Regression Tab Return' and Description 'REG-TAB-RETURN' filled in. I ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Save Changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjcompany-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 999,
+            "YMin": 150,
+            "XMax": 1148,
+            "YMax": 183
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/ID%7C{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new"
+      }
+    },
+    {
+      "Instruction": "The new 'Regression Tab Return' record is saved. Now I need to click the Data Explorer 'Data' tab at the top of the page (element 3) to return to the Companies grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Companies/new",
       "Action": {
         "Method": "click",
@@ -222,7 +356,7 @@
       }
     },
     {
-      "Instruction": "The Companies grid is now visible, showing the newly saved 'Regression Tab Return' record. I will click the 'Records 1' button (index 5) in the top bar to switch back to the 'Regression Tab Return' re",
+      "Instruction": "We are on the Companies grid in Data Explorer. To return to the open record tab 'Regression Tab Return', I will click 'Records 1' (element 5) in the top tab strip.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Companies",
       "Action": {
         "Method": "click",
