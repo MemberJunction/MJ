@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { AgentFeedbackCoordinator, PLAN_APPROVAL_DECISION_QUESTION_ID, PLAN_APPROVAL_DECISIONS } from '../AgentFeedbackCoordinator';
+import { AgentFeedbackCoordinator } from '../AgentFeedbackCoordinator';
 import {
     BaseHumanTaskProvider,
-    ConversationUtility,
     HUMAN_TASK_PROVIDER_CAN_BE_DEFAULT,
     HumanTaskProviderDefaults,
     ParseAssignmentStrategy,
@@ -205,45 +204,6 @@ describe('AgentFeedbackCoordinator', () => {
                     ],
                 })
             ).toBe('Approval');
-        });
-    });
-
-    describe('ParsePlanApprovalAnswer', () => {
-        /** The chat client's answer to a form: one `@{"_mode":"form",…}` token, a field per question answered. */
-        function answerTo(form: AgentResponseForm, values: Record<string, string>): string {
-            return ConversationUtility.CreateFormResponse(
-                'formSubmit',
-                form.questions.map((q) => ({ name: q.id, value: values[q.id] ?? '', label: q.label })),
-                form.title
-            );
-        }
-        /** The option values of the form's decision question, read from the form the coordinator builds. */
-        function decisionOptions(form: AgentResponseForm): string[] {
-            const question = form.questions.find((q) => q.id === PLAN_APPROVAL_DECISION_QUESTION_ID);
-            const type = question?.type;
-            return type && 'options' in type ? type.options.map((o) => String(o.value)) : [];
-        }
-
-        it('reads each decision the built form offers back as the request status it settles', () => {
-            const form = coordinator.BuildPlanApprovalForm('Step 1: Analyze');
-            const [approve, reject] = decisionOptions(form);
-            expect([approve, reject]).toEqual([PLAN_APPROVAL_DECISIONS.Approve, PLAN_APPROVAL_DECISIONS.Reject]);
-
-            const approved = AgentFeedbackCoordinator.ParsePlanApprovalAnswer(answerTo(form, { plan: 'Step 1', decision: approve }));
-            expect(approved).toMatchObject({ Decision: approve, RequestStatus: 'Approved', ResponseData: { plan: 'Step 1', reason: '', decision: approve } });
-            const rejected = AgentFeedbackCoordinator.ParsePlanApprovalAnswer(answerTo(form, { plan: 'Step 1', reason: 'smaller', decision: reject }));
-            expect(rejected).toMatchObject({ Decision: reject, RequestStatus: 'Rejected' });
-            expect(rejected?.Response).toContain('"_mode":"form"');
-        });
-
-        it('returns undefined for a plain message, another form, or a decision the card does not offer', () => {
-            const form = coordinator.BuildPlanApprovalForm('Step 1: Analyze');
-            expect(AgentFeedbackCoordinator.ParsePlanApprovalAnswer('yes, go ahead')).toBeUndefined();
-            expect(AgentFeedbackCoordinator.ParsePlanApprovalAnswer(undefined)).toBeUndefined();
-            expect(AgentFeedbackCoordinator.ParsePlanApprovalAnswer(
-                ConversationUtility.CreateFormResponse('formSubmit', [{ name: 'size', value: 'large' }])
-            )).toBeUndefined();
-            expect(AgentFeedbackCoordinator.ParsePlanApprovalAnswer(answerTo(form, { decision: 'maybe' }))).toBeUndefined();
         });
     });
 

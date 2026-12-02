@@ -5532,9 +5532,6 @@ importers:
       '@memberjunction/ng-base-application':
         specifier: 6.3.0-edge.3
         version: link:../base-application
-      '@memberjunction/ng-base-forms':
-        specifier: 6.3.0-edge.3
-        version: link:../../Generic/base-forms
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/base-types

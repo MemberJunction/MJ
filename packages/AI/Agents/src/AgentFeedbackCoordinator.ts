@@ -31,9 +31,7 @@ import {
     AgentRequestAssignmentStrategy,
     AgentResponseForm,
     BaseAgentNextStep,
-    ConversationUtility,
     ExecuteAgentParams,
-    FormResponseContent,
     HumanTaskProviderDefaults,
     ListAssignmentMode,
     MJAIAgentRunEntityExtended,
@@ -113,39 +111,6 @@ const OPEN_AGENT_REQUEST_STATUS: AgentRequestStatus = 'Requested';
 /** How many of the list members' newest assignments LeastBusy reads to break a tie on open-request count. */
 const LEAST_BUSY_RECENT_ASSIGNMENT_ROWS = 500;
 
-/** The id of the plan-approval card's decision question ({@link AgentFeedbackCoordinator.BuildPlanApprovalForm}). */
-export const PLAN_APPROVAL_DECISION_QUESTION_ID = 'decision';
-
-/** The answers the plan-approval card's decision question offers. */
-export const PLAN_APPROVAL_DECISIONS = {
-    Approve: 'approve',
-    Reject: 'reject',
-} as const;
-
-/** One of the plan-approval card's decisions. */
-export type PlanApprovalDecision = (typeof PLAN_APPROVAL_DECISIONS)[keyof typeof PLAN_APPROVAL_DECISIONS];
-
-/** The status a plan request takes when the person answers its card. */
-export type PlanApprovalRequestStatus = Extract<AgentRequestStatus, 'Approved' | 'Rejected'>;
-
-/** A person's answer to the plan-approval card, as a chat message carries it. */
-export interface PlanApprovalAnswer {
-    /** The decision the person chose. */
-    Decision: PlanApprovalDecision;
-    /** The status the answered request takes. */
-    RequestStatus: PlanApprovalRequestStatus;
-    /** The card's fields by question id, as the request's `ResponseData`. */
-    ResponseData: Record<string, string>;
-    /** The message that carried the answer, as the request's `Response`. */
-    Response: string;
-}
-
-/** The request status each plan-approval decision settles. */
-const PLAN_APPROVAL_REQUEST_STATUS: Record<PlanApprovalDecision, PlanApprovalRequestStatus> = {
-    [PLAN_APPROVAL_DECISIONS.Approve]: 'Approved',
-    [PLAN_APPROVAL_DECISIONS.Reject]: 'Rejected',
-};
-
 /**
  * Coordinates creation of persistent `MJ: AI Agent Requests` rows, response-form
  * classification, hierarchical assignment strategy resolution, and `List`-based
@@ -190,51 +155,19 @@ export class AgentFeedbackCoordinator {
                     required: false,
                 },
                 {
-                    id: PLAN_APPROVAL_DECISION_QUESTION_ID,
+                    id: 'decision',
                     label: 'Decision',
                     type: {
                         type: 'buttongroup',
                         options: [
-                            { value: PLAN_APPROVAL_DECISIONS.Approve, label: 'Approve' },
-                            { value: PLAN_APPROVAL_DECISIONS.Reject, label: 'Reject' },
+                            { value: 'approve', label: 'Approve' },
+                            { value: 'reject', label: 'Reject' },
                         ],
                     },
                     required: true,
                 },
             ],
         };
-    }
-
-    /**
-     * Reads a person's answer to the card {@link BuildPlanApprovalForm} builds from a chat message: the message's
-     * `@{"_mode":"form",…}` token whose decision field holds one of {@link PLAN_APPROVAL_DECISIONS}. Returns undefined
-     * for any other message, including a form answer with no such decision.
-     */
-    public static ParsePlanApprovalAnswer(message: string | undefined): PlanApprovalAnswer | undefined {
-        if (!message) return undefined;
-        for (const token of ConversationUtility.ParseSpecialContent(message)) {
-            if (token.mode !== 'form' || !('fields' in token.content) || !Array.isArray(token.content.fields)) continue;
-            const fields = AgentFeedbackCoordinator.formFieldValues(token.content.fields);
-            const decision = AgentFeedbackCoordinator.planApprovalDecisionOf(fields[PLAN_APPROVAL_DECISION_QUESTION_ID]);
-            if (decision) {
-                return { Decision: decision, RequestStatus: PLAN_APPROVAL_REQUEST_STATUS[decision], ResponseData: fields, Response: message };
-            }
-        }
-        return undefined;
-    }
-
-    /** A form token's fields as values by field name; a missing value is an empty string. */
-    private static formFieldValues(fields: FormResponseContent['fields']): Record<string, string> {
-        const values: Record<string, string> = {};
-        for (const field of fields) {
-            if (field && typeof field.name === 'string') values[field.name] = field.value == null ? '' : String(field.value);
-        }
-        return values;
-    }
-
-    /** The plan-approval decision `value` names, or undefined when it names none. */
-    private static planApprovalDecisionOf(value: string | undefined): PlanApprovalDecision | undefined {
-        return Object.values(PLAN_APPROVAL_DECISIONS).find((decision) => decision === value);
     }
 
     /**

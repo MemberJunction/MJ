@@ -4760,9 +4760,10 @@ export class AIPromptRunner extends BaseModelRunner {
       executionTimeMS,
       (run) => {
         // Layer 4 instrumentation: attribute this run to the path it actually took. Set inside the
-        // finalize callback, like every result field: FinalizeRunRecord runs it after the run's INSERT
-        // has landed, whereas a value set earlier is reverted by that INSERT's reload on any call that
-        // returns faster than the INSERT. Left NULL when no model call happened, which is the honest value.
+        // finalize callback, like every result field: FinalizeRunRecord re-applies only what it saw
+        // change, after an in-flight INSERT's reload has reverted the record — a value set before it
+        // is lost on any call that returns faster than the INSERT. Left NULL when no model call
+        // happened, which is the honest value.
         run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
         // The prompt this attempt actually sent, when it was rendered again for its own path.
         const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
@@ -4776,7 +4777,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
   /**
    * Populates a prompt-run's chat-specific finalized fields (result, tokens, cost, timing, validation)
-   * from the model result. Runs after the run's INSERT has landed — see {@link BaseModelRunner.FinalizeRunRecord},
+   * from the model result. Runs INSIDE the post-INSERT save task — see {@link BaseModelRunner.FinalizeRunRecord},
    * which sets the completion timing, `Success` and `Status` before this runs and the rollups after it,
    * and logs (non-fatal) any error thrown here: the AIPromptRun is observability, not part of the
    * prompt's success contract.

@@ -527,7 +527,7 @@ export class ClassB {}
             // Create an existing disk cache simulating a sibling build process
             // Actually include deletedKey in disk payload to test pruning an existing entry
             const initialDiskPayload = {
-                version: 3,
+                version: 2,
                 entries: {
                     [siblingKey]: {
                         contentHash: 'hash-sibling',
@@ -570,7 +570,7 @@ export class ClassB {}
             const savedRaw = fs.readFileSync(cacheFile, 'utf-8');
             const savedPayload = JSON.parse(savedRaw) as { version: number; entries: Record<string, unknown> };
 
-            expect(savedPayload.version).toBe(3);
+            expect(savedPayload.version).toBe(2);
             // Sibling file was merged in from disk
             expect(savedPayload.entries[siblingKey]).toBeDefined();
             // Live file exists
@@ -586,7 +586,7 @@ export class ClassB {}
             ClearManifestASTCache();
 
             const initialDiskPayload = {
-                version: 3,
+                version: 2,
                 entries: {
                     'entry1': {
                         contentHash: 'hash1',

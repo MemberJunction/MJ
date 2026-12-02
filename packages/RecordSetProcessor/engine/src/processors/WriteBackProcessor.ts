@@ -99,13 +99,6 @@ export class WriteBackProcessor implements IRecordProcessor {
         return this.inner.BuildRunSummary ? this.inner.BuildRunSummary(context) : {};
     }
 
-    /** Forwards the end-of-run hook to the wrapped processor, when it declares one. */
-    public async EndRun(context: ProcessorRunSummaryContext): Promise<void> {
-        if (this.inner.EndRun) {
-            await this.inner.EndRun(context);
-        }
-    }
-
     /** Forwards the run-level readiness check to the wrapped processor, when it declares one. */
     public async Preflight(context: RecordProcessorContext): Promise<void> {
         if (this.inner.Preflight) {

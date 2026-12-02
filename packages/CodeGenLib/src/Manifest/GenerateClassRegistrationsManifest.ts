@@ -43,13 +43,6 @@ export interface RegisteredClassInfo {
      * the decorator supplies no statically knowable key.
      */
     key?: string;
-    /**
-     * The `entity` the registration declares in its `RegisterClassEx` options bag
-     * (`{ metadata: { entity: 'MJ: AI Agent Runs' } }`), when it is a string literal.
-     * The lazy config indexes chunks by it, so a host can load every lazily registered
-     * class for one entity (a form's panels) without knowing their keys.
-     */
-    metadataEntity?: string;
 }
 
 /**
@@ -207,8 +200,6 @@ export interface LazyChunkEntry {
     key: string;
     /** The base class name (first decorator argument, e.g., 'BaseResourceComponent') */
     baseClassName: string;
-    /** The literal `metadata.entity` the registration declares, if any (see {@link RegisteredClassInfo.metadataEntity}). */
-    metadataEntity?: string;
 }
 
 export interface LazyChunk {
@@ -592,48 +583,6 @@ function extractRegistrationKey(args: ts.NodeArray<ts.Expression>): string | und
     return undefined;
 }
 
-/** The text of a property-assignment name (`key`, `'key'`), or undefined for a computed or other name. */
-function propertyNameText(name: ts.PropertyName): string | undefined {
-    return ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : undefined;
-}
-
-/** The initializer of the property `name` in an object literal, if it is a plain property assignment. */
-function findPropertyInitializer(objectLiteral: ts.ObjectLiteralExpression, name: string): ts.Expression | undefined {
-    for (const prop of objectLiteral.properties) {
-        if (ts.isPropertyAssignment(prop) && propertyNameText(prop.name) === name) return prop.initializer;
-    }
-    return undefined;
-}
-
-/**
- * Pulls `metadata.entity` out of a `RegisterClassEx(baseClass, { metadata: { entity: '...' } })`
- * options bag. Returns undefined for the positional form, a missing entity, or a non-literal one —
- * only a value knowable at build time can be indexed.
- */
-function extractRegistrationMetadataEntity(args: ts.NodeArray<ts.Expression>): string | undefined {
-    if (args.length < 2 || !ts.isObjectLiteralExpression(args[1])) return undefined;
-    const metadata = findPropertyInitializer(args[1], 'metadata');
-    if (!metadata || !ts.isObjectLiteralExpression(metadata)) return undefined;
-    const entity = findPropertyInitializer(metadata, 'entity');
-    return entity && ts.isStringLiteral(entity) ? entity.text : undefined;
-}
-
-/** A RegisteredClassInfo from one register-decorator call's arguments. */
-function registeredClassFromArgs(
-    args: ts.NodeArray<ts.Expression>,
-    className: string,
-    filePath: string,
-    packageName: string
-): RegisteredClassInfo {
-    const baseClassName = args.length > 0 && ts.isIdentifier(args[0]) ? args[0].text : undefined;
-    const key = extractRegistrationKey(args);
-    const metadataEntity = extractRegistrationMetadataEntity(args);
-    return {
-        className, filePath, packageName, baseClassName, key,
-        ...(metadataEntity !== undefined ? { metadataEntity } : {})
-    };
-}
-
 /**
  * Parses a TypeScript file and extracts @RegisterClass / @RegisterClassEx
  * decorator information
@@ -691,7 +640,16 @@ function parseRegisterClassDecorator(
         return null;
     }
 
-    return registeredClassFromArgs(callExpr.arguments, className, filePath, packageName);
+    // Extract arguments
+    const args = callExpr.arguments;
+    let baseClassName: string | undefined;
+
+    if (args.length > 0 && ts.isIdentifier(args[0])) {
+        baseClassName = args[0].text;
+    }
+    const key = extractRegistrationKey(args);
+
+    return { className, filePath, packageName, baseClassName, key };
 }
 
 /**
@@ -788,7 +746,15 @@ function extractRegisterClassFromDecoratorArray(
         if (!ts.isIdentifier(element.expression)) continue;
         if (!REGISTER_DECORATORS.has(element.expression.text)) continue;
 
-        results.push(registeredClassFromArgs(element.arguments, className, filePath, packageName));
+        let baseClassName: string | undefined;
+
+        const args = element.arguments;
+        if (args.length > 0 && ts.isIdentifier(args[0])) {
+            baseClassName = args[0].text;
+        }
+        const key = extractRegistrationKey(args);
+
+        results.push({ className, filePath, packageName, baseClassName, key });
     }
 
     return results;
@@ -821,7 +787,6 @@ interface CachedDecoratorShape {
     className: string;
     baseClassName?: string;
     key?: string;
-    metadataEntity?: string;
 }
 
 interface ManifestAstCacheRecord {
@@ -833,14 +798,8 @@ interface ManifestAstCacheRecord {
     mtimeMs?: number;
 }
 
-/**
- * On-disk cache format version. 3 added `metadataEntity`; a version-2 cache never recorded it, so
- * it is discarded rather than read as "no entity".
- */
-const AST_CACHE_VERSION = 3;
-
 interface ManifestAstCacheDiskPayload {
-    version: typeof AST_CACHE_VERSION;
+    version: 2;
     entries: Record<string, ManifestAstCacheRecord>;
 }
 
@@ -879,7 +838,7 @@ export function LoadManifestASTCacheFromDisk(cacheFilePath: string): void {
         if (!fs.existsSync(cacheFilePath)) return;
         const content = fs.readFileSync(cacheFilePath, 'utf-8');
         const payload = JSON.parse(content) as ManifestAstCacheDiskPayload;
-        if (payload && payload.version === AST_CACHE_VERSION && typeof payload.entries === 'object' && payload.entries !== null) {
+        if (payload && payload.version === 2 && typeof payload.entries === 'object' && payload.entries !== null) {
             for (const [key, record] of Object.entries(payload.entries)) {
                 if (
                     record &&
@@ -894,8 +853,7 @@ export function LoadManifestASTCacheFromDisk(cacheFilePath: string): void {
                             validClasses.push({
                                 className: c.className,
                                 ...(typeof c.baseClassName === 'string' ? { baseClassName: c.baseClassName } : {}),
-                                ...(typeof c.key === 'string' ? { key: c.key } : {}),
-                                ...(typeof c.metadataEntity === 'string' ? { metadataEntity: c.metadataEntity } : {})
+                                ...(typeof c.key === 'string' ? { key: c.key } : {})
                             });
                         }
                     }
@@ -929,7 +887,7 @@ export function SaveManifestASTCacheToDisk(
             try {
                 const diskContent = fs.readFileSync(cacheFilePath, 'utf-8');
                 const diskPayload = JSON.parse(diskContent) as ManifestAstCacheDiskPayload;
-                if (diskPayload && diskPayload.version === AST_CACHE_VERSION && typeof diskPayload.entries === 'object' && diskPayload.entries !== null) {
+                if (diskPayload && diskPayload.version === 2 && typeof diskPayload.entries === 'object' && diskPayload.entries !== null) {
                     for (const [key, diskRecord] of Object.entries(diskPayload.entries)) {
                         if (diskRecord && typeof diskRecord.contentHash === 'string') {
                             const memRecord = astCacheMap.get(key);
@@ -978,7 +936,7 @@ export function SaveManifestASTCacheToDisk(
             entries[key] = value;
         }
         const payload: ManifestAstCacheDiskPayload = {
-            version: AST_CACHE_VERSION,
+            version: 2,
             entries
         };
 
@@ -1080,8 +1038,7 @@ function extractRegisterClassForFile(
             filePath,
             packageName: depName,
             ...(c.baseClassName !== undefined ? { baseClassName: c.baseClassName } : {}),
-            ...(c.key !== undefined ? { key: c.key } : {}),
-            ...(c.metadataEntity !== undefined ? { metadataEntity: c.metadataEntity } : {})
+            ...(c.key !== undefined ? { key: c.key } : {})
         }));
     }
 
@@ -1098,8 +1055,7 @@ function extractRegisterClassForFile(
         classes: parsed.map(c => ({
             className: c.className,
             ...(c.baseClassName !== undefined ? { baseClassName: c.baseClassName } : {}),
-            ...(c.key !== undefined ? { key: c.key } : {}),
-            ...(c.metadataEntity !== undefined ? { metadataEntity: c.metadataEntity } : {})
+            ...(c.key !== undefined ? { key: c.key } : {})
         }))
     });
     astCacheDirty = true;
@@ -2272,8 +2228,7 @@ function groupClassesIntoChunks(
 
         chunks.get(chunkKey)!.entries.push({
             key: cls.key,
-            baseClassName: cls.baseClassName || 'Unknown',
-            ...(cls.metadataEntity !== undefined ? { metadataEntity: cls.metadataEntity } : {})
+            baseClassName: cls.baseClassName || 'Unknown'
         });
     }
 
@@ -2398,64 +2353,6 @@ function buildChunkVarName(packageName: string, subpath: string): string {
 }
 
 /**
- * Groups chunk descriptor names by base class, then by the literal `metadata.entity` their
- * registrations declare. Both levels and each chunk list are sorted for deterministic output.
- */
-function buildEntityIndex(chunks: LazyChunk[]): Map<string, Map<string, string[]>> {
-    const index = new Map<string, Map<string, Set<string>>>();
-    for (const chunk of chunks) {
-        for (const entry of chunk.entries) {
-            if (entry.metadataEntity === undefined) continue;
-            const byEntity = index.get(entry.baseClassName) ?? new Map<string, Set<string>>();
-            const chunkNames = byEntity.get(entry.metadataEntity) ?? new Set<string>();
-            chunkNames.add(chunk.chunkVarName);
-            byEntity.set(entry.metadataEntity, chunkNames);
-            index.set(entry.baseClassName, byEntity);
-        }
-    }
-    const sorted = new Map<string, Map<string, string[]>>();
-    for (const baseClassName of Array.from(index.keys()).sort(ordinalCompare)) {
-        const byEntity = index.get(baseClassName)!;
-        const sortedByEntity = new Map<string, string[]>();
-        for (const entityName of Array.from(byEntity.keys()).sort(ordinalCompare)) {
-            sortedByEntity.set(entityName, Array.from(byEntity.get(entityName)!).sort(ordinalCompare));
-        }
-        sorted.set(baseClassName, sortedByEntity);
-    }
-    return sorted;
-}
-
-/** Escapes a value for a single-quoted TypeScript string literal. */
-function singleQuoted(value: string): string {
-    return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
-}
-
-/**
- * Emits LAZY_FEATURE_ENTITY_INDEX: base class → declared `metadata.entity` → the chunks whose
- * registrations declare it. A host loads every lazily registered class for one entity (a form's
- * panels) from it without reading or parsing registration keys.
- */
-function generateEntityIndexLines(chunks: LazyChunk[]): string[] {
-    const lines: string[] = [
-        '/**',
-        ' * Lazy chunks indexed by base class, then by the `metadata.entity` their registrations declare',
-        " * (`'*'` for an entity-agnostic registration). Only literal entities are indexed.",
-        ' */',
-        'export const LAZY_FEATURE_ENTITY_INDEX: Record<string, Record<string, Array<{ chunkId: string; load: () => Promise<void> }>>> = {'
-    ];
-    for (const [baseClassName, byEntity] of buildEntityIndex(chunks)) {
-        lines.push(`  ${singleQuoted(baseClassName)}: {`);
-        for (const [entityName, chunkNames] of byEntity) {
-            lines.push(`    ${singleQuoted(entityName)}: [${chunkNames.join(', ')}],`);
-        }
-        lines.push('  },');
-    }
-    lines.push('};');
-    lines.push('');
-    return lines;
-}
-
-/**
  * Generates the content of the lazy feature config TypeScript file.
  */
 function generateLazyConfigContent(chunks: LazyChunk[]): string {
@@ -2509,8 +2406,6 @@ function generateLazyConfigContent(chunks: LazyChunk[]): string {
 
     lines.push('};');
     lines.push('');
-
-    lines.push(...generateEntityIndexLines(chunks));
 
     // Count export
     const totalEntries = chunks.reduce((sum, c) => sum + c.entries.length, 0);

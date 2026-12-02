@@ -296,71 +296,10 @@ packages/Angular/Explorer/dashboards/src/__tests__/vector-sensitive-fields.test.
 # Owner-approved non-PS items (§9 owner batch, 2026-11-26)
 packages/AI/Knowledge/FeaturePipelinesEngine/src/processors/InferProcessor.ts  (D-091 item 1)
 packages/AI/Knowledge/FeaturePipelinesEngine/src/__tests__/infer-processor-*.test.ts  (D-091 items 1, 2)
-packages/MJServer/src/resolvers/RunAIAgentResolver.ts  (D-091 item 3)
-packages/MJServer/src/__tests__/RunAIAgentResolver.requestAnswers.test.ts  (D-091 item 3)
-packages/AI/Agents/src/MJAIAgentRequestEntityServer.ts  (D-091 item 3)
-packages/AI/Agents/src/__tests__/agent-request-resume-branch.test.ts  (D-091 item 3)
-# Owner-batch item 4: the avatar decoder's held frames under load (controller, 2026-11-26)
-packages/AI/RealtimeBridge/Providers/LiveKitNative/**  (D-091 item 4)
-# Owner-batch item 5: graphql-ws dispose() rejections left unhandled (controller, 2026-11-26)
-packages/GraphQLDataProvider/**  (D-091 item 5)
-# Owner-batch item 6: MJServer delete tests timed out on a cold dynamic import (controller, 2026-11-26)
-packages/MJServer/src/__tests__/DeleteOptionsSanitize.test.ts  (D-091 item 6)
-packages/MJServer/src/__tests__/ResolverBase.deleteReturnProjection.test.ts  (D-091 item 6)
-# Owner-batch item 7: spCreateRecordChange contract test's regex over every migration (controller, 2026-11-26)
-packages/SQLServerDataProvider/src/__tests__/spCreateRecordChangeContract.test.ts  (D-091 item 7)
-# Owner-batch item 12: AIEngine threw on a note save before its lazy vector pool existed (controller, 2026-11-27)
-packages/AI/Engine/src/AIEngine.ts  (D-091 item 12)
-packages/AI/Engine/src/__tests__/AIEngine.test.ts  (D-091 item 12)
-# Owner-batch item 8: the 10,000-item fan-out test's wall-clock deadline under a full test run (integrator, 2026-11-26)
-packages/MJServer/src/__tests__/queued-task-graph-and-enqueue-fanout.test.ts  (D-091 item 8)
-# Owner-batch item 9: the rig harness shim test's cold module load counted inside each test (integrator, 2026-11-26)
-packages/TestingFramework/integration-test-suite/src/__tests__/rig-harness-shim.test.ts  (D-091 item 9)
-# Owner-batch item 10: a prompt run completed during its own INSERT was never priced (integrator, 2026-11-26)
-packages/MJCoreEntitiesServer/src/custom/MJAIPromptRunEntityServer.server.ts  (D-091 item 10)
-packages/MJCoreEntitiesServer/src/__tests__/MJAIPromptRunEntityServer.completedDuringSave.test.ts  (D-091 item 10)
-# Owner-batch item 11: a complete-search grep test on the 150 ms default budget (integrator, 2026-11-27)
-packages/AI/Agents/src/__tests__/DocumentToolLibrary.test.ts  (D-091 item 11)
-# Owner-batch item 13: the queue cloud-registration tests' cold command-module load counted inside the test (integrator, 2026-11-28)
-packages/MJCLI/src/__tests__/queue-aws-registration.test.ts  (D-091 item 13)
-packages/MJCLI/src/__tests__/queue-azure-registration.test.ts  (D-091 item 13)
-packages/MJCLI/src/__tests__/queue-gcp-registration.test.ts  (D-091 item 13)
-packages/MJCLI/src/__tests__/app-commands.test.ts  (D-091 item 13)
-# Owner-batch item 14: an explicit metadata Refresh() left the debounced member-refresh timer armed (integrator, 2026-11-28)
-packages/MJCore/src/generic/providerBase.ts  (D-091 item 14)
-packages/MJCore/src/__tests__/providerBase.metadataMemberRefresh.test.ts  (D-091 item 14)
-# Owner-batch item 15: the BaseAgent override-hook tests' cold base-agent load counted inside a test (integrator, 2026-11-28)
-packages/AI/Agents/src/__tests__/AgentStepDispatcher.test.ts  (D-091 item 15)
-# Owner-batch item 16: an agent-presence test waited fixed sleeps for async states (controller, 2026-11-28)
-packages/MJServer/src/__tests__/artifact-collaboration-agent-presence.test.ts  (D-091 item 16)
-# Owner-batch item 17: the wire-lock adversarial test waited fixed sleeps for the server's control frame (integrator, 2026-11-28)
-packages/MJServer/src/__tests__/ArtifactAdversarialNextWaveServer.test.ts  (D-091 item 17)
-packages/MJServer/src/__tests__/unified-agent-artifacts-e2e.test.ts  (D-091 item 17)
+# Owner-batch items 3–21 are reverted (owner ruling D5-69, 2026-12-02: PR 5 makes no framework fixes); their paths
+# match origin/next and they are owner follow-ups (§9 D5-69)
 # PR 5's PostgreSQL migration, produced by pg-migrate-v2 (owner ruling D5-65, 2026-12-01)
 migrations-pg/v6/V*__v6.*.x__PS_Agent_FP_Input*.pg.sql  (D5-65)
-# Owner-batch item 18: three converter gaps PR 5's migration hit under pg-migrate-v2 (pg worker, 2026-12-01):
-# UPDATE through a CTE emitted unchanged; INSERT … SELECT 0/1 into a BIT column; CodeGen's
-# spUpdateEntityFieldRelatedEntityNameFieldMap EXEC reported in the hand region and dropped below the banner
-packages/SQLGlotTS/src/python/mj_postgres.py  (D-091 item 18)
-packages/SQLGlotTS/src/python/test_mj_postgres.py  (D-091 item 18)
-packages/SQLConverter/src/MigrationConverter.ts  (D-091 item 18)
-packages/SQLConverter/src/__tests__/MigrationConverter.test.ts  (D-091 item 18)
-# Owner-batch item 19: the form host never asked the lazy loaders for an entity's form panels, so a BaseFormPanel in a
-# lazily loaded chunk (PS's decision log, model evaluation, version and binding panels) showed only after something
-# else loaded its chunk; Explorer's lazy registry reads `form-panel:<Entity>:*` as a prefix (controller, D5-67)
-packages/Angular/Generic/base-forms/src/lib/panel-slot/collect-form-contribution-registrations.ts  (D-091 item 19)
-packages/Angular/Generic/base-forms/src/lib/host/entity-form-host.component.ts  (D-091 item 19)
-packages/Angular/Generic/base-forms/src/lib/host/entity-form-host.component.dom.test.ts  (D-091 item 19)
-packages/Angular/Explorer/explorer-core/src/lib/services/lazy-module-registry.ts  (D-091 item 19)
-packages/Angular/Explorer/explorer-core/src/lib/__tests__/lazy-module-registry.test.ts  (D-091 item 19)
-# Owner-batch item 20: the custom AI Agent Run form (the default view of a run) hosted no panel slot (controller, D5-67)
-packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run.component.html  (D-091 item 20)
-packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run.component.css  (D-091 item 20)
-packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run-panel-slot.dom.test.ts  (D-091 item 20)
-# Owner-batch item 21: a re-index or delete never retracted the Graph stage's evidence edges, which it writes `Proposed`
-# (IT185 DSG6; council 30st24 under the owner's shared-code ruling, 2026-12-02)
-packages/ContentPipeline/engine/src/GraphEvidenceRetractor.ts  (D-091 item 21)
-packages/ContentPipeline/engine/src/__tests__/GraphEvidenceRetractor.test.ts  (D-091 item 21)
 # B3's lease entity: TrackRecordChanges off, as PR 4's .entity-ml-scoring-runs.json (§9 D5-B3-1)
 metadata/entities/.entity-feature-pipeline-rederivation-leases.json  (D5-B3-1)
 # A4's decision log entity: CodeGen creates it, this record turns tracking off (§9 D5-A4-12, wave-3 integration)
@@ -4826,6 +4765,17 @@ Record every decision taken in §9 and, when it changes another plan's interface
   scope; the last run stands as recorded (suite run `FD3C9C60-53C6-4692-B3C2-19E4173CD97D`). · The owner uses no
   Anthropic key, and the four other failures are outside Predictive Studio. · Holding PR 5 on them. Owner ruling,
   relayed by the controller with code review round 1 (council 30st24).
+- D5-69 · 2026-12-02 · PR 5 makes no framework fixes: every hand-written change outside Predictive Studio and Feature
+  Pipelines (owner-batch items 3–21) is reverted to `origin/next`; only generated files and PS's own registrations
+  stay. The re-derivation lease is released from `InferProcessor.BuildRunSummary`, not awaited, because the record-set
+  processor offers no awaited end-of-run hook; a failed release is logged and the lease lapses once the run ends. ·
+  Owner ruling ("we're not doing framework fixes"). · Keeping required framework fixes in PR 5. Owner follow-ups,
+  each its own PR if wanted: a chat plan-card answer that resumes the agent (items 2a/2b); a prompt run completed
+  during its own INSERT is priced (item 10); AIEngine's note save before the vector pool exists (item 12); lazy form
+  panels load with the form and the AI Agent Run form hosts a panel slot (items 19, 20), without which PS's
+  decision-log panel shows only once the PS chunk has loaded and not on a run's custom form; the three converter
+  rules (item 18); the unrelated fixes in items 4–9, 11, 13–17 and 21; an awaited end-of-run hook on record
+  processors.
 
 - D5-MZ-1 · 2026-11-28 · Caller maintenance of MZ's own test (D-082, as D5-B1-3): the guide-claims test reads
   `guides/PREDICTIVE_STUDIO_GUIDE.md`, so `packages/AI/PredictiveStudio/Engine/turbo.json` gains the test input
@@ -7012,3 +6962,4 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
   exit 0; plan 2,723 lines before this entry (cap 3,076); ```` ```ts ```` fences 1 (as after the refresh).
 - **Decisions recorded:** §9 D5-18 (agent JSON one owner per wave), D5-19 (allowlist additions), D5-20 (waves kept);
   the owner batch (2 items, both `FeaturePipelinesEngine/…/InferProcessor.ts`: B1 `inputAsOf`, B3 the budget slice).
+- 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.

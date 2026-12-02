@@ -67,21 +67,12 @@ function currentClassCount(): number {
     return lastClassCount;
 }
 
-/**
- * Drops the remembered registration count, so the next collection re-reads the class factory at once rather than
- * within {@link CLASS_COUNT_PROBE_INTERVAL_MS}. Call it after loading a chunk that registers form panels, before the
- * form that shows them renders.
- */
-export function ForgetFormPanelRegistrationCount(): void {
-    lastClassCount = -1;
-    lastClassCountAt = 0;
-}
-
 /** Test seam and escape hatch — drops every memoized list and every remembered hide list. */
 export function InvalidateFormContributionRegistrationCache(): void {
     cache.clear();
     ForgetHiddenPanelsSettings();
-    ForgetFormPanelRegistrationCount();
+    lastClassCount = -1;
+    lastClassCountAt = 0;
     providerKeys = new WeakMap<IMetadataProvider, string>();
     nextProviderKey = 0;
 }

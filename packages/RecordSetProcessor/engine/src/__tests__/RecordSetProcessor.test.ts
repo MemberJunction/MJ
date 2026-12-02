@@ -11,7 +11,6 @@ import {
     IProcessRunTracker,
     ProcessCursor,
     ProcessRunSummary,
-    ProcessorRunSummaryContext,
     RecordProcessorContext,
     RecordRef,
     RecordResult,
@@ -499,61 +498,6 @@ describe('RecordSetProcessor.Process', () => {
             expect(result.Status).toBe('Failed');
             expect(result.ErrorMessage).toContain('Circuit breaker');
         });
-    });
-});
-
-describe('RecordSetProcessor.Process — awaits the processor\'s EndRun before completing the run', () => {
-    /** A tracker that notes when CompleteRun runs. */
-    class OrderTracker extends SpyTracker {
-        public constructor(private readonly order: string[]) { super(); }
-        public override async CompleteRun(h: RunHandle, summary: ProcessRunSummary): Promise<void> {
-            this.order.push('CompleteRun');
-            await super.CompleteRun(h, summary);
-        }
-    }
-
-    it('awaits EndRun after BuildRunSummary and before CompleteRun', async () => {
-        const order: string[] = [];
-        const processor = {
-            ProcessRecord: async (): Promise<RecordResult> => ok(),
-            BuildRunSummary: () => { order.push('BuildRunSummary'); return { ResultSummary: {} }; },
-            EndRun: async (): Promise<void> => {
-                await new Promise<void>((r) => setTimeout(r, 5));
-                order.push('EndRun');
-            },
-        };
-        const result = await engine.Process({ Source: new ArraySource(recs(2), 'E'), Processor: processor, Tracker: new OrderTracker(order), ContextUser: USER,
-            Provider: PROVIDER, BatchSize: 2, RecordProcessID: 'RP-1' });
-        expect(result.Status).toBe('Completed');
-        expect(order).toEqual(['BuildRunSummary', 'EndRun', 'CompleteRun']);
-    });
-
-    it('calls EndRun on a run whose Preflight refused it, with the run\'s status', async () => {
-        const order: string[] = [];
-        const statuses: string[] = [];
-        const processor = {
-            Preflight: async (): Promise<void> => { throw new Error('not ready'); },
-            ProcessRecord: async (): Promise<RecordResult> => ok(),
-            EndRun: async (c: ProcessorRunSummaryContext): Promise<void> => { statuses.push(c.Status); order.push('EndRun'); },
-        };
-        const result = await engine.Process({ Source: new ArraySource(recs(2), 'E'), Processor: processor, Tracker: new OrderTracker(order), ContextUser: USER,
-            Provider: PROVIDER, BatchSize: 2, RecordProcessID: 'RP-1' });
-        expect(result.Status).toBe('Failed');
-        expect(statuses).toEqual(['Failed']);
-        expect(order).toEqual(['EndRun', 'CompleteRun']);
-    });
-
-    it('a throwing EndRun is logged and the run still completes with its own outcome', async () => {
-        const tracker = new SpyTracker();
-        const processor = {
-            ProcessRecord: async (): Promise<RecordResult> => ok(),
-            EndRun: async (): Promise<void> => { throw new Error('release failed'); },
-        };
-        const result = await engine.Process({ Source: new ArraySource(recs(2), 'E'), Processor: processor, Tracker: tracker, ContextUser: USER,
-            Provider: PROVIDER, BatchSize: 2, RecordProcessID: 'RP-1' });
-        expect(result.Status).toBe('Completed');
-        expect(result.ErrorMessage).toBeUndefined();
-        expect(tracker.completed?.Status).toBe('Completed');
     });
 });
 

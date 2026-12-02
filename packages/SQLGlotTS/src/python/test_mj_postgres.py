@@ -183,20 +183,6 @@ check("cross-file BIT registry (MJ_EXTRA_BIT_COLS) coerces UPDATE to a table NOT
       must_not_contain=['= 1'],
       extra_bit_cols=[["entityfield", "isnamefield"], ["entityfield", "autoupdateisnamefield"]])
 
-# CodeGen's EntityIndex sync writes `INSERT INTO EntityIndex (…) SELECT '<id>', …, 1, 0, 0, …
-# WHERE NOT EXISTS (…)`: the bit positions are literal projections of a SELECT, not a VALUES tuple.
-check("INSERT … SELECT literal 0/1 in a BIT column position → TRUE/FALSE (EntityIndex sync form)",
-      "INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [Name], [IsUnique], [IsPrimaryKey], [Priority]) "
-      "SELECT 'a0f52fd4-2b41-4a97-bcb4-517a5174e0eb', 'PK_X', 1, 0, 1 WHERE NOT EXISTS "
-      "(SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[Name] = 'PK_X');",
-      must_contain=["'PK_X',\n  TRUE,\n  FALSE,\n  1"],
-      must_not_contain=["'PK_X',\n  1,"],
-      extra_bit_cols=[["entityindex", "isunique"], ["entityindex", "isprimarykey"]])
-check("INSERT … SELECT FROM a table leaves non-literal BIT projections alone",
-      "INSERT INTO [__mj].[EntityIndex] ([Name], [IsUnique]) SELECT s.Name, s.Flag FROM [__mj].[Src] s;",
-      must_contain=['"s"."Flag"'],
-      extra_bit_cols=[["entityindex", "isunique"]])
-
 # Residual self-check: a bool-vs-int shape the coercion pass does NOT model (CASE switch
 # form, `CASE col WHEN 1`) must be surfaced as a gap, never emitted as `boolean = integer`.
 check("unmodeled bool-vs-int shape is reported as a gap, not silently emitted",
@@ -645,35 +631,6 @@ check("DELETE FROM a CTE over a join → DELETE-FROM-CTE gap",
 check("a plain DELETE that only reads a CTE is unchanged",
       "WITH d AS (SELECT ID FROM __mj.Bar) DELETE FROM __mj.Foo WHERE ID IN (SELECT ID FROM d);",
       must_contain=['DELETE FROM "__mj"."Foo"'], must_not_contain=["ctid"])
-
-# --- UPDATE through a CTE -----------------------------------------------------------
-# T-SQL updates base-table rows through a single-table CTE (the LEAD/ROW_NUMBER window idiom);
-# PG cannot UPDATE a CTE ("relation does not exist" at apply). Carry each row's ctid out of the
-# CTE and update the base table joined to the CTE by it. Every SET target must be a plain column
-# the CTE passes through from the base table; any other shape is reported.
-check("WITH c AS (… LEAD …) UPDATE c SET col = win → base-table UPDATE … FROM c by ctid",
-      "WITH [Ordered] AS (SELECT fv.[EffectiveTo], LEAD(fv.[ComputedAt]) OVER (PARTITION BY fv.[Name] "
-      "ORDER BY fv.[ComputedAt], fv.[ID]) AS [NextStart] FROM [${flyway:defaultSchema}].[FeatureValue] fv "
-      "WHERE fv.[Role] = N'Champion') UPDATE [Ordered] SET [EffectiveTo] = [NextStart] WHERE [NextStart] IS NOT NULL;",
-      must_contain=['"fv"."ctid" AS "mj_ctid"',
-                    'UPDATE ${flyway:defaultSchema}."FeatureValue" AS "mj_target" SET "EffectiveTo" = "Ordered"."NextStart"',
-                    'FROM "Ordered"',
-                    '"mj_target"."ctid" = "Ordered"."mj_ctid"',
-                    'NOT "Ordered"."NextStart" IS NULL'],
-      must_not_contain=['UPDATE "Ordered"'])
-check("UPDATE through a CTE whose SET target is renamed in the CTE maps it to the base column",
-      "WITH c AS (SELECT f.Status AS S, f.Name FROM __mj.Foo f) UPDATE c SET S = 'x' WHERE Name = 'a';",
-      must_contain=['UPDATE "__mj"."Foo" AS "mj_target" SET "Status" = \'x\'', '"c"."Name" = \'a\''],
-      must_not_contain=['UPDATE "c"'])
-check("UPDATE through a CTE whose SET target is a computed CTE column → UPDATE-THROUGH-CTE gap",
-      "WITH c AS (SELECT f.ID, f.A + 1 AS B FROM __mj.Foo f) UPDATE c SET B = 2;",
-      expect_unhandled=1)
-check("UPDATE through a CTE over a join → UPDATE-THROUGH-CTE gap",
-      "WITH c AS (SELECT f.A FROM __mj.Foo f JOIN __mj.Bar b ON b.ID = f.BarID) UPDATE c SET A = 1;",
-      expect_unhandled=1)
-check("a plain UPDATE that only reads a CTE is unchanged",
-      "WITH d AS (SELECT ID FROM __mj.Bar) UPDATE __mj.Foo SET A = 1 WHERE ID IN (SELECT ID FROM d);",
-      must_contain=['UPDATE "__mj"."Foo" SET "A" = 1'], must_not_contain=["ctid"])
 
 # --- BIT registry survives a poison statement in the same batch -------------------
 check("poison statement doesn't wipe BIT registration for other tables in its batch",
@@ -1323,35 +1280,6 @@ check("core refresh EXEC with an unknown argument stays a reported gap",
       expect_unhandled=1)
 check("a non-refresh core EXEC is still a reported gap",
       "EXEC [${mjSchema}].[spDoSomethingElse] @ExcludedSchemaNames='x';",
-      expect_unhandled=1)
-
-# --- CodeGen's RelatedEntityNameFieldMap EXEC in a hand region → PERFORM in a DO block ---------
-# CodeGen writes `EXEC <core>.spUpdateEntityFieldRelatedEntityNameFieldMap @EntityFieldID=…,
-# @RelatedEntityNameFieldMap=…` beside the EntityField registrations it emits above the first
-# banner. On PG the routine is a FUNCTION (p_entityfieldid uuid, p_relatedentitynamefieldmap), so
-# the call is the PERFORM form the ledger's hand-finished migrations use (V202611301240).
-check("EXEC core.spUpdateEntityFieldRelatedEntityNameFieldMap → DO block PERFORMing the function",
-      "EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] "
-      "@EntityFieldID='A9439B6D-D0D5-40C0-AA56-8F4AD335DADC', @RelatedEntityNameFieldMap='SessionRun';",
-      must_contain=["DO $mj_rnfm$",
-                    'PERFORM ${flyway:defaultSchema}."spUpdateEntityFieldRelatedEntityNameFieldMap"(',
-                    "p_entityfieldid := 'A9439B6D-D0D5-40C0-AA56-8F4AD335DADC'::uuid",
-                    "p_relatedentitynamefieldmap := 'SessionRun'",
-                    "END $mj_rnfm$"],
-      must_not_contain=["EXEC", "@EntityFieldID"])
-check("RelatedEntityNameFieldMap EXEC keeps an embedded quote escaped and accepts N'' literals",
-      "EXEC [${mjSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] "
-      "@EntityFieldID=N'A9439B6D-D0D5-40C0-AA56-8F4AD335DADC', @RelatedEntityNameFieldMap=N'O''Brien';",
-      must_contain=['PERFORM ${mjSchema}."spUpdateEntityFieldRelatedEntityNameFieldMap"(',
-                    "p_relatedentitynamefieldmap := 'O''Brien'"])
-check("RelatedEntityNameFieldMap EXEC with a non-UUID @EntityFieldID stays a reported gap",
-      "EXEC [${mjSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='abc', @RelatedEntityNameFieldMap='X';",
-      expect_unhandled=1)
-check("RelatedEntityNameFieldMap EXEC missing an argument stays a reported gap",
-      "EXEC [${mjSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='A9439B6D-D0D5-40C0-AA56-8F4AD335DADC';",
-      expect_unhandled=1)
-check("RelatedEntityNameFieldMap EXEC with an unknown argument stays a reported gap",
-      "EXEC [${mjSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='A9439B6D-D0D5-40C0-AA56-8F4AD335DADC', @RelatedEntityNameFieldMap='X', @Other='y';",
       expect_unhandled=1)
 
 # --- sp_refreshview (issue #5649, decision pg.5): accounted as dropped, never emitted -----------

@@ -78,7 +78,7 @@ export interface RecordProcessorContext {
     Signal?: AbortSignal;
 }
 
-/** Run-level summary context passed to {@link IRecordProcessor.BuildRunSummary} and {@link IRecordProcessor.EndRun} when a run completes. */
+/** Run-level summary context passed to {@link IRecordProcessor.BuildRunSummary} when a run completes. */
 export interface ProcessorRunSummaryContext {
     RecordProcessID?: string;
     Counts: RunCounts;
@@ -148,14 +148,6 @@ export interface IRecordProcessor {
 
     /** Optional hook to build a processor-specific run summary (and dry-run refusal reason) at the end of a run. */
     BuildRunSummary?(context: ProcessorRunSummaryContext): { ResultSummary?: unknown; WouldRefuse?: string };
-
-    /**
-     * Optional end-of-run hook for releasing run-scoped resources the processor acquired (in `Preflight` or during the
-     * run). Awaited once per run after {@link BuildRunSummary} and before the tracker completes the run, on every run
-     * that began, whatever its outcome (completed, paused, cancelled, or failed, including a refusal in `Preflight`).
-     * A rejection is logged and never changes the run's status or message.
-     */
-    EndRun?(context: ProcessorRunSummaryContext): Promise<void>;
 }
 
 /** Opaque handle returned by a tracker's `BeginRun`, threaded back through the other tracker calls. */

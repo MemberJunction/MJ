@@ -99,8 +99,13 @@ async function runOnce(processRunID: string, records: RecordRef[], config: { max
     }
     const ended: ProcessorRunSummaryContext = { RecordProcessID: 'rp-1', Counts: { Processed: results.length, Success: results.filter((r) => r.Status === 'Succeeded').length, Error: 0, Skipped: results.filter((r) => r.Status === 'Skipped').length }, Status: 'Completed', DryRun: false, Results: results };
     const built = p.BuildRunSummary(ended);
-    await p.EndRun(ended);
+    await settleRelease();
     return { Results: results, Summary: built.ResultSummary as FeaturePipelineRunResult };
+}
+
+/** Lets the lease release BuildRunSummary starts (not awaited by the run) finish. */
+async function settleRelease(): Promise<void> {
+    await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 beforeEach(() => {
@@ -160,18 +165,17 @@ beforeEach(() => {
     });
 });
 
-describe('the re-derivation lease is released by the end-of-run hook', () => {
-    it('BuildRunSummary keeps the lease; EndRun releases it', async () => {
+describe('the re-derivation lease is released when the run summary is built', () => {
+    it('BuildRunSummary releases the lease', async () => {
         const records = seed(3);
         const p = new InferProcessor('PROMPT-1', undefined, spec, null);
         const ctx = context('run-1');
         await p.Preflight(ctx);
         const results = [...(await p.ProcessBatch(records, ctx)).values()];
         const ended: ProcessorRunSummaryContext = { RecordProcessID: 'rp-1', Counts: { Processed: 3, Success: 3, Error: 0, Skipped: 0 }, Status: 'Completed', DryRun: false, Results: results };
-        p.BuildRunSummary(ended);
         expect(world.leaseHolder).toBe('run-1');
-        await p.EndRun(ended);
-        expect(world.leaseHolder).toBeNull();
+        p.BuildRunSummary(ended);
+        await vi.waitFor(() => expect(world.leaseHolder).toBeNull());
     });
 });
 

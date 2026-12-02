@@ -14,9 +14,6 @@ import { BaseFormComponent } from '../base-form-component';
 import { BaseFormSectionComponent } from '../base-form-section-component';
 import { EntityFormMode, FormResolution, FormResolverService } from '../resolver/form-resolver.service';
 import { FormNotificationEvent } from '../types/form-types';
-import { BaseFormPanel } from '../panel-slot/base-form-panel';
-import { CollectClassFormPanelRegistrations } from '../panel-slot/collect-form-contribution-registrations';
-import { LAZY_FORM_PANEL_LOADER, LazyFormPanelLoader } from '../panel-slot/lazy-form-panel-loader';
 
 // Only LogError is doubled (the missing-standard-form path must log); everything else stays real.
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -708,75 +705,5 @@ describe('MjEntityFormHostComponent — phone width mounts the user\'s mode and 
     expect(query(f, '.mj-form-host-mode-text')).not.toBeNull();
     expect(dismissButton(f)).not.toBeNull();
     expect(switchButton(f)).toBeNull();
-  });
-});
-
-// ── Lazily registered form panels ────────────────────────────────────────────
-//
-// A BaseFormPanel can live in a lazily loaded chunk. The slots collect panels by their `entity` metadata from what is
-// already registered, so such a panel would appear only after something else had loaded its chunk: a deep link or a
-// reload showed none. The host asks the application's LAZY_FORM_PANEL_LOADER for the entity's panels before it
-// mounts the form.
-
-const LAZY_PANEL_ENTITY = 'Test Lazy Panel Entities';
-
-@Component({ standalone: true, selector: 'test-lazy-panel', template: '' })
-class LazyPanel extends BaseFormPanel<BaseEntity> {}
-
-/** Registers the test panel the way a lazily loaded chunk's decorator would, the first time its entity is asked for. */
-class FakeLazyFormPanelLoader implements LazyFormPanelLoader {
-  public readonly Requests: string[] = [];
-  private registered = false;
-
-  public async LoadFormPanelsForEntity(entityName: string): Promise<void> {
-    this.Requests.push(entityName);
-    if (entityName !== LAZY_PANEL_ENTITY || this.registered) return;
-    MJGlobal.Instance.ClassFactory.Register(BaseFormPanel, LazyPanel, 'any-key-spelling', 0, false, false,
-      { entity: LAZY_PANEL_ENTITY, slot: 'after-fields', sortKey: 100, contributionKey: 'test-lazy-panel', inclusion: 'Primary' });
-    this.registered = true;
-  }
-}
-
-describe('MjEntityFormHostComponent — lazily registered form panels (DOM)', () => {
-  const loader = new FakeLazyFormPanelLoader();
-
-  beforeEach(() => {
-    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
-    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("asks the lazy form panel loader for the entity's panels, and they are registered when the form is created", async () => {
-    const entityInfo = new EntityInfo({
-      ID: 'E0000001-0000-0000-0000-00000000F0A1',
-      Name: LAZY_PANEL_ENTITY,
-      Status: 'Active',
-      BaseTable: 'TestLazyPanelEntity',
-      BaseView: 'vwTestLazyPanelEntities',
-      Fields: [
-        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false },
-        { ID: 'F2', Name: 'Name', Type: 'nvarchar', Length: 200, AllowsNull: false, AllowUpdateAPI: true },
-      ],
-    });
-    const panelsAtCreate: string[] = [];
-    const f = renderComponentFixture(MjEntityFormHostComponent, {
-      imports: [StubLoadingComponent, MJButtonDirective],
-      declarations: [MjEntityFormHostComponent],
-      providers: [
-        { provide: FormResolverService, useValue: stubResolver(classResolution(null, GenForm)) },
-        { provide: LAZY_FORM_PANEL_LOADER, useValue: loader },
-      ],
-      inputs: { Provider: createFakeProvider({ entityByName: (n) => (n === LAZY_PANEL_ENTITY ? entityInfo : undefined) }), Record: makeRecord(entityInfo) },
-      setup: (c) => c.FormCreated.subscribe(() => {
-        panelsAtCreate.push(...CollectClassFormPanelRegistrations().filter((r) => r.Metadata.entity === LAZY_PANEL_ENTITY).map((r) => r.Metadata.contributionKey ?? ''));
-      }),
-    });
-    await settle(f);
-    expect(loader.Requests).toEqual([LAZY_PANEL_ENTITY]);
-    expect(panelsAtCreate).toEqual(['test-lazy-panel']);
-    expect(query(f, '.gen')).not.toBeNull();
   });
 });

@@ -11,13 +11,11 @@ import { BaseSingleton } from '@memberjunction/global';
 import { IMetadataProvider, LogError, Metadata } from '@memberjunction/core';
 import {
     IProcessRunTracker,
-    IRecordProcessor,
     ProcessCursor,
     ProcessRunMeta,
     ProcessRunResult,
     ProcessRunStatusValue,
     ProcessRunSummary,
-    ProcessorRunSummaryContext,
     RecordProcessorContext,
     RecordRef,
     RecordResult,
@@ -93,7 +91,7 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             RejectedInvalid: 0,
         };
         const collectedResults: RecordResult[] | undefined =
-            typeof processor.BuildRunSummary === 'function' || typeof processor.EndRun === 'function' ? [] : undefined;
+            typeof processor.BuildRunSummary === 'function' ? [] : undefined;
         const logRowsInFlight = new Set<Promise<void>>();
         let cursor = shouldResume ? await tracker.LoadResumeCursor(handle, contextUser, provider) : undefined;
         let total: number | null = null;
@@ -139,16 +137,16 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             status = 'Failed';
             errorMessage = `${counts.Error} of ${attempted} attempted records failed (${tally.RejectedInvalid} rejected by output constraints)`;
         }
-        const runContext: ProcessorRunSummaryContext = {
-            RecordProcessID: options.RecordProcessID,
-            Counts: counts,
-            Status: status,
-            DryRun: options.DryRun === true,
-            Results: collectedResults ?? [],
-        };
         const processorSummary =
-            typeof options.Processor.BuildRunSummary === 'function' ? options.Processor.BuildRunSummary(runContext) : undefined;
-        await this.endProcessorRun(options.Processor, runContext);
+            typeof options.Processor.BuildRunSummary === 'function' && collectedResults
+                ? options.Processor.BuildRunSummary({
+                      RecordProcessID: options.RecordProcessID,
+                      Counts: counts,
+                      Status: status,
+                      DryRun: options.DryRun === true,
+                      Results: collectedResults,
+                  })
+                : undefined;
 
         const summary: ProcessRunSummary = {
             Status: status,
@@ -470,18 +468,6 @@ export class RecordSetProcessor extends BaseSingleton<RecordSetProcessor> {
             return false;
         }
         return options.SkipUnchanged === true || options.DryRun !== true;
-    }
-
-    /** Awaits the processor's end-of-run hook; a failure is logged and leaves the run's own outcome as it is. */
-    private async endProcessorRun(processor: IRecordProcessor, context: ProcessorRunSummaryContext): Promise<void> {
-        if (typeof processor.EndRun !== 'function') {
-            return;
-        }
-        try {
-            await processor.EndRun(context);
-        } catch (e) {
-            LogError(`RecordSetProcessor: the processor's end-of-run hook failed: ${e instanceof Error ? e.message : String(e)}`);
-        }
     }
 
     /** Records the processor was handed: every processed record except those skipped on their watermark. */

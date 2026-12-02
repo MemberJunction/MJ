@@ -1,6 +1,5 @@
 import { Injectable } from '@angular/core';
 import { MJGlobal } from '@memberjunction/global';
-import type { LazyFormPanelLoader } from '@memberjunction/ng-base-forms';
 
 /**
  * One lazy-loadable chunk: a stable identity plus the dynamic import that loads it.
@@ -23,16 +22,6 @@ function subclassKeyOf(compoundKey: string): string {
 }
 
 /**
- * The lazily loaded chunks whose registrations declare an entity in their `metadata.entity`, grouped by base class
- * and then by that entity (`'*'` for an entity-agnostic registration). The base class is the TypeScript source name
- * the generator reads from the decorator, e.g. `BaseFormPanel`. Generated as LAZY_FEATURE_ENTITY_INDEX.
- */
-export type LazyFeatureEntityIndex = Readonly<Record<string, Readonly<Record<string, readonly LazyFeatureChunk[]>>>>;
-
-/** The `metadata.entity` of a registration that applies to every entity. */
-const ANY_ENTITY = '*';
-
-/**
  * Registry that maps compound keys (BaseClassName::Key) to the chunk that provides them.
  *
  * Wired to ClassFactory via `WireToClassFactory()` so that any `GetRegistrationAsync()`
@@ -42,13 +31,7 @@ const ANY_ENTITY = '*';
  * own retry logic.
  */
 @Injectable({ providedIn: 'root' })
-export class LazyModuleRegistry implements LazyFormPanelLoader {
-  /**
-   * The base-class name form panels are indexed under: the source identifier the generator records. It is written out
-   * rather than read from `BaseFormPanel.name`, which varies by build mode (see `chunksBySubclassKey`).
-   */
-  private static readonly formPanelBaseClassName = 'BaseFormPanel';
-
+export class LazyModuleRegistry {
   private registry = new Map<string, LazyFeatureChunk>();
   /**
    * Secondary index: subclass key → (compound key → chunk), ignoring the base-class half.
@@ -65,8 +48,6 @@ export class LazyModuleRegistry implements LazyFormPanelLoader {
    * compound key replaces its contribution here too, matching `registry`'s replace semantics.
    */
   private chunksBySubclassKey = new Map<string, Map<string, LazyFeatureChunk>>();
-  /** Base class → declared entity → the distinct chunks (by `chunkId`) whose registrations declare it. */
-  private chunksByEntity = new Map<string, Map<string, Map<string, LazyFeatureChunk>>>();
   /** chunkIds that have finished loading. */
   private loadedChunks = new Set<string>();
   /** In-flight loads, keyed by chunkId, so concurrent callers share one import. */
@@ -92,43 +73,6 @@ export class LazyModuleRegistry implements LazyFormPanelLoader {
     for (const [compoundKey, chunk] of Object.entries(mappings)) {
       this.Register(compoundKey, chunk);
     }
-  }
-
-  /**
-   * Register which chunks hold registrations for which entity (from the generated LAZY_FEATURE_ENTITY_INDEX).
-   * Adds to what earlier calls registered.
-   */
-  RegisterEntityIndex(index: LazyFeatureEntityIndex): void {
-    for (const [baseClassName, byEntity] of Object.entries(index)) {
-      const entities = this.chunksByEntity.get(baseClassName) ?? new Map<string, Map<string, LazyFeatureChunk>>();
-      for (const [entityName, chunks] of Object.entries(byEntity)) {
-        const distinct = entities.get(entityName) ?? new Map<string, LazyFeatureChunk>();
-        for (const chunk of chunks) distinct.set(chunk.chunkId, chunk);
-        entities.set(entityName, distinct);
-      }
-      this.chunksByEntity.set(baseClassName, entities);
-    }
-  }
-
-  /**
-   * Loads every chunk holding a `baseClassName` registration whose `metadata.entity` is `entityName` or `'*'`.
-   * Entity names match exactly, as `<mj-form-panel-slot>` matches them. Returns false when no chunk declares one.
-   *
-   * @param baseClassName The base class's source name, as the generated index records it (e.g. `BaseFormPanel`).
-   */
-  async LoadRegistrationsForEntity(baseClassName: string, entityName: string): Promise<boolean> {
-    const entities = this.chunksByEntity.get(baseClassName);
-    if (!entities) return false;
-    const distinct = new Map<string, LazyFeatureChunk>();
-    for (const name of [entityName, ANY_ENTITY]) {
-      for (const chunk of entities.get(name)?.values() ?? []) distinct.set(chunk.chunkId, chunk);
-    }
-    return this.loadCandidates(Array.from(distinct.values()));
-  }
-
-  /** {@link LazyFormPanelLoader}: loads the chunks that register a `BaseFormPanel` for `entityName`. */
-  async LoadFormPanelsForEntity(entityName: string): Promise<void> {
-    await this.LoadRegistrationsForEntity(LazyModuleRegistry.formPanelBaseClassName, entityName);
   }
 
   /**
@@ -215,16 +159,11 @@ export class LazyModuleRegistry implements LazyFormPanelLoader {
     // across build modes (see `chunksBySubclassKey`). Subclass keys are unique per chunk in
     // practice; if several chunks ever claim one, load them all so resolution can't silently
     // pick wrong — ClassFactory still decides the winner by base class afterwards.
-    return this.loadCandidates(this.candidateChunksFor(subclassKeyOf(compoundKey)));
-  }
-
-  /**
-   * Loads each candidate chunk. Returns false when there are none. One candidate failing must not skip the rest — a
-   * later one may hold the class — so a failure is surfaced only if NOTHING loaded, and a partial failure can't mask
-   * a success.
-   */
-  private async loadCandidates(candidates: LazyFeatureChunk[]): Promise<boolean> {
+    const candidates = this.candidateChunksFor(subclassKeyOf(compoundKey));
     if (candidates.length === 0) return false;
+
+    // One candidate failing must not skip the rest — a later one may hold the class. Only
+    // surface a failure if NOTHING loaded, so a partial failure can't mask a success.
     const errors: unknown[] = [];
     let loaded = false;
     for (const chunk of candidates) {

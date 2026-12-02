@@ -139,7 +139,7 @@ export class FakeWsClient {
         throw new Error('FakeWsClient.iterate() is not implemented — MJ uses subscribe()');
     }
 
-    public dispose(): void | Promise<void> {
+    public dispose(): void {
         this.Disposed = true;
     }
 

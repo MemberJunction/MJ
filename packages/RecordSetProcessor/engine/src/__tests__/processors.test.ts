@@ -8,7 +8,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseEntity, EntityFieldRules, EntityInfo, UserInfo, type EntityFieldRulesResult } from '@memberjunction/core';
 import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
-import { RecordRef, type ProcessorRunSummaryContext } from '@memberjunction/record-set-processor-base';
+import { RecordRef } from '@memberjunction/record-set-processor-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionRecordProcessor, AgentRecordProcessor, FieldRulesProcessor, WriteBackProcessor } from '../index';
 import { TemplateEngineServer } from '@memberjunction/templates';
@@ -112,27 +112,6 @@ describe('WriteBackProcessor — run-level Preflight forwarding', () => {
         const inner = { ProcessRecord: async () => ({ Status: 'Succeeded' as const }) };
         const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
         await expect(wrapped.Preflight(ctx)).resolves.toBeUndefined();
-    });
-});
-
-describe('WriteBackProcessor — end-of-run forwarding', () => {
-    const runContext: ProcessorRunSummaryContext = { RecordProcessID: 'RP-1', Counts: { Processed: 0, Success: 0, Error: 0, Skipped: 0 }, Status: 'Completed', DryRun: false, Results: [] };
-
-    it('forwards EndRun to the wrapped processor and awaits it', async () => {
-        const seen: string[] = [];
-        const inner = {
-            ProcessRecord: async () => ({ Status: 'Succeeded' as const }),
-            EndRun: async (c: ProcessorRunSummaryContext) => { await Promise.resolve(); seen.push(c.Status); },
-        };
-        const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
-        await wrapped.EndRun(runContext);
-        expect(seen).toEqual(['Completed']);
-    });
-
-    it('is a no-op when the wrapped processor declares no EndRun', async () => {
-        const inner = { ProcessRecord: async () => ({ Status: 'Succeeded' as const }) };
-        const wrapped = new WriteBackProcessor(inner, { fields: { Score: '$.score' } });
-        await expect(wrapped.EndRun(runContext)).resolves.toBeUndefined();
     });
 });
 

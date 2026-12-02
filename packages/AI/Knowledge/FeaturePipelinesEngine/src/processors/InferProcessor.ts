@@ -187,7 +187,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * Record Process's re-derivation lease and picks the slice (the oldest stale values, up to `maxValuesPerRun`); a stale
  * record outside the slice is `Skipped` with no call, each call of a stale record reserves its estimated cost first
  * (`maxUsdPerRun`), the lease is renewed before each batch, the run summary carries `Rederivation`, and
- * {@link EndRun} releases the lease.
+ * {@link BuildRunSummary} releases the lease.
  *
  * A pipeline whose spec sets `Escalation` computes a whole batch before recording any of it, so its batch
  * path does not call {@link ProcessRecord} once per record: an extension that overrides `ProcessRecord`
@@ -478,13 +478,14 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         );
         if (this.rederivation) {
             built.ResultSummary.Rederivation = this.rederivation.Result();
+            // The run is over: stop renewing and release the lease. The record-set processor offers no awaited
+            // end-of-run hook, so the release is not awaited; a failed release is logged, and the lease lapses on
+            // its own once the run has ended.
+            this.rederivation.End().catch((e: unknown) =>
+                LogError(`InferProcessor: releasing the re-derivation lease failed: ${e instanceof Error ? e.message : String(e)}`),
+            );
         }
         return built;
-    }
-
-    /** The run is over: stops renewing this run's re-derivation lease and releases it (a run that took none has nothing to release). */
-    public async EndRun(_context: ProcessorRunSummaryContext): Promise<void> {
-        await this.rederivation?.End();
     }
 
     /** Queues this processor's Feature Value writes for the write-back unit that wraps it ({@link WriteDeferredFeatureValues}). */

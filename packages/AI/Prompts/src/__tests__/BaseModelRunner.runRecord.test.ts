@@ -330,7 +330,7 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(run.TotalCost).toBeCloseTo(0.0007, 10);
   });
 
-  it('FinalizeRunRecord writes the completion only after the run\'s INSERT has landed, so the completion UPDATE carries it as a change', async () => {
+  it('FinalizeRunRecord populates Status and token rollups synchronously in memory while INSERT is still in flight, and re-applies them after INSERT reload', async () => {
     const runner = new TestModelRunner();
     let releaseInsert!: () => void;
     const insertGate = new Promise<void>((resolve) => {
@@ -338,15 +338,21 @@ describe('BaseModelRunner run record lifecycle', () => {
     });
 
     const slowInsertRun = new FakePromptRun();
-    /** The run's completion and status at the moment its INSERT finished. */
-    let atInsertEnd: { CompletedAt?: Date; Status?: string } | undefined;
     slowInsertRun.Save = vi.fn(async (saveOptions?: { IgnoreDirtyState?: boolean }) => {
       slowInsertRun.saveCount++;
       if (!saveOptions?.IgnoreDirtyState) {
         await insertGate;
-        // BaseEntity marks every field clean when a save finishes, so a value written during the INSERT is
-        // never seen as a change by the next save.
-        atInsertEnd = { CompletedAt: slowInsertRun.CompletedAt, Status: slowInsertRun.Status };
+        // Simulate BaseEntity.finalizeSave reload reverting fields mutated while INSERT was in flight
+        slowInsertRun.Status = 'Running';
+        slowInsertRun.Success = undefined;
+        slowInsertRun.Result = undefined;
+        slowInsertRun.TokensPrompt = undefined;
+        slowInsertRun.TokensCompletion = undefined;
+        slowInsertRun.TokensUsed = undefined;
+        slowInsertRun.TokensPromptRollup = undefined;
+        slowInsertRun.TokensCompletionRollup = undefined;
+        slowInsertRun.TokensUsedRollup = undefined;
+        slowInsertRun.TotalCost = undefined;
       }
       const { savedRows, saveCount, LatestResult, ...row } = slowInsertRun;
       slowInsertRun.savedRows.push({ ...row });
@@ -373,35 +379,32 @@ describe('BaseModelRunner run record lifecycle', () => {
       pr.Cost = 0.0042;
     });
 
-    let finalized = false;
-    const finalizing = runner.invokeFinalizeRunRecord(run, true, endTime, 2000, applyResultFields).then(() => {
-      finalized = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    // The INSERT is still in flight: nothing of the completion is on the run yet.
-    expect(finalized).toBe(false);
-    expect(run.CompletedAt).toBeUndefined();
-    expect(applyResultFields).not.toHaveBeenCalled();
+    await runner.invokeFinalizeRunRecord(run, true, endTime, 2000, applyResultFields);
 
-    releaseInsert();
-    await finalizing;
-
-    expect(atInsertEnd).toEqual({ CompletedAt: undefined, Status: 'Running' });
-    // Once FinalizeRunRecord returns, callers reading result.promptRun (e.g. BaseAgent.calculateTokenStats) see it.
+    // BEFORE the INSERT has resolved, callers reading result.promptRun (e.g., BaseAgent.calculateTokenStats)
+    // must already see the finalized Status, rollups, and TotalCost in memory:
     expect(run.Status).toBe('Completed');
     expect(run.Success).toBe(true);
-    expect(run.CompletedAt).toEqual(endTime);
+    expect(run.Result).toBe('immediate-result');
     expect(run.TokensPromptRollup).toBe(120);
+    expect(run.TokensCompletionRollup).toBe(80);
+    expect(run.TokensUsedRollup).toBe(200);
     expect(run.TotalCost).toBe(0.0042);
     expect(applyResultFields).toHaveBeenCalledTimes(1);
 
+    // Now release the in-flight INSERT (which reloads/clobbers in-memory fields) and flush the queued UPDATE:
+    releaseInsert();
     await runner.FlushPendingSaves();
+
     expect(slowInsertRun.saveCount).toBe(2);
+    expect(applyResultFields).toHaveBeenCalledTimes(1); // still called only once!
     const updatedRow = slowInsertRun.savedRows[1];
     expect(updatedRow['Status']).toBe('Completed');
-    expect(updatedRow['CompletedAt']).toEqual(endTime);
+    expect(updatedRow['Success']).toBe(true);
     expect(updatedRow['Result']).toBe('immediate-result');
     expect(updatedRow['TokensPromptRollup']).toBe(120);
+    expect(updatedRow['TokensCompletionRollup']).toBe(80);
+    expect(updatedRow['TokensUsedRollup']).toBe(200);
     expect(updatedRow['TotalCost']).toBe(0.0042);
   });
 
