@@ -4,6 +4,7 @@ import {
     ResolveGeminiThinkingLevel,
     GEMINI_LIVE_FALLBACK_PROFILE,
     GEMINI_LIVE_MODEL_PROFILES,
+    IsGeminiLiveModelVersionOf,
 } from '../geminiLiveProfiles';
 
 /**
@@ -68,10 +69,28 @@ describe('a model id takes a row only for its own id or a version of it', () => 
 });
 
 describe('the profile table itself', () => {
+    // Pairwise on the predicate, not through the resolver: the resolver takes the FIRST matching row, so a version row
+    // listed before its stem resolves to itself and would hide the conflict.
+    const conflicts = (rows: readonly { MatchPrefix: string }[]): string[] =>
+        rows.flatMap((row) => rows.filter((other) => other !== row && IsGeminiLiveModelVersionOf(row.MatchPrefix, other.MatchPrefix)).map((other) => `${row.MatchPrefix} is a version of ${other.MatchPrefix}`));
+
     it('has no row whose id is a version of another row, so every model id takes at most one row', () => {
-        for (const row of GEMINI_LIVE_MODEL_PROFILES) {
-            const others = GEMINI_LIVE_MODEL_PROFILES.filter((p) => p !== row);
-            expect(others.map((p) => ResolveGeminiLiveProfile(p.MatchPrefix).MatchPrefix)).not.toContain(row.MatchPrefix);
+        expect(conflicts(GEMINI_LIVE_MODEL_PROFILES)).toEqual([]);
+    });
+
+    it('finds a conflict whatever order the rows are listed in', () => {
+        const stem = { MatchPrefix: 'gemini-4-live' };
+        const version = { MatchPrefix: 'gemini-4-live-preview' };
+        expect(conflicts([version, stem])).toEqual(['gemini-4-live-preview is a version of gemini-4-live']);
+        expect(conflicts([stem, version])).toEqual(['gemini-4-live-preview is a version of gemini-4-live']);
+    });
+
+    it('does not read a sibling whose name starts with a version word as a version', () => {
+        for (const id of ['gemini-4-live-express', 'gemini-4-live-expert', 'gemini-4-live-previewer', 'gemini-4-live-latestmodel']) {
+            expect(ResolveGeminiLiveProfile(id).MatchPrefix, id).toBe('');
+        }
+        for (const id of ['gemini-4-live-exp', 'gemini-4-live-exp-01-2027', 'gemini-4-live-preview', 'gemini-4-live-preview.2', 'gemini-4-live-latest', 'gemini-4-live-001']) {
+            expect(ResolveGeminiLiveProfile(id).MatchPrefix, id).toBe('gemini-4-live');
         }
     });
 });

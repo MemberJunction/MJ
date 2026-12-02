@@ -183,9 +183,10 @@ const DEEP_THINKING_LEVELS: ReadonlySet<GeminiThinkingLevel> = new Set<GeminiThi
 
 /**
  * What may follow a row's id in a model id that is a VERSION of that model rather than another model: `-preview`,
- * `-latest`, `-exp` or a number, with anything after it (`-preview-12-2026`, `-001`, `-0915`).
+ * `-latest` or `-exp` as a whole word (`-preview-12-2026`, `-exp`), or a number with anything after it (`-001`,
+ * `-0915`). A word only starting with one of them (`-express`, `-previewer`) names another model.
  */
-const VERSION_SUFFIX = /^-(preview|latest|exp|\d)[a-z0-9.-]*$/;
+const VERSION_SUFFIX = /^-(?:(?:preview|latest|exp)(?:[-.][a-z0-9.-]*)?|\d[a-z0-9.-]*)$/;
 
 /**
  * The inbound video stream count a profile ACTUALLY allows: `0` when the model accepts no video (whatever
@@ -279,8 +280,10 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
  * It sends nothing a known model refuses: an unknown model is most likely a newer one, and a key the current models
  * close the setup on (1007) would make every model release an outage until this table is updated. So it sends no
  * thinking level and drops affective dialogue; leaving out an optional key costs a feature, sending a refused one
- * costs the session. It still lets tools block, because every known model accepts BLOCKING when no thinking level is
- * sent.
+ * costs the session. It still lets tools block: every known model that opens without a thinking level accepts
+ * BLOCKING there. The models that refuse BLOCKING refuse it only with a thinking level (gemini-4-live above minimal),
+ * or refuse any setup without one (gemini-3.8-live-extended-thinking: "Thinking level must be specified"), which this
+ * profile never sends either way, so making tools NON_BLOCKING here would not open such a model.
  */
 export const GEMINI_LIVE_FALLBACK_PROFILE: GeminiLiveModelProfile = {
     MatchPrefix: '',
@@ -405,12 +408,17 @@ function normalizeModelId(model: string | null | undefined): string {
 }
 
 /**
- * The row the id is, or is a version of: the id itself, or the id followed by a {@link VERSION_SUFFIX}. Any other
- * continuation (`-translate`, `-extended-thinking`) names a different model, which must not inherit this row's facts.
- * At most one row can match, since no row's id is a version of another's.
+ * Whether a model id is the row id itself or a version of it: the id followed by a {@link VERSION_SUFFIX}. Any other
+ * continuation (`-translate`, `-extended-thinking`) names a different model, which must not inherit the row's facts.
+ * Both ids must already be normalized (trimmed, lower case).
  */
+export function IsGeminiLiveModelVersionOf(id: string, rowId: string): boolean {
+    return id === rowId || (id.startsWith(rowId) && VERSION_SUFFIX.test(id.slice(rowId.length)));
+}
+
+/** The row the id is, or is a version of. At most one row matches, since no row's id is a version of another's. */
 function rowOfModel(id: string): GeminiLiveModelProfile | undefined {
-    return GEMINI_LIVE_MODEL_PROFILES.find((p) => id === p.MatchPrefix || (id.startsWith(p.MatchPrefix) && VERSION_SUFFIX.test(id.slice(p.MatchPrefix.length))));
+    return GEMINI_LIVE_MODEL_PROFILES.find((p) => IsGeminiLiveModelVersionOf(id, p.MatchPrefix));
 }
 
 /** The deployment's aliases ({@link GEMINI_LIVE_MODEL_ALIASES_ENV}), parsed again only when the variable's text changes. */
