@@ -10,10 +10,10 @@ vi.mock('@memberjunction/api-keys', () => ({
     GetAPIKeyEngine: () => ({ IsValidAPIKeyFormat: (token: string) => token.startsWith('mj_sk_') }),
 }));
 vi.mock('@memberjunction/core', () => ({ RunView: class RunView {} }));
-vi.mock('../auth/OAuthConfig.js', () => ({ GetAuthMode: vi.fn(), IsOAuthEnabled: vi.fn() }));
-vi.mock('../auth/TokenValidator.js', () => ({ ValidateBearerToken: vi.fn(), ResolveOAuthUser: vi.fn() }));
+vi.mock('../auth/OAuthConfig.js', () => ({ getAuthMode: vi.fn(), isOAuthEnabled: vi.fn() }));
+vi.mock('../auth/TokenValidator.js', () => ({ validateBearerToken: vi.fn(), resolveOAuthUser: vi.fn() }));
 vi.mock('../auth/WWWAuthenticate.js', () => ({
-    Send401Response: vi.fn(), Send403Response: vi.fn(), Send503Response: vi.fn(),
+    send401Response: vi.fn(), send403Response: vi.fn(), send503Response: vi.fn(),
 }));
 
 import { extractCredentials } from '../auth/AuthGate';
