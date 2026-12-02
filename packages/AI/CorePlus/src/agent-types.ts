@@ -2533,6 +2533,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     maxExecutionTimeMs?: number;
 
     /**
+     * When true, signals that `conversationId` was just created for this run and therefore has no
+     * prior turns, stopped runs, or persisted conversation-scoped skills. `BaseAgent` uses this
+     * hint to skip unnecessary prior-turn DB lookups on turn 1.
+     */
+    isNewConversation?: boolean;
+
+    /**
      * Shared cumulative budget and live usage counters across an entire root-to-leaf
      * agent execution tree (including sequential child/related sub-agents and parallel
      * sub-agent fan-outs).

@@ -296,6 +296,31 @@ export type AgentRunStepInsertPrerequisites =
  */
 export class AgentRunStepSaveQueue {
     private readonly queue = new BaseEntitySaveQueue({ saveReturnMode: 'datestamps_only' });
+    private runReady?: Promise<void>;
+
+    /**
+     * Registers a readiness gate representing the parent `AIAgentRun` row's in-flight INSERT so
+     * every step INSERT enqueued while the run INSERT is pending waits for it before hitting the
+     * database (`FK_AIAgentRunStep_AgentRunID`). Clears automatically once `ready` settles so
+     * subsequent steps incur zero extra promise overhead.
+     */
+    public SetRunReady(ready: Promise<void> | undefined): void {
+        this.runReady = ready;
+        if (ready) {
+            void ready.then(
+                () => {
+                    if (this.runReady === ready) {
+                        this.runReady = undefined;
+                    }
+                },
+                () => {
+                    if (this.runReady === ready) {
+                        this.runReady = undefined;
+                    }
+                },
+            );
+        }
+    }
 
     /**
      * Fires a step's "started" INSERT without awaiting (the caller continues immediately). The step's PK
@@ -316,21 +341,27 @@ export class AgentRunStepSaveQueue {
         beforeInsert?: (step: MJAIAgentRunStepEntity) => void,
     ): void {
         const prereqList = this.normalizePrerequisites(step, prerequisites);
+        const runReady = this.runReady;
 
         if (prereqList.length === 0 && !beforeInsert) {
-            this.queue.Insert(step);
+            if (runReady) {
+                this.queue.InsertWhen(step, runReady);
+            } else {
+                this.queue.Insert(step);
+            }
             return;
         }
-        if (prereqList.length === 1 && !beforeInsert) {
+        if (prereqList.length === 1 && !beforeInsert && !runReady) {
             this.queue.InsertAfter(step, prereqList[0]);
             return;
         }
 
-        // When multiple prerequisites or a `beforeInsert` hook are present, fan in all prerequisites onto a
-        // synthetic barrier key on the same serial queue, run `beforeInsert(step)` on the barrier's final hop
-        // (after every prerequisite has settled), and chain `step`'s real INSERT immediately after the barrier.
-        // This leaves `step.Save` untouched at all times.
-        let remainingBarrierHops = Math.max(1, prereqList.length);
+        // When multiple prerequisites, a `beforeInsert` hook, or an in-flight run INSERT gate are present,
+        // fan in all prerequisites onto a synthetic barrier key on the same serial queue, run `beforeInsert(step)`
+        // on the barrier's final hop (after every prerequisite and `runReady` have settled), and chain `step`'s
+        // real INSERT immediately after the barrier. This leaves `step.Save` untouched at all times.
+        const hasRunReadyHop = Boolean(runReady);
+        let remainingBarrierHops = Math.max(1, prereqList.length + (hasRunReadyHop ? 1 : 0));
         const barrier = {
             Save: async (): Promise<boolean> => {
                 remainingBarrierHops--;
@@ -341,9 +372,12 @@ export class AgentRunStepSaveQueue {
             },
         } as unknown as MJAIAgentRunStepEntity;
 
-        if (prereqList.length === 0) {
+        if (prereqList.length === 0 && !hasRunReadyHop) {
             this.queue.Insert(barrier);
         } else {
+            if (runReady) {
+                this.queue.InsertWhen(barrier, runReady);
+            }
             for (const prereq of prereqList) {
                 this.queue.InsertAfter(barrier, prereq);
             }

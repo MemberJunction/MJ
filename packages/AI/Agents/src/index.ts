@@ -81,6 +81,7 @@ export * from './ConversationCompactionManager';
 export * from './ConversationToolManager';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';
+export * from './AgentRunPersistenceCoordinator';
 export * from './ActiveRunGovernanceRegistry';
 export * from './DefaultResumeContinuationDispatcher';
 export * from './BudgetEnforcementGuard';
