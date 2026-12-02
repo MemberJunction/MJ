@@ -33,7 +33,7 @@ export type TenantContextExtractor = (
  * has TenantContext set — no deferred pickup via `req['__mj_tenantId']` needed.
  */
 export function createTenantMiddleware(config: MultiTenancyConfig): RequestHandler {
-  return (req, _res, next) => {
+  return (req, res, next) => {
     const userPayload = (req as { userPayload?: UserPayload }).userPayload;
     if (!userPayload?.userRecord) {
       // No authenticated user — skip tenant resolution
@@ -43,9 +43,23 @@ export function createTenantMiddleware(config: MultiTenancyConfig): RequestHandl
 
     if (config.contextSource === 'header') {
       const tenantId = req.headers[config.tenantHeader.toLowerCase()] as string | undefined;
-      if (tenantId) {
-        attachTenantContext(userPayload.userRecord as UserInfo, tenantId, 'header');
+      if (!tenantId) {
+        // An ABSENT header is a fail-open case: the tenant hooks treat a user with no
+        // TenantContext as unscoped, so a client that simply omits the header would see every
+        // tenant's rows. With multi-tenancy enabled and header context configured, every
+        // non-admin request must name its tenant. Admin-role users are exempt because the hooks
+        // already bypass filtering for them, and so is the system user: the system API key is the
+        // server-to-server credential (jobs, callbacks) and belongs to no tenant.
+        if (userPayload.isSystemUser || isAdminUser(userPayload.userRecord as UserInfo, config.adminRoles)) {
+          next();
+          return;
+        }
+        res.status(400).json({
+          error: `Missing ${config.tenantHeader} header: multi-tenancy is enabled with header context, so every request must identify its tenant.`,
+        });
+        return;
       }
+      attachTenantContext(userPayload.userRecord as UserInfo, tenantId, 'header');
     }
     next();
   };

@@ -5,6 +5,26 @@ import axios, { AxiosRequestConfig, Method } from "axios";
 import { JSONParamHelper } from "../utilities/json-param-helper";
 
 /**
+ * Builds an axios `beforeRedirect` hook that drops the named headers once a redirect leaves the
+ * original request's origin. The caller's headers can carry credentials (Authorization, API keys);
+ * without this, axios re-sends them to whatever host a redirect chain lands on, letting a
+ * redirecting target collect them. follow-redirects already drops Authorization and Cookie on a
+ * cross-host hop, but not custom headers such as X-API-Key.
+ */
+export function StripHeadersOnCrossOriginRedirect(originalUrl: string, headerNames: string[]): (options: Record<string, unknown>) => void {
+    const origin = new URL(originalUrl).origin;
+    const names = new Set(headerNames.map(n => n.toLowerCase()));
+    return (options: Record<string, unknown>): void => {
+        const nextOrigin = typeof options.href === 'string' ? new URL(options.href).origin : `${options.protocol}//${options.host}`;
+        const headers = options.headers as Record<string, unknown> | undefined;
+        if (nextOrigin === origin || !headers) return;
+        for (const key of Object.keys(headers)) {
+            if (names.has(key.toLowerCase())) delete headers[key];
+        }
+    };
+}
+
+/**
  * Action that makes HTTP requests with full control over headers, authentication, and request options
  * 
  * @example
@@ -129,6 +149,9 @@ export class HTTPRequestAction extends BaseAction {
                     };
                 }
             }
+
+            // Never carry the caller's headers (or the auth headers set above) past a cross-origin redirect
+            config.beforeRedirect = StripHeadersOnCrossOriginRedirect(String(url), Object.keys(config.headers ?? {}));
 
             // Make request
             const response = await axios(config);
