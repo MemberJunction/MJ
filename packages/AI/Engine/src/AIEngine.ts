@@ -1516,27 +1516,69 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * `Config(true)` — so any retrieval-time lookup against that cache returned `undefined` for
      * post-startup notes and rejected everything.
      */
+    private static getAncestorAgentIds(instance: AIEngine | undefined, agentId?: string): UUIDSet {
+        const ids =
+            agentId && typeof instance?.GetAgentInheritanceChain === 'function'
+                ? instance.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
+                : [];
+        return new UUIDSet(ids);
+    }
+
+    /**
+     * Evaluates whether a note with the given scope dimensions is visible to a caller
+     * supplying `(agentId, userId, companyId)`. Omitted caller dimensions never act as
+     * wildcards: only notes with that dimension unset (`null`/`undefined`) remain visible.
+     */
+    private static matchesNoteScope(
+        noteAgentId: string | null | undefined,
+        noteUserId: string | null | undefined,
+        noteCompanyId: string | null | undefined,
+        agentId: string | undefined,
+        userId: string | undefined,
+        companyId: string | undefined,
+        ancestorIdSet: UUIDSet
+    ): boolean {
+        if (!agentId) {
+            if (noteAgentId != null && noteAgentId !== '') return false;
+        } else if (noteAgentId != null && noteAgentId !== '') {
+            const isDirect = UUIDsEqual(noteAgentId, agentId);
+            const isInheritedOrgNote =
+                (noteUserId == null || noteUserId === '') && ancestorIdSet.Has(noteAgentId);
+            if (!isDirect && !isInheritedOrgNote) return false;
+        }
+
+        if (!userId) {
+            if (noteUserId != null && noteUserId !== '') return false;
+        } else if (noteUserId != null && noteUserId !== '' && !UUIDsEqual(noteUserId, userId)) {
+            return false;
+        }
+
+        if (!companyId) {
+            if (noteCompanyId != null && noteCompanyId !== '') return false;
+        } else if (noteCompanyId != null && noteCompanyId !== '' && !UUIDsEqual(noteCompanyId, companyId)) {
+            return false;
+        }
+
+        return true;
+    }
+
     protected composeNoteFilters(
         agentId?: string,
         userId?: string,
         companyId?: string,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): ((metadata: NoteEmbeddingMetadata) => boolean) {
-        const ancestorIds =
-            agentId && typeof this?.GetAgentInheritanceChain === 'function'
-                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
-                : [];
-        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean => {
-            if (agentId && metadata.agentId) {
-                const isDirect = UUIDsEqual(metadata.agentId, agentId);
-                const isInheritedOrgNote =
-                    !metadata.userId && ancestorIds.some(aid => UUIDsEqual(metadata.agentId, aid));
-                if (!isDirect && !isInheritedOrgNote) return false;
-            }
-            if (userId && metadata.userId && !UUIDsEqual(metadata.userId, userId)) return false;
-            if (companyId && metadata.companyId && !UUIDsEqual(metadata.companyId, companyId)) return false;
-            return true;
-        };
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
+        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean =>
+            AIEngine.matchesNoteScope(
+                metadata.agentId,
+                metadata.userId,
+                metadata.companyId,
+                agentId,
+                userId,
+                companyId,
+                ancestorIdSet
+            );
 
         if (additionalFilter) {
             return (metadata: NoteEmbeddingMetadata): boolean =>
@@ -1549,28 +1591,19 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * Fallback method to get notes from cache when vector service is unavailable.
      * Returns notes filtered by scope, sorted by creation date.
      */
-    private fallbackGetNotesFromCache(
+    protected fallbackGetNotesFromCache(
         agentId?: string,
         userId?: string,
         companyId?: string,
         topK: number = 5,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): NoteMatchResult[] {
-        const ancestorIdSet = new UUIDSet(
-            agentId && typeof this?.GetAgentInheritanceChain === 'function'
-                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
-                : []
-        );
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
         const notes = this.AgentNotes.filter(n => {
             if (!IsInjectableNoteStatus(n.Status)) return false;
-            if (agentId && n.AgentID !== null) {
-                const isDirect = UUIDsEqual(n.AgentID, agentId);
-                const isInheritedOrgNote =
-                    n.UserID === null && ancestorIdSet.Has(n.AgentID);
-                if (!isDirect && !isInheritedOrgNote) return false;
+            if (!AIEngine.matchesNoteScope(n.AgentID, n.UserID, n.CompanyID, agentId, userId, companyId, ancestorIdSet)) {
+                return false;
             }
-            if (userId && !UUIDsEqual(n.UserID, userId) && n.UserID !== null) return false;
-            if (companyId && !UUIDsEqual(n.CompanyID, companyId) && n.CompanyID !== null) return false;
             if (additionalFilter && !additionalFilter(this.packageNoteMetadata(n))) return false;
             return true;
         });

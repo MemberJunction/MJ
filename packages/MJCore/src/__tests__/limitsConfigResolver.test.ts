@@ -341,6 +341,7 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(defaults.Limits.Tuning.QueryCacheDefaultMaxSize).toBe(1000);
         expect(defaults.Limits.Tuning.QueryCacheDefaultTtlMinutes).toBe(60);
         expect(defaults.Limits.Tuning.MaxAgentsOfferedInDraft).toBe(40);
+        expect(defaults.Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(5000);
 
         const normalized = NormalizeLimitsInput({
             resourceGuards: {
@@ -352,6 +353,7 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
                 queryCacheDefaultMaxSize: 500,
                 queryCacheDefaultTtlMinutes: 30,
                 maxAgentsOfferedInDraft: 25,
+                queryApprovalRecordingWaitMs: 2500,
             },
         });
 
@@ -372,6 +374,8 @@ describe('LimitsConfigResolver & CODE_FALLBACK_LIMITS', () => {
         expect(resolved.Limits.Tuning.QueryCacheDefaultTtlMinutes).toBe(30);
         expect(resolved.Provenance['Tuning.QueryCacheDefaultTtlMinutes'].SourceTier).toBe('MjConfig');
         expect(resolved.Limits.Tuning.MaxAgentsOfferedInDraft).toBe(25);
+        expect(resolved.Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(2500);
+        expect(resolved.Provenance['Tuning.QueryApprovalRecordingWaitMs'].SourceTier).toBe('MjConfig');
     });
 
     it('classifies every key path as PolicyCeiling vs OverridableDefault', () => {

@@ -8,9 +8,10 @@ import { ResourceData, MJUserNotificationEntity, UserInfoEngine, DashboardEngine
 import type { MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
-import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
+import { BaseDashboardPart, DASHBOARD_NAME_MAX_LENGTH, DEFAULT_CARD_GRID_LAYOUT_WIDTH, DiscoverCompiledWidgets, DiscoverPluggableWidgets } from '@memberjunction/ng-dashboard-viewer';
 import type {
   CardGridLayoutConfig,
+  CardGridLayoutWidth,
   CardGridPlacementConfig,
   CardGridUserOverrides,
   CardGridValidationResult,
@@ -92,6 +93,7 @@ import {
   ResolveHomeWidgetDescriptor,
   ResolveValidatedHomeCardGridLayout,
   SaveHomeCardGridUserOverlay,
+  SetHomeCardGridLayoutWidth,
   ToggleHomeCardGridPlacementHidden,
   UpdateHomeCardGridPlacementConfig,
 } from './home-layered-layout';
@@ -504,6 +506,11 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   /** True when per-user Card Grid overrides exist in `MJ: Dashboard User States`. */
   public get HasCardGridUserOverrides(): boolean {
     return HasHomeCardGridOverrides(this.HomeCardGridOverrides);
+  }
+
+  /** Effective horizontal container width for Core Home Card Grid (`'standard'` centered vs `'full'` edge-to-edge). */
+  public get HomeEffectiveLayoutWidth(): CardGridLayoutWidth {
+    return this.ResolvedHomeCardGrid?.LayoutWidth ?? DEFAULT_CARD_GRID_LAYOUT_WIDTH;
   }
 
   /** Tooltip and accessible label for Home's quiet View-mode Customize button. */
@@ -1737,6 +1744,40 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     } else {
       void this.ResetHomeCardGrid({ SaveSnapshot: true, SnapshotName: '' });
     }
+  }
+
+  /** Updates Core Home's personal horizontal container width (`'standard' | 'full'`) live and persists to `MJ: Dashboard User States`. */
+  public OnHomeLayoutWidthChange(layoutWidth: CardGridLayoutWidth): void {
+    const activeConfig = this.HomeCardGridValidation?.Valid
+      ? this.resolveCandidateCardGridConfig()
+      : BuildDefaultHomeCardGridConfig();
+    const res = SetHomeCardGridLayoutWidth(
+      activeConfig,
+      this.HomeCardGridOverrides,
+      layoutWidth,
+      {
+        UserRoleIds: this.EffectiveUserRoleIds,
+        Provider: this.ProviderToUse,
+        Versions: this.HomeSavedVersions,
+      },
+    );
+    this.HomeCardGridOverrides = res.Overrides;
+    this.HomeActiveVersionId = null;
+
+    const catalog = this.CardGridWidgetCatalog ?? undefined;
+    const validated = ResolveValidatedHomeCardGridLayout(activeConfig, {
+      UserRoleIds: this.EffectiveUserRoleIds,
+      UserOverrides: this.HomeCardGridOverrides,
+      ResolveWidget: (ref: CardGridWidgetRef) => ResolveHomeWidgetDescriptor(ref, catalog),
+    });
+    this.ResolvedHomeCardGrid = validated.ResolvedLayout;
+    this.HomeLayerOverrideBreakdown = ComputeOverrideBreakdown(
+      validated.EffectiveConfig,
+      this.HomeCardGridOverrides,
+      this.EffectiveUserRoleIds,
+      'home',
+    );
+    this.cdr.markForCheck();
   }
 
   /**

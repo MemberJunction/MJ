@@ -359,6 +359,9 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     set UserOverrides(value: CardGridUserOverrides | null) {
         this._explicitUserOverrides = value;
         if (this.config && this.IsCardGridMode) {
+            if (this.tryApplyLayoutWidthOnlyUpdate(value)) {
+                return;
+            }
             void this.initializeCardGridLayout(this._layoutInitGeneration);
         }
     }
@@ -2857,6 +2860,41 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         });
     }
 
+    /**
+     * Fast-path when `UserOverrides` changes ONLY `layoutWidth` (placements, columns, and gap unchanged):
+     * updates `ResolvedCardGrid` in-place so toggling Standard <-> Full Width is instantaneous with zero widget remount.
+     */
+    private tryApplyLayoutWidthOnlyUpdate(overrides: CardGridUserOverrides | null): boolean {
+        if (!overrides || !this.config || !this.ResolvedCardGrid) {
+            return false;
+        }
+        const nextResolved = ResolveLayeredCardGridLayout(this.config.cardGrid, {
+            userRoleIds: this.effectiveRoleIds(),
+            userOverrides: overrides,
+            surface: this.WidgetSurface,
+        });
+        const prev = this.ResolvedCardGrid;
+        if (
+            nextResolved.LayoutWidth === prev.LayoutWidth
+            || nextResolved.WinningScope !== prev.WinningScope
+            || nextResolved.WinningRoleId !== prev.WinningRoleId
+            || nextResolved.Columns !== prev.Columns
+            || nextResolved.GapPx !== prev.GapPx
+            || nextResolved.Placements.length !== prev.Placements.length
+        ) {
+            return false;
+        }
+        for (let i = 0; i < prev.Placements.length; i++) {
+            if (JSON.stringify(prev.Placements[i]) !== JSON.stringify(nextResolved.Placements[i])) {
+                return false;
+            }
+        }
+        this.activeCardGridOverrides = overrides;
+        this.ResolvedCardGrid = nextResolved;
+        this.cdr.markForCheck();
+        return true;
+    }
+
     private async initializeCardGridLayout(generation: number): Promise<void> {
         if (!this.config) return;
         this.cancelDeferredLayoutInit();
@@ -3183,21 +3221,19 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
 
         try {
-            // Use ClassFactory to create instance and get the component class
-            const partInstance = await MJGlobal.Instance.ClassFactory.CreateInstanceAsync<BaseDashboardPart>(
+            // Resolve the registered component class via ClassFactory WITHOUT instantiating it
+            // outside Angular's DI context (parts using inject() would throw NG0203).
+            const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(
                 BaseDashboardPart,
                 partType.DriverClass
             );
 
-            if (!partInstance) {
+            const componentClass = reg?.SubClass as Type<BaseDashboardPart> | undefined;
+            if (!componentClass) {
                 return null;
             }
 
-            // Get the Angular component class from the instance
-            // The constructor is a concrete class that extends BaseDashboardPart
-            const componentClass = (partInstance as object).constructor as Type<BaseDashboardPart>;
-
-            // Create the component dynamically
+            // Create the component dynamically inside Angular's injection context
             const componentRef = createComponent(componentClass, {
                 environmentInjector: this.environmentInjector,
                 elementInjector: this.injector

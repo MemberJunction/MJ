@@ -4,7 +4,7 @@
        [class.ps-surface--cards]="LayoutMode === 'cards'"
        [class.ps-surface--compact]="LayoutMode === 'compact'">
     <div class="ps-header">
-      <div class="ps-header-left">
+      <div class="ps-header-left" [class.ps-header-left--collapsible]="AllowCollapse">
         @if (AllowCollapse) {
           <button
             type="button"
@@ -16,33 +16,34 @@
             <i [class]="PinnedExpanded ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down'" aria-hidden="true"></i>
           </button>
         }
-        <h2 class="ps-title">
-          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-          <span>Pinned</span>
-        </h2>
-      </div>
 
-      <div class="ps-header-actions">
-        <div class="ps-menu-anchor">
-          <button
-            type="button"
-            class="ps-gear-btn"
-            [class.ps-gear-btn--open]="GearMenuOpen"
-            aria-haspopup="menu"
-            [attr.aria-expanded]="GearMenuOpen"
-            aria-label="Pinned widget options"
-            title="Pinned options"
-            (click)="ToggleGearMenu($event)">
-            <i class="fa-solid fa-gear" aria-hidden="true"></i>
-          </button>
+        <div #menuAnchor class="ps-menu-anchor">
+          <h2 class="ps-title-heading">
+            <button
+              type="button"
+              class="ps-title-trigger"
+              [class.ps-title-trigger--open]="TitleMenuOpen"
+              aria-haspopup="menu"
+              [attr.aria-expanded]="TitleMenuOpen"
+              aria-label="Pinned options"
+              title="Pinned options"
+              (click)="ToggleTitleMenu($event)"
+              (keydown)="OnTitleTriggerKeydown($event)">
+              <i class="fa-solid fa-thumbtack ps-title-icon" aria-hidden="true"></i>
+              <span class="ps-title-text">Pinned</span>
+              <i class="fa-solid fa-chevron-down ps-title-chevron"
+                 [class.ps-title-chevron--open]="TitleMenuOpen"
+                 aria-hidden="true"></i>
+            </button>
+          </h2>
 
-          @if (GearMenuOpen) {
-            <div class="ps-gear-menu"
-                 [class.ps-gear-menu--fixed]="GearMenuFixedStyle !== null"
-                 [style.top]="GearMenuFixedStyle?.Top ?? null"
-                 [style.right]="GearMenuFixedStyle?.Right ?? null"
+          @if (TitleMenuOpen) {
+            <div class="ps-title-menu"
+                 [class.ps-title-menu--fixed]="TitleMenuFixedStyle !== null"
+                 [style.top]="TitleMenuFixedStyle?.Top ?? null"
+                 [style.left]="TitleMenuFixedStyle?.Left ?? null"
                  role="menu"
-                 aria-label="Pinned widget options"
+                 aria-label="Pinned options"
                  (click)="$event.stopPropagation()">
               <button
                 type="button"

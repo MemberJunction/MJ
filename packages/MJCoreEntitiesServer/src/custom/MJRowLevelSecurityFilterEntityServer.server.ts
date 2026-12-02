@@ -1,4 +1,4 @@
-import { BaseEntity, DatabaseProviderBase, IMetadataProvider, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, IMetadataProvider, ParsePlatformVariants, ResolvePlatformVariant, ValidationResult } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import {
@@ -49,10 +49,11 @@ export class MJRowLevelSecurityFilterEntityServer extends MJRowLevelSecurityFilt
     public override async ValidateAsync(): Promise<ValidationResult> {
         const result = await super.ValidateAsync();
 
-        // Only re-validate when the text changes (or on create — a new filter has
+        // Only re-validate when the text or platform variants change (or on create — a new filter has
         // no referrers yet, so there is nothing to validate against).
         const filterTextDirty = this.GetFieldByName('FilterText')?.Dirty ?? false;
-        if (this.IsSaved && !filterTextDirty) {
+        const variantsDirty = this.GetFieldByName('PlatformVariants')?.Dirty ?? false;
+        if (this.IsSaved && !filterTextDirty && !variantsDirty) {
             return result;
         }
 
@@ -105,12 +106,15 @@ export class MJRowLevelSecurityFilterEntityServer extends MJRowLevelSecurityFilt
         return errors;
     }
 
-    /** A role filter: screened, then compiled against every referencing entity's base view. */
+    /** A role filter: screened, then compiled against every referencing entity's base view using the active platform's SQL variant when provided. */
     private async validateAsRoleFilter(filterText: string, referrers: RowFilterReferrer[]): Promise<string[]> {
         const provider = this.ProviderToUse;
         if (!(provider instanceof DatabaseProviderBase)) {
             return ['A role row-level-security filter can only be validated against a database provider; rejecting (fail closed).'];
         }
-        return ValidateRoleRowFilterText(filterText, referrers, provider, this.ContextCurrentUser);
+        const effectiveText =
+            ResolvePlatformVariant(ParsePlatformVariants(this.PlatformVariants), 'FilterText', provider.PlatformKey) ??
+            filterText;
+        return ValidateRoleRowFilterText(effectiveText, referrers, provider, this.ContextCurrentUser);
     }
 }

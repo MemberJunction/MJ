@@ -1511,4 +1511,71 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             getRegSpy.mockRestore();
         }
     });
+
+    it('applies standard vs full LayoutWidth classes and updates instantaneously without remounting widgets', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const dashboard = createDashboardEntity(
+            'dash-width-1',
+            'Width Toggle Grid',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        layoutWidth: 'standard',
+                        placements: [
+                            { placementId: 'w1', title: 'Summary', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 12, rowSpan: 1, order: 1 },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: true,
+                Dashboard: dashboard,
+                UserOverrides: { placements: {} },
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const container = fixture.nativeElement.querySelector('.card-grid-container') as HTMLElement;
+        expect(container.classList.contains('card-grid-container--standard')).toBe(true);
+        expect(container.classList.contains('card-grid-container--full')).toBe(false);
+        expect(container.getAttribute('data-layout-width')).toBe('standard');
+
+        // Toggle to Full Width via UserOverrides -> updates immediately
+        fixture.componentRef.setInput('UserOverrides', { placements: {}, layoutWidth: 'full' });
+        fixture.detectChanges();
+
+        expect(container.classList.contains('card-grid-container--full')).toBe(true);
+        expect(container.classList.contains('card-grid-container--standard')).toBe(false);
+        expect(container.getAttribute('data-layout-width')).toBe('full');
+
+        // Toggle back to Standard -> reverts immediately
+        fixture.componentRef.setInput('UserOverrides', { placements: {} });
+        fixture.detectChanges();
+
+        expect(container.classList.contains('card-grid-container--standard')).toBe(true);
+        expect(container.getAttribute('data-layout-width')).toBe('standard');
+    });
 });

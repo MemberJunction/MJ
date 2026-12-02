@@ -11,6 +11,7 @@ import {
     ApplyCardGridReorderOrder,
     BaseDashboardPart,
     CardGridLayoutConfig,
+    CardGridLayoutWidth,
     CardGridPlacement,
     CardGridPlacementConfig,
     CardGridUserOverrides,
@@ -24,11 +25,13 @@ import {
     DashboardProperty,
     DashboardWire,
     IsBuiltInDataViewPartType,
+    IsCardGridLayoutWidth,
     RemoveCardGridUserWidget,
     ResetCardGridResult,
     ResetCardGridToDefault,
     ResolvedCardGridLayout,
     ResolveLayeredCardGridLayout,
+    SetCardGridUserLayoutWidth,
     UpdateCardGridUserPlacementConfig,
     UpdateCardGridUserPlacementConfigInput,
     ValidateCardGridLayout,
@@ -635,7 +638,8 @@ export function HasHomeCardGridOverrides(overrides: CardGridUserOverrides | null
     if (!overrides) return false;
     const hasPlacementOverrides = Boolean(overrides.placements && Object.keys(overrides.placements).length > 0);
     const hasAddedPlacements = Boolean(overrides.addedPlacements && overrides.addedPlacements.length > 0);
-    return hasPlacementOverrides || hasAddedPlacements;
+    const hasLayoutWidth = IsCardGridLayoutWidth(overrides.layoutWidth);
+    return hasPlacementOverrides || hasAddedPlacements || hasLayoutWidth;
 }
 
 /**
@@ -710,6 +714,36 @@ function cloneOverlayWithAdded(currentOverrides: CardGridUserOverrides | null | 
         ...(currentOverrides?.addedPlacements && currentOverrides.addedPlacements.length > 0
             ? { addedPlacements: [...currentOverrides.addedPlacements] }
             : {}),
+        ...(IsCardGridLayoutWidth(currentOverrides?.layoutWidth)
+            ? { layoutWidth: currentOverrides.layoutWidth }
+            : {}),
+    };
+}
+
+/**
+ * Updates Core Home's personal horizontal container width (`'standard' | 'full'`) and persists
+ * the updated overlay to `MJ: Dashboard User States`.
+ */
+export function SetHomeCardGridLayoutWidth(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    layoutWidth: CardGridLayoutWidth,
+    options: HomeOverlayPersistenceOptions = {},
+): ApplyHomeOverlayResult {
+    const updated = SetCardGridUserLayoutWidth(
+        config,
+        currentOverrides,
+        layoutWidth,
+        options.UserRoleIds,
+    );
+    void SaveHomeCardGridUserOverlay(updated, options.Provider, {
+        DashboardId: options.DashboardId,
+        Versions: options.Versions,
+        ActiveVersionId: null,
+    });
+    return {
+        Overrides: updated,
+        Applied: true,
     };
 }
 

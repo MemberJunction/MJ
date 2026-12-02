@@ -506,7 +506,7 @@ export interface GraphFindPathEndpoint {
 
 /** Input for `Graph.FindPath`. */
 export interface GraphFindPathInput {
-    /** Name or ID of an active graph. Default: "MJ Canon". */
+    /** Optional name or ID of an active graph. When omitted, searches every active Canon graph the caller can read. */
     GraphName?: string;
     /** Start of the path. */
     From: GraphFindPathEndpoint;
@@ -551,10 +551,14 @@ export interface GraphFindPathEdge {
     Status: 'Proposed' | 'Approved' | 'Rejected';
 }
 
-/** A concept an ambiguous endpoint fits, for the caller to choose from. */
+/** A concept an ambiguous endpoint fits, for the caller to choose from (includes owning graph and status per D52). */
 export interface GraphFindPathCandidate {
     Name: string;
     RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    /** The concept's status (an `MJ: Graph Concepts` Status value); a wire contract, so it is not narrowed here. */
+    Status?: string;
     Description: string | null;
     Score: number;
 }
@@ -580,6 +584,10 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -2801,7 +2809,7 @@ export class DiagnosticsUploadClientCaptureOperation extends BaseRemotableOperat
 // ============================================================
 /**
  * Find Graph Path
- * Find the fewest-hop path between two nodes of a semantic graph (default MJ Canon) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over GraphEngine.FindPath.
+ * Find the fewest-hop path between two nodes of active semantic graphs (all active Canon graphs the caller can read when GraphName is omitted) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates and their graphs. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over CanonGraphEngine.FindPathAcrossGraphs.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
  * under 'Graph.FindPath'. This generated base provides the typed contract only (client-safe).
  */
@@ -2809,7 +2817,7 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_75cf012a87110c1f";
+    public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
 }
 
 // ============================================================
