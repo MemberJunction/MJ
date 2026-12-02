@@ -6,20 +6,20 @@
  *   2. Assign UI + Integration roles
  *   3. Pin every Active application to the user (UserApplication)
  *   4. Pin every entity within those apps (UserApplicationEntity)
- *   5. Seed dynamic example data from the MoreCheese Open App:
- *      - 5 hero people → "VIP Members" list
- *      - 6 hero people (3 shared with VIP) → "Recent Sign-ups" list
- *      - 3 scheduled committee meetings → "Upcoming Meetings" list
- *      - the 5 VIP people + the 3 meetings → favorites
+ *   5. Seed example data from the core records of test-metadata (employees and companies):
+ *      - 5 employees → "Key Employees" list
+ *      - 6 employees (3 shared with Key Employees) → "New Hires" list
+ *      - 3 companies → "Partner Companies" list
+ *      - the 5 key employees + the 3 companies → favorites
  *
  * Why SQL and not just metadata sync? mj-sync may fail (System user bootstrap
  * issues on a fresh DB) or autoCreateNewUsers may create the user with only
  * the UI role. This script guarantees the user + both roles exist before the
  * browser logs in. The Lists themselves are created via metadata sync, but
  * their CONTENTS need to reference actual record IDs which only exist after
- * the Open Apps' database step — keeping this in SQL avoids stamping
- * environment-specific record IDs into the metadata files. Hero people are
- * found by email: MoreCheese pins their names and emails across data refreshes.
+ * the test metadata push — keeping this in SQL avoids stamping
+ * environment-specific record IDs into the metadata files. Employees are
+ * found by email and companies by name.
  *
  * Bulk SQL is fine here — we run pre-login on a fresh DB, so MJAPI has no
  * user-scoped cache to invalidate yet.
@@ -27,24 +27,27 @@
 
 const { sql, connect } = require('./lib/db.cjs');
 
-const PEOPLE_ENTITY = 'MJ_BizApps_Common: People';
-const MEETINGS_ENTITY = 'Committees: Meetings';
+const EMPLOYEES_ENTITY = 'MJ: Employees';
+const COMPANIES_ENTITY = 'MJ: Companies';
 
-/** MoreCheese heroes HERO-ICF-001..005 (Elena Rodriguez, Marcus Chen, Danielle Okafor, Priya Natarajan, Bob Kowalski). */
-const VIP_EMAILS = [
-    'elena.rodriguez.000101@lakemail.example',
-    'marcus.chen.000102@quillpost.example',
-    'danielle.okafor.000103@mailhaven.example',
-    'priya.natarajan.000104@postfield.example',
-    'bob.kowalski.000105@bluebarn.example',
+/** The first five employees of test-metadata/employees. */
+const KEY_EMPLOYEE_EMAILS = [
+    'avery.castillo@aurora-analytics.example',
+    'brooke.nakamura@aurora-analytics.example',
+    'carlos.mendes@bluewater-logistics.example',
+    'dalia.hassan@cobalt-manufacturing.example',
+    'ethan.brooks@driftwood-media.example',
 ];
 
-/** MoreCheese heroes HERO-ICF-013..015 (Jamie Fuller, Victor Sandoval, Nia Thompson). */
-const SIGNUP_EMAILS = [
-    'jamie.fuller.000113@postfield.example',
-    'victor.sandoval.000114@reedmeredairysystems.example',
-    'nia.thompson.000115@thequietcurd.example',
+/** Three more employees of test-metadata/employees. */
+const NEW_HIRE_EMAILS = [
+    'farah.qureshi@aurora-analytics.example',
+    'gideon.park@bluewater-logistics.example',
+    'hana.kimura@evergreen-health.example',
 ];
+
+/** Companies of test-metadata/companies, in name order. */
+const PARTNER_COMPANIES = ['Aurora Analytics', 'Bluewater Logistics', 'Cobalt Manufacturing'];
 
 /** Returns an entity's ID and its quoted `[schema].[table]`, or null when the entity is missing. */
 async function entityTable(pool, entityName) {
@@ -156,59 +159,59 @@ function emailValues(request, emails, prefix) {
         `);
     console.log(`  Pinned ${entityPin.recordset[0].pinned} entities to user-applications`);
 
-    // 5. Example data. People and meetings come from the Open Apps' database step.
-    const people = await entityTable(pool, PEOPLE_ENTITY);
-    const meetings = await entityTable(pool, MEETINGS_ENTITY);
-    if (!people || !meetings) {
-        console.log(`  WARNING: ${PEOPLE_ENTITY} or ${MEETINGS_ENTITY} not found — lists and favorites not seeded`);
+    // 5. Example data. Employees and companies come from the test metadata push.
+    const employees = await entityTable(pool, EMPLOYEES_ENTITY);
+    const companies = await entityTable(pool, COMPANIES_ENTITY);
+    if (!employees || !companies) {
+        console.log(`  WARNING: ${EMPLOYEES_ENTITY} or ${COMPANIES_ENTITY} not found — lists and favorites not seeded`);
         await pool.close();
         return;
     }
 
-    // 5a. Fill the metadata-seeded "VIP Members" list with 5 MoreCheese hero people.
-    const vipRequest = pool.request().input('userId', sql.UniqueIdentifier, userId);
-    const vipResult = await vipRequest.query(`
+    // 5a. Fill the metadata-seeded "Key Employees" list with 5 employees.
+    const keyRequest = pool.request().input('userId', sql.UniqueIdentifier, userId);
+    const keyResult = await keyRequest.query(`
             DECLARE @listId UNIQUEIDENTIFIER = (
-                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'VIP Members'
+                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'Key Employees'
             );
             IF @listId IS NULL BEGIN SELECT 0 AS inserted; RETURN; END;
 
             INSERT INTO __mj.ListDetail (ListID, RecordID, Sequence, Status)
             SELECT @listId, CAST(p.ID AS NVARCHAR(255)), v.Ord, 'Active'
-            FROM (VALUES ${emailValues(vipRequest, VIP_EMAILS, 'vip')}) v(Email, Ord)
-            CROSS APPLY (SELECT TOP 1 ID FROM ${people.table} WHERE Email = v.Email ORDER BY ID) p
+            FROM (VALUES ${emailValues(keyRequest, KEY_EMPLOYEE_EMAILS, 'key')}) v(Email, Ord)
+            CROSS APPLY (SELECT TOP 1 ID FROM ${employees.table} WHERE Email = v.Email ORDER BY ID) p
             WHERE NOT EXISTS (
                 SELECT 1 FROM __mj.ListDetail ld
                 WHERE ld.ListID = @listId AND ld.RecordID = CAST(p.ID AS NVARCHAR(255))
             );
             SELECT @@ROWCOUNT AS inserted;
         `);
-    console.log(`  Added ${vipResult.recordset[0].inserted} people to VIP Members list`);
+    console.log(`  Added ${keyResult.recordset[0].inserted} employees to the Key Employees list`);
 
     // 5b. Fill the metadata-seeded "Recent Sign-ups" list so it overlaps "VIP Members":
-    // the first 3 of VIP's people plus 3 other hero people (union 8, intersection 3).
+    // its first 3 employees plus 3 other employees (union 8, intersection 3).
     const signupsRequest = pool.request().input('userId', sql.UniqueIdentifier, userId);
     const signupsResult = await signupsRequest.query(`
-            DECLARE @vipId UNIQUEIDENTIFIER = (
-                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'VIP Members'
+            DECLARE @keyId UNIQUEIDENTIFIER = (
+                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'Key Employees'
             );
             DECLARE @listId UNIQUEIDENTIFIER = (
-                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'Recent Sign-ups'
+                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'New Hires'
             );
-            IF @vipId IS NULL OR @listId IS NULL BEGIN SELECT 0 AS inserted; RETURN; END;
+            IF @keyId IS NULL OR @listId IS NULL BEGIN SELECT 0 AS inserted; RETURN; END;
 
             INSERT INTO __mj.ListDetail (ListID, RecordID, Sequence, Status)
             SELECT @listId, src.RecordID, ROW_NUMBER() OVER (ORDER BY src.Ord), 'Active'
             FROM (
                 SELECT RecordID, Ord FROM (
                     SELECT TOP 3 ld.RecordID, ld.Sequence AS Ord FROM __mj.ListDetail ld
-                    WHERE ld.ListID = @vipId
+                    WHERE ld.ListID = @keyId
                     ORDER BY ld.Sequence, ld.RecordID
                 ) shared
                 UNION ALL
                 SELECT CAST(p.ID AS NVARCHAR(255)), 100 + v.Ord
-                FROM (VALUES ${emailValues(signupsRequest, SIGNUP_EMAILS, 'new')}) v(Email, Ord)
-                CROSS APPLY (SELECT TOP 1 ID FROM ${people.table} WHERE Email = v.Email ORDER BY ID) p
+                FROM (VALUES ${emailValues(signupsRequest, NEW_HIRE_EMAILS, 'new')}) v(Email, Ord)
+                CROSS APPLY (SELECT TOP 1 ID FROM ${employees.table} WHERE Email = v.Email ORDER BY ID) p
             ) src
             WHERE NOT EXISTS (
                 SELECT 1 FROM __mj.ListDetail ld
@@ -216,14 +219,15 @@ function emailValues(request, emails, prefix) {
             );
             SELECT @@ROWCOUNT AS inserted;
         `);
-    console.log(`  Added ${signupsResult.recordset[0].inserted} people to Recent Sign-ups list`);
+    console.log(`  Added ${signupsResult.recordset[0].inserted} employees to the New Hires list`);
 
-    // 5c. Fill the metadata-seeded "Upcoming Meetings" list with the 3 earliest scheduled meetings.
-    const meetingsResult = await pool.request()
+    // 5c. Fill the metadata-seeded "Partner Companies" list with 3 companies.
+    const partnerNames = PARTNER_COMPANIES.map((name) => `N'${name}'`).join(', ');
+    const companiesResult = await pool.request()
         .input('userId', sql.UniqueIdentifier, userId)
         .query(`
             DECLARE @listId UNIQUEIDENTIFIER = (
-                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'Upcoming Meetings'
+                SELECT TOP 1 ID FROM __mj.List WHERE UserID = @userId AND Name = 'Partner Companies'
             );
             IF @listId IS NULL BEGIN SELECT 0 AS inserted; RETURN; END;
 
@@ -231,10 +235,10 @@ function emailValues(request, emails, prefix) {
             SELECT @listId, src.RecordID, src.Ord, 'Active'
             FROM (
                 SELECT TOP 3 CAST(m.ID AS NVARCHAR(255)) AS RecordID,
-                       ROW_NUMBER() OVER (ORDER BY m.StartDateTime, m.ID) AS Ord
-                FROM ${meetings.table} m
-                WHERE m.Status = 'Scheduled'
-                ORDER BY m.StartDateTime, m.ID
+                       ROW_NUMBER() OVER (ORDER BY m.Name, m.ID) AS Ord
+                FROM ${companies.table} m
+                WHERE m.Name IN (${partnerNames})
+                ORDER BY m.Name, m.ID
             ) src
             WHERE NOT EXISTS (
                 SELECT 1 FROM __mj.ListDetail ld
@@ -242,37 +246,37 @@ function emailValues(request, emails, prefix) {
             );
             SELECT @@ROWCOUNT AS inserted;
         `);
-    console.log(`  Added ${meetingsResult.recordset[0].inserted} meetings to Upcoming Meetings list`);
+    console.log(`  Added ${companiesResult.recordset[0].inserted} companies to the Partner Companies list`);
 
-    // 5d. Mark the VIP people and the 3 earliest scheduled meetings as favorites, so the
+    // 5d. Mark the key employees and the partner companies as favorites, so the
     // star icon has a "filled" state.
     const favRequest = pool.request()
         .input('userId', sql.UniqueIdentifier, userId)
-        .input('peopleEntityId', sql.UniqueIdentifier, people.id)
-        .input('meetingsEntityId', sql.UniqueIdentifier, meetings.id);
+        .input('employeesEntityId', sql.UniqueIdentifier, employees.id)
+        .input('companiesEntityId', sql.UniqueIdentifier, companies.id);
     const favResult = await favRequest.query(`
             INSERT INTO __mj.UserFavorite (UserID, EntityID, RecordID)
-            SELECT @userId, @peopleEntityId, CAST(p.ID AS NVARCHAR(255))
-            FROM (VALUES ${emailValues(favRequest, VIP_EMAILS, 'fav')}) v(Email, Ord)
-            CROSS APPLY (SELECT TOP 1 ID FROM ${people.table} WHERE Email = v.Email ORDER BY ID) p
+            SELECT @userId, @employeesEntityId, CAST(p.ID AS NVARCHAR(255))
+            FROM (VALUES ${emailValues(favRequest, KEY_EMPLOYEE_EMAILS, 'fav')}) v(Email, Ord)
+            CROSS APPLY (SELECT TOP 1 ID FROM ${employees.table} WHERE Email = v.Email ORDER BY ID) p
             WHERE NOT EXISTS (
                 SELECT 1 FROM __mj.UserFavorite uf
-                WHERE uf.UserID = @userId AND uf.EntityID = @peopleEntityId
+                WHERE uf.UserID = @userId AND uf.EntityID = @employeesEntityId
                   AND uf.RecordID = CAST(p.ID AS NVARCHAR(255))
             );
-            DECLARE @peopleFavs INT = @@ROWCOUNT;
+            DECLARE @employeeFavs INT = @@ROWCOUNT;
 
             INSERT INTO __mj.UserFavorite (UserID, EntityID, RecordID)
-            SELECT TOP 3 @userId, @meetingsEntityId, CAST(m.ID AS NVARCHAR(255))
-            FROM ${meetings.table} m
-            WHERE m.Status = 'Scheduled'
+            SELECT TOP 3 @userId, @companiesEntityId, CAST(m.ID AS NVARCHAR(255))
+            FROM ${companies.table} m
+            WHERE m.Name IN (${partnerNames})
               AND NOT EXISTS (
                   SELECT 1 FROM __mj.UserFavorite uf
-                  WHERE uf.UserID = @userId AND uf.EntityID = @meetingsEntityId
+                  WHERE uf.UserID = @userId AND uf.EntityID = @companiesEntityId
                     AND uf.RecordID = CAST(m.ID AS NVARCHAR(255))
               )
-            ORDER BY m.StartDateTime, m.ID;
-            SELECT @peopleFavs + @@ROWCOUNT AS inserted;
+            ORDER BY m.Name, m.ID;
+            SELECT @employeeFavs + @@ROWCOUNT AS inserted;
         `);
     console.log(`  Added ${favResult.recordset[0].inserted} favorites`);
 

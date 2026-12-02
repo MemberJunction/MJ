@@ -3,8 +3,8 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T044 - Entity Form Email and URL Field Link Rendering",
     "Description": "Covers the LinkType='Email'/'URL' read-mode rendering branches (OnEmailLinkClick/OnUrlLinkClick with mailto/external-link icons) \u2014 distinct from LinkType='Record' FK links (T214) and from FK display-name rendering (T92).",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'People' entity grid \\u2014 type 'People' in the LEFT sidebar 'Search record types...' box and click the EXACT 'People' match (not 'Person Job Functions'/'Member Profiles'/'Memberships'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Type 'Rodriguez' in the grid's filter box ('Filter records...'), click the row for Elena Rodriguez, then click 'Open Full Record' to view it in read mode. The record opens on its 'Overview' section, where the header shows the address cut short. Click 'Details' in the section list on the left and find her Email field there with the full address (elena.rodriguez.000101@lakemail.example); scroll down if the field is not in view, and stop with the Email field on the screen. It should render as a styled clickable link (link colour, different from plain-text values such as Title), not as plain text. Success is the Email field in the Details section rendering as a styled link.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t044@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"In the Details section, Elena Rodriguez's Email field shows the full address elena.rodriguez.000101@lakemail.example as a clickable link\",\n    \"The email address is styled as a hyperlink, visibly different from the plain-text values of non-link fields such as Title\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the EXACT 'Employees' match (not 'Employee Skills'/'Employee Roles'/'Employee Company Integrations'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then click 'Open Full Record' to view it in read mode. If the form does not already show its 'Details' section, click 'Details' in the section list on the left. Find the Email field there with the full address (avery.castillo@aurora-analytics.example); scroll down if the field is not in view, and stop with the Email field on the screen. It should render as a styled clickable link (link colour, different from plain-text values such as Title 'Director of Data'), not as plain text. Success is the Email field in the Details section rendering as a styled link.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t044@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"In the Details section, Avery Castillo's Email field shows the full address avery.castillo@aurora-analytics.example as a clickable link\",\n    \"The email address is styled as a hyperlink, visibly different from the plain-text values of non-link fields such as Title\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 35,
@@ -34,11 +34,10 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t044-entity-form-email-and-url-field-link-rendering.json"
+      }
     },
     "Status": "Active",
-    "Tags": "P2,regression,form,app:more-cheese-demo,app:mj-bizapps-common",
+    "Tags": "P2,regression,form",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

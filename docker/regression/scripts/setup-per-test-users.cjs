@@ -10,8 +10,8 @@
  *   2. seeds the extra records listed in test-user-fixtures.json:
  *      - `conversations`: the conversation fixture, owned by the user;
  *      - `lists`: copies of the shared test user's lists and their records;
- *      - `dashboards`: copies of an installed dashboard under a new name. An entry with `app`
- *        is made only when that Open App is installed.
+ *      - `dashboards`: a dashboard with no parts, or with `copyOf` a copy of an installed
+ *        dashboard. An entry with `app` is made only when that Open App is installed.
  *
  * Runs in db-setup, before MJAPI starts: MJAPI reads the users one time at start, and dev
  * login finds a user only in that cache. Re-runs are harmless.
@@ -114,13 +114,36 @@ async function copyLists(pool, email) {
     return result.recordset[0].copied;
 }
 
-/** Copies the dashboard named `copyOf` to a dashboard named `name` that the user owns. */
 /** The names of the Open Apps that are installed and active in the database. */
 async function installedOpenApps(pool) {
     const result = await pool.request().query(`SELECT Name FROM __mj.OpenApp WHERE Status = 'Active'`);
     return new Set(result.recordset.map((row) => row.Name));
 }
 
+/** The content of a new dashboard with no parts, as the Dashboards app saves it. */
+const BLANK_DASHBOARD = JSON.stringify({
+    layout: null,
+    settings: { theme: 'light', showHeaders: true, enablePopout: false, enableMaximize: true, enableDragDrop: true, enableResize: true },
+});
+
+/** Makes a dashboard with no parts named `name` that the user owns. */
+async function createBlankDashboard(pool, { user, name }) {
+    const result = await pool.request()
+        .input('email', sql.NVarChar, user)
+        .input('name', sql.NVarChar, name)
+        .input('config', sql.NVarChar, BLANK_DASHBOARD)
+        .query(`
+            DECLARE @userId uniqueidentifier = (SELECT ID FROM __mj.[User] WHERE Email = @email);
+            INSERT __mj.Dashboard (Name, Description, UserID, UIConfigDetails, Type, Scope)
+            SELECT @name, '', @userId, @config, 'Config', 'Global'
+            WHERE @userId IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM __mj.Dashboard e WHERE e.Name = @name AND e.UserID = @userId);
+            SELECT @@ROWCOUNT AS copied,
+                   (SELECT COUNT(*) FROM __mj.Dashboard e WHERE e.Name = @name AND e.UserID = @userId) AS present;`);
+    return result.recordset[0];
+}
+
+/** Copies the dashboard named `copyOf` to a dashboard named `name` that the user owns. */
 async function copyDashboard(pool, { user, name, copyOf }) {
     const result = await pool.request()
         .input('email', sql.NVarChar, user)
@@ -178,9 +201,9 @@ async function copyDashboard(pool, { user, name, copyOf }) {
             console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: not made, the Open App ${dashboard.app} is not installed`);
             continue;
         }
-        const { copied, present } = await copyDashboard(pool, dashboard);
+        const { copied, present } = dashboard.copyOf ? await copyDashboard(pool, dashboard) : await createBlankDashboard(pool, dashboard);
         if (!present) {
-            throw new Error(`dashboard '${dashboard.copyOf}' not found — cannot make '${dashboard.name}' for ${dashboard.user}`);
+            throw new Error(`cannot make dashboard '${dashboard.name}' for ${dashboard.user}${dashboard.copyOf ? ` — dashboard '${dashboard.copyOf}' not found` : ''}`);
         }
         console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: ${copied ? 'created' : 'exists'}`);
     }

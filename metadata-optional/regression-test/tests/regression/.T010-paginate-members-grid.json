@@ -1,10 +1,10 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
-    "Name": "T010 - Data Explorer Paginate Members",
-    "Description": "Verifies that the People grid pagination control advances to the next page and shows a different page of records.",
-    "InputDefinition": "{\n  \"goal\": \"IMPORTANT: To open the 'People' entity, use the LEFT sidebar 'Search record types...' box \\u2014 type 'People' and click the node named EXACTLY 'People' (individual people, ~3,000 records; NOT 'Person Job Functions', 'Member Profiles', 'Memberships' or 'Membership Types'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People. Do NOT fight a group expand-chevron. Open the 'People' entity grid (~3,000 records across many pages). Use the grid's pagination control at the bottom to advance to the next page (page 2); verify a different page of people rows is shown. Do not repeatedly toggle the same control. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t010@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"The People entity grid is open in the Data Explorer Data section\",\n    \"The pagination control has advanced past the first page (page indicator shows page 2 or higher)\",\n    \"A different set of people rows is displayed than the initial page\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Name": "T010 - Data Explorer Paginate Employees",
+    "Description": "Verifies that the Employees grid pagination control advances to the next page and shows a different page of records.",
+    "InputDefinition": "{\n  \"goal\": \"IMPORTANT: To open the 'Employees' entity, use the LEFT sidebar 'Search record types...' box \\u2014 type 'Employees' and click the node named EXACTLY 'Employees' (120 records; NOT 'Employee Skills' or 'Employee Roles'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Do NOT fight a group expand-chevron. Open the 'Employees' entity grid (120 records across more than one page). Use the grid's pagination control at the bottom to advance to the next page (page 2); verify a different page of employee rows is shown. Do not repeatedly toggle the same control. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t010@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"The Employees entity grid is open in the Data Explorer Data section\",\n    \"The pagination control has advanced past the first page (page indicator shows page 2 or higher)\",\n    \"A different set of employee rows is displayed than the initial page\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 50,
@@ -34,11 +34,10 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t010-data-explorer-paginate-members.json"
+      }
     },
     "Status": "Active",
-    "Tags": "P2,regression,data-explorer,app:more-cheese-demo,app:mj-bizapps-common",
+    "Tags": "P2,regression,data-explorer",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

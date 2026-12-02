@@ -1,0 +1,40 @@
+[
+  {
+    "fields": {
+      "Name": "Aurora Analytics",
+      "Description": "Data consulting firm for member organizations",
+      "Website": "https://www.aurora-analytics.example",
+      "Domain": "aurora-analytics.example"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Bluewater Logistics",
+      "Description": "Regional freight and warehouse operator",
+      "Website": "https://www.bluewater-logistics.example",
+      "Domain": "bluewater-logistics.example"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Cobalt Manufacturing",
+      "Description": "Maker of precision metal parts",
+      "Website": "https://www.cobalt-manufacturing.example",
+      "Domain": "cobalt-manufacturing.example"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Driftwood Media",
+      "Description": "Publisher of trade magazines and newsletters",
+      "Website": "https://www.driftwood-media.example",
+      "Domain": "driftwood-media.example"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Evergreen Health",
+      "Description": "Network of community health clinics"
+    }
+  }
+]

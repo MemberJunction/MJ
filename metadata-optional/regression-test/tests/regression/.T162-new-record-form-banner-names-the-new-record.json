@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T162 - New Record Form Banner Names The New Record",
-    "Description": "Open Data Explorer, search for and open the Certifications entity, then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Certification'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.",
-    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer, search for and open the Certifications entity, then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Certification'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t162@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 12,\n  \"judgeValidationCriteria\": [\n    \"A new, unsaved Certifications record form is open in edit mode with an empty Name field\",\n    \"The edit banner names the record as new (for example 'Editing: New Certification') and does not show 'ID|' or a GUID\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Open Data Explorer, open the 'Employees' entity (type 'Employees' in the LEFT sidebar 'Search record types...' box and click the 'Employees' node), then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Employees'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.",
+    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer, open the 'Employees' entity (type 'Employees' in the LEFT sidebar 'Search record types...' box and click the 'Employees' node), then click New Record. Do not type anything in the form. Read the edit banner at the top of the form (the line that starts with 'Editing'). Success: the banner names the record as a new record of its entity, for example 'Editing: New Employees'. It must not show the internal key of the record (text such as 'ID|' followed by a GUID). Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t162@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 12,\n  \"judgeValidationCriteria\": [\n    \"A new, unsaved Employees record form is open in edit mode with empty First Name and Last Name fields\",\n    \"The edit banner names the record as new (for example 'Editing: New Employees') and does not show 'ID|' or a GUID\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 12,
@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P1,regression,crud,forms,app:mj-bizapps-common",
+    "Tags": "P1,regression,crud,forms",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,
@@ -49,5 +49,9 @@
   },
   "primaryKey": {
     "ID": "DE5E7B0C-0BFE-447B-82AD-6EC4C82C2E3F"
+  },
+  "sync": {
+    "lastModified": "2026-11-30T22:36:01.091Z",
+    "checksum": "e9b2f128d03efa1a4ea064cfa09645d2d751a862e6de947be278f0d89d065feb"
   }
 }

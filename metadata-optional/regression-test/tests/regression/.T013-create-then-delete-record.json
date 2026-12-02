@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T013 - Entity Form Delete Record",
     "Description": "Verifies the full create-then-delete lifecycle: a throwaway record is created and saved, then opened and deleted, confirming the delete action removes it from the entity.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'Certifications' entity (MoreCheese; type 'Certifications' in the LEFT sidebar 'Search record types...' box and click the exact match). Click the New Record button, fill the Name field with 'Regression Delete Me' and the 'Certification Key' field with 'REG-DELETE-ME', fill any other required fields, and Save the new record. Then open that record and use the Delete action to delete it, confirming the deletion if prompted. Reach the state where the record has been removed (a delete confirmation appears, or the record no longer appears in the grid). Pages can take 10-30s to load in this resource-constrained environment, so wait for loads, saves, and deletes to finish rather than navigating away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t013@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer and open the 'Companies' entity (type 'Companies' in the LEFT sidebar 'Search record types...' box and click the exact match). Click the New Record button, fill the Name field with 'Regression Delete Me' and the Description field with 'REG-DELETE-ME', fill any other required fields, and Save the new record. Then open that record and use the Delete action to delete it, confirming the deletion if prompted. Reach the state where the record has been removed (a delete confirmation appears, or the record no longer appears in the grid). Pages can take 10-30s to load in this resource-constrained environment, so wait for loads, saves, and deletes to finish rather than navigating away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t013@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 55,\n  \"judgeValidationCriteria\": [\n    \"A record named 'Regression Delete Me' was created and saved successfully\",\n    \"The Delete action was performed on that record and a delete confirmation or removed-from-grid state is visible\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,11 +34,10 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t013-entity-form-delete-record.json"
+      }
     },
     "Status": "Active",
-    "Tags": "P1,regression,crud,app:more-cheese-demo",
+    "Tags": "P1,regression,crud",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

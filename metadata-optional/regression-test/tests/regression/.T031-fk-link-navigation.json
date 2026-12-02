@@ -3,8 +3,8 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T031 - Foreign Key Link Navigation",
     "Description": "Navigates from a record to a related record via a foreign-key field's open-link affordance, verifying cross-record FK navigation.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Course Enrollments' entity grid \\u2014 type 'Course Enrollments' in the LEFT sidebar 'Search record types...' box and click it (or navigate to http://localhost:4200/app/data-explorer/Data?entity=MoreCheese:%20Course%20Enrollments). Click a row (for example an enrollment of Elena Rodriguez), then 'Open Full Record'. The form has foreign-key fields (e.g. Person, Course). Next to a foreign-key field's value is a small OPEN/NAVIGATE icon (an up-right arrow / external-link icon). Click that icon on one FK field (e.g. Person) to open the RELATED record. Verify a DIFFERENT record's form opens (the URL changes to a different entity/record, e.g. a People record). Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t031@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"Started on a Course Enrollment record and used a foreign-key field's open/navigate icon\",\n    \"A DIFFERENT related record opened (URL changed to another entity/record, e.g. a People or Courses record)\",\n    \"No error messages or crash pages\"\n  ]\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the exact 'Employees' match (or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees). Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then 'Open Full Record'. The form has foreign-key fields (e.g. Company, Supervisor). Next to a foreign-key field's value is a small OPEN/NAVIGATE icon (an up-right arrow / external-link icon). Click that icon on the 'Company' field (its value is Aurora Analytics) to open the RELATED record. Verify a DIFFERENT record's form opens (the URL changes to a different entity/record, e.g. the Aurora Analytics Companies record). Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t031@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"Started on an Employee record and used a foreign-key field's open/navigate icon\",\n    \"A DIFFERENT related record opened (URL changed to another entity/record, e.g. the Aurora Analytics Companies record)\",\n    \"No error messages or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 40,
@@ -34,11 +34,10 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t031-foreign-key-link-navigation.json"
+      }
     },
     "Status": "Active",
-    "Tags": "P2,regression,navigation,app:more-cheese-demo",
+    "Tags": "P2,regression,navigation",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

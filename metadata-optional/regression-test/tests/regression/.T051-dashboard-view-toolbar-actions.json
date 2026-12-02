@@ -38,7 +38,7 @@
       "ReplayScript": "@file:regression/scripts/t051-dashboard-view-toolbar-actions.json"
     },
     "Status": "Active",
-    "Tags": "P2,regression,dashboard,app:more-cheese-demo",
+    "Tags": "P2,regression,dashboard",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

@@ -1,0 +1,42 @@
+[
+  {
+    "fields": {
+      "Name": "Budgeting"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Customer Support"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Data Analysis"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Project Management"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Public Speaking"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SQL"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Technical Writing"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Vendor Management"
+    }
+  }
+]

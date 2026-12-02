@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T030 - Add Record to List",
     "Description": "Opens the 'Add to a list' dialog from a record's toolbar and verifies the list-selection UI renders.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'People' entity grid \\u2014 type 'People' in the LEFT sidebar 'Search record types...' box and click the EXACT 'People' match (not 'Person Job Functions'/'Member Profiles'/'Memberships'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ_BizApps_Common:%20People. Type 'Rodriguez' in the grid's filter box ('Filter records...'), click the row for Elena Rodriguez, then click 'Open Full Record'. In the record toolbar (the row of buttons at the TOP-LEFT, just above the Details card), open the 'More' panel (the '...' More button) and click the 'Add to list' item (the label, not its tooltip, which changes when the record is already in lists). If the user has pinned it, it is instead a BOOKMARK icon button on the toolbar itself; either way works. Verify a dialog/panel opens for adding the record to a List (it shows list options to pick from, or a create-list / select-list UI), with no error. You do NOT need to finish adding \\u2014 opening the dialog is success. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t030@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the EXACT 'Employees' match (not 'Employee Skills'/'Employee Roles'/'Employee Company Integrations'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then click 'Open Full Record'. In the record toolbar (the row of buttons at the TOP-LEFT, just above the Details card), open the 'More' panel (the '...' More button) and click the 'Add to list' item (the label, not its tooltip, which changes when the record is already in lists). If the user has pinned it, it is instead a BOOKMARK icon button on the toolbar itself; either way works. Verify a dialog/panel opens for adding the record to a List (it shows list options to pick from, or a create-list / select-list UI), with no error. You do NOT need to finish adding \\u2014 opening the dialog is success. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t030@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The toolbar's 'Add to list' action (in the More panel, or a pinned bookmark button) was clicked\",\n    \"A dialog/panel for adding the record to a List opened (list selection or create-list UI)\",\n    \"No error messages or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,11 +34,10 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t030-add-record-to-list.json"
+      }
     },
     "Status": "Active",
-    "Tags": "P3,regression,lists,app:more-cheese-demo,app:mj-bizapps-common",
+    "Tags": "P3,regression,lists",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

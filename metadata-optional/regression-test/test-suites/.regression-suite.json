@@ -111,7 +111,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search Members",
+          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search Employees",
           "Sequence": 7,
           "Status": "Active"
         },
@@ -126,7 +126,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter Memberships by Status",
+          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter Employees by Active",
           "Sequence": 8,
           "Status": "Active"
         },
@@ -141,7 +141,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort Members",
+          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort Employees",
           "Sequence": 9,
           "Status": "Active"
         },
@@ -156,7 +156,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Members",
+          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Employees",
           "Sequence": 10,
           "Status": "Active"
         },
@@ -171,7 +171,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T011 - Entity Form Create Event",
+          "TestID": "@lookup:MJ: Tests.Name=T011 - Entity Form Create Employee",
           "Sequence": 11,
           "Status": "Active"
         },
@@ -186,7 +186,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Member",
+          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Employee",
           "Sequence": 12,
           "Status": "Active"
         },
@@ -336,7 +336,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T022 - Global Search Member",
+          "TestID": "@lookup:MJ: Tests.Name=T022 - Global Search",
           "Sequence": 22,
           "Status": "Active"
         },
@@ -366,7 +366,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T024 - Toggle Event Boolean and Save",
+          "TestID": "@lookup:MJ: Tests.Name=T024 - Toggle Employee Boolean and Save",
           "Sequence": 24,
           "Status": "Active"
         },
@@ -411,7 +411,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T027 - Events Edit Workflow",
+          "TestID": "@lookup:MJ: Tests.Name=T027 - Employee Edit Workflow",
           "Sequence": 27,
           "Status": "Active"
         },
@@ -531,7 +531,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T035 - Products Configure-View Panel",
+          "TestID": "@lookup:MJ: Tests.Name=T035 - Employees Configure-View Panel",
           "Sequence": 35,
           "Status": "Active"
         },
@@ -546,7 +546,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T036 - Products Grid-Toolbar Actions",
+          "TestID": "@lookup:MJ: Tests.Name=T036 - Employees Grid-Toolbar Actions",
           "Sequence": 36,
           "Status": "Active"
         },
@@ -576,7 +576,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T038 - Products View Toolbar",
+          "TestID": "@lookup:MJ: Tests.Name=T038 - Employees View Toolbar",
           "Sequence": 38,
           "Status": "Active"
         },
@@ -591,7 +591,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T039 - Event Registrations FK Field Search",
+          "TestID": "@lookup:MJ: Tests.Name=T039 - Employees FK Field Search",
           "Sequence": 39,
           "Status": "Active"
         },
@@ -606,7 +606,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T040 - Members Form Section and Toolbar Controls",
+          "TestID": "@lookup:MJ: Tests.Name=T040 - Employees Form Section and Toolbar Controls",
           "Sequence": 40,
           "Status": "Active"
         },
@@ -636,7 +636,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T042 - Events Record Change History Drawer",
+          "TestID": "@lookup:MJ: Tests.Name=T042 - Employees Record Change History Drawer",
           "Sequence": 42,
           "Status": "Active"
         },
