@@ -336,6 +336,15 @@ packages/MJServer/src/__tests__/artifact-collaboration-agent-presence.test.ts  (
 # Owner-batch item 17: the wire-lock adversarial test waited fixed sleeps for the server's control frame (integrator, 2026-11-28)
 packages/MJServer/src/__tests__/ArtifactAdversarialNextWaveServer.test.ts  (D-091 item 17)
 packages/MJServer/src/__tests__/unified-agent-artifacts-e2e.test.ts  (D-091 item 17)
+# PR 5's PostgreSQL migration, produced by pg-migrate-v2 (owner ruling D5-65, 2026-12-01)
+migrations-pg/v6/V*__v6.*.x__PS_Agent_FP_Input*.pg.sql  (D5-65)
+# Owner-batch item 18: three converter gaps PR 5's migration hit under pg-migrate-v2 (pg worker, 2026-12-01):
+# UPDATE through a CTE emitted unchanged; INSERT … SELECT 0/1 into a BIT column; CodeGen's
+# spUpdateEntityFieldRelatedEntityNameFieldMap EXEC reported in the hand region and dropped below the banner
+packages/SQLGlotTS/src/python/mj_postgres.py  (D-091 item 18)
+packages/SQLGlotTS/src/python/test_mj_postgres.py  (D-091 item 18)
+packages/SQLConverter/src/MigrationConverter.ts  (D-091 item 18)
+packages/SQLConverter/src/__tests__/MigrationConverter.test.ts  (D-091 item 18)
 # B3's lease entity: TrackRecordChanges off, as PR 4's .entity-ml-scoring-runs.json (§9 D5-B3-1)
 metadata/entities/.entity-feature-pipeline-rederivation-leases.json  (D5-B3-1)
 # A4's decision log entity: CodeGen creates it, this record turns tracking off (§9 D5-A4-12, wave-3 integration)

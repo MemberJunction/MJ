@@ -870,11 +870,18 @@ function recoverEntityRegistrationInserts(codeGenBlock: string): string {
   //       (EntityField.Category / GeneratedFormSection, Entity.Icon). These run as one
   //       un-GO'd batch with the EntitySetting INSERTs; PG codegen runs without
   //       AdvancedGeneration, so this curation has no other source on PG.
-  // The AST transpiler keeps all three (its metadata-drop matcher is disabled and it lowers
-  // the IF-EXISTS-BEGIN guard to a PG DO block), so recovering these forms is sufficient.
+  //   (d) `EXEC <schema>.spUpdateEntityFieldRelatedEntityNameFieldMap @EntityFieldID=…, @RelatedEntityNameFieldMap=…`
+  //       — the EntityField name-field alias CodeGen resolves while building a base view. The
+  //       baked PG CodeGen builds the view but never writes this column into the migration, so
+  //       without recovery a database built by `mj migrate` leaves it NULL.
+  // The AST transpiler keeps all of them (its metadata-drop matcher is disabled, it lowers the
+  // IF-EXISTS-BEGIN guard to a PG DO block and the EXEC to a PERFORM), so recovering these
+  // forms is sufficient.
+  const coreSchema = String.raw`\[?\$\{(?:flyway:defaultSchema|mjSchema)\}\]?`;
   const headRe = new RegExp(
     String.raw`^\s*(?:INSERT\s+INTO\s+${qualifiedTable}` +
       String.raw`|UPDATE\s+${qualifiedTable}` +
+      String.raw`|EXEC(?:UTE)?\s+${coreSchema}\s*\.\s*\[?spUpdateEntityFieldRelatedEntityNameFieldMap\]?\s` +
       String.raw`|IF\s+(?:NOT\s+)?EXISTS\s*\([^)]*\b(?:${tableAlt})\b)`,
     'i',
   );
