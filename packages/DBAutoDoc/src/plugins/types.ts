@@ -6,6 +6,7 @@
  * of the analysis pipeline and contribute export formats.
  */
 
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { DBAutoDocConfig } from '../types/config.js';
 import type { DatabaseDocumentation } from '../types/state.js';
 import type { BaseAutoDocDriver } from '../drivers/BaseAutoDocDriver.js';
@@ -56,6 +57,10 @@ export interface AutoDocPluginContext {
   Options: { [key: string]: AutoDocPluginJSONValue };
   /** Folder the current run writes its outputs to. */
   RunFolder: string;
+  /** Optional MJ metadata provider when DBAutoDoc runs against an MJ database (#7118 Item 1). */
+  MetadataProvider?: IMetadataProvider | null;
+  /** Optional MJ acting user required by server-side providers for Save() (#7118 Item 1). */
+  ContextUser?: UserInfo;
   Log: (message: string) => void;
 }
 

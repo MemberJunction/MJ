@@ -1117,7 +1117,7 @@ export interface IMetadataProvider {
      * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
      * and attaches them to each {@link EntityInfo}. Single-flight and no-op once loaded.
      */
-    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<void>
+    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<boolean>
 
     /**
      * Creates a new instance of a BaseEntity subclass for the specified entity and calls NewRecord() to initialize it.

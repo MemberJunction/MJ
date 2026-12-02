@@ -7350,6 +7350,56 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
     * CodeGen-generated indexes (`IDX_AUTO_MJ_FKEY_*`, `IDX_AUTO_MJ_SOFTPK_*`, `IDX_FTS_*`)
     * with `Source = 'CodeGen'`. See entity-index-sync.ts.
     */
+   private parseEntityIndexSource(raw: unknown): StoredEntityIndex['Source'] {
+      const s = String(raw ?? '');
+      if (s === 'CodeGen' || s === 'DBAutoDoc' || s === 'Database') return s;
+      return 'Database';
+   }
+
+   private parseEntityIndexStatus(raw: unknown): StoredEntityIndex['Status'] {
+      const s = String(raw ?? '');
+      if (s === 'Active' || s === 'Proposed' || s === 'Rejected') return s;
+      return 'Active';
+   }
+
+   private parseIndexFieldRole(raw: unknown): StoredEntityIndexField['Role'] {
+      return String(raw ?? '') === 'Include' ? 'Include' : 'Key';
+   }
+
+   private parseIndexSortDirection(raw: unknown): StoredEntityIndexField['SortDirection'] {
+      return String(raw ?? '') === 'DESC' ? 'DESC' : 'ASC';
+   }
+
+   private mapStoredEntityIndexes(rows: CodeGenQueryRow[]): StoredEntityIndex[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityID: String(r.EntityID),
+         Name: String(r.Name),
+         IndexType: String(r.IndexType),
+         NativeType: String(r.NativeType ?? ''),
+         IsUnique: Boolean(r.IsUnique),
+         IsPrimaryKey: Boolean(r.IsPrimaryKey),
+         IsClustered: Boolean(r.IsClustered),
+         FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
+         HasExpressions: Boolean(r.HasExpressions),
+         Source: this.parseEntityIndexSource(r.Source),
+         Status: this.parseEntityIndexStatus(r.Status),
+         Description: r.Description == null ? null : String(r.Description),
+      }));
+   }
+
+   private mapStoredEntityIndexFields(rows: CodeGenQueryRow[]): StoredEntityIndexField[] {
+      return rows.map((r) => ({
+         ID: String(r.ID),
+         EntityIndexID: String(r.EntityIndexID),
+         EntityFieldID: r.EntityFieldID == null ? null : String(r.EntityFieldID),
+         Expression: r.Expression == null ? null : String(r.Expression),
+         Sequence: Number(r.Sequence),
+         Role: this.parseIndexFieldRole(r.Role),
+         SortDirection: this.parseIndexSortDirection(r.SortDirection),
+      }));
+   }
+
    protected async syncEntityIndexes(pool: CodeGenConnection, excludeSchemas: string[]): Promise<boolean> {
       try {
          const schema = MjCoreSchema();
@@ -7376,40 +7426,25 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
             EntityID: String(r.EntityID),
             Name: String(r.Name),
          }));
-         const storedIndexes: StoredEntityIndex[] = storedIdxRes.recordset.map((r: CodeGenQueryRow) => ({
-            ID: String(r.ID),
-            EntityID: String(r.EntityID),
-            Name: String(r.Name),
-            IndexType: String(r.IndexType),
-            NativeType: String(r.NativeType ?? ''),
-            IsUnique: Boolean(r.IsUnique),
-            IsPrimaryKey: Boolean(r.IsPrimaryKey),
-            IsClustered: Boolean(r.IsClustered),
-            FilterDefinition: r.FilterDefinition == null ? null : String(r.FilterDefinition),
-            HasExpressions: Boolean(r.HasExpressions),
-            Source: String(r.Source) as StoredEntityIndex['Source'],
-            Status: String(r.Status) as StoredEntityIndex['Status'],
-            Description: r.Description == null ? null : String(r.Description),
-         }));
-         const storedFields: StoredEntityIndexField[] = storedFldRes.recordset.map((r: CodeGenQueryRow) => ({
-            ID: String(r.ID),
-            EntityIndexID: String(r.EntityIndexID),
-            EntityFieldID: r.EntityFieldID == null ? null : String(r.EntityFieldID),
-            Expression: r.Expression == null ? null : String(r.Expression),
-            Sequence: Number(r.Sequence),
-            Role: String(r.Role) as StoredEntityIndexField['Role'],
-            SortDirection: String(r.SortDirection) as StoredEntityIndexField['SortDirection'],
-         }));
 
-         const desired = ResolveDesiredEntityIndexes(catalogIndexes, entities, entityFields);
-         const changes = DiffEntityIndexes(desired, storedIndexes, storedFields);
+         const desired = ResolveDesiredEntityIndexes(
+            catalogIndexes,
+            entities,
+            entityFields,
+            (msg) => LogWarning(`   > ${msg}`),
+         );
+         const changes = DiffEntityIndexes(
+            desired,
+            this.mapStoredEntityIndexes(storedIdxRes.recordset),
+            this.mapStoredEntityIndexFields(storedFldRes.recordset),
+         );
          const statements = BuildEntityIndexSyncSQL(this.dialect, schema, changes, () => uuidv4());
          if (statements.length > 0) {
             const promotedCount = changes.Updates.filter((u) => u.PromotedFromProposed).length;
             const summary = `${changes.Inserts.length} added, ${changes.Updates.length} updated` +
                (promotedCount > 0 ? ` (${promotedCount} promoted from Proposed)` : '') +
                `, ${changes.Deletes.length} removed`;
-            await this.logSQLBatchAndExecute(pool, statements, `SQL text to sync entity indexes (${summary})`);
+            await this.logSQLBatchAndExecuteAtomically(pool, statements, `SQL text to sync entity indexes (${summary})`);
             logStatus(`   > Entity indexes: ${summary}`);
          }
          return true;

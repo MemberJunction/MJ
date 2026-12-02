@@ -194,7 +194,6 @@ export type EntityMetadataRow = BaseMetadataRow & {
     EntityOrganicKeys?: unknown[];
     EntityAlternateBaseViews?: unknown[];
     EntityUniqueKeys?: unknown[];
-    EntityIndexes?: unknown[];
 };
 export type EntityFieldMetadataRow = BaseMetadataRow & {
     ID: string;
@@ -214,12 +213,6 @@ export type OrganicKeyMetadataRow = BaseMetadataRow & {
     EntityOrganicKeyRelatedEntities?: unknown[];
 };
 export type OrganicKeyRelatedEntityMetadataRow = BaseMetadataRow & { EntityOrganicKeyID: string };
-export type EntityIndexMetadataRow = BaseMetadataRow & {
-    ID: string;
-    EntityID: string;
-    EntityIndexFields?: unknown[];
-};
-export type EntityIndexFieldMetadataRow = BaseMetadataRow & { EntityIndexID: string };
 
 /**
  * Options controlling mutability vs. frozen-reference preservation in {@link ProjectRowsToFields}.
@@ -1082,7 +1075,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     private _entityIndexesMetadataGeneration = 0;
     private _entityIndexesLoadedGeneration = -1;
-    private _entityIndexesLoadPromise: Promise<void> | null = null;
+    private _entityIndexesLoadPromise: Promise<boolean> | null = null;
     private _entityIndexesLastFailedAt = 0;
     private _entityIndexesLastFailedGeneration = -1;
     private _entityIndexesSystemUserFallbackWarned = false;
@@ -1135,9 +1128,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * index rows (~8–10% overhead). Failed attempts back off for {@link EntityIndexesFailureCooldownMs}
      * within the current metadata generation so callers do not retry-storm on every request.
      */
-    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<void> {
+    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<boolean> {
         if (this.EntityIndexesLoaded) {
-            return;
+            return true;
         }
         if (this._entityIndexesLoadPromise) {
             return this._entityIndexesLoadPromise;
@@ -1148,9 +1141,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             ProviderBase.EntityIndexesFailureCooldownMs > 0 &&
             (Date.now() - this._entityIndexesLastFailedAt) < ProviderBase.EntityIndexesFailureCooldownMs
         ) {
-            return;
+            return false;
         }
-        const loadPromise = (async (): Promise<void> => {
+        const loadPromise = (async (): Promise<boolean> => {
             try {
                 if (!this.EntityByName('MJ: Entity Indices') || !this.EntityByName('MJ: Entity Index Fields')) {
                     if (this._entityIndexesMetadataGeneration === gen) {
@@ -1158,13 +1151,31 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         this._entityIndexesLastFailedAt = 0;
                         this._entityIndexesLastFailedGeneration = -1;
                     }
-                    return;
+                    return true;
                 }
                 const loadUser = await this.resolveEntityIndexLoadUser(contextUser);
                 const results = await this.RunViews<Record<string, unknown>>(
                     [
-                        { EntityName: 'MJ: Entity Indices', ResultType: 'simple', IgnoreMaxRows: true },
-                        { EntityName: 'MJ: Entity Index Fields', ResultType: 'simple', IgnoreMaxRows: true },
+                        {
+                            EntityName: 'MJ: Entity Indices',
+                            Fields: [
+                                'ID', 'EntityID', 'Name', 'IndexType', 'NativeType',
+                                'IsUnique', 'IsPrimaryKey', 'IsClustered',
+                                'FilterDefinition', 'HasExpressions', 'Source', 'Status',
+                            ],
+                            ExtraFilter: "Status <> 'Rejected'",
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
+                        {
+                            EntityName: 'MJ: Entity Index Fields',
+                            Fields: [
+                                'ID', 'EntityIndexID', 'EntityFieldID', 'Expression',
+                                'Sequence', 'Role', 'SortDirection',
+                            ],
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
                     ],
                     loadUser,
                 );
@@ -1178,10 +1189,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         `indices=${results?.[0]?.ErrorMessage ?? 'no result'}, ` +
                         `fields=${results?.[1]?.ErrorMessage ?? 'no result'}`,
                     );
-                    return;
+                    return false;
                 }
                 if (this._entityIndexesMetadataGeneration !== gen) {
-                    return;
+                    return false;
                 }
                 const fieldsByIndexId = new Map<string, Record<string, unknown>[]>();
                 for (const row of results[1].Results ?? []) {
@@ -1220,12 +1231,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this._entityIndexesLastFailedAt = 0;
                 this._entityIndexesLastFailedGeneration = -1;
                 this._entityIndexesLoadedGeneration = gen;
+                return true;
             } catch (e) {
                 if (this._entityIndexesMetadataGeneration === gen) {
                     this._entityIndexesLastFailedGeneration = gen;
                     this._entityIndexesLastFailedAt = Date.now();
                 }
                 LogError(`EnsureEntityIndexesLoaded threw: ${e instanceof Error ? e.message : String(e)}`);
+                return false;
             } finally {
                 if (this._entityIndexesLoadPromise === loadPromise) {
                     this._entityIndexesLoadPromise = null;
@@ -7565,8 +7578,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     simpleMetadata.EntityFieldPermissions,
                     simpleMetadata.EntityAlternateBaseViews,
                     simpleMetadata.EntityUniqueKeys,
-                    simpleMetadata.EntityIndexes,
-                    simpleMetadata.EntityIndexFields,
                 );
 
                 // Post Process the Applications, because we want to handle the sub-objects properly.
@@ -7713,8 +7724,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         fieldPermissions?: EntityFieldPermissionMetadataRow[],
         alternateBaseViews?: EntityChildMetadataRow[],
         uniqueKeys?: EntityChildMetadataRow[],
-        entityIndexes?: EntityIndexMetadataRow[],
-        entityIndexFields?: EntityIndexFieldMetadataRow[],
     ): EntityInfo[] {
         const result: EntityInfo[] = [];
 
@@ -7751,14 +7760,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
-        // Link index field rows to their parent indexes (skipped when absent to keep payloads compact)
-        if (entityIndexes && entityIndexes.length > 0 && entityIndexFields && entityIndexFields.length > 0) {
-            const fieldsByIndexId = this.groupByNormalizedUUID(entityIndexFields, f => f.EntityIndexID);
-            for (const idx of entityIndexes) {
-                idx.EntityIndexFields = fieldsByIndexId.get(NormalizeUUID(idx.ID)) || [];
-            }
-        }
-
         const fieldsByEntityId = this.groupByNormalizedUUID(fields, f => f.EntityID);
         const permissionsByEntityId = this.groupByNormalizedUUID(permissions, p => p.EntityID);
         const relationshipsByEntityId = this.groupByNormalizedUUID(relationships, r => r.EntityID);
@@ -7772,9 +7773,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeysByEntityId = uniqueKeys && uniqueKeys.length > 0
             ? this.groupByNormalizedUUID(uniqueKeys, uk => uk.EntityID)
             : new Map<string, EntityChildMetadataRow[]>();
-        const indexesByEntityId = entityIndexes && entityIndexes.length > 0
-            ? this.groupByNormalizedUUID(entityIndexes, idx => idx.EntityID)
-            : new Map<string, EntityIndexMetadataRow[]>();
 
         for (const e of sortedEntities) {
             const entityIdKey = NormalizeUUID(e.ID);
@@ -7794,9 +7792,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
             if (uniqueKeys) {
                 e.EntityUniqueKeys = uniqueKeysByEntityId.get(entityIdKey) || [];
-            }
-            if (entityIndexes) {
-                e.EntityIndexes = indexesByEntityId.get(entityIdKey) || [];
             }
             result.push(new EntityInfo(e, this));
         }
@@ -8991,9 +8986,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         this._entityIndexesLoadPromise = null;
         this._entityIndexesLastFailedAt = 0;
         this._entityIndexesLastFailedGeneration = -1;
-        if (res?.AllEntities?.some(e => (e?.Indexes?.length ?? 0) > 0) ?? false) {
-            this._entityIndexesLoadedGeneration = this._entityIndexesMetadataGeneration;
-        }
         this.RebuildEntityMaps();
     }
 

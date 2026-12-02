@@ -29,6 +29,7 @@ import { DiscoveryEngine } from '../discovery/DiscoveryEngine.js';
 import { OrganicKeyDetector } from '../discovery/OrganicKeyDetector.js';
 import { KeyVerifier } from '../discovery/JoinProbe.js';
 import { DetectedOrganicKeysOutput } from '../discovery/OrganicKeyTranslator.js';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { PluginManager } from '../plugins/PluginManager.js';
 import type { AutoDocPluginHook } from '../plugins/types.js';
 
@@ -45,6 +46,10 @@ export interface AnalysisOptions {
   maxIterations?: number;
   /** Skip table data sampling pass */
   skipSampling?: boolean;
+  /** Optional MJ metadata provider passed through to plugins (e.g. IndexAdvisor) (#7118 Item 1). */
+  metadataProvider?: IMetadataProvider | null;
+  /** Optional MJ acting user required by server-side providers for plugin Save() calls (#7118 Item 1). */
+  contextUser?: UserInfo;
 }
 
 export interface OrchestratorResult {
@@ -62,6 +67,8 @@ export class AnalysisOrchestrator {
   private reanalyzeBelowConfidence?: number;
   private maxIterationsOverride?: number;
   private skipSampling?: boolean;
+  private metadataProvider?: IMetadataProvider | null;
+  private contextUser?: UserInfo;
 
   constructor(options: AnalysisOptions) {
     this.config = options.config;
@@ -70,6 +77,8 @@ export class AnalysisOrchestrator {
     this.reanalyzeBelowConfidence = options.reanalyzeBelowConfidence;
     this.maxIterationsOverride = options.maxIterations;
     this.skipSampling = options.skipSampling;
+    this.metadataProvider = options.metadataProvider;
+    this.contextUser = options.contextUser;
   }
 
   /**
@@ -539,6 +548,8 @@ export class AnalysisOrchestrator {
       Config: this.config,
       Driver: db?.getDriver(),
       RunFolder: runFolder,
+      MetadataProvider: this.metadataProvider,
+      ContextUser: this.contextUser,
       Log: (message: string) => this.onProgress(message)
     });
     stateManager.updateSummary(state);

@@ -56,19 +56,16 @@ describe('IndexProposalPersister', () => {
         name === 'MJ: Entity Indices' || name === 'MJ: Entity Index Fields' ? ordersEntity : undefined,
       GetEntityObject: vi.fn(async (entityName: string) => {
         const id = `saved-${nextId++}`;
-        let payload: Record<string, unknown> = {};
-        return {
+        const entityObj: Record<string, unknown> = {
           NewRecord: vi.fn(),
-          LoadFromData: vi.fn(async (data: Record<string, unknown>) => {
-            payload = data;
-            return true;
-          }),
           Save: vi.fn(async () => {
-            savedRecords.push({ EntityName: entityName, Data: payload });
+            const { NewRecord: _n, Save: _s, PrimaryKey: _p, ...fields } = entityObj;
+            savedRecords.push({ EntityName: entityName, Data: fields });
             return true;
           }),
           PrimaryKey: { GetValueByIndex: () => id },
         };
+        return entityObj;
       }),
     } as unknown as IMetadataProvider;
 

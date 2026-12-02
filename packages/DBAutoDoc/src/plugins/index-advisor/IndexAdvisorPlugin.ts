@@ -52,7 +52,15 @@ export class IndexAdvisorPlugin extends BaseAutoDocPlugin {
       await runLLMReview(context, data);
     }
     if (options.PersistToMJMetadata !== false && data.Proposed.length > 0) {
-      const persisted = await PersistIndexProposalsToMJMetadata(data.Proposed, { Log: context.Log });
+      const persisted = await PersistIndexProposalsToMJMetadata(data.Proposed, {
+        Provider: context.MetadataProvider,
+        ContextUser: context.ContextUser,
+        AnalyzedDatabase: {
+          Server: context.Config.database.server,
+          Database: context.Config.database.database,
+        },
+        Log: context.Log,
+      });
       if (persisted.Persisted > 0 || persisted.Errors.length > 0) {
         context.Log(
           `Index Advisor: persisted ${persisted.Persisted} proposed index(es) to MJ metadata` +

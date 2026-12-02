@@ -1,4 +1,4 @@
-import type { EntityFieldInfo, EntityIndexFieldInfo, EntityIndexInfo, EntityInfo } from '@memberjunction/core';
+import { LogError, type EntityFieldInfo, type EntityIndexFieldInfo, type EntityIndexInfo, type EntityInfo } from '@memberjunction/core';
 import { RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     BaseGraphEdgeProvider,
@@ -248,7 +248,10 @@ export class EntityMetadataEdgeProvider extends BaseGraphEdgeProvider<EntityMeta
         const includeList = ctx.Config?.Include ?? ['References', 'IsA', 'FieldOf'];
         const includeSet = new Set(includeList);
         if (includeSet.has('References') && typeof ctx.Provider.EnsureEntityIndexesLoaded === 'function') {
-            await ctx.Provider.EnsureEntityIndexesLoaded(ctx.User);
+            const loaded = await ctx.Provider.EnsureEntityIndexesLoaded(ctx.User);
+            if (!loaded) {
+                LogError('EntityMetadataEdgeProvider: EnsureEntityIndexesLoaded failed; References edge index attributes may be incomplete.');
+            }
         }
         const entities = ctx.Provider.Entities ?? [];
         const entitiesMetaEntity = ctx.Provider.EntityByName('MJ: Entities');

@@ -4,7 +4,8 @@
  * and `Source = 'DBAutoDoc'`.
  *
  * When DBAutoDoc runs in standalone CLI mode without an active MJ metadata provider,
- * persistence is skipped gracefully and logged.
+ * or against a database different from the MJ metadata provider's database, persistence
+ * is skipped gracefully and logged.
  */
 
 import {
@@ -15,6 +16,7 @@ import {
   LogError,
   UserInfo,
 } from '@memberjunction/core';
+import type { MJEntityIndexEntity, MJEntityIndexFieldEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { IndexProposal } from './IndexAdvisorTypes.js';
 
@@ -32,11 +34,33 @@ export interface IndexProposalPersistenceResult {
   SkippedReason?: string;
 }
 
+/** Identifies the database DBAutoDoc just analyzed, to guard against cross-DB persistence (#7118 Item 1). */
+export interface AnalyzedDatabaseIdentity {
+  Server?: string;
+  Database?: string;
+}
+
 /** Optional overrides for dependency injection in tests or embedded MJ hosts. */
 export interface PersistIndexProposalsOptions {
   Provider?: IMetadataProvider | null;
   ContextUser?: UserInfo;
+  /** Database that DBAutoDoc analyzed; when set, persistence only runs if the MJ provider targets the same DB. */
+  AnalyzedDatabase?: AnalyzedDatabaseIdentity;
+  /** Optional explicit override for the MJ provider's database name (useful in unit tests). */
+  ProviderDatabase?: string;
   Log?: (message: string) => void;
+}
+
+interface TransactionalProvider {
+  BeginTransaction?: () => Promise<void>;
+  CommitTransaction?: () => Promise<void>;
+  RollbackTransaction?: () => Promise<void>;
+  ExecuteSQL?: <T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown,
+    options?: unknown,
+    contextUser?: UserInfo,
+  ) => Promise<T[]>;
 }
 
 /** Builds a deterministic proposed index name (`IX_<Table>_<Col1>_<Col2>`, capped at 128 chars). */
@@ -106,6 +130,69 @@ function formatEntitySaveError(entity: BaseEntity, fallback: string): string {
   return msg && msg.length > 0 ? msg : fallback;
 }
 
+async function resolveProviderDatabaseName(
+  provider: IMetadataProvider,
+  options: PersistIndexProposalsOptions,
+): Promise<string | null> {
+  if (options.ProviderDatabase && options.ProviderDatabase.trim().length > 0) {
+    return options.ProviderDatabase.trim();
+  }
+  const dbProvider = provider as unknown as TransactionalProvider;
+  if (typeof dbProvider.ExecuteSQL !== 'function') {
+    return null;
+  }
+  // Try standard SQL catalog function; dialect-neutral via fallback (no platform-string branching).
+  for (const query of ['SELECT DB_NAME() AS DatabaseName', 'SELECT current_database() AS "DatabaseName"']) {
+    try {
+      const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(query, undefined, undefined, options.ContextUser);
+      const raw = rows?.[0]?.DatabaseName ?? rows?.[0]?.databasename;
+      if (typeof raw === 'string' && raw.trim().length > 0) {
+        return raw.trim();
+      }
+    } catch {
+      // Try next dialect query
+    }
+  }
+  return null;
+}
+
+async function saveProposedIndexField(
+  provider: IMetadataProvider,
+  indexID: string,
+  fieldID: string,
+  sequence: number,
+  role: 'Key' | 'Include',
+  contextUser?: UserInfo,
+): Promise<{ Success: boolean; Error?: string; Row?: Record<string, unknown> }> {
+  const fieldEntity = await provider.GetEntityObject<MJEntityIndexFieldEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
+  fieldEntity.NewRecord();
+  fieldEntity.EntityIndexID = indexID;
+  fieldEntity.EntityFieldID = fieldID;
+  fieldEntity.Expression = null;
+  fieldEntity.Sequence = sequence;
+  fieldEntity.Role = role;
+  fieldEntity.SortDirection = 'ASC';
+
+  if (!(await fieldEntity.Save())) {
+    return {
+      Success: false,
+      Error: formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} ${role.toLowerCase()} field ${fieldID}`),
+    };
+  }
+  return {
+    Success: true,
+    Row: {
+      ID: String(fieldEntity.PrimaryKey.GetValueByIndex(0)),
+      EntityIndexID: indexID,
+      EntityFieldID: fieldID,
+      Expression: null,
+      Sequence: sequence,
+      Role: role,
+      SortDirection: 'ASC',
+    },
+  };
+}
+
 async function saveProposedIndex(
   provider: IMetadataProvider,
   entity: EntityInfo,
@@ -115,138 +202,127 @@ async function saveProposedIndex(
   includeFieldIDs: readonly string[],
   contextUser?: UserInfo,
 ): Promise<SaveProposedIndexOutcome> {
-  const indexEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEXES_NAME, contextUser);
-  indexEntity.NewRecord();
-  await indexEntity.LoadFromData({
-    EntityID: entity.ID,
-    Name: proposedName,
-    IndexType: 'BTree',
-    NativeType: '',
-    IsUnique: false,
-    IsPrimaryKey: false,
-    IsClustered: false,
-    FilterDefinition: null,
-    HasExpressions: false,
-    Source: 'DBAutoDoc',
-    Status: 'Proposed',
-    Description: proposal.Reason,
-  });
+  const txProvider = provider as unknown as TransactionalProvider;
+  const useTransaction =
+    typeof txProvider.BeginTransaction === 'function' &&
+    typeof txProvider.CommitTransaction === 'function' &&
+    typeof txProvider.RollbackTransaction === 'function';
 
-  if (!(await indexEntity.Save())) {
-    return {
-      Success: false,
-      Error: formatEntitySaveError(indexEntity, `Save() returned false for ${ENTITY_INDEXES_NAME}`),
-    };
+  if (useTransaction) {
+    await txProvider.BeginTransaction!();
   }
 
-  const indexID = String(indexEntity.PrimaryKey.GetValueByIndex(0));
-  const rollbackHeader = async (): Promise<string | null> => {
+  let indexEntity: MJEntityIndexEntity | null = null;
+  const rollback = async (): Promise<string | null> => {
+    if (useTransaction) {
+      try {
+        await txProvider.RollbackTransaction!();
+        return null;
+      } catch (rollbackErr) {
+        const msg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+        LogError(`IndexProposalPersister: transaction rollback failed for "${proposedName}": ${msg}`);
+        return msg;
+      }
+    }
+    if (!indexEntity) return null;
     try {
       const deleted = await indexEntity.Delete();
       if (!deleted) {
         const deleteErr = formatEntitySaveError(
           indexEntity,
-          `Delete() returned false while rolling back orphan ${ENTITY_INDEXES_NAME} ${indexID}`,
+          `Delete() returned false while rolling back orphan ${ENTITY_INDEXES_NAME}`,
         );
-        LogError(`IndexProposalPersister: failed to roll back orphan ${ENTITY_INDEXES_NAME} "${proposedName}" (${indexID}): ${deleteErr}`);
+        LogError(`IndexProposalPersister: failed to roll back orphan ${ENTITY_INDEXES_NAME} "${proposedName}": ${deleteErr}`);
         return deleteErr;
       }
       return null;
     } catch (rollbackErr) {
       const msg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
-      LogError(`IndexProposalPersister: rollback Delete() threw for orphan ${ENTITY_INDEXES_NAME} "${proposedName}" (${indexID}): ${msg}`);
+      LogError(`IndexProposalPersister: rollback Delete() threw for orphan ${ENTITY_INDEXES_NAME} "${proposedName}": ${msg}`);
       return msg;
     }
   };
 
-  const persistedFieldRows: Array<Record<string, unknown>> = [];
-
   try {
+    indexEntity = await provider.GetEntityObject<MJEntityIndexEntity>(ENTITY_INDEXES_NAME, contextUser);
+    indexEntity.NewRecord();
+    indexEntity.EntityID = entity.ID;
+    indexEntity.Name = proposedName;
+    indexEntity.IndexType = 'BTree';
+    indexEntity.NativeType = '';
+    indexEntity.IsUnique = false;
+    indexEntity.IsPrimaryKey = false;
+    indexEntity.IsClustered = false;
+    indexEntity.FilterDefinition = null;
+    indexEntity.HasExpressions = false;
+    indexEntity.Source = 'DBAutoDoc';
+    indexEntity.Status = 'Proposed';
+    indexEntity.Description = proposal.Reason;
+
+    if (!(await indexEntity.Save())) {
+      const err = formatEntitySaveError(indexEntity, `Save() returned false for ${ENTITY_INDEXES_NAME}`);
+      indexEntity = null;
+      await rollback();
+      return { Success: false, Error: err };
+    }
+
+    const indexID = String(indexEntity.PrimaryKey.GetValueByIndex(0));
+    const persistedFieldRows: Array<Record<string, unknown>> = [];
     let sequence = 1;
+
     for (const fieldID of keyFieldIDs) {
-      const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
-      fieldEntity.NewRecord();
-      const seq = sequence++;
-      await fieldEntity.LoadFromData({
-        EntityIndexID: indexID,
-        EntityFieldID: fieldID,
-        Expression: null,
-        Sequence: seq,
-        Role: 'Key',
-        SortDirection: 'ASC',
-      });
-      if (!(await fieldEntity.Save())) {
-        const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} key field ${fieldID}`);
-        const rollbackErr = await rollbackHeader();
+      const fieldRes = await saveProposedIndexField(provider, indexID, fieldID, sequence++, 'Key', contextUser);
+      if (!fieldRes.Success) {
+        const rollbackErr = await rollback();
+        const rollbackLabel = useTransaction ? 'transaction rollback also failed' : 'orphan header rollback also failed';
         return {
           Success: false,
-          Error: rollbackErr ? `${err} (orphan header rollback also failed: ${rollbackErr})` : err,
+          Error: rollbackErr ? `${fieldRes.Error} (${rollbackLabel}: ${rollbackErr})` : fieldRes.Error,
         };
       }
-      persistedFieldRows.push({
-        ID: String(fieldEntity.PrimaryKey.GetValueByIndex(0)),
-        EntityIndexID: indexID,
-        EntityFieldID: fieldID,
-        Expression: null,
-        Sequence: seq,
-        Role: 'Key',
-        SortDirection: 'ASC',
-      });
+      persistedFieldRows.push(fieldRes.Row!);
     }
+
     for (const fieldID of includeFieldIDs) {
-      const fieldEntity = await provider.GetEntityObject<BaseEntity>(ENTITY_INDEX_FIELDS_NAME, contextUser);
-      fieldEntity.NewRecord();
-      const seq = sequence++;
-      await fieldEntity.LoadFromData({
-        EntityIndexID: indexID,
-        EntityFieldID: fieldID,
-        Expression: null,
-        Sequence: seq,
-        Role: 'Include',
-        SortDirection: 'ASC',
-      });
-      if (!(await fieldEntity.Save())) {
-        const err = formatEntitySaveError(fieldEntity, `Save() returned false for ${ENTITY_INDEX_FIELDS_NAME} include field ${fieldID}`);
-        const rollbackErr = await rollbackHeader();
+      const fieldRes = await saveProposedIndexField(provider, indexID, fieldID, sequence++, 'Include', contextUser);
+      if (!fieldRes.Success) {
+        const rollbackErr = await rollback();
+        const rollbackLabel = useTransaction ? 'transaction rollback also failed' : 'orphan header rollback also failed';
         return {
           Success: false,
-          Error: rollbackErr ? `${err} (orphan header rollback also failed: ${rollbackErr})` : err,
+          Error: rollbackErr ? `${fieldRes.Error} (${rollbackLabel}: ${rollbackErr})` : fieldRes.Error,
         };
       }
-      persistedFieldRows.push({
-        ID: String(fieldEntity.PrimaryKey.GetValueByIndex(0)),
-        EntityIndexID: indexID,
-        EntityFieldID: fieldID,
-        Expression: null,
-        Sequence: seq,
-        Role: 'Include',
-        SortDirection: 'ASC',
-      });
+      persistedFieldRows.push(fieldRes.Row!);
     }
+
+    if (useTransaction) {
+      await txProvider.CommitTransaction!();
+    }
+
+    return {
+      Success: true,
+      PersistedIndex: new EntityIndexInfo({
+        ID: indexID,
+        EntityID: entity.ID,
+        Name: proposedName,
+        IndexType: 'BTree',
+        NativeType: '',
+        IsUnique: false,
+        IsPrimaryKey: false,
+        IsClustered: false,
+        FilterDefinition: null,
+        HasExpressions: false,
+        Source: 'DBAutoDoc',
+        Status: 'Proposed',
+        Description: proposal.Reason,
+        EntityIndexFields: persistedFieldRows,
+      }),
+    };
   } catch (err) {
-    await rollbackHeader();
+    await rollback();
     throw err;
   }
-
-  return {
-    Success: true,
-    PersistedIndex: new EntityIndexInfo({
-      ID: indexID,
-      EntityID: entity.ID,
-      Name: proposedName,
-      IndexType: 'BTree',
-      NativeType: '',
-      IsUnique: false,
-      IsPrimaryKey: false,
-      IsClustered: false,
-      FilterDefinition: null,
-      HasExpressions: false,
-      Source: 'DBAutoDoc',
-      Status: 'Proposed',
-      Description: proposal.Reason,
-      EntityIndexFields: persistedFieldRows,
-    }),
-  };
 }
 
 /**
@@ -273,7 +349,8 @@ function mergePersistedIndexIntoEntityCache(
 /**
  * Persists `IndexProposal` entries as `Status = 'Proposed'`, `Source = 'DBAutoDoc'` rows in
  * `MJ: Entity Indices` and `MJ: Entity Index Fields`. Gracefully skips and logs if no MJ
- * metadata provider is configured (standalone CLI mode) or the index entities are not registered.
+ * metadata provider is configured (standalone CLI mode), if the analyzed database does not
+ * match the MJ metadata provider's database, or if the index entities are not registered.
  */
 export async function PersistIndexProposalsToMJMetadata(
   proposals: readonly IndexProposal[],
@@ -292,6 +369,18 @@ export async function PersistIndexProposalsToMJMetadata(
     return result;
   }
 
+  // #7118 Item 1 (P2): Only persist when the analyzed database matches the MJ provider's database.
+  const analyzedDb = options.AnalyzedDatabase?.Database?.trim();
+  if (analyzedDb) {
+    const providerDb = await resolveProviderDatabaseName(provider, options);
+    if (providerDb && providerDb.toLowerCase() !== analyzedDb.toLowerCase()) {
+      result.Skipped = proposals.length;
+      result.SkippedReason = `Analyzed database '${analyzedDb}' does not match MJ metadata provider database '${providerDb}'`;
+      options.Log?.(`Index Advisor: skipping MJ metadata persistence (${result.SkippedReason})`);
+      return result;
+    }
+  }
+
   const hasIndexEntities =
     provider.EntityByName(ENTITY_INDEXES_NAME) != null &&
     provider.EntityByName(ENTITY_INDEX_FIELDS_NAME) != null;
@@ -302,8 +391,15 @@ export async function PersistIndexProposalsToMJMetadata(
     return result;
   }
 
+  // #7118 Item 4 (L1): Abort if existing index metadata failed to load so we never insert duplicates.
   if (typeof provider.EnsureEntityIndexesLoaded === 'function') {
-    await provider.EnsureEntityIndexesLoaded(options.ContextUser);
+    const loaded = await provider.EnsureEntityIndexesLoaded(options.ContextUser);
+    if (loaded === false) {
+      result.Skipped = proposals.length;
+      result.Errors.push('Failed to load existing MJ entity index metadata; skipping proposal persistence to avoid duplicates.');
+      options.Log?.('Index Advisor: skipping MJ metadata persistence (existing index metadata failed to load)');
+      return result;
+    }
   }
 
   for (const proposal of proposals) {
