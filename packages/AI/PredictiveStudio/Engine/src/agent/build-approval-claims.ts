@@ -120,7 +120,7 @@ export class BuildApprovalClaims {
     registered = true;
     const save: PreSaveHook = (entity) => BuildApprovalClaims.CheckSave(entity);
     const del: PreDeleteHook = (entity) => BuildApprovalClaims.CheckDelete(entity);
-    PreSaveHookRegistration.RegisterOnce(BuildApprovalClaims.HookMark, save);
+    PreSaveHookRegistration.RegisterOnce(BuildApprovalClaims.HookMark, save, [BuildApprovalClaims.EntityName]);
     PreSaveHookRegistration.RegisterPreDeleteOnce(BuildApprovalClaims.DeleteHookMark, del);
   }
 

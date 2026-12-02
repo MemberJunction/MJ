@@ -42,7 +42,7 @@ export class FeatureValueEffectiveRangeGuard {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity) => FeatureValueEffectiveRangeGuard.CheckSave(entity);
-    PreSaveHookRegistration.RegisterOnce(FeatureValueEffectiveRangeGuard.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(FeatureValueEffectiveRangeGuard.HookMark, hook, [FeatureValueEffectiveRangeGuard.EntityName]);
   }
 
   /**

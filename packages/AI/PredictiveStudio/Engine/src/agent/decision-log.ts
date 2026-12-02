@@ -154,7 +154,7 @@ export class AgentDecisionLog {
     registered = true;
     const save: PreSaveHook = (entity) => AgentDecisionLog.CheckSave(entity);
     const del: PreDeleteHook = (entity) => AgentDecisionLog.CheckDelete(entity);
-    PreSaveHookRegistration.RegisterOnce(AgentDecisionLog.HookMark, save);
+    PreSaveHookRegistration.RegisterOnce(AgentDecisionLog.HookMark, save, [AgentDecisionLog.EntityName]);
     PreSaveHookRegistration.RegisterPreDeleteOnce(AgentDecisionLog.DeleteHookMark, del);
   }
 

@@ -137,7 +137,7 @@ export class BuildApprovalResolver {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity) => BuildApprovalResolver.CheckAnsweringSave(entity);
-    PreSaveHookRegistration.RegisterOnce(BuildApprovalResolver.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(BuildApprovalResolver.HookMark, hook, ['MJ: AI Agent Requests']);
   }
 
   /**

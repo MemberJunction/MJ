@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import { BaseEngineRegistry, GetDataHooks, RunView, type CompositeKey, type IMetadataProvider, type PreSaveHook, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentNoteEntity } from '@memberjunction/core-entities';
 import { PredictiveStudioAgentNotePolicy } from '../agent-note-policy';
+import { PreSaveHookRegistration } from '../../registry/pre-save-hook-registration';
 
 type Value = string | number | boolean | null;
 type Row = Record<string, Value>;
@@ -216,7 +217,7 @@ describe('the hook is registered once, marked', () => {
     const before = GetDataHooks<PreSaveHook>('PreSave').length;
     PredictiveStudioAgentNotePolicy.Register();
     expect(GetDataHooks<PreSaveHook>('PreSave').length).toBe(before);
-    expect(GetDataHooks<PreSaveHook>('PreSave').filter((h) => Object.prototype.hasOwnProperty.call(h, PredictiveStudioAgentNotePolicy.HookMark))).toHaveLength(1);
+    expect(PreSaveHookRegistration.HooksMarked(PredictiveStudioAgentNotePolicy.HookMark)).toHaveLength(1);
   });
 });
 

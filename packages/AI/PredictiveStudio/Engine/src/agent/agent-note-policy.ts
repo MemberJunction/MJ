@@ -117,7 +117,7 @@ export class PredictiveStudioAgentNotePolicy {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity, contextUser) => PredictiveStudioAgentNotePolicy.CheckNoteSave(entity, contextUser);
-    PreSaveHookRegistration.RegisterOnce(PredictiveStudioAgentNotePolicy.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(PredictiveStudioAgentNotePolicy.HookMark, hook, [PredictiveStudioAgentNotePolicy.EntityName]);
   }
 
   /**

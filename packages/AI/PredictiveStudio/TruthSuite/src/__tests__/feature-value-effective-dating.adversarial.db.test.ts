@@ -314,7 +314,7 @@ describe('B1 attack 6: a failure between close and open rolls the close back', (
     await FeatureValueCacheService.Instance.RecordFeatureValues(pipelineWrite(p, 'Director', 'in-1'));
     const mark = Symbol.for(`${TAG}:refuse-insert`);
     const refuse: PreSaveHook = (entity) => (entity.EntityInfo?.Name === 'MJ: Feature Values' && !entity.IsSaved && (entity as MJFeatureValueEntity).ValueText === 'B1-REFUSED' ? 'B1 attack 6: the insert is refused' : true);
-    PreSaveHookRegistration.RegisterOnce(mark, refuse);
+    PreSaveHookRegistration.RegisterOnce(mark, refuse, ['MJ: Feature Values']);
     try {
       await expect(FeatureValueCacheService.Instance.RecordFeatureValues(pipelineWrite(p, 'B1-REFUSED', 'in-2'))).rejects.toBeInstanceOf(FeatureValueSaveError);
     } finally {
