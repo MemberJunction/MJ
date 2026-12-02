@@ -2589,6 +2589,9 @@ describe('LearningCycleProposalMaterializer', () => {
                 ConflictingClause: 'Export all PII',
                 GraphID: GRAPH_ID,
                 IsConstraintHidden: false,
+                MatchedSubjectTerms: ['pii'],
+                Reason: 'Instance instruction contradicts canonical PII policy.',
+                Severity: 'Warning',
             },
             'Runtime',
             VICTIM,
@@ -2698,6 +2701,7 @@ describe('LearningCycleProposalMaterializer', () => {
         );
         env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason = 'Manually Withdrawn';
         await WithdrawCanonProposal(pAlreadyWithdrawn.ProposalID, PROPOSER_USER, env554.provider);
-        expect(env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason).toBe('Manually Withdrawn');
+        // Finding 562: reason ending in bare "Withdrawn" (not exact "Withdrawn" or "[Withdrawn]") still receives " [Withdrawn]"
+        expect(env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason).toBe('Manually Withdrawn [Withdrawn]');
     });
 });

@@ -367,10 +367,11 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
      * are creating; on update, the one it was for before this save (so reassigning
      * RequestForUserID cannot bypass the gate).
      *
-     * Finding 416: Canon governance review requests are addressed to no single user
-     * (`RequestForUserID = null`). Non-Owner users may create them unassigned and stewards may
-     * answer them while pre-save `RequestForUserID` is `null`; synchronous settlement enforces
-     * explicit per-graph `Approve` permission and refuses proposer self-settlement.
+     * Finding 416 & 541: Canon governance review requests are addressed to no single user
+     * (`RequestForUserID = null`). Only server-authorized governance workflows may create them
+     * (enforced by `validateCanonGovernanceRequest`), while stewards may answer an already-saved
+     * unassigned request while pre-save `RequestForUserID` is `null`; synchronous settlement
+     * enforces explicit per-graph `Approve` permission and refuses proposer self-settlement.
      */
     private validateOwnership(result: ValidationResult): void {
         const user = this.ContextCurrentUser;
@@ -457,7 +458,8 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return false;
         }
 
-        // Finding 541: stamp authoritative server-created raiser metadata on new Canon governance requests.
+        // Finding 541 & 562: bind the active server-create userId (defense-in-depth recheck of
+        // validateCanonGovernanceRequest) and stamp authoritative server-created raiser metadata.
         if (wasNewRecord && isNonWakingCanon) {
             const createUserId = GetActiveCanonGovernanceCreateUserId();
             if (!createUserId) {

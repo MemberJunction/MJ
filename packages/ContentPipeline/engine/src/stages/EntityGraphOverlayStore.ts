@@ -143,6 +143,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private graphReadableByGraphIDCache = new UUIDMap<boolean>();
     private graphReadableByTargetsCache = new Map<string, boolean>();
     private allEdgeTypeRows: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>> = [];
+    private edgeTypeRowByID = new UUIDMap<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>>();
     private edgeTypesByNameByGraphCache = new UUIDMap<Map<string, string>>();
     private edgeTypeRulesByGraphCache = new UUIDMap<GraphExtractionEdgeTypeRule[]>();
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
@@ -786,7 +787,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             }
             // Canonicalize undirected edges (IsDirected === false) to match MJGraphEdgeEntityServer.Save()
             // so reversed duplicates (A<->B vs B<->A) deduplicate cleanly against both DB rows and the batch.
-            const edgeTypeRow = this.allEdgeTypeRows.find((r) => UUIDsEqual(r.ID, contract.EdgeTypeID));
+            const edgeTypeRow = this.edgeTypeRowByID.Get(contract.EdgeTypeID);
             const shouldSwap =
                 edgeTypeRow?.IsDirected === false &&
                 FormatGraphNodeKey(contract.SourceEntityID, sourceRecordID) >
@@ -929,7 +930,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         if (!edgeTypeID) {
             return `edge type '${edge.EdgeTypeName}' has no MJ: Graph Edge Types row`;
         }
-        const edgeTypeRow = this.allEdgeTypeRows.find((r) => UUIDsEqual(r.ID, edgeTypeID));
+        const edgeTypeRow = this.edgeTypeRowByID.Get(edgeTypeID);
         if (edgeTypeRow?.AllowStored === false) {
             return `edge type '${edge.EdgeTypeName}' is provider-only (AllowStored = false) and cannot be persisted`;
         }
@@ -1205,6 +1206,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 throw new Error(message);
             }
             this.allEdgeTypeRows = (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>>;
+            this.edgeTypeRowByID = IndexByUUID(this.allEdgeTypeRows, (r) => r.ID);
             this.edgeTypeEndpoints = (endpoints.Results ?? []) as GraphEdgeEndpointRule[];
             this.edgeTypesLoaded = true;
         }

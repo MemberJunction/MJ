@@ -248,13 +248,19 @@ export class AgentRunFinalizationHelper {
                 ctx.Hooks.CachePriorTurnToolResults();
             }
 
-            // D11 / D13: persist 'Cited' context items when CanonContextResolver ran and response cited concepts.
-            if (ctx.CanonContext && ctx.CanonContext.Concepts.length > 0 && finalStep.message && (_contextUser || ctx.ExecuteParams?.contextUser)) {
+            // D11 / D13 / Finding 558: persist 'Cited' context items when CanonContextResolver ran and response cited concepts or structural nodes.
+            if (
+                ctx.CanonContext &&
+                (ctx.CanonContext.Concepts.length > 0 || (ctx.CanonContext.StructuralNodes?.length ?? 0) > 0) &&
+                finalStep.message &&
+                (_contextUser || ctx.ExecuteParams?.contextUser)
+            ) {
                 const citationUser = _contextUser ?? ctx.ExecuteParams!.contextUser;
                 try {
                     await new CanonContextResolver().RecordCitedContextItems({
                         ResponseText: finalStep.message,
                         InjectedConcepts: ctx.CanonContext.Concepts,
+                        InjectedStructuralNodes: ctx.CanonContext.StructuralNodes,
                         AgentRunID: ctx.AgentRun.ID,
                         AgentSessionID: ctx.AgentRun.AgentSessionID ?? null,
                         ConversationDetailID: ctx.AgentRun.ConversationDetailID ?? null,

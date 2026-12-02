@@ -300,9 +300,9 @@ const CWRS_FILES = [
     { File: 'public-sea-otter.md', SourceKind: 'PublicReference', AuthorityTierName: 'Reference' },
     { File: 'public-monarch-butterfly.md', SourceKind: 'PublicReference', AuthorityTierName: 'Reference' },
     { File: 'public-giant-pacific-octopus.md', SourceKind: 'PublicReference', AuthorityTierName: 'Reference' },
-    { File: 'org-policy-cwrs-intake-and-release.md', SourceKind: 'OrganizingPolicy', AuthorityTierName: 'Authoritative' },
-    { File: 'org-sop-marine-mammal-rehab.md', SourceKind: 'ProcessDocumentation', AuthorityTierName: 'Operational' },
-    { File: 'org-decisions-2026-q1-field-notes.md', SourceKind: 'OperationalDecisionsAndNotes', AuthorityTierName: 'Operational' },
+    { File: 'org-policy-cwrs-intake-and-release.md', SourceKind: 'OrganizingPolicy', AuthorityTierName: 'Board Policy' },
+    { File: 'org-sop-marine-mammal-rehab.md', SourceKind: 'ProcessDocumentation', AuthorityTierName: 'Executive SOP' },
+    { File: 'org-decisions-2026-q1-field-notes.md', SourceKind: 'OperationalDecisionsAndNotes', AuthorityTierName: 'Department Practice' },
 ];
 
 async function createTestUser(provider, ownerUser, roleId, roleName, email, name, created) {
@@ -1325,10 +1325,22 @@ async function runEvalV2() {
                 if (await prEnt.Load(prId)) await prEnt.Delete();
             } catch {}
         }
-        // Also remove any prompt runs owned by our temporary s44v2_* users (e.g. if an earlier stage threw mid-run)
+        // Also remove any prompt runs & proposals owned by our temporary s44v2_* users (e.g. if an earlier stage threw mid-run)
         for (const ent of created) {
             if (ent?.EntityInfo?.Name === 'MJ: Users' && ent.ID) {
                 try {
+                    const userProps = await rv.RunView(
+                        { EntityName: 'MJ: AI Agent Learning Cycle Proposals', ExtraFilter: `UserID = '${EscapeSQLString(ent.ID)}'`, ResultType: 'entity_object' },
+                        ctx.User,
+                    );
+                    for (const p of userProps.Results ?? []) {
+                        const ps = await rv.RunView(
+                            { EntityName: 'MJ: AI Agent Learning Cycle Proposal Sources', ExtraFilter: `ProposalID = '${EscapeSQLString(p.ID)}'`, ResultType: 'entity_object' },
+                            ctx.User,
+                        );
+                        for (const s of ps.Results ?? []) await s.Delete();
+                        await p.Delete();
+                    }
                     const userPrs = await rv.RunView(
                         { EntityName: 'MJ: AI Prompt Runs', ExtraFilter: `UserID = '${EscapeSQLString(ent.ID)}'`, ResultType: 'entity_object' },
                         ctx.User,

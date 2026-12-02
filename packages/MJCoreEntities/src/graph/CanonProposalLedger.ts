@@ -1622,7 +1622,7 @@ async function persistProposalWithdrawalInTx(
             if (!existingReason) {
                 proposal.HumanOverruleReason = CANON_PROPOSAL_WITHDRAWN_REASON;
             } else if (
-                !existingReason.endsWith(CANON_PROPOSAL_WITHDRAWN_REASON) &&
+                existingReason !== CANON_PROPOSAL_WITHDRAWN_REASON &&
                 !existingReason.endsWith(`[${CANON_PROPOSAL_WITHDRAWN_REASON}]`)
             ) {
                 proposal.HumanOverruleReason = `${existingReason} [${CANON_PROPOSAL_WITHDRAWN_REASON}]`;

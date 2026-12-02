@@ -881,13 +881,16 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                     IsServerCreatedCanonGovernanceSchema(disputesAfter.Results[0].ResponseSchema),
                     'Finding 541: server-created dispute request must carry serverCreated=true',
                 );
-                let attackerWithdrawRefused = false;
+                let attackerWithdrawError = '';
                 try {
                     await WithdrawCanonGovernanceRequest(disputesAfter.Results[0].ID, attacker, ctx.Provider);
-                } catch {
-                    attackerWithdrawRefused = true;
+                } catch (err: unknown) {
+                    attackerWithdrawError = err instanceof Error ? err.message : String(err);
                 }
-                Assert(attackerWithdrawRefused, 'Finding 541: non-raiser non-approver attacker must be refused withdrawing Alice dispute request');
+                Assert(
+                    /not authorized/i.test(attackerWithdrawError),
+                    `Finding 541 & 563: non-raiser non-approver attacker must be refused with authorization error (got: ${attackerWithdrawError || 'no error'})`,
+                );
 
                 const runsAfter = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Runs', Fields: ['ID'], ExtraFilter: `[AgentID] = '${CANON_REVIEWER_AGENT_ID}'`, ResultType: 'simple', BypassCache: true },

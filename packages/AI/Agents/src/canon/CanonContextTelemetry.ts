@@ -17,10 +17,13 @@ import {
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
-import type {
-    MJAIAgentContextItemEntity,
-    MJAuditLogEntity,
-    MJGraphEntity,
+import {
+    CanUserReadEntity,
+    IsFieldReadableByAll,
+    type GraphEdgeView,
+    type MJAIAgentContextItemEntity,
+    type MJAuditLogEntity,
+    type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { ParseDocRecordLinks } from '@memberjunction/ai-core-plus';
 import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
@@ -30,6 +33,7 @@ import type {
     CanonContextItemDetails,
     CanonContextItemType,
     CanonResolvedConceptItem,
+    CanonStructuralEdgeItem,
     CanonStructuralNodeItem,
     CanonWithheldConceptTrace,
     RecordCitedContextItemsParams,
@@ -43,12 +47,104 @@ export const CANON_GAP_AMBIGUOUS_AUDIT_TYPE = 'Graph Context Ambiguous Concept';
 const AI_AGENT_CONTEXT_ITEMS_ENTITY = 'MJ: AI Agent Context Items';
 const AUDIT_LOGS_ENTITY = 'MJ: Audit Logs';
 const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
+const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const GRAPH_CONCEPT_ITEM_TYPE: CanonContextItemType = 'Graph Concept';
-/** Entity-derived `ItemType` for polymorphic `ItemEntityID`+`ItemRecordID` structural graph nodes (Finding 542 / D13). */
+/** Entity-derived `ItemType` for polymorphic `ItemEntityID`+`ItemRecordID` structural graph nodes and edges (Findings 542, 559 / D13). */
 const STRUCTURAL_NODE_ITEM_TYPE: CanonContextItemType = 'Other';
 const MAX_AUDIT_DESCRIPTION_LENGTH = 1000; // Caps AuditLog.Description length
 const MAX_AUDIT_TERM_LENGTH = 500; // Caps stored untrusted term text inside AuditLog.Details
+const MAX_STRUCTURAL_RECORD_ID_LENGTH = 400; // Fits safely inside AIAgentContextItem.ItemRecordID NVARCHAR(450)
+
+const ENTITIES_ENTITY_NAME = 'MJ: Entities';
+const ENTITY_FIELDS_ENTITY_NAME = 'MJ: Entity Fields';
+
+/**
+ * Sanitizes structural subgraph edge descriptions for every principal (`runUser + audience`)
+ * before prompt assembly (Finding 559):
+ * - For derived entity-metadata edges (e.g., `References`, `Field Of`, `Is A`) carrying field names
+ *   in `Attributes` (`FieldName` / `TargetFieldName`) or referencing `MJ: Entities` / `MJ: Entity Fields`,
+ *   keeps `Description` ONLY when every principal can read the referenced entity/field metadata AND
+ *   the underlying field(s) via `IsFieldReadableByAll`; otherwise leaves `Description` out (`null`).
+ * - For stored `MJ: Graph Edges`, checks `IsFieldReadableByAll` on `MJ: Graph Edges.Description`.
+ */
+export function SanitizeStructuralEdgesForPrincipals(
+    edges: readonly GraphEdgeView[],
+    principals: readonly UserInfo[],
+    provider: IMetadataProvider,
+): CanonStructuralEdgeItem[] {
+    const graphEdgesEntity = provider.EntityByName(GRAPH_EDGES_ENTITY);
+    const canReadStoredEdgeDesc = graphEdgesEntity ? IsFieldReadableByAll(graphEdgesEntity, 'Description', principals) : false;
+    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY_NAME);
+    const canReadEntitiesName = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Name', principals) : false;
+    const entityFieldsEntity = provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME);
+    const canReadEntityFieldsName = entityFieldsEntity ? IsFieldReadableByAll(entityFieldsEntity, 'Name', principals) : false;
+
+    const resolveEntity = (entityIdOrName: string): ReturnType<IMetadataProvider['EntityByID']> =>
+        provider.EntityByID?.(entityIdOrName) ?? provider.Entities?.find((e) => e.ID.toLowerCase() === entityIdOrName.toLowerCase());
+
+    return edges.map((edge) => {
+        let description: string | null = edge.Description ?? null;
+        if (description) {
+            const isDerived = edge.Origin === 'Derived' || edge.ID.startsWith('derived:');
+            const srcIsEntityMeta = edge.Source.EntityName.trim().toLowerCase() === ENTITIES_ENTITY_NAME.toLowerCase();
+            const tgtIsEntityMeta = edge.Target.EntityName.trim().toLowerCase() === ENTITIES_ENTITY_NAME.toLowerCase();
+            const srcIsFieldMeta = edge.Source.EntityName.trim().toLowerCase() === ENTITY_FIELDS_ENTITY_NAME.toLowerCase();
+            const attrs = edge.Attributes && typeof edge.Attributes === 'object' ? edge.Attributes : null;
+            const fieldName = typeof attrs?.['FieldName'] === 'string' && attrs['FieldName'].trim() ? attrs['FieldName'].trim() : null;
+            const targetFieldName = typeof attrs?.['TargetFieldName'] === 'string' && attrs['TargetFieldName'].trim() ? attrs['TargetFieldName'].trim() : null;
+
+            if (isDerived || fieldName || targetFieldName || srcIsEntityMeta || tgtIsEntityMeta || srcIsFieldMeta) {
+                const isReferencesEdge = edge.TypeName.trim().toLowerCase() === 'references';
+                const inferredFieldName =
+                    fieldName ??
+                    (isReferencesEdge && srcIsEntityMeta ? description.trim() : null);
+                let allowed = canReadEntitiesName;
+                if (allowed && (inferredFieldName || targetFieldName || srcIsFieldMeta || isReferencesEdge)) {
+                    allowed = canReadEntityFieldsName;
+                }
+                if (allowed && inferredFieldName) {
+                    const ownerEntityId = srcIsFieldMeta ? edge.Target.RecordID : edge.Source.RecordID;
+                    const ownerEntity = resolveEntity(ownerEntityId);
+                    allowed = Boolean(
+                        ownerEntity &&
+                            principals.every((p) => CanUserReadEntity(ownerEntity, p)) &&
+                            IsFieldReadableByAll(ownerEntity, inferredFieldName, principals),
+                    );
+                }
+                if (allowed && targetFieldName) {
+                    const targetEntity = resolveEntity(edge.Target.RecordID);
+                    allowed = Boolean(
+                        targetEntity &&
+                            principals.every((p) => CanUserReadEntity(targetEntity, p)) &&
+                            IsFieldReadableByAll(targetEntity, targetFieldName, principals),
+                    );
+                }
+                if (allowed && !fieldName && !targetFieldName && (srcIsEntityMeta || tgtIsEntityMeta)) {
+                    // Derived entity-metadata edge without structured FieldName (e.g. 'Is A'): verify both endpoints readable
+                    const srcEnt = srcIsEntityMeta ? resolveEntity(edge.Source.RecordID) : undefined;
+                    const tgtEnt = tgtIsEntityMeta ? resolveEntity(edge.Target.RecordID) : undefined;
+                    if (srcIsEntityMeta && (!srcEnt || !principals.every((p) => CanUserReadEntity(srcEnt, p)))) allowed = false;
+                    if (tgtIsEntityMeta && (!tgtEnt || !principals.every((p) => CanUserReadEntity(tgtEnt, p)))) allowed = false;
+                }
+                if (!allowed) {
+                    description = null;
+                }
+            } else if (!canReadStoredEdgeDesc) {
+                description = null;
+            }
+        }
+        return {
+            ID: edge.ID,
+            TypeName: edge.TypeName,
+            Source: edge.Source,
+            Target: edge.Target,
+            IsDirected: edge.IsDirected,
+            Weight: edge.Weight,
+            Description: description,
+        };
+    });
+}
 
 /** Parameters for writing `'Injected'`, `'Withheld'`, and optional `'Retrieved'` telemetry rows. */
 export interface PersistContextTelemetryParams {
@@ -59,6 +155,8 @@ export interface PersistContextTelemetryParams {
     readonly InjectedConcepts: readonly CanonResolvedConceptItem[];
     /** Admitted visible non-concept structural subgraph nodes to record as `'Injected'` (Finding 542 / D13). */
     readonly InjectedStructuralNodes?: readonly CanonStructuralNodeItem[];
+    /** Rendered structural subgraph edges to record as `'Injected'` (Finding 559 / D13). */
+    readonly InjectedStructuralEdges?: readonly CanonStructuralEdgeItem[];
     readonly WithheldConcepts: readonly CanonWithheldConceptTrace[];
     readonly RetrievedConcepts?: readonly CanonResolvedConceptItem[];
     readonly RecordRetrieved: boolean;
@@ -185,6 +283,52 @@ export async function PersistCanonContextItems(
                 ItemEntityID: entityId,
                 ItemRecordID: recordId,
                 Rank: rankOffset + i + 1,
+                Similarity: clampDecimal54(score),
+                Details: details,
+            });
+            if (id) createdIds.push(id);
+        }
+    }
+
+    // 2c. Injected rows for rendered structural subgraph edges (Finding 559 / D13)
+    const injectedStructuralEdges = params.InjectedStructuralEdges ?? [];
+    if (injectedStructuralEdges.length > 0) {
+        const graphEdgesEntityId = provider.EntityByName(GRAPH_EDGES_ENTITY)?.ID?.trim() || '';
+        const seenEdges = new Set<string>();
+        const edgeRankOffset = seenInjected.Size + injectedStructuralNodes.length;
+        for (let i = 0; i < injectedStructuralEdges.length; i++) {
+            const edge = injectedStructuralEdges[i];
+            const entityId =
+                graphEdgesEntityId ||
+                edge.Source.EntityID?.trim() ||
+                provider.EntityByName(edge.Source.EntityName)?.ID?.trim() ||
+                '';
+            const rawEdgeId =
+                edge.ID?.trim() ||
+                `${edge.TypeName}:${edge.Source.EntityName}:${NormalizeUUID(edge.Source.RecordID)}->${edge.Target.EntityName}:${NormalizeUUID(edge.Target.RecordID)}`;
+            const recordId = rawEdgeId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH);
+            if (!entityId || !recordId) continue;
+            const dedupKey = `${NormalizeUUID(entityId)}|${recordId.toLowerCase()}`;
+            if (seenEdges.has(dedupKey)) continue;
+            seenEdges.add(dedupKey);
+            const score = typeof edge.Weight === 'number' && Number.isFinite(edge.Weight) ? edge.Weight : 1;
+            const details: CanonContextItemDetails = {
+                Version: 1,
+                Strategy: 'Graph Expansion',
+                Lane: 'Canon',
+                EffectiveScore: roundScore4(score),
+                VisibilityOutcome: 'Allowed',
+                OriginRoute: 'Subgraph',
+            };
+            const id = await saveStructuralContextItem(provider, writer, {
+                AgentRunID: params.AgentRunID ?? null,
+                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
+                AgentSessionID: params.AgentSessionID ?? null,
+                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+                EventType: 'Injected',
+                ItemEntityID: entityId,
+                ItemRecordID: recordId,
+                Rank: edgeRankOffset + i + 1,
                 Similarity: clampDecimal54(score),
                 Details: details,
             });

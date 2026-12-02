@@ -46,7 +46,7 @@ import {
     ParseConceptSynonyms, ResolveCanonGraphScope,
 } from './CanonQuestionTerms';
 import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
-import { EmitCanonGapAlerts, PersistCanonContextItems, RecordCitedCanonConcepts } from './CanonContextTelemetry';
+import { EmitCanonGapAlerts, PersistCanonContextItems, RecordCitedCanonConcepts, SanitizeStructuralEdgesForPrincipals } from './CanonContextTelemetry';
 import type {
     CanonAmbiguousTerm, CanonAnswerability, CanonCitationRecordResult, CanonConceptOriginRoute,
     CanonContextResolverParams, CanonContextResult, CanonOpenContradiction, CanonResolvedConceptItem,
@@ -197,16 +197,20 @@ export class CanonContextResolver {
             new Set([...(params.InstanceConstraintConflictNotices ?? []), ...detectedConflicts.Notices]),
         );
 
+        const principals = [params.ContextUser, ...(audienceReaders ?? [])];
         const visibleStructuralNodes = await this.hydrateVisibleStructuralNodes({
             nodes: conceptPhase.Subgraph.Nodes, contextUser: params.ContextUser,
             audienceReaders, includeProposed, effectiveAsOf, provider,
         });
+        const visibleStructuralEdges = SanitizeStructuralEdgesForPrincipals(
+            conceptPhase.Subgraph.Edges, principals, provider,
+        );
 
         // Assemble unified prompt with strict precedence, single run budget, dedup, citations, D47 toggle
         const assembled = AssembleCanonContextPrompt({
             Concepts: allVisibleConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
             EvidenceChunks: nonConceptChunks, OpenContradictions: openContradictions,
-            StructuralNodes: visibleStructuralNodes, StructuralEdges: conceptPhase.Subgraph.Edges,
+            StructuralNodes: visibleStructuralNodes, StructuralEdges: visibleStructuralEdges,
             Budget: budget, IncludeSynonymsInPrompt: includeSynonymsInPrompt,
             InstanceInstructionsBlock: instanceCtx.Block, InstanceConstraintConflictNotices: conflictNotices,
             DuplicateConceptsCollapsed: duplicateConceptsCollapsed, ContextUser: params.ContextUser,
@@ -235,6 +239,7 @@ export class CanonContextResolver {
                 AgentRunID: params.AgentRunID, AgentRunStepID: params.AgentRunStepID,
                 AgentSessionID: params.AgentSessionID, ConversationDetailID: params.ConversationDetailID,
                 InjectedConcepts: assembled.Concepts, InjectedStructuralNodes: assembled.StructuralNodes,
+                InjectedStructuralEdges: assembled.StructuralEdges,
                 WithheldConcepts: withheldTraces, RetrievedConcepts: allVisibleConcepts,
                 RecordRetrieved: params.RecordRetrievedTelemetry === true, ContextUser: params.ContextUser, Provider: provider,
             }),
@@ -843,6 +848,8 @@ export class CanonContextResolver {
         });
         const principals = [input.contextUser, ...(input.audienceReaders ?? [])];
         const entitiesEntity = input.provider.EntityByName(ENTITIES_ENTITY);
+        const canReadEntityName = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Name', principals) : false;
+        const canReadEntityDesc = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Description', principals) : false;
         const canReadBaseTable = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'BaseTable', principals) : false;
         const canReadBaseView = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'BaseView', principals) : false;
         const entitiesById = IndexByUUID(input.provider.Entities ?? []);
@@ -857,17 +864,29 @@ export class CanonContextResolver {
             const entityId = view.EntityID ?? resolvedEntityId;
             let baseTable: string | null | undefined;
             let baseView: string | null | undefined;
+            let description: string | null = view.Description ?? null;
             if (view.EntityName.trim().toLowerCase() === ENTITIES_ENTITY_LOWER) {
+                // Finding 560: check every rendered MJ: Entities field (Name, Description, BaseTable, BaseView)
+                // and drop the node fail-closed whenever the target entity cannot be resolved or is unreadable.
                 const target = input.provider.EntityByID?.(view.RecordID) ?? entitiesById.Get(view.RecordID);
-                if (target && !principals.every((p) => CanUserReadEntity(target, p))) continue;
-                if (target) {
-                    baseTable = canReadBaseTable ? (target.BaseTable ?? null) : null;
-                    baseView = canReadBaseView ? (target.BaseView ?? null) : null;
+                if (!entitiesEntity || !canReadEntityName || !target || !principals.every((p) => CanUserReadEntity(target, p))) {
+                    continue;
+                }
+                description = canReadEntityDesc ? (view.Description ?? target.Description ?? null) : null;
+                baseTable = canReadBaseTable ? (target.BaseTable ?? null) : null;
+                baseView = canReadBaseView ? (target.BaseView ?? null) : null;
+            } else {
+                const nodeEntity = (entityId ? (input.provider.EntityByID?.(entityId) ?? entitiesById.Get(entityId)) : undefined) ?? input.provider.EntityByName(view.EntityName);
+                if (!nodeEntity) continue;
+                const nameField = nodeEntity.NameField?.Name;
+                if (nameField && !IsFieldReadableByAll(nodeEntity, nameField, principals)) continue;
+                if (description && nodeEntity.Fields?.some((f) => f.Name.toLowerCase() === 'description') && !IsFieldReadableByAll(nodeEntity, 'Description', principals)) {
+                    description = null;
                 }
             }
             items.push({
                 Key: view.Key, EntityID: entityId, EntityName: view.EntityName, RecordID: view.RecordID,
-                Label: view.Label, Description: view.Description ?? null,
+                Label: view.Label, Description: description,
                 CitationToken: FormatStructuralNodeCitationToken(view.EntityName, view.RecordID, view.Label),
                 ...(baseTable !== undefined ? { BaseTable: baseTable } : {}),
                 ...(baseView !== undefined ? { BaseView: baseView } : {}),

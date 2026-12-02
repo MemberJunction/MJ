@@ -1448,13 +1448,15 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                 expect(res.PromptText).not.toContain(forbidden);
             }
 
-            // Injected telemetry row recorded for admitted structural node ONLY (never hidden or redacted)
+            // Injected telemetry rows recorded for admitted structural node AND rendered structural edge ONLY (Findings 542 & 559)
             const structInjected = savedItems.filter((r) => r.EventType === 'Injected' && r.ItemType === 'Other');
-            expect(structInjected).toHaveLength(1);
-            expect(structInjected[0].ItemEntityID).toBe(entitiesEntityId);
-            expect(structInjected[0].ItemRecordID).toBe(visibleStructId);
-            expect(structInjected[0].GraphConceptID).toBeUndefined();
-            const structDetails = JSON.parse(String(structInjected[0].Details)) as { VisibilityOutcome: string; OriginRoute: string };
+            expect(structInjected).toHaveLength(2);
+            const nodeInjected = structInjected.find((r) => r.ItemRecordID === visibleStructId);
+            const edgeInjected = structInjected.find((r) => r.ItemRecordID === 'e-ok');
+            expect(nodeInjected?.ItemEntityID).toBe(entitiesEntityId);
+            expect(nodeInjected?.GraphConceptID).toBeUndefined();
+            expect(edgeInjected?.ItemRecordID).toBe('e-ok');
+            const structDetails = JSON.parse(String(nodeInjected?.Details)) as { VisibilityOutcome: string; OriginRoute: string };
             expect(structDetails.VisibilityOutcome).toBe('Allowed');
             expect(structDetails.OriginRoute).toBe('Subgraph');
 
@@ -1482,24 +1484,31 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
 
             const entitiesEntity = {
                 ID: entitiesEntityId, Name: 'MJ: Entities', BaseTable: 'Entity', BaseView: 'vwEntities',
-                Fields: [{ Name: 'Name' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                Fields: [{ Name: 'Name' }, { Name: 'Description' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const entityFieldsEntity = {
+                ID: '88888888-0000-4000-8000-000000000005', Name: 'MJ: Entity Fields',
+                Fields: [{ Name: 'Name' }],
                 GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
             };
             const decisionClassesEntity = {
                 ID: decisionClassesId, Name: 'MJ: Graph Decision Classes',
                 BaseTable: 'GraphDecisionClass', BaseView: 'vwGraphDecisionClasses',
                 Description: 'Decision classes governed by a graph.',
-                GetUserPermisions: () => ({ CanRead: true }),
+                Fields: [{ Name: 'GraphID' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
             };
             const graphsTargetEntity = {
                 ID: graphsTargetId, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs',
-                GetUserPermisions: () => ({ CanRead: true }),
+                Fields: [{ Name: 'ID' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
             };
             const secretEntity = {
                 ID: secretEntityId, Name: 'MJ: Secret Deals', BaseTable: 'SecretDeal', BaseView: 'vwSecretDeals',
                 GetUserPermisions: () => ({ CanRead: false }),
             };
-            const allEntities = [entitiesEntity, decisionClassesEntity, graphsTargetEntity, secretEntity];
+            const allEntities = [entitiesEntity, entityFieldsEntity, decisionClassesEntity, graphsTargetEntity, secretEntity];
             const provider = {
                 Entities: allEntities,
                 Applications: [],
@@ -1578,6 +1587,138 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(hiddenRes.StructuralNodes).toHaveLength(0);
             expect(hiddenRes.PromptText).not.toContain('Secret Deals');
             expect(hiddenRes.PromptText).not.toContain('SecretDeal');
+        });
+
+        it('Findings 558, 559 & 560: checks all MJ: Entities fields (dropping unresolved targets), strips unreadable FK edge descriptions, records injected edges, and marks cited structural nodes', async () => {
+            const entitiesEntityId = '99999999-0000-4000-8000-000000000001';
+            const entityFieldsEntityId = '99999999-0000-4000-8000-000000000002';
+            const graphEdgesEntityId = '99999999-0000-4000-8000-000000000003';
+            const ctxItemsEntityId = '99999999-0000-4000-8000-000000000004';
+            const ordersEntityId = '99999999-0000-4000-8000-000000000010';
+            const customersEntityId = '99999999-0000-4000-8000-000000000011';
+            const ghostEntityId = '99999999-0000-4000-8000-000000000099';
+            const reader = makeUser('55555555-3333-4555-8555-555555555555', 'Restricted Schema Reader');
+
+            const entitiesEntity = {
+                ID: entitiesEntityId, Name: 'MJ: Entities',
+                Fields: [{ Name: 'Name' }, { Name: 'Description' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                // Finding 560: Description is NOT readable, while Name/BaseTable/BaseView ARE readable
+                IsFieldReadableByUser: (fieldName: string) => fieldName !== 'Description',
+            };
+            const entityFieldsEntity = {
+                ID: entityFieldsEntityId, Name: 'MJ: Entity Fields',
+                Fields: [{ Name: 'Name' }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                IsFieldReadableByUser: () => true,
+            };
+            const graphEdgesEntity = {
+                ID: graphEdgesEntityId, Name: 'MJ: Graph Edges',
+                Fields: [{ Name: 'Description' }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                IsFieldReadableByUser: () => true,
+            };
+            const ctxItemsEntity = {
+                ID: ctxItemsEntityId, Name: 'MJ: AI Agent Context Items',
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true }),
+            };
+            const ordersEntity = {
+                ID: ordersEntityId, Name: 'Orders', BaseTable: 'Order', BaseView: 'vwOrders',
+                Description: 'SECRET_ENTITY_DESC_MUST_NOT_LEAK',
+                Fields: [{ Name: 'CustomerID' }, { Name: 'SecretBrokerID' }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                // Finding 559: CustomerID readable, SecretBrokerID NOT readable!
+                IsFieldReadableByUser: (fieldName: string) => fieldName !== 'SecretBrokerID',
+            };
+            const customersEntity = {
+                ID: customersEntityId, Name: 'Customers', BaseTable: 'Customer', BaseView: 'vwCustomers',
+                Description: 'SECRET_CUSTOMER_DESC',
+                Fields: [{ Name: 'ID' }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                IsFieldReadableByUser: () => true,
+            };
+            const allEntities = [entitiesEntity, entityFieldsEntity, graphEdgesEntity, ctxItemsEntity, ordersEntity, customersEntity];
+            const savedItems: Array<Record<string, unknown>> = [];
+            let itemSeq = 0;
+            const provider = {
+                Entities: allEntities,
+                Applications: [],
+                AuditLogTypes: [],
+                EntityByID: (id: string) => allEntities.find((e) => e.ID === id),
+                EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+                GetEntityObject: async () => {
+                    const row: Record<string, unknown> = { ID: '', NewRecord: () => { row.ID = `ctx-${++itemSeq}`; }, Save: async () => { savedItems.push({ ...row }); return true; } };
+                    return row;
+                },
+            } as unknown as IMetadataProvider;
+
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({
+                Nodes: [
+                    { Key: FormatGraphNodeKey(entitiesEntityId, ordersEntityId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: ordersEntityId, Label: 'Orders', Icon: null, Description: 'SECRET_ENTITY_DESC_MUST_NOT_LEAK', IsRedacted: false },
+                    { Key: FormatGraphNodeKey(entitiesEntityId, customersEntityId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: customersEntityId, Label: 'Customers', Icon: null, Description: 'SECRET_CUSTOMER_DESC', IsRedacted: false },
+                    // Finding 560: unresolved target entity MUST be dropped, not passed through!
+                    { Key: FormatGraphNodeKey(entitiesEntityId, ghostEntityId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: ghostEntityId, Label: 'Ghost Unresolved Entity', Icon: null, Description: 'GHOST_DESC', IsRedacted: false },
+                ],
+                Edges: [
+                    { ID: 'edge-readable-fk', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.CustomerID references Customers', Attributes: { FieldName: 'CustomerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                    { ID: 'edge-hidden-fk', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.SecretBrokerID references Customers', Attributes: { FieldName: 'SecretBrokerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                ],
+            });
+            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockImplementation(async (refs) => {
+                const map = new Map<string, GraphNodeView>();
+                for (const r of refs) {
+                    const k = FormatGraphNodeKey(entitiesEntityId, r.RecordID);
+                    const label = r.RecordID === ordersEntityId ? 'Orders' : r.RecordID === customersEntityId ? 'Customers' : 'Ghost Unresolved Entity';
+                    const desc = r.RecordID === ordersEntityId ? 'SECRET_ENTITY_DESC_MUST_NOT_LEAK' : 'GHOST_DESC';
+                    map.set(k, { Key: k, EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: r.RecordID, Label: label, Icon: null, Description: desc, IsRedacted: false });
+                }
+                return map;
+            });
+
+            const resolver = new CanonContextResolver();
+            const res = await resolver.Resolve({
+                Seeds: [{ EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }],
+                GraphNames: ['MJ Canon'],
+                AgentRunID: 'run-558-560',
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+
+            // 560: Ghost unresolved entity dropped; unreadable Description omitted; BaseTable/BaseView kept
+            expect(res.StructuralNodes?.map((n) => n.RecordID)).toEqual([ordersEntityId, customersEntityId]);
+            expect(res.PromptText).not.toContain('Ghost Unresolved Entity');
+            expect(res.PromptText).not.toContain('SECRET_ENTITY_DESC_MUST_NOT_LEAK');
+            expect(res.PromptText).toContain('BaseTable: Order');
+
+            // 559: Readable FK description kept, hidden FK description stripped, AND both rendered edges recorded as Injected rows
+            expect(res.PromptText).toContain('Orders.CustomerID references Customers');
+            expect(res.PromptText).not.toContain('SecretBrokerID');
+            const injectedEdgeIds = savedItems
+                .filter((r) => r.EventType === 'Injected' && r.ItemEntityID === graphEdgesEntityId)
+                .map((r) => r.ItemRecordID);
+            expect(injectedEdgeIds).toEqual(['edge-readable-fk', 'edge-hidden-fk']);
+
+            // 558: RecordCitedContextItems marks cited structural nodes even when Concepts is empty
+            const citeRes = await resolver.RecordCitedContextItems({
+                ResponseText: `Orders maps to [[MJ: Entities|${ordersEntityId}|Orders]].`,
+                InjectedConcepts: [],
+                InjectedStructuralNodes: res.StructuralNodes,
+                AgentRunID: 'run-558-560',
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(citeRes.CreatedContextItemIDs).toHaveLength(1);
+            const citedStructural = savedItems.filter((r) => r.EventType === 'Cited' && r.ItemEntityID === entitiesEntityId);
+            expect(citedStructural).toHaveLength(1);
+            expect(citedStructural[0].ItemRecordID).toBe(ordersEntityId);
         });
     });
 });
