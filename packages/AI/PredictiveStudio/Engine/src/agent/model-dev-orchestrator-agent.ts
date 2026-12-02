@@ -53,6 +53,7 @@ import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPaylo
 import { PlanMetadataValidator } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
 import { RunCostReport, type RunCostBreakdown } from './run-cost';
+import type { MLSidecar } from '@memberjunction/predictive-studio-sidecar';
 import { MLSidecarProvider } from '../sidecar-provider';
 
 /** One action result of an Actions step, as the framework hands it back (`priorStepResult`). */
@@ -88,6 +89,9 @@ const GOAL_ANALYST = 'Goal Analyst';
 /** The prompt steps that end a gather turn in words to the person (D5-63: never the end of a session with no target). */
 const CHAT_ONLY_STEPS: readonly string[] = ['Chat', 'Success'];
 const BUILD_MESSAGE = 'The plan is approved and claimed — build the pipeline, train it, and apply the publish gate now.';
+
+/** What {@link PredictiveStudioModelDevAgent.SidecarStopped} reads of the ML sidecar. */
+export type SidecarStopState = Pick<MLSidecar, 'IsRemote' | 'HasStarted' | 'Reachable'>;
 
 @RegisterClass(BaseAgent, 'PredictiveStudioModelDevAgent')
 export class PredictiveStudioModelDevAgent extends BaseAgent {
@@ -643,7 +647,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       Decision: 'request-build', Before: payload, After: claimed, Calls: [call], BuildApprovalRequestID: approval.requestId,
       Rationale: `The person approved the presented plan (request ${approval.requestId}); the approval is claimed (${claim.ClaimID}) and the Pipeline Builder is dispatched.`,
     });
-    if (refused !== null) return refused;
+    if (refused !== null) return this.unstartedClaimReply<P>(params, claim.ClaimID, payload);
     this.dispatchedClaimId = claim.ClaimID;
     return this.codeStep<P>({
       step: 'Sub-Agent',
@@ -651,6 +655,22 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       subAgent: { name: PIPELINE_BUILDER_SUBAGENT_NAME, message: BUILD_MESSAGE, terminateAfter: false },
       previousPayload: previous.newPayload ?? previous.previousPayload,
     }, claimed);
+  }
+
+  /**
+   * The log refused the `request-build` row after the approval was claimed (another run moved the session on, or holds
+   * it): no build starts, so the claim is settled `failed` now — never left `claimed` with no row (F-028) — and the
+   * reply says what is true: the approval is used up and another build needs a new approval. A failure to settle is
+   * logged; the claim then reads as a build that did not start (D5-39), which asks for a new approval too.
+   */
+  private async unstartedClaimReply<P>(params: ExecuteAgentParams, claimId: string, payload: PredictiveStudioBuilderPayload): Promise<BaseAgentNextStep<P>> {
+    const ctx = this.contextOf(params);
+    try {
+      if (ctx) await BuildApprovalClaims.Settle(claimId, 'failed', null, ctx.Provider, ctx.ContextUser);
+    } catch (e) {
+      LogError(`PredictiveStudioModelDevAgent: settling unstarted build approval claim ${claimId} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    return this.replyStep<P>(params, 'This session moved on in another turn before the build started, so nothing was built. That approval is used up, so building this plan needs a new approval.', payload);
   }
 
   /**
@@ -698,9 +718,19 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     };
   }
 
-  /** True when the process's ML sidecar answers its health probe (G4.8); overridable so a test substitutes the probe. */
-  protected async SidecarReachable(): Promise<boolean> {
-    return MLSidecarProvider.Instance.GetSidecar().Reachable();
+  /**
+   * True when the process's ML sidecar stopped (G4.8): it is remote, or this process started it, and it no longer
+   * answers its health probe. A managed sidecar this process never started did not stop — the failure (a refusal before
+   * `Start()`, on a cold MJAPI) keeps its own reason (F-031). Overridable so a test substitutes the sidecar.
+   */
+  protected async SidecarHasStopped(): Promise<boolean> {
+    return PredictiveStudioModelDevAgent.SidecarStopped(MLSidecarProvider.Instance.GetSidecar());
+  }
+
+  /** {@link SidecarHasStopped} over a sidecar's state; the probe runs only for a sidecar that could have stopped. */
+  public static async SidecarStopped(sidecar: SidecarStopState): Promise<boolean> {
+    if (!sidecar.IsRemote && !sidecar.HasStarted) return false;
+    return !(await sidecar.Reachable());
   }
 
   /**
@@ -709,7 +739,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * here; a build's already has one. Null when the sidecar answers (the failure was the profile's or the build's own).
    */
   private async sidecarStoppedStep<P>(params: ExecuteAgentParams, result: BaseAgentNextStep<P>, stage: 'profile' | 'build', logReport: boolean): Promise<BaseAgentNextStep<P> | null> {
-    if (await this.SidecarReachable()) return null;
+    if (!(await this.SidecarHasStopped())) return null;
     const payload = this.payloadOf(params, result);
     const message = `The ML sidecar stopped during the ${stage}, so this turn failed. Start the sidecar and ask again.`;
     if (logReport) {

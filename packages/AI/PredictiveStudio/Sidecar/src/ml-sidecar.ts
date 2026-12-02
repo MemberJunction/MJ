@@ -219,6 +219,8 @@ export class MLSidecar {
   /** The port passed to the managed service (`0`: ephemeral). */
   private readonly requestedPort: number;
   private stopping = false;
+  /** Set once this client's managed process first came up; a sidecar never started has not "stopped" (F-031). */
+  private hasStarted = false;
   private cleanupRegistered = false;
   /**
    * In-flight `spawnManaged()` promise, so concurrent `Start()` callers await the
@@ -264,6 +266,11 @@ export class MLSidecar {
       return true;
     }
     return this.process !== null && this.port !== null && !this.stopping;
+  }
+
+  /** Whether this client's managed process ever came up (it may have exited since); false for a remote sidecar. */
+  get HasStarted(): boolean {
+    return this.hasStarted;
   }
 
   /** The managed Python process's pid, or null (remote / not started / exited). */
@@ -345,6 +352,7 @@ export class MLSidecar {
           clearTimeout(timeout);
           this.port = parseInt(match[1], 10);
           this.process = proc;
+          this.hasStarted = true;
           this.registerCleanup();
           this.waitForReady()
             .then(() => resolve())

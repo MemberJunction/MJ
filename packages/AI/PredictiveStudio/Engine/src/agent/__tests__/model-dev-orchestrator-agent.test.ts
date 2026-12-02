@@ -55,7 +55,10 @@ class TestOrchestrator extends PredictiveStudioModelDevAgent {
   }
   /** The Decision Log rows the run appended (no database; every append succeeds). */
   public readonly Rows: Array<{ Decision: string; Rationale: string }> = [];
+  /** A Decision the log refuses (another run moved the session on); null: every append succeeds. */
+  public RefuseDecision: string | null = null;
   protected override async AppendDecision<P>(_params: ExecuteAgentParams, t: { Decision: string; Rationale?: string | null }): Promise<BaseAgentNextStep<P> | null> {
+    if (t.Decision === this.RefuseDecision) return { step: 'Chat', terminate: true, message: 'This session moved on in another turn.' } as BaseAgentNextStep<P>;
     this.Rows.push({ Decision: t.Decision, Rationale: t.Rationale ?? '' });
     return null;
   }
@@ -184,6 +187,17 @@ describe('attack 18: a code-decided step runs no orchestrator prompt', () => {
     expect(claim).toHaveBeenCalledWith('REQ1', 'RUN2', HASH, expect.anything(), expect.anything());
     expect(dispatchesBuilder(s)).toBe(true);
     expect((s.newPayload as PredictiveStudioBuilderPayload).BuildClaimID).toBe('CL1');
+  });
+
+  it('F-028: a refused request-build row settles the fresh claim failed, dispatches nothing, and says a new approval is needed', async () => {
+    const o = new TestOrchestrator(facts({ Approval: APPROVAL }));
+    o.RefuseDecision = 'request-build';
+    const s = await o.Next(params(), retry());
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(settle).toHaveBeenCalledWith('CL1', 'failed', null, expect.anything(), expect.anything());
+    expect(dispatchesBuilder(s)).toBe(false);
+    expect(s.message).toMatch(/new approval/);
+    expect(s.message).not.toMatch(/ask me again to continue/);
   });
 
   it('a spent tree budget before a code decision ends Failed exactly as the framework ends it', async () => {
