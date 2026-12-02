@@ -5,6 +5,8 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
+    LogError,
+    RunInEntityTransaction,
     RunView,
     RunViewParams,
     ServerOperationScopeManager,
@@ -15,6 +17,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    DetachProposalReferencesForGraphTarget,
     EvaluateAuthorizationChecks,
     FormatGraphNodeKey,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
@@ -789,7 +792,37 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (refusal) {
             return this.refuseOperation('delete', refusal);
         }
-        return super.Delete(options);
+        if (options?.ReplayOnly) {
+            return super.Delete(options);
+        }
+        const edgeID = this.ID;
+        const txProvider =
+            provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                : undefined;
+        const deleteAbort = Symbol('edge-delete-aborted');
+        try {
+            let deleted = false;
+            await RunInEntityTransaction(txProvider, async () => {
+                // Findings 455 & 457: detach AppliedGraphEdgeID / SourceGraphEdgeID on linked
+                // proposal rows in the same tx (keeping proposals as history) before deleting.
+                if (edgeID && graphProvider) {
+                    await DetachProposalReferencesForGraphTarget('Edge', edgeID, this.ContextCurrentUser, graphProvider);
+                }
+                deleted = await super.Delete(options);
+                if (!deleted) {
+                    throw deleteAbort;
+                }
+            });
+            return deleted;
+        } catch (err: unknown) {
+            if (err === deleteAbort) {
+                return false;
+            }
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`MJGraphEdgeEntityServer.Delete failed for edge '${edgeID}': ${message}`);
+            return this.refuseOperation('delete', message);
+        }
     }
 
     private async evaluateApprovalAsync(

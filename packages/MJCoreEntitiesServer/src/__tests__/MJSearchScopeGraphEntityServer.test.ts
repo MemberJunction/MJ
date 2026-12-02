@@ -35,15 +35,15 @@ function makeUser(id: string, type = 'User', roleIds: string[] = [ROLE_UI]): Use
 function makeProvider(permRows: Array<Record<string, unknown>>, scopeGraphCount = 0): IMetadataProvider {
     const ents = [
         new EntityInfo({ ID: 'e-ss', Name: 'MJ: Search Scopes', BaseTable: 'SearchScope', BaseView: 'vwSearchScopes', Fields: [
-            { ID: 'f-ss1', EntityID: 'e-ss', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
-            { ID: 'f-ss2', EntityID: 'e-ss', Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
-            { ID: 'f-ss3', EntityID: 'e-ss', Name: 'ScopeConfig', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            { ID: 'f-ss1', EntityID: 'e-ss', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: false, Sequence: 1 },
+            { ID: 'f-ss2', EntityID: 'e-ss', Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, AllowUpdateAPI: true, Sequence: 2 },
+            { ID: 'f-ss3', EntityID: 'e-ss', Name: 'ScopeConfig', Type: 'nvarchar', IsPrimaryKey: false, AllowUpdateAPI: true, Sequence: 3 },
         ] }),
         new EntityInfo({ ID: 'e-ssg', Name: 'MJ: Search Scope Graphs', BaseTable: 'SearchScopeGraph', BaseView: 'vwSearchScopeGraphs', Fields: [
-            { ID: 'f-g1', EntityID: 'e-ssg', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
-            { ID: 'f-g2', EntityID: 'e-ssg', Name: 'SearchScopeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
-            { ID: 'f-g3', EntityID: 'e-ssg', Name: 'GraphID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 3 },
-            { ID: 'f-g4', EntityID: 'e-ssg', Name: 'Priority', Type: 'int', IsPrimaryKey: false, Sequence: 4 },
+            { ID: 'f-g1', EntityID: 'e-ssg', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowUpdateAPI: false, Sequence: 1 },
+            { ID: 'f-g2', EntityID: 'e-ssg', Name: 'SearchScopeID', Type: 'uniqueidentifier', IsPrimaryKey: false, AllowUpdateAPI: true, Sequence: 2 },
+            { ID: 'f-g3', EntityID: 'e-ssg', Name: 'GraphID', Type: 'uniqueidentifier', IsPrimaryKey: false, AllowUpdateAPI: true, Sequence: 3 },
+            { ID: 'f-g4', EntityID: 'e-ssg', Name: 'Priority', Type: 'int', IsPrimaryKey: false, AllowUpdateAPI: true, Sequence: 4 },
         ] }),
         new EntityInfo({ ID: 'e-ssp', Name: 'MJ: Search Scope Permissions', BaseTable: 'SearchScopePermission', BaseView: 'vwSearchScopePermissions' }),
         new EntityInfo({ ID: 'e-gp', Name: 'MJ: Graph Permissions', BaseTable: 'GraphPermission', BaseView: 'vwGraphPermissions' }),
@@ -230,5 +230,148 @@ describe('MJSearchScopeGraphEntityServer & Read Security Hook (Findings 404, 406
         const val = await scope.ValidateAsync();
         expect(val.Success).toBe(false);
         expect(val.Errors.some((e) => e.Source === 'ScopeConfig')).toBe(true);
+    });
+
+    it('Finding 447: corrupt non-empty ScopeConfig logs an error and refuses Save/ValidateAsync without overwriting ScopeConfig with {hasGovernedGraphRows:true}', async () => {
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            // 1. StripLegacyGraphNamesFromScopeConfig logs error and returns ParseError on malformed or non-object JSON
+            const malformed = StripLegacyGraphNamesFromScopeConfig('{corrupt-json');
+            expect(malformed.Changed).toBe(false);
+            expect(malformed.ParseError).toBeTruthy();
+            expect(malformed.NextConfig).toBe('{corrupt-json');
+
+            const nonObject = StripLegacyGraphNamesFromScopeConfig('["not","an","object"]');
+            expect(nonObject.Changed).toBe(false);
+            expect(nonObject.ParseError).toBeTruthy();
+            expect(nonObject.NextConfig).toBe('["not","an","object"]');
+
+            // 2. MJSearchScopeEntityServer refuses saving corrupt ScopeConfig on an already-governed scope and NEVER overwrites it
+            const provider = makeProvider([], 0);
+            const scopeMeta = provider.EntityByName('MJ: Search Scopes')!;
+            const scope = new MJSearchScopeEntityServer(scopeMeta, provider);
+            scope.ContextCurrentUser = makeUser('44444444-4444-4000-8000-000000000447');
+            await scope.LoadFromData({
+                ID: SCOPE_MANAGED,
+                Name: 'Governed Scope',
+                ScopeConfig: JSON.stringify({ [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true, minWeight: 0.4 }),
+            });
+
+            scope.ScopeConfig = '{corrupt-json';
+            const valRes = await scope.ValidateAsync();
+            expect(valRes.Success).toBe(false);
+            expect(valRes.Errors.some((e) => e.Source === 'ScopeConfig')).toBe(true);
+
+            const saveRes = await scope.Save({ SkipAsyncValidation: true });
+            expect(saveRes).toBe(false);
+            // Corrupt ScopeConfig MUST NOT be overwritten with {"hasGovernedGraphRows":true}
+            expect(scope.ScopeConfig).toBe('{corrupt-json');
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
+    it('Finding 464 (435 lifecycle): server Save/Delete writes the marker automatically (no manual marker setup), refuses re-adding graphNames, and preserves retirement post-delete', async () => {
+        const manager = makeUser('44444444-4444-4000-8000-000000000435');
+        const permRows = [
+            { SearchScopeID: SCOPE_MANAGED, UserID: manager.ID, RoleID: null, PermissionLevel: 'Manage' },
+        ];
+
+        // In-memory store for parent scope's ScopeConfig starting with ONLY legacy graphNames (NO hasGovernedGraphRows!)
+        let storedScopeConfig: string | null = JSON.stringify({ graphNames: ['Legacy Graph'], minWeight: 0.3 });
+        let storedScopeGraphCount = 0;
+        const baseProvider = makeProvider(permRows, 0);
+        const scopeMeta = baseProvider.EntityByName('MJ: Search Scopes')!;
+        const ssgMeta = baseProvider.EntityByName('MJ: Search Scope Graphs')!;
+
+        const superScopeSaveSpy = vi.spyOn(Object.getPrototypeOf(MJSearchScopeEntityServer.prototype), 'Save').mockImplementation(async function (this: MJSearchScopeEntityServer) {
+            storedScopeConfig = this.ScopeConfig;
+            return true;
+        });
+        const superSsgSaveSpy = vi.spyOn(Object.getPrototypeOf(MJSearchScopeGraphEntityServer.prototype), 'Save').mockImplementation(async () => {
+            storedScopeGraphCount++;
+            return true;
+        });
+        const superSsgDeleteSpy = vi.spyOn(Object.getPrototypeOf(MJSearchScopeGraphEntityServer.prototype), 'Delete').mockImplementation(async () => {
+            storedScopeGraphCount = Math.max(0, storedScopeGraphCount - 1);
+            return true;
+        });
+
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
+        const txProvider = Object.assign({}, baseProvider, {
+            BeginTransaction: async () => {},
+            CommitTransaction: async () => {},
+            RollbackTransaction: async () => {},
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: Search Scope Graphs' && params.ResultType === 'count_only') {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: storedScopeGraphCount, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return (baseProvider as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(params);
+            },
+            GetEntityObject: async (entityName: string, user?: UserInfo) => {
+                if (entityName === 'MJ: Search Scopes') {
+                    const ent = new MJSearchScopeEntityServer(scopeMeta, txProvider as unknown as IMetadataProvider);
+                    ent.ContextCurrentUser = user;
+                    ent.Load = async (id: string) => {
+                        await ent.LoadFromData({ ID: id, Name: 'Legacy Scope', ScopeConfig: storedScopeConfig });
+                        return true;
+                    };
+                    return ent;
+                }
+                throw new Error(`Unexpected entity ${entityName}`);
+            },
+        }) as unknown as IMetadataProvider;
+
+        try {
+            // 1. Create a governed MJ: Search Scope Graphs row -> server Save() strips graphNames & sets hasGovernedGraphRows=true automatically
+            const ssg = new MJSearchScopeGraphEntityServer(ssgMeta, txProvider);
+            ssg.ContextCurrentUser = manager;
+            ssg.NewRecord();
+            ssg.SearchScopeID = SCOPE_MANAGED;
+            ssg.GraphID = GRAPH_READABLE;
+            ssg.Priority = 1;
+            expect(await ssg.Save()).toBe(true);
+            expect(storedScopeConfig).not.toBeNull();
+            expect(JSON.parse(storedScopeConfig!)).toEqual({
+                minWeight: 0.3,
+                [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true,
+            });
+
+            // 2. Re-adding graphNames on the scope AFTER marker was written by server is REFUSED
+            const scopeEdit = new MJSearchScopeEntityServer(scopeMeta, txProvider);
+            scopeEdit.ContextCurrentUser = manager;
+            await scopeEdit.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: storedScopeConfig });
+            scopeEdit.ScopeConfig = JSON.stringify({ graphNames: ['Resurrected'], minWeight: 0.3 });
+            expect((await scopeEdit.ValidateAsync()).Success).toBe(false);
+            expect(await scopeEdit.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // 3. Delete the last governed row (leaving storedScopeGraphCount === 0); marker remains & re-adding graphNames is STILL refused!
+            const ssgToDelete = new MJSearchScopeGraphEntityServer(ssgMeta, txProvider);
+            ssgToDelete.ContextCurrentUser = manager;
+            await ssgToDelete.LoadFromData({ ID: 'ssg-1', SearchScopeID: SCOPE_MANAGED, GraphID: GRAPH_READABLE, Priority: 1 });
+            expect(await ssgToDelete.Delete()).toBe(true);
+            expect(storedScopeGraphCount).toBe(0);
+
+            const scopePostDelete = new MJSearchScopeEntityServer(scopeMeta, txProvider);
+            scopePostDelete.ContextCurrentUser = manager;
+            await scopePostDelete.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: storedScopeConfig });
+            scopePostDelete.ScopeConfig = JSON.stringify({ graphNames: ['PostDeleteResurrect'] });
+            expect((await scopePostDelete.ValidateAsync()).Success).toBe(false);
+            expect(await scopePostDelete.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // 4. Pre-marker scope (still has legacy graphNames & no marker) whose governed row is deleted via Delete() -> Delete() atomically stamps marker & strips graphNames!
+            storedScopeConfig = JSON.stringify({ graphNames: ['PreMarkerLegacy'] });
+            const preMarkerDelete = new MJSearchScopeGraphEntityServer(ssgMeta, txProvider);
+            preMarkerDelete.ContextCurrentUser = manager;
+            await preMarkerDelete.LoadFromData({ ID: 'ssg-pre', SearchScopeID: SCOPE_MANAGED, GraphID: GRAPH_READABLE, Priority: 1 });
+            expect(await preMarkerDelete.Delete()).toBe(true);
+            expect(JSON.parse(storedScopeConfig!)).toEqual({ [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true });
+        } finally {
+            superScopeSaveSpy.mockRestore();
+            superSsgSaveSpy.mockRestore();
+            superSsgDeleteSpy.mockRestore();
+        }
     });
 });

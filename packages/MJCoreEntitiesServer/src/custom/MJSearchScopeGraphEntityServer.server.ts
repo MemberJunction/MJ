@@ -219,17 +219,21 @@ export function EnsureSearchScopeGraphReadHookRegistered(): void {
  */
 export function StripLegacyGraphNamesFromScopeConfig(
     raw: string | null | undefined,
-): { Changed: boolean; NextConfig: string | null } {
+): { Changed: boolean; NextConfig: string | null; ParseError?: string } {
     let baseObj: Record<string, unknown> = {};
     if (typeof raw === 'string' && raw.trim().length > 0) {
         try {
             const parsed: unknown = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                baseObj = { ...(parsed as Record<string, unknown>) };
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                const msg = 'Parent ScopeConfig JSON must be a JSON object.';
+                LogError(`MJSearchScopeGraphEntityServer: ${msg}`);
+                return { Changed: false, NextConfig: raw, ParseError: msg };
             }
+            baseObj = { ...(parsed as Record<string, unknown>) };
         } catch (err: unknown) {
-            LogError(`MJSearchScopeGraphEntityServer: could not parse parent ScopeConfig JSON while marking governed graph rows: ${err instanceof Error ? err.message : String(err)}`);
-            return { Changed: false, NextConfig: raw };
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`MJSearchScopeGraphEntityServer: could not parse parent ScopeConfig JSON while marking governed graph rows: ${msg}`);
+            return { Changed: false, NextConfig: raw, ParseError: msg };
         }
     }
     const hadGraphNames = Object.prototype.hasOwnProperty.call(baseObj, 'graphNames');
@@ -364,6 +368,14 @@ export class MJSearchScopeGraphEntityServer extends MJSearchScopeGraphEntity {
             if (denial) {
                 return this.refuseOperation('delete', denial);
             }
+            if (storedScopeId) {
+                // Finding 447: ensure pre-marker scopes also have hasGovernedGraphRows=true persisted
+                // atomically when their governed row is deleted so legacy graphNames cannot resurrect.
+                return RunInEntityTransaction(this.ProviderToUse, async () => {
+                    await this.markParentScopeGovernedAsync(storedScopeId, provider);
+                    return super.Delete(options);
+                });
+            }
         }
         return super.Delete(options);
     }
@@ -430,6 +442,9 @@ export class MJSearchScopeGraphEntityServer extends MJSearchScopeGraphEntity {
             throw new Error(`Failed loading parent search scope '${scopeId}' while marking governed graph rows.`);
         }
         const updated = StripLegacyGraphNamesFromScopeConfig(scope.ScopeConfig);
+        if (updated.ParseError) {
+            throw new Error(`Cannot mark parent search scope '${scopeId}' as governed because its ScopeConfig JSON is invalid: ${updated.ParseError}`);
+        }
         if (!updated.Changed) {
             return;
         }

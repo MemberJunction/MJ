@@ -5,9 +5,16 @@
  * source goes when it is `Inferred`, has no children and no `Declared` edge, and is not `Approved` in a
  * Canon graph.
  */
-import { describe, expect, it } from 'vitest';
-import { EntityPermissionType, ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
-import { GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION } from '@memberjunction/core-entities';
+import { describe, expect, it, vi } from 'vitest';
+import { EntityPermissionType, ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import * as CoreModule from '@memberjunction/core';
+import {
+    AGENT_REQUESTS_ENTITY,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
+} from '@memberjunction/core-entities';
 import { GraphEvidenceRetractor } from '../GraphEvidenceRetractor.js';
 
 const CHUNKS = 'e0000000-0000-4000-8000-0000000000c1';
@@ -481,5 +488,143 @@ describe('GraphEvidenceRetractor', () => {
         expect(savedRequests[0].OriginatingAgentRunID).toBeNull();
         expect(savedRequests[0].OriginatingTaskID).toBeNull();
         expect(savedRequests[0].AgentID).toBe('8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411');
+    });
+
+    it('Findings 459 & 460: logs resolveSystemUser errors and closes open ApprovalRequestID review requests in the same transaction when rolling back proposals', async () => {
+        const w = world();
+        w.concepts.push({ ID: 'k-open', GraphID: CANON_GRAPH, Name: 'Open Proposed', Origin: 'Inferred', Status: 'Proposed', ParentID: null });
+        w.edges.push(edge('e-kopen-c1', 'SourcedFrom', [CONCEPTS, 'k-open'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'));
+
+        const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockRejectedValue(new Error('system user lookup timeout'));
+
+        let inTx = false;
+        let commits = 0;
+        let proposalSavedInWithdrawScope = false;
+        let requestClosedInWithdrawScope = false;
+        const OPEN_REQ_ID = '99999999-9999-4999-8999-999999999999';
+        const openProposal = {
+            ID: '88888888-8888-4888-8888-888888888888',
+            Status: 'Awaiting Approval' as string,
+            AppliedGraphConceptID: 'k-open' as string | null,
+            ApprovalRequestID: OPEN_REQ_ID,
+            LatestResult: null as { CompleteMessage: string } | null,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    PROPOSAL_LEDGER_ENTITY,
+                );
+                proposalSavedInWithdrawScope = Boolean(frame?.targetRecordId === openProposal.ID);
+                return true;
+            },
+        };
+        const openRequest = {
+            ID: OPEN_REQ_ID,
+            Status: 'Requested' as string,
+            LatestResult: null as { CompleteMessage: string } | null,
+            InnerLoad: async () => true,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    AGENT_REQUESTS_ENTITY,
+                );
+                requestClosedInWithdrawScope = Boolean(frame?.targetRecordId === OPEN_REQ_ID);
+                return true;
+            },
+        };
+
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        let txDepth = 0;
+        const provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
+                inTx = true;
+                return {
+                    IsNested: isNested,
+                    Commit: async () => {
+                        txDepth--;
+                        if (!isNested) {
+                            inTx = false;
+                            commits++;
+                        }
+                    },
+                    Rollback: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) inTx = false;
+                    },
+                };
+            },
+            EntityByName: (name: string) =>
+                name === PROPOSAL_LEDGER_ENTITY
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY && String(params.ExtraFilter).includes("'k-open'")) {
+                    return { Success: true, Results: [openProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY || params.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            RunViews: async (list: RunViewParams[], u: UserInfo) =>
+                Promise.all(list.map((p) => (provider as unknown as { RunView: (pp: RunViewParams, uu: UserInfo) => Promise<unknown> }).RunView(p, u))),
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === AGENT_REQUESTS_ENTITY) {
+                    let loadedExisting = false;
+                    const reqObj: Record<string, unknown> = {
+                        ID: '',
+                        Status: 'Requested',
+                        LatestResult: null,
+                        NewRecord: () => {
+                            loadedExisting = false;
+                            reqObj.ID = 'd43-new-req';
+                        },
+                        InnerLoad: async (key: { KeyValuePairs: Array<{ Value: string }> }) => {
+                            if (key.KeyValuePairs[0]?.Value === OPEN_REQ_ID) {
+                                loadedExisting = true;
+                                reqObj.ID = openRequest.ID;
+                                reqObj.Status = openRequest.Status;
+                                return true;
+                            }
+                            return false;
+                        },
+                        Save: async () => {
+                            if (loadedExisting) {
+                                openRequest.Status = String(reqObj.Status);
+                                return openRequest.Save();
+                            }
+                            if (!reqObj.ID) reqObj.ID = 'd43-new-req';
+                            return true;
+                        },
+                    };
+                    return reqObj;
+                }
+                const rec: Record<string, unknown> = { ID: 'x', NewRecord: () => undefined, Save: async () => true, LatestResult: null };
+                return rec;
+            },
+        });
+
+        try {
+            await new GraphEvidenceRetractor(provider, user).RetractChunks(['c1']);
+            expect(commits).toBe(1);
+            // Finding 459: resolveSystemUser logged the error instead of swallowing it silently
+            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('resolveSystemUser failed: system user lookup timeout'));
+            // Finding 460: rolled-back proposal AND its linked open review request both closed in same tx
+            expect(openProposal.Status).toBe('Rolled Back');
+            expect(openProposal.AppliedGraphConceptID).toBeNull();
+            expect(proposalSavedInWithdrawScope).toBe(true);
+            expect(openRequest.Status).toBe('Canceled');
+            expect(requestClosedInWithdrawScope).toBe(true);
+        } finally {
+            sysUserSpy.mockRestore();
+            logErrorSpy.mockRestore();
+        }
     });
 });

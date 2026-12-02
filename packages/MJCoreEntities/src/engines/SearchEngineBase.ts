@@ -401,7 +401,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
      */
     public IsScopeGraphsLoadFailed(provider?: IMetadataProvider): boolean {
         const resolved = provider ?? this.ProviderToUse;
-        if (resolved && this._scopeGraphsLoadFailedByProvider.has(resolved)) {
+        if (resolved) {
             return this._scopeGraphsLoadFailedByProvider.get(resolved) === true;
         }
         return this._lastScopeGraphsLoadFailed;

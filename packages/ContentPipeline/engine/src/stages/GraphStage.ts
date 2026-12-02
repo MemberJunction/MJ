@@ -10,6 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { randomUUID } from 'node:crypto';
 import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
     IsGraphBuildingEnabled,
@@ -199,8 +200,10 @@ export interface IGraphOverlayStore {
     IsGraphReadableByAllTargetGraphReaders?(sourceGraphID: string, targetGraphIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131/420). */
     CanUserWriteGraph?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
-    /** Optional per-run tracking reset called at the start and end of each `GraphStage.Run` (Finding 418). */
-    ResetRunTracking?(): void;
+    /** Optional per-run/item tracking scope keyed by `runToken` so concurrent items never clobber each other (Findings 454 & 462). */
+    RunWithTrackingScope?<T>(runToken: string, work: () => Promise<T>): Promise<T>;
+    /** Optional per-run tracking reset for a specific `runToken` (or standalone default bucket). */
+    ResetRunTracking?(runToken?: string): void;
     /** Optional loader for `GraphStage`'s isolated per-item state (`MJ: Content Item Attributes`, finding 116). */
     LoadGraphItemState?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<GraphItemState>;
     /** Optional writer marking `GraphOverlay:State = 'Complete'` and clearing Graph retry attributes (finding 116). */
@@ -342,12 +345,18 @@ export class GraphStage extends BasePipelineStage {
         const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const { explicitGraphID, typeConfig, sourceConfig } = await LoadGraphSourceConfiguration(sourceID, context);
         const store = this.resolveStore(context);
-        // Finding 418: per-run tracking sets on provider-cached EntityGraphOverlayStore must never persist across runs.
-        store?.ResetRunTracking?.();
+        // Findings 454 & 462: isolate per-item tracking under a unique run token (never globally
+        // resetting another concurrent item's map) and expire/clear ONLY this run's key in finally.
+        const runToken = `${record.Identity.RecordID ?? record.Identity.EphemeralID}:${randomUUID()}`;
+        const runWork = (): Promise<StageOutcome> =>
+            this.runWithStore(record, context, sourceID, explicitGraphID, typeConfig, sourceConfig, store);
+        if (store?.RunWithTrackingScope) {
+            return await store.RunWithTrackingScope(runToken, runWork);
+        }
         try {
-            return await this.runWithStore(record, context, sourceID, explicitGraphID, typeConfig, sourceConfig, store);
+            return await runWork();
         } finally {
-            store?.ResetRunTracking?.();
+            store?.ResetRunTracking?.(runToken);
         }
     }
 

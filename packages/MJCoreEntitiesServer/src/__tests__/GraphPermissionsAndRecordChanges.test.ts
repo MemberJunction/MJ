@@ -35,10 +35,12 @@ import {
 } from '../custom/graphPermissionGuard';
 import {
     EnsureGraphRecordChangesReadHookRegistered,
+    EvaluateGraphRecordChangeQueryRows,
     ExtractGraphIdsFromRecordChangePayloads,
     GraphRecordChangesPostRunViewHook,
     GraphRecordChangesPreRunViewHook,
 } from '../custom/GraphRecordChangesReadSecurityHook';
+import { RECORD_CHANGE_SECURITY_FIELDS } from '../custom/GraphRecordChangePayloadHelpers';
 import {
     GRAPH_WRITE_DENIED_MESSAGE,
     MJGraphEntityServer,
@@ -1408,11 +1410,12 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 FullRecordJSON: null,
                 ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.5, NewValue: 0.9 } }),
             },
-            // Finding 411: Edge change row with empty endpoints whose live edge connects only Allowed concept -> kept
+            // Finding 411 & 446: Edge change row with empty endpoints and valid ChangedAt whose live edge connects only Allowed concept -> kept
             {
                 ID: 'rc-edge-empty-live-allowed',
                 EntityID: ENT_EDGES,
                 RecordID: `ID|${EDGE_LIVE_ALLOWED}`,
+                ChangedAt: '2026-01-01T00:00:00Z',
                 FullRecordJSON: null,
                 ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.5, NewValue: 0.8 } }),
             },
@@ -1437,5 +1440,222 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         expect(parsedFull['ParentID']).toBeUndefined();
         expect(parsedChanges['Parent']).toBeUndefined();
         expect(parsedChanges['ParentID']).toBeUndefined();
+    });
+
+    it('Finding 442: EvaluateGraphRecordChangeQueryRows ALWAYS refuses when any row lacks EntityID or RecordID regardless of SQL text (including hostile alias & LIKE subquery forms)', async () => {
+        const restricted = makeUser('88888888-8888-4000-8000-000000000442', [{ id: ROLE_UI, name: 'UI' }]);
+        const prov = makeProvider([
+            { ID: 'gp-442', GraphID: GRAPH_A, UserID: restricted.ID, RoleID: null, PermissionLevel: 'Read' },
+        ]);
+
+        // Hostile form 1: aliases RecordID away and omits EntityID; SQL names no graph entity at all.
+        const hostileAliasSql = 'SELECT RecordID AS R, FullRecordJSON, ChangesJSON FROM __mj.vwRecordChanges';
+        const hostileAliasRes = await EvaluateGraphRecordChangeQueryRows(
+            [
+                {
+                    R: 'ID|c-secret',
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, Name: 'SECRET_CONCEPT' }),
+                    ChangesJSON: null,
+                },
+            ],
+            hostileAliasSql,
+            restricted,
+            prov,
+        );
+        expect(hostileAliasRes.Allowed).toBe(false);
+        expect(hostileAliasRes.Rows).toEqual([]);
+
+        // Hostile form 2: LIKE subquery targeting graph concepts without naming the literal entity name in SQL.
+        const hostileLikeSql =
+            "SELECT FullRecordJSON FROM __mj.vwRecordChanges WHERE EntityID = (SELECT ID FROM __mj.vwEntities WHERE Name LIKE 'MJ: Graph Conc%')";
+        const hostileLikeRes = await EvaluateGraphRecordChangeQueryRows(
+            [{ FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, Name: 'SECRET_CONCEPT' }) }],
+            hostileLikeSql,
+            restricted,
+            prov,
+        );
+        expect(hostileLikeRes.Allowed).toBe(false);
+        expect(hostileLikeRes.Rows).toEqual([]);
+
+        // Hostile form 3: projects NULL AS EntityID to sneak past key-existence check.
+        const nullEntityIdRes = await EvaluateGraphRecordChangeQueryRows(
+            [{ EntityID: null, RecordID: 'ID|c-secret', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B }) }],
+            'SELECT NULL AS EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges',
+            restricted,
+            prov,
+        );
+        expect(nullEntityIdRes.Allowed).toBe(false);
+        expect(nullEntityIdRes.Rows).toEqual([]);
+
+        // Valid query projecting non-empty EntityID + RecordID (even lowercase aliases) filters graph rows and keeps non-graph rows.
+        const evaluableRes = await EvaluateGraphRecordChangeQueryRows(
+            [
+                { entityid: ENT_USERS, recordid: 'ID|u-1', fullrecordjson: '{}' },
+                { entityid: ENT_LINKS, recordid: 'ID|l-1', fullrecordjson: JSON.stringify({ GraphID: GRAPH_A }) },
+                { entityid: ENT_LINKS, recordid: 'ID|l-2', fullrecordjson: JSON.stringify({ GraphID: GRAPH_B }) },
+            ],
+            'SELECT EntityID AS entityid, RecordID AS recordid, FullRecordJSON AS fullrecordjson FROM __mj.vwRecordChanges',
+            restricted,
+            prov,
+        );
+        expect(evaluableRes.Allowed).toBe(true);
+        expect(evaluableRes.Rows).toHaveLength(2);
+        expect(evaluableRes.Rows.map((r) => r['recordid'])).toEqual(['ID|u-1', 'ID|l-1']);
+
+        // Owner remains exempt even when rows omit EntityID/RecordID.
+        const ownerRes = await EvaluateGraphRecordChangeQueryRows(
+            [{ R: 'ID|c-secret', FullRecordJSON: '{}' }],
+            hostileAliasSql,
+            ownerUser,
+            prov,
+        );
+        expect(ownerRes.Allowed).toBe(true);
+        expect(ownerRes.Rows).toHaveLength(1);
+    });
+
+    it('Finding 446: ChangedAt is projected by PreRunView on narrow Fields reads and missing/unparseable ChangedAt denies endpoint-less edge change rows', async () => {
+        expect(RECORD_CHANGE_SECURITY_FIELDS).toContain('ChangedAt');
+
+        const C_ALLOWED = '55555555-5555-4000-8000-000000000446';
+        const CHUNK_PUB = '66666666-6666-4000-8000-000000000446';
+        const ITEM_PUB = '77777777-7777-4000-8000-000000000446';
+        const EDGE_ALLOWED = '88888888-8888-4000-8000-000000000446';
+        const ENT_CHUNKS = '10000000-0000-4000-8000-000000000446';
+        const ENT_ITEMS = '10000000-0000-4000-8000-000000000447';
+        const GT_KNOW = '22222222-2222-4000-8000-000000000446';
+        const reader = makeUser('88888888-8888-4000-8000-000000000448', [{ id: ROLE_UI, name: 'UI' }]);
+
+        const makeEnt = (id: string, name: string) =>
+            ({
+                ID: id,
+                Name: name,
+                FirstPrimaryKey: { Name: 'ID' },
+                PrimaryKeys: [{ Name: 'ID' }],
+                Fields: [],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+                UserExemptFromRowLevelSecurity: () => true,
+            }) as unknown as EntityInfo;
+        const ents = [
+            makeEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEnt(ENT_LINKS, 'MJ: Graph Links'),
+            makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEnt(ENT_ITEMS, 'MJ: Content Items'),
+            makeEnt('10000000-0000-4000-8000-000000000449', 'MJ: Graph Types'),
+        ];
+        const prov = {
+            ProviderType: 'Database',
+            Entities: ents,
+            Authorizations: [],
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams) => {
+                const f = (params.ExtraFilter ?? '').toLowerCase();
+                let rows: Record<string, unknown>[] = [];
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    rows = [{ ID: 'gp-446', GraphID: GRAPH_A, UserID: reader.ID, RoleID: null, PermissionLevel: 'Read' }];
+                } else if (params.EntityName === 'MJ: Graphs') {
+                    rows = [{ ID: GRAPH_A, Status: 'Active', GraphTypeID: GT_KNOW, PublishNonHumanApprovals: false }];
+                } else if (params.EntityName === 'MJ: Graph Types') {
+                    rows = [{ ID: GT_KNOW, IsCanon: false }];
+                } else if (params.EntityName === 'MJ: Graph Concepts') {
+                    rows = [{ ID: C_ALLOWED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null }];
+                } else if (params.EntityName === 'MJ: Graph Edges') {
+                    if (f.includes('[id] in')) {
+                        rows = [
+                            {
+                                ID: EDGE_ALLOWED,
+                                SourceEntityID: ENT_CONCEPTS,
+                                SourceRecordID: C_ALLOWED,
+                                TargetEntityID: ENT_CHUNKS,
+                                TargetRecordID: CHUNK_PUB,
+                                __mj_UpdatedAt: '2026-01-01T12:00:00Z',
+                            },
+                        ];
+                    } else {
+                        rows = [
+                            {
+                                ID: 'e-sf-446',
+                                SourceEntityID: ENT_CONCEPTS,
+                                SourceRecordID: C_ALLOWED,
+                                TargetEntityID: ENT_CHUNKS,
+                                TargetRecordID: CHUNK_PUB,
+                                EdgeType: 'SourcedFrom',
+                            },
+                        ];
+                    }
+                } else if (params.EntityName === 'MJ: Content Item Chunks') {
+                    rows = [{ ID: CHUNK_PUB, ContentItemID: ITEM_PUB }];
+                } else if (params.EntityName === 'MJ: Content Items') {
+                    rows = [{ ID: ITEM_PUB, ParentID: null, RootParentID: ITEM_PUB, EntityRecordDocumentID: null }];
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => prov.RunView(p))),
+        } as unknown as IMetadataProvider;
+
+        // 1. Narrow Fields read MUST inject ChangedAt in PreRunView and strip it back out in PostRunView.
+        const narrowParams: RunViewParams = {
+            EntityName: 'MJ: Record Changes',
+            Fields: ['ID', 'Type'],
+            ResultType: 'simple',
+        };
+        await GraphRecordChangesPreRunViewHook(narrowParams, reader, prov);
+        expect(narrowParams.Fields).toContain('ChangedAt');
+
+        const inputRows = [
+            // Missing ChangedAt on endpoint-less edge row -> MUST be DENIED (never fall through to current endpoints!)
+            {
+                ID: 'rc-missing-changedat',
+                Type: 'Update',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_ALLOWED}`,
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.4, NewValue: 0.5 } }),
+            },
+            // Unparseable ChangedAt on endpoint-less edge row -> MUST be DENIED
+            {
+                ID: 'rc-invalid-changedat',
+                Type: 'Update',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_ALLOWED}`,
+                ChangedAt: 'not-a-valid-timestamp',
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.4, NewValue: 0.5 } }),
+            },
+            // Valid ChangedAt BEFORE live edge __mj_UpdatedAt (edge modified later) -> MUST be DENIED
+            {
+                ID: 'rc-stale-changedat',
+                Type: 'Update',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_ALLOWED}`,
+                ChangedAt: '2026-01-01T10:00:00Z',
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.4, NewValue: 0.5 } }),
+            },
+            // Valid ChangedAt matching live edge __mj_UpdatedAt with Allowed endpoints -> KEPT (and synthetic ChangedAt stripped!)
+            {
+                ID: 'rc-valid-changedat',
+                Type: 'Update',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_ALLOWED}`,
+                ChangedAt: '2026-01-01T12:00:00Z',
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.4, NewValue: 0.5 } }),
+            },
+        ];
+
+        const out = await GraphRecordChangesPostRunViewHook(
+            narrowParams,
+            { Success: true, Results: inputRows, RowCount: inputRows.length, TotalRowCount: inputRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            prov,
+        );
+        const kept = out.Results as Array<Record<string, unknown>>;
+        expect(kept.map((r) => r['ID'])).toEqual(['rc-valid-changedat']);
+        expect(Object.keys(kept[0]).sort()).toEqual(['ID', 'Type']);
     });
 });

@@ -24,17 +24,30 @@ function isMetadataProvider(value: unknown): value is IMetadataProvider {
     return Boolean(value && typeof value === 'object' && 'ProviderType' in value && 'EntityByName' in value);
 }
 
-function parseScopeConfigObject(raw: unknown): Record<string, unknown> | null {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
-        return null;
+type ParsedScopeConfigResult =
+    | { readonly Status: 'empty'; readonly Value: null }
+    | { readonly Status: 'ok'; readonly Value: Record<string, unknown> }
+    | { readonly Status: 'invalid'; readonly Error: string };
+
+function parseScopeConfigObject(raw: unknown): ParsedScopeConfigResult {
+    if (raw === null || raw === undefined) {
+        return { Status: 'empty', Value: null };
+    }
+    if (typeof raw !== 'string') {
+        return { Status: 'invalid', Error: `ScopeConfig must be a JSON object string (received ${typeof raw}).` };
+    }
+    if (raw.trim().length === 0) {
+        return { Status: 'empty', Value: null };
     }
     try {
         const parsed: unknown = JSON.parse(raw);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-            ? (parsed as Record<string, unknown>)
-            : null;
-    } catch {
-        return null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { Status: 'invalid', Error: 'ScopeConfig JSON must be a JSON object.' };
+        }
+        return { Status: 'ok', Value: parsed as Record<string, unknown> };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { Status: 'invalid', Error: msg };
     }
 }
 
@@ -77,6 +90,14 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // Finding 447: never silently overwrite corrupt non-empty ScopeConfig JSON — log and refuse.
+        const nextParsed = parseScopeConfigObject(this.ScopeConfig);
+        if (nextParsed.Status === 'invalid') {
+            const msg = `Invalid ScopeConfig JSON: ${nextParsed.Error}`;
+            LogError(`MJSearchScopeEntityServer: refusing Save for scope '${this.ID || this.Name}' — ${msg}`);
+            return this.refuseSave(msg);
+        }
+
         if (options?.ReplayOnly || options?.SkipAsyncValidation) {
             const legacyError = await this.evaluateLegacyGraphNamesErrorAsync();
             if (legacyError) {
@@ -86,7 +107,10 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
 
         // Preserve hasGovernedGraphRows: true if stored ScopeConfig had it set so callers
         // cannot clear the retirement marker and resurrect legacy graphNames.
-        this.preserveGovernedGraphRowsMarker();
+        const markerErr = this.preserveGovernedGraphRowsMarker();
+        if (markerErr) {
+            return this.refuseSave(markerErr);
+        }
 
         const isNewRecord = !this.IsSaved;
         const saved = await super.Save(options);
@@ -125,32 +149,58 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
         return saved;
     }
 
-    private preserveGovernedGraphRowsMarker(): void {
+    private preserveGovernedGraphRowsMarker(): string | null {
         if (!this.IsSaved) {
-            return;
+            return null;
         }
         const configField = this.GetFieldByName('ScopeConfig');
         if (!configField?.Dirty) {
-            return;
+            return null;
         }
-        const storedObj = parseScopeConfigObject(configField.OldValue);
-        if (storedObj?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] !== true) {
-            return;
+        const storedParsed = parseScopeConfigObject(configField.OldValue);
+        if (storedParsed.Status === 'invalid') {
+            LogError(`MJSearchScopeEntityServer: stored ScopeConfig JSON on scope '${this.ID || this.Name}' is invalid: ${storedParsed.Error}`);
+            return null;
         }
-        const nextObj = parseScopeConfigObject(this.ScopeConfig) ?? {};
+        if (storedParsed.Value?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] !== true) {
+            return null;
+        }
+        const nextParsed = parseScopeConfigObject(this.ScopeConfig);
+        if (nextParsed.Status === 'invalid') {
+            const msg = `Invalid ScopeConfig JSON: ${nextParsed.Error}`;
+            LogError(`MJSearchScopeEntityServer: refusing Save while preserving governed marker on scope '${this.ID || this.Name}' — ${msg}`);
+            return msg;
+        }
+        const nextObj: Record<string, unknown> = nextParsed.Status === 'ok' ? { ...nextParsed.Value } : {};
         if (nextObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] !== true) {
             nextObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] = true;
             this.ScopeConfig = JSON.stringify(nextObj);
         }
+        return null;
     }
 
     private async evaluateLegacyGraphNamesErrorAsync(): Promise<ValidationErrorInfo | null> {
-        const nextConfig = parseScopeConfigObject(this.ScopeConfig);
+        const nextParsed = parseScopeConfigObject(this.ScopeConfig);
+        if (nextParsed.Status === 'invalid') {
+            const msg = `Invalid ScopeConfig JSON: ${nextParsed.Error}`;
+            LogError(`MJSearchScopeEntityServer: validation failed on scope '${this.ID || this.Name}' — ${msg}`);
+            return new ValidationErrorInfo(
+                'ScopeConfig',
+                msg,
+                this.ScopeConfig,
+                ValidationErrorType.Failure,
+            );
+        }
+        const nextConfig = nextParsed.Value;
         if (!hasLegacyGraphNamesKey(nextConfig)) {
             return null;
         }
         const configField = this.GetFieldByName('ScopeConfig');
-        const storedConfig = this.IsSaved ? parseScopeConfigObject(configField?.OldValue) : null;
+        const storedParsed = this.IsSaved ? parseScopeConfigObject(configField?.OldValue) : { Status: 'empty' as const, Value: null };
+        if (storedParsed.Status === 'invalid') {
+            LogError(`MJSearchScopeEntityServer: stored ScopeConfig JSON on scope '${this.ID || this.Name}' is invalid: ${storedParsed.Error}`);
+        }
+        const storedConfig = storedParsed.Status === 'ok' ? storedParsed.Value : null;
         const markedGoverned =
             nextConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true ||
             storedConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true;

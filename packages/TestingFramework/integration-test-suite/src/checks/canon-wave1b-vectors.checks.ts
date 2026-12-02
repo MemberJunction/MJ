@@ -632,17 +632,38 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const observedQueries: Array<{ EntityName: string; ExtraFilter: string; IgnoreMaxRows: boolean }> = [];
                 const formatFilter = (filter: RunViewParams['ExtraFilter']): string => (typeof filter === 'string' ? filter : filter ? JSON.stringify(filter) : '');
                 const baseRunViewProvider = ctx.Provider as IMetadataProvider & IRunViewProvider;
-                const spyingProvider = Object.create(baseRunViewProvider) as IMetadataProvider & IRunViewProvider;
-                spyingProvider.RunView = async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
+                // Finding 467: spy directly on baseRunViewProvider so ambient entity transactions
+                // (BeginEntityTransaction / GetEntityObject / RunView) all share the same provider
+                // instance instead of splitting tx state across an Object.create child wrapper.
+                const origRunView = baseRunViewProvider.RunView.bind(baseRunViewProvider);
+                const origRunViews = baseRunViewProvider.RunViews.bind(baseRunViewProvider);
+                const hadOwnRunView = Object.prototype.hasOwnProperty.call(baseRunViewProvider, 'RunView');
+                const hadOwnRunViews = Object.prototype.hasOwnProperty.call(baseRunViewProvider, 'RunViews');
+                const savedOwnRunView = baseRunViewProvider.RunView;
+                const savedOwnRunViews = baseRunViewProvider.RunViews;
+                baseRunViewProvider.RunView = async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
                     observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
-                    return baseRunViewProvider.RunView<T>(params, contextUser);
+                    return origRunView<T>(params, contextUser);
                 };
-                spyingProvider.RunViews = async (paramsList: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> => {
+                baseRunViewProvider.RunViews = async (paramsList: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> => {
                     for (const params of paramsList) {
                         observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
                     }
-                    return baseRunViewProvider.RunViews(paramsList, contextUser);
+                    return origRunViews(paramsList, contextUser);
                 };
+                const spyingProvider = baseRunViewProvider;
+                cleanups.push(async () => {
+                    if (hadOwnRunView) {
+                        baseRunViewProvider.RunView = savedOwnRunView;
+                    } else {
+                        delete (baseRunViewProvider as Partial<IRunViewProvider>).RunView;
+                    }
+                    if (hadOwnRunViews) {
+                        baseRunViewProvider.RunViews = savedOwnRunViews;
+                    } else {
+                        delete (baseRunViewProvider as Partial<IRunViewProvider>).RunViews;
+                    }
+                });
 
                 const chunkVec = new DeterministicHashEmbedding().EmbedTextSync(fixture.Chunks[0].Text ?? '');
                 const store = new EntityGraphOverlayStore();

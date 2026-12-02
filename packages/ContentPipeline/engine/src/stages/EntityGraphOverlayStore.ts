@@ -8,6 +8,7 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunInEntityTransaction, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import {
@@ -25,7 +26,7 @@ import {
     MJGraphEntity,
     MJGraphTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
     FindAuthorityTier,
@@ -89,6 +90,34 @@ function edgeSignature(key: GraphEdgeKey): string {
     return JSON.stringify([key.GraphID, key.EdgeTypeID, key.SourceEntityID, key.SourceRecordID, key.TargetEntityID, key.TargetRecordID].map((v) => v.trim().toLowerCase()));
 }
 
+/** Global store key where `graphInitialProvenanceCheck.ts` registers its token-expiry callback (Finding 462). */
+const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
+
+function expireInitialProvenanceToken(operationToken: string | null | undefined): void {
+    if (!operationToken) {
+        return;
+    }
+    const store = GetGlobalObjectStore();
+    const fn = store?.[GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN];
+    if (typeof fn === 'function') {
+        (fn as (token: string) => void)(operationToken);
+    }
+}
+
+interface RunTrackingState {
+    readonly ConceptIDByName: Map<string, string>;
+    readonly InitialProvenanceTokenByConceptID: UUIDMap<string>;
+    RejectedEdgeCount: number;
+}
+
+function createRunTrackingState(): RunTrackingState {
+    return {
+        ConceptIDByName: new Map<string, string>(),
+        InitialProvenanceTokenByConceptID: new UUIDMap<string>(),
+        RejectedEdgeCount: 0,
+    };
+}
+
 /**
  * Strongly-typed entity-backed {@link IGraphOverlayStore} for persisting and loading
  * `MJ: Graph Concepts` and `MJ: Graph Edges` during Content Pipeline `GraphStage` runs.
@@ -104,19 +133,75 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private edgeTypeRulesByGraphCache = new UUIDMap<GraphExtractionEdgeTypeRule[]>();
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
     private edgeTypesLoaded = false;
-    private conceptIDByNameCache = new Map<string, string>();
-    /** Per-run map from newly created concept ID -> server initial-provenance operationToken (Finding 418). */
-    private readonly initialProvenanceTokenByConceptID = new UUIDMap<string>();
-    private rejectedEdgeCount = 0;
+    /** Per-run/item tracking buckets keyed by run token so concurrent items never clobber each other (Finding 454). */
+    private readonly runTrackingByToken = new Map<string, RunTrackingState>();
+    private readonly activeRunTokenALS = new AsyncLocalStorage<string>();
+    private readonly defaultRunState: RunTrackingState = createRunTrackingState();
+
+    private currentRunState(): RunTrackingState {
+        const token = this.activeRunTokenALS.getStore();
+        if (token) {
+            let state = this.runTrackingByToken.get(token);
+            if (!state) {
+                state = createRunTrackingState();
+                this.runTrackingByToken.set(token, state);
+            }
+            return state;
+        }
+        return this.defaultRunState;
+    }
+
+    private expireTokensForState(state: RunTrackingState): void {
+        const seenTokens = new Set<string>();
+        for (const [, opToken] of state.InitialProvenanceTokenByConceptID) {
+            if (!seenTokens.has(opToken)) {
+                seenTokens.add(opToken);
+                expireInitialProvenanceToken(opToken);
+            }
+        }
+        state.InitialProvenanceTokenByConceptID.Clear();
+    }
 
     /**
-     * Resets all per-run tracking state (`initialProvenanceTokenByConceptID`, `conceptIDByNameCache`,
-     * `rejectedEdgeCount`) while preserving read-only metadata lookup caches (Finding 418).
+     * Executes `work` under an isolated per-run/item tracking bucket keyed by `runToken` (Finding 454).
+     * Clears ONLY `runToken`'s tracking bucket and expires ONLY its initial-provenance operation
+     * tokens in `finally` (Finding 462), leaving concurrent items on the same store untouched.
      */
-    public ResetRunTracking(): void {
-        this.initialProvenanceTokenByConceptID.Clear();
-        this.conceptIDByNameCache.clear();
-        this.rejectedEdgeCount = 0;
+    public async RunWithTrackingScope<T>(runToken: string, work: () => Promise<T>): Promise<T> {
+        const state = createRunTrackingState();
+        this.runTrackingByToken.set(runToken, state);
+        try {
+            return await this.activeRunTokenALS.run(runToken, work);
+        } finally {
+            const finished = this.runTrackingByToken.get(runToken);
+            if (finished) {
+                this.expireTokensForState(finished);
+                finished.ConceptIDByName.clear();
+                finished.RejectedEdgeCount = 0;
+                this.runTrackingByToken.delete(runToken);
+            }
+        }
+    }
+
+    /**
+     * Clears ONLY the specified `runToken`'s (or active run's / standalone default) tracking state
+     * and expires its initial-provenance tokens without clobbering concurrent runs (Findings 454 & 462).
+     */
+    public ResetRunTracking(runToken?: string): void {
+        const effectiveToken = runToken ?? this.activeRunTokenALS.getStore();
+        if (effectiveToken) {
+            const state = this.runTrackingByToken.get(effectiveToken);
+            if (state) {
+                this.expireTokensForState(state);
+                state.ConceptIDByName.clear();
+                state.RejectedEdgeCount = 0;
+                this.runTrackingByToken.delete(effectiveToken);
+            }
+            return;
+        }
+        this.expireTokensForState(this.defaultRunState);
+        this.defaultRunState.ConceptIDByName.clear();
+        this.defaultRunState.RejectedEdgeCount = 0;
     }
 
     /**
@@ -165,7 +250,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
      * entity the type's `MJ: Graph Edge Type Endpoints` rows do not allow. Each refusal is also logged.
      */
     public get RejectedEdgeCount(): number {
-        return this.rejectedEdgeCount;
+        return this.currentRunState().RejectedEdgeCount;
     }
 
     /**
@@ -525,7 +610,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                     `Existing MJ: Graph Concepts record '${concept.ExistingConceptID}' belongs to graph '${entity.GraphID}', not '${graphID}'; refusing to bind to it.`,
                 );
             }
-            this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
+            this.currentRunState().ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
             return entity.ID;
         }
 
@@ -570,73 +655,84 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         // sourceless concept is left behind.
         const operationToken = randomUUID();
         let initialSourcedFromWritten = 0;
-        await RunInEntityTransaction(toTransactableProvider(provider), async () => {
-            await ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: ['MJ: Graph Concepts', 'MJ: Graph Edges'],
-                    userId: contextUser.ID,
-                    operationToken,
-                },
-                async () => {
-                    const saved = await RunWithSuppressedConceptVectorSync(() => entity.Save());
-                    if (!saved) {
-                        throw new Error(
-                            `Failed to save MJ: Graph Concepts '${concept.Name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                        );
-                    }
-
-                    for (const target of initialCitationTargets) {
-                        const sourcedEdge: SynthesizedGraphEdge = {
-                            EdgeTypeName: 'SourcedFrom',
-                            SourceEntityName: 'MJ: Graph Concepts',
-                            SourceRecordID: entity.ID,
-                            TargetEntityName: target.TargetEntityName,
-                            TargetRecordID: target.TargetRecordID,
-                            Weight: 1.0,
-                            Confidence: concept.Confidence,
-                            Origin: 'Inferred',
-                            Description: target.Excerpt || `Initial provenance for concept '${entity.ID}'.`,
-                        };
-                        const contract = this.checkEdgeContract(graphID, sourcedEdge, provider);
-                        if (typeof contract === 'string') {
-                            this.rejectEdge(sourcedEdge, contract);
-                            continue;
+        let txCommitted = false;
+        try {
+            await RunInEntityTransaction(toTransactableProvider(provider), async () => {
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: ['MJ: Graph Concepts', 'MJ: Graph Edges'],
+                        userId: contextUser.ID,
+                        operationToken,
+                    },
+                    async () => {
+                        const saved = await RunWithSuppressedConceptVectorSync(() => entity.Save());
+                        if (!saved) {
+                            throw new Error(
+                                `Failed to save MJ: Graph Concepts '${concept.Name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
                         }
-                        const edgeEntity = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', contextUser);
-                        edgeEntity.NewRecord();
-                        edgeEntity.GraphID = graphID;
-                        edgeEntity.EdgeTypeID = contract.EdgeTypeID;
-                        edgeEntity.SourceEntityID = contract.SourceEntityID;
-                        edgeEntity.SourceRecordID = entity.ID;
-                        edgeEntity.TargetEntityID = contract.TargetEntityID;
-                        edgeEntity.TargetRecordID = target.TargetRecordID;
-                        edgeEntity.Weight = sourcedEdge.Weight;
-                        edgeEntity.Confidence = sourcedEdge.Confidence;
-                        edgeEntity.Origin = 'Inferred';
-                        edgeEntity.Status = 'Proposed';
-                        edgeEntity.Description = sourcedEdge.Description;
-                        edgeEntity.Attributes = null;
 
-                        if (!(await edgeEntity.Save())) {
-                            const message = `EntityGraphOverlayStore.UpsertConcept failed to save initial SourcedFrom edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-                            LogError(message);
-                            throw new Error(message);
+                        for (const target of initialCitationTargets) {
+                            const sourcedEdge: SynthesizedGraphEdge = {
+                                EdgeTypeName: 'SourcedFrom',
+                                SourceEntityName: 'MJ: Graph Concepts',
+                                SourceRecordID: entity.ID,
+                                TargetEntityName: target.TargetEntityName,
+                                TargetRecordID: target.TargetRecordID,
+                                Weight: 1.0,
+                                Confidence: concept.Confidence,
+                                Origin: 'Inferred',
+                                Description: target.Excerpt || `Initial provenance for concept '${entity.ID}'.`,
+                            };
+                            const contract = this.checkEdgeContract(graphID, sourcedEdge, provider);
+                            if (typeof contract === 'string') {
+                                this.rejectEdge(sourcedEdge, contract);
+                                continue;
+                            }
+                            const edgeEntity = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', contextUser);
+                            edgeEntity.NewRecord();
+                            edgeEntity.GraphID = graphID;
+                            edgeEntity.EdgeTypeID = contract.EdgeTypeID;
+                            edgeEntity.SourceEntityID = contract.SourceEntityID;
+                            edgeEntity.SourceRecordID = entity.ID;
+                            edgeEntity.TargetEntityID = contract.TargetEntityID;
+                            edgeEntity.TargetRecordID = target.TargetRecordID;
+                            edgeEntity.Weight = sourcedEdge.Weight;
+                            edgeEntity.Confidence = sourcedEdge.Confidence;
+                            edgeEntity.Origin = 'Inferred';
+                            edgeEntity.Status = 'Proposed';
+                            edgeEntity.Description = sourcedEdge.Description;
+                            edgeEntity.Attributes = null;
+
+                            if (!(await edgeEntity.Save())) {
+                                const message = `EntityGraphOverlayStore.UpsertConcept failed to save initial SourcedFrom edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+                                LogError(message);
+                                throw new Error(message);
+                            }
+                            await RecordPipelineEdgeProposal(graphID, entity.ID, sourcedEdge, edgeEntity, contextUser, provider);
+                            initialSourcedFromWritten++;
                         }
-                        await RecordPipelineEdgeProposal(graphID, entity.ID, sourcedEdge, edgeEntity, contextUser, provider);
-                        initialSourcedFromWritten++;
-                    }
 
-                    await RecordPipelineConceptProposal(graphID, concept, entity, contextUser, provider);
-                },
-            );
-        });
-
-        if (initialSourcedFromWritten === 0) {
-            this.initialProvenanceTokenByConceptID.Set(entity.ID, operationToken);
+                        await RecordPipelineConceptProposal(graphID, concept, entity, contextUser, provider);
+                    },
+                );
+            });
+            txCommitted = true;
+        } finally {
+            // Finding 462: expire operationToken immediately once initial SourcedFrom edges are written
+            // (or on rollback); keep it only until UpsertEdges / run-end when no citations were attached yet.
+            if (!txCommitted || initialSourcedFromWritten > 0) {
+                expireInitialProvenanceToken(operationToken);
+            }
         }
-        this.conceptIDByNameCache.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
+
+        const runState = this.currentRunState();
+        if (initialSourcedFromWritten === 0) {
+            runState.InitialProvenanceTokenByConceptID.Set(entity.ID, operationToken);
+        }
+        runState.ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
         return entity.ID;
     }
 
@@ -708,16 +804,15 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
 
             await RunInEntityTransaction(toTransactableProvider(provider), async () => {
                 const isSourcedFrom = NormalizeGraphEdgeTypeName(edge.EdgeTypeName) === 'sourcedfrom';
+                // Finding 453: retain the concept's operationToken across all SourcedFrom edges in
+                // this run (multi-chunk ingestion); RunWithTrackingScope expires it at run end (462).
                 const initialToken = isSourcedFrom
-                    ? (this.initialProvenanceTokenByConceptID.Get(edgeKey.SourceRecordID) ?? null)
+                    ? (this.currentRunState().InitialProvenanceTokenByConceptID.Get(edgeKey.SourceRecordID) ?? null)
                     : null;
                 if (!(await SaveProposedPipelineEdge(edgeEntity, initialToken, contextUser))) {
                     const message = `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
                     LogError(message);
                     throw new Error(message);
-                }
-                if (initialToken) {
-                    this.initialProvenanceTokenByConceptID.Delete(edgeKey.SourceRecordID);
                 }
                 await RecordPipelineEdgeProposal(graphID, conceptID, edge, edgeEntity, contextUser, provider);
             });
@@ -797,7 +892,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
 
     /** Counts and logs an edge refused by {@link checkEdgeContract}; nothing is written for it. */
     private rejectEdge(edge: SynthesizedGraphEdge, reason: string): void {
-        this.rejectedEdgeCount++;
+        this.currentRunState().RejectedEdgeCount++;
         LogStatus(
             `EntityGraphOverlayStore: not writing '${edge.EdgeTypeName}' edge ` +
                 `${edge.SourceEntityName} '${edge.SourceRecordID}' -> ${edge.TargetEntityName} '${edge.TargetRecordID}': ${reason}.`,
@@ -1105,7 +1200,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             return rawID;
         }
         const conceptName = rawID.slice('concept:'.length).trim().toLowerCase();
-        return this.conceptIDByNameCache.get(`${graphID.toLowerCase()}::${conceptName}`) ?? null;
+        return this.currentRunState().ConceptIDByName.get(`${graphID.toLowerCase()}::${conceptName}`) ?? null;
     }
 }
 

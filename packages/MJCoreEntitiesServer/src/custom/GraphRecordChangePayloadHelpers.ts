@@ -2,7 +2,7 @@ import { BaseEntity, CompositeKey, EntityInfo, LogError } from '@memberjunction/
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJRecordChangeEntity } from '@memberjunction/core-entities';
 
-export const RECORD_CHANGE_SECURITY_FIELDS = ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON'] as const;
+export const RECORD_CHANGE_SECURITY_FIELDS = ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON', 'ChangedAt'] as const;
 export type RecordChangeSecurityField = (typeof RECORD_CHANGE_SECURITY_FIELDS)[number];
 
 /**
@@ -40,12 +40,18 @@ export function ReadRecordChangeRowField(row: unknown, fieldName: RecordChangeSe
                 return row.FullRecordJSON;
             case 'ChangesJSON':
                 return row.ChangesJSON;
+            case 'ChangedAt':
+                return row.ChangedAt;
         }
     }
     if (row instanceof BaseEntity) {
         return row.GetFieldByName(fieldName)?.Value;
     }
-    return (row as Record<string, unknown>)[fieldName];
+    const rec = row as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(rec, fieldName)) {
+        return rec[fieldName];
+    }
+    return ReadJsonFieldCaseInsensitive(rec, fieldName.toLowerCase());
 }
 
 export function ReadJsonFieldCaseInsensitive(obj: Record<string, unknown>, targetLower: string): unknown {

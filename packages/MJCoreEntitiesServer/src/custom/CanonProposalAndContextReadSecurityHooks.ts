@@ -16,19 +16,28 @@
 
 import {
     BaseEntity,
+    BaseEntityResult,
     CompositeKey,
+    EntityDeleteOptions,
+    EntitySaveOptions,
     FormatVisibilityNodeKey,
     IMetadataProvider,
     LogError,
     ResolveVisibility,
     RunView,
     RunViewParams,
+    ServerOperationScopeManager,
     UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
+    GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GraphEngine,
     LoadCoreVisibilityRules,
     MJAIAgentContextItemEntity,
@@ -70,6 +79,7 @@ const PROPOSAL_SOURCE_REQUIRED_FIELDS = [
 
 const CONTEXT_ITEM_REQUIRED_FIELDS = [
     'ID',
+    'EventType',
     'GraphConceptID',
     'GraphConcept',
 ] as const;
@@ -194,6 +204,7 @@ async function resolveAllowedConceptIds(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     caller: string,
+    skipBaseRowCheck: boolean = false,
 ): Promise<UUIDSet> {
     const allowed = new UUIDSet();
     const unique = Array.from(new UUIDSet(conceptIds.filter((id) => id.trim().length > 0)));
@@ -213,6 +224,8 @@ async function resolveAllowedConceptIds(
     const decisions = await ResolveVisibility(refs, contextUser, {
         Provider: provider,
         Caller: caller,
+        // Finding 466: skip redundant nested base-row RunView when the hook already loaded the concept row.
+        ...(skipBaseRowCheck ? { SkipBaseRowCheck: true } : {}),
     });
     for (const id of unique) {
         const key = FormatVisibilityNodeKey(
@@ -286,7 +299,9 @@ async function evaluateProposalRows(
     const conceptIdsToLookup: string[] = [];
     const edgeIdsToLookup: string[] = [];
     for (const m of metas) {
-        if (m.ConceptId && !m.TargetGraphId) {
+        // Finding 465 (A38) & 466: always look up every linked ConceptId so we both know whether
+        // the concept still exists (vs. deleted/retracted) AND can pass SkipBaseRowCheck: true.
+        if (m.ConceptId) {
             conceptIdsToLookup.push(m.ConceptId);
         }
         if (m.EdgeId) {
@@ -309,6 +324,7 @@ async function evaluateProposalRows(
         readonly EffectiveGraphId: string | null;
         readonly LinkedConceptIds: string[];
         readonly HasLinkedGraphRow: boolean;
+        readonly HasDeletedOrRetractedTarget: boolean;
     }
 
     const resolved: ResolvedProposalRow[] = metas.map((m) => {
@@ -316,12 +332,21 @@ async function evaluateProposalRows(
         const conceptMeta = m.ConceptId ? conceptMetaMap.Get(m.ConceptId) : undefined;
         const effectiveGraphId = m.TargetGraphId ?? conceptMeta?.GraphID ?? edgeMeta?.GraphID ?? null;
         const linkedConceptIds: string[] = [];
+        let hasDeletedOrRetractedTarget = false;
         if (m.ConceptId) {
-            linkedConceptIds.push(m.ConceptId);
+            if (conceptMeta) {
+                linkedConceptIds.push(m.ConceptId);
+            } else {
+                hasDeletedOrRetractedTarget = true;
+            }
         }
-        if (edgeMeta) {
-            for (const cid of edgeMeta.ConceptIds) {
-                linkedConceptIds.push(cid);
+        if (m.EdgeId) {
+            if (edgeMeta) {
+                for (const cid of edgeMeta.ConceptIds) {
+                    linkedConceptIds.push(cid);
+                }
+            } else {
+                hasDeletedOrRetractedTarget = true;
             }
         }
         const hasLinkedGraphRow = Boolean(m.ConceptId || m.EdgeId);
@@ -329,7 +354,7 @@ async function evaluateProposalRows(
             conceptIdsToCheck.Add(cid);
         }
         if (effectiveGraphId) {
-            if (hasLinkedGraphRow) {
+            if (hasLinkedGraphRow && !hasDeletedOrRetractedTarget) {
                 graphIdsForReadCheck.Add(effectiveGraphId);
             } else {
                 graphIdsForApproveCheck.Add(effectiveGraphId);
@@ -340,15 +365,31 @@ async function evaluateProposalRows(
             EffectiveGraphId: effectiveGraphId,
             LinkedConceptIds: linkedConceptIds,
             HasLinkedGraphRow: hasLinkedGraphRow,
+            HasDeletedOrRetractedTarget: hasDeletedOrRetractedTarget,
         };
     });
 
-    const allowedConceptIds = await resolveAllowedConceptIds(
-        Array.from(conceptIdsToCheck),
-        contextUser,
-        provider,
-        'CanonProposalReadSecurityHook',
-    );
+    // Finding 466: all concept IDs in conceptIdsToCheck were just verified present in conceptMetaMap
+    // (or edgeMetaMap endpoints), so SkipBaseRowCheck avoids redundant nested concept RunView reads.
+    const existingConceptIds = Array.from(conceptIdsToCheck).filter((cid) => conceptMetaMap.Has(cid));
+    const edgeOnlyConceptIds = Array.from(conceptIdsToCheck).filter((cid) => !conceptMetaMap.Has(cid));
+    const [allowedExisting, allowedEdgeOnly] = await Promise.all([
+        resolveAllowedConceptIds(
+            existingConceptIds,
+            contextUser,
+            provider,
+            'CanonProposalReadSecurityHook',
+            true,
+        ),
+        resolveAllowedConceptIds(
+            edgeOnlyConceptIds,
+            contextUser,
+            provider,
+            'CanonProposalReadSecurityHook',
+            false,
+        ),
+    ]);
+    const allowedConceptIds = new UUIDSet([...allowedExisting, ...allowedEdgeOnly]);
 
     const graphReadCache = new UUIDMap<boolean>();
     for (const gid of graphIdsForReadCheck) {
@@ -371,16 +412,12 @@ async function evaluateProposalRows(
     }
 
     return resolved.map((entry, idx): ProtectedRowDecision => {
-        const { Meta, EffectiveGraphId, LinkedConceptIds, HasLinkedGraphRow } = entry;
+        const { Meta, EffectiveGraphId, LinkedConceptIds, HasLinkedGraphRow, HasDeletedOrRetractedTarget } = entry;
         if (!EffectiveGraphId && !HasLinkedGraphRow) {
             return { Action: 'Keep' };
         }
-        if (HasLinkedGraphRow) {
+        if (HasLinkedGraphRow && !HasDeletedOrRetractedTarget) {
             if (!EffectiveGraphId || graphReadCache.Get(EffectiveGraphId) !== true) {
-                return { Action: 'Drop' };
-            }
-            // If linked to an edge that no longer exists, fail closed.
-            if (Meta.EdgeId && !edgeMetaMap.Get(Meta.EdgeId)) {
                 return { Action: 'Drop' };
             }
             if (LinkedConceptIds.some((cid) => !allowedConceptIds.Has(cid))) {
@@ -388,13 +425,15 @@ async function evaluateProposalRows(
             }
             return { Action: 'Keep' };
         }
-        // Unlinked graph proposal: readable ONLY by its proposer OR an Approve holder on EffectiveGraphId (Finding 417).
+        // Unlinked graph proposal OR proposal whose linked concept/edge was deleted/retracted (Finding 417 & Finding 465 / A38):
+        // readable ONLY by its proposer (`UserID === contextUser.ID`) OR a holder of `Approve` on EffectiveGraphId,
+        // with concept display fields blanked so the review trail survives without leaking deleted/unapproved concept text.
         const isProposer = Boolean(Meta.ProposerUserId && contextUser.ID && UUIDsEqual(Meta.ProposerUserId, contextUser.ID));
         const canApprove = EffectiveGraphId ? graphApproveCache.Get(EffectiveGraphId) === true : false;
         if (!isProposer && !canApprove) {
             return { Action: 'Drop' };
         }
-        // Defense-in-depth (Finding 429): blank AppliedGraphConcept label if present without an Allowed concept.
+        // Defense-in-depth (Findings 429 & 465): blank AppliedGraphConcept label whenever the concept is absent or not Allowed.
         const rawRow = rows[idx];
         const joinedConceptLabel = ReadProtectedRowStringField(rawRow, 'AppliedGraphConcept');
         if (joinedConceptLabel) {
@@ -552,6 +591,10 @@ export const EnforceProposalSourceDirectLoadVisibility = proposalSourceHooks.Enf
 
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY)
 export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentLearningCycleProposalSourceEntity {
+    public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],
@@ -562,6 +605,133 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         return EnforceProposalSourceDirectLoadVisibility(this, this.ContextCurrentUser, provider);
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const freezeError = await this.evaluateParentProposalFreezeErrorAsync();
+        if (freezeError) {
+            result.Errors.push(freezeError);
+            result.Success = false;
+        }
+        return result;
+    }
+
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+            const freezeError = await this.evaluateParentProposalFreezeErrorAsync();
+            if (freezeError) {
+                return this.refuseSourceOperation(this.IsSaved ? 'update' : 'create', freezeError.Message);
+            }
+        }
+        return super.Save(options);
+    }
+
+    /**
+     * Finding 451: proposal sources are part of the immutable governance audit ledger and cannot be deleted.
+     */
+    public override async Delete(_options?: EntityDeleteOptions): Promise<boolean> {
+        return this.refuseSourceOperation(
+            'delete',
+            'MJ: AI Agent Learning Cycle Proposal Sources is part of an immutable governance audit ledger and cannot be deleted.',
+        );
+    }
+
+    /**
+     * Finding 451: freeze proposal sources while the parent proposal has an open review or is in a
+     * terminal status (`Awaiting Approval`, `ApprovalRequestID != null`, `Applied`, `Rejected`, `Rolled Back`),
+     * permitting only authorized server scopes (`GRAPH_PROPOSAL_DETACH_TARGET_OPERATION` on update,
+     * or `GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION` / `GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION` /
+     * `GRAPH_PROPOSAL_SETTLEMENT_OPERATION` on create).
+     */
+    private async evaluateParentProposalFreezeErrorAsync(): Promise<ValidationErrorInfo | null> {
+        const proposalId = this.ProposalID?.trim() ?? '';
+        if (!proposalId) {
+            return null;
+        }
+        const scopeMgr = ServerOperationScopeManager.Instance;
+        if (this.IsSaved) {
+            const detachFrame =
+                scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY) ??
+                scopeMgr.GetActiveOperationFrame([GRAPH_PROPOSAL_DETACH_TARGET_OPERATION], LEARNING_CYCLE_PROPOSALS_ENTITY);
+            if (detachFrame && (!detachFrame.targetRecordId || UUIDsEqual(detachFrame.targetRecordId, proposalId))) {
+                return null;
+            }
+        } else {
+            const createSourcesFrame = scopeMgr.GetActiveOperationFrame(
+                [GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION],
+                LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+            );
+            if (createSourcesFrame?.targetRecordId && UUIDsEqual(createSourcesFrame.targetRecordId, proposalId)) {
+                return null;
+            }
+        }
+
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'Unable to verify parent proposal freeze state before modifying proposal source.',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        const readUser = this.ContextCurrentUser
+            ? await resolveSystemReadUser(provider, this.ContextCurrentUser)
+            : await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!readUser) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'Unable to resolve user context to verify parent proposal freeze state.',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+
+        const pParams: RunViewParams = {
+            EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
+            Fields: ['ID', 'Status', 'ApprovalRequestID'],
+            ExtraFilter: `[ID] = '${EscapeSQLString(proposalId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        };
+        proposalHooks.MarkInternalParams(pParams);
+        const pRes = await RunView.FromMetadataProvider(provider).RunView<{
+            ID: string;
+            Status: string;
+            ApprovalRequestID: string | null;
+        }>(pParams, readUser);
+        const parent = pRes.Success ? pRes.Results?.[0] : undefined;
+        if (!pRes.Success || !parent) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                'Unable to load parent proposal to verify freeze state for proposal source.',
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        const isFrozen =
+            parent.Status !== 'Draft' || Boolean(parent.ApprovalRequestID && parent.ApprovalRequestID.trim().length > 0);
+        if (isFrozen) {
+            return new ValidationErrorInfo(
+                'ProposalID',
+                `Proposal sources are frozen while the parent proposal is in "${parent.Status}" status or has an open review request.`,
+                this.ProposalID,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
+    }
+
+    private refuseSourceOperation(type: BaseEntityResult['Type'], message: string): false {
+        const res = new BaseEntityResult();
+        res.Success = false;
+        res.Type = type;
+        res.StartedAt = new Date();
+        res.EndedAt = new Date();
+        res.Message = message;
+        this.ResultHistory.push(res);
+        return false;
     }
 }
 
@@ -577,26 +747,37 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
     EvaluateRows: async (rows, _params, contextUser, provider): Promise<ProtectedRowDecision[]> => {
         const conceptIds = new UUIDSet();
         const rowConceptIds = rows.map((row) => ReadProtectedRowStringField(row, 'GraphConceptID'));
-        for (const cid of rowConceptIds) {
-            if (cid) {
+        const rowEventTypes = rows.map((row) => ReadProtectedRowStringField(row, 'EventType'));
+        for (let i = 0; i < rowConceptIds.length; i++) {
+            const cid = rowConceptIds[i];
+            if (cid && rowEventTypes[i] !== 'Withheld') {
                 conceptIds.Add(cid);
             }
         }
-        if (conceptIds.Size === 0) {
-            return rows.map(() => ({ Action: 'Keep' }));
-        }
-        const allowedConceptIds = await resolveAllowedConceptIds(
-            Array.from(conceptIds),
-            contextUser,
-            provider,
-            'AIAgentContextItemReadSecurityHook',
-        );
+        const allowedConceptIds =
+            conceptIds.Size > 0
+                ? await resolveAllowedConceptIds(
+                      Array.from(conceptIds),
+                      contextUser,
+                      provider,
+                      'AIAgentContextItemReadSecurityHook',
+                  )
+                : new UUIDSet();
         return rows.map((row, idx): ProtectedRowDecision => {
+            const eventType = rowEventTypes[idx];
+            // Frozen Test #7: a 'Withheld' row records that a concept was withheld from a reader;
+            // non-Owner readers must NEVER see 'Withheld' rows (zero existence oracle regardless of
+            // whether the concept was withheld by provenance, status, audience, or graph permission).
+            if (eventType === 'Withheld') {
+                return { Action: 'Drop' };
+            }
             const cid = rowConceptIds[idx];
             if (!cid || allowedConceptIds.Has(cid)) {
                 return { Action: 'Keep' };
             }
-            // Finding 429: blank joined GraphConcept name unless linked concept resolves Allowed.
+            if (eventType === 'Retrieved') {
+                return { Action: 'Drop' };
+            }
             const blanked = BlankFieldsOnProtectedRow(row, ['GraphConcept']);
             return blanked === row ? { Action: 'Keep' } : { Action: 'Transform', Row: blanked };
         });

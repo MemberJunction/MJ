@@ -22,6 +22,7 @@ import {
     LogError,
     RunInEntityTransaction,
     RunView,
+    ServerOperationScopeManager,
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -60,6 +61,36 @@ export const CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY = 'canonProposalSettlement';
 
 /** Named key in `MJ: Graph Edges.Attributes` JSON recording the originating proposal ID when present. */
 export const GRAPH_EDGE_ORIGIN_PROPOSAL_ATTRIBUTE_KEY = 'originProposalId';
+
+/**
+ * Server-only operation key authorizing stamping `ApprovalRequestID` on a proposal inside the same
+ * transaction that creates its Canon review request (Finding 448).
+ */
+export const GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION = 'Canon.LearningCycleProposal.BindApprovalRequest';
+
+/**
+ * Server-only operation key authorizing withdrawing/rolling back an open proposal and canceling its
+ * linked open `MJ: AI Agent Requests` review request in the same transaction (Findings 450, 451, 460).
+ */
+export const GRAPH_PROPOSAL_WITHDRAW_OPERATION = 'Canon.LearningCycleProposal.Withdraw';
+
+/**
+ * Server-only operation key authorizing detaching `AppliedGraphConceptID` / `AppliedGraphEdgeID` on
+ * historical proposal rows when the referenced graph concept or edge is deleted (Findings 455 & 457).
+ */
+export const GRAPH_PROPOSAL_DETACH_TARGET_OPERATION = 'Canon.LearningCycleProposal.DetachTarget';
+
+/**
+ * Server-only operation key authorizing attaching initial `MJ: AI Agent Learning Cycle Proposal Sources`
+ * rows inside `RecordCanonProposal` while the parent proposal is created (Finding 451).
+ */
+export const GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION = 'Canon.LearningCycleProposal.CreateInitialSources';
+
+/**
+ * Server-only operation key raised ONLY by `MJAIAgentRequestEntityServer` when a verified registered
+ * human-task provider answers a Canon review request (Finding 463; replaces exported boolean bypass).
+ */
+export const GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.HumanTaskProviderAnswer';
 
 const NON_WAKING_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME.toLowerCase(),
@@ -339,7 +370,9 @@ function toTransactableProvider(provider: IMetadataProvider): TransactableProvid
 async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
     try {
         return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
-    } catch {
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`CanonProposalLedger.resolveSystemUser failed: ${msg}`);
         return null;
     }
 }
@@ -414,7 +447,9 @@ export async function RecordCanonProposal(
         throw new Error('RecordCanonProposal requires non-empty Title, Claim, Rationale, and ProblemKey.');
     }
 
-    const claimHash = input.ClaimHash ?? (await ComputeCanonProposalClaimHash(input.ProposalType, input.GraphID, `${problemKey}|${claim}`));
+    // Finding 463: ALWAYS derive ClaimHash on the server from canonical proposal fields —
+    // never trust a caller-supplied ClaimHash to skip D68 rejection dedup.
+    const claimHash = await ComputeCanonProposalClaimHash(input.ProposalType, input.GraphID, `${problemKey}|${claim}`);
 
     // D68 / Finding 423: refuse re-proposing claims matching a previously Rejected proposal.
     if (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider)) {
@@ -463,7 +498,8 @@ export async function RecordCanonProposal(
         proposal.LearningCycleID = input.LearningCycleID ?? null;
         proposal.TargetAgentID = input.TargetAgentID ?? null;
         proposal.CompanyID = input.CompanyID ?? null;
-        proposal.UserID = input.UserID ?? contextUser.ID;
+        // Finding 449: always stamp UserID from the authenticated caller (ignore caller-supplied UserID).
+        proposal.UserID = contextUser.ID;
         proposal.PrimaryScopeEntityID = effectivePrimaryScopeEntityID ?? null;
         proposal.PrimaryScopeRecordID = effectivePrimaryScopeRecordID ?? null;
         proposal.ProposalType = input.ProposalType;
@@ -487,16 +523,43 @@ export async function RecordCanonProposal(
         proposal.AppliedEntityID = input.AppliedEntityID ?? null;
         proposal.AppliedRecordID = input.AppliedRecordID ?? null;
 
-        if (!(await proposal.Save())) {
+        // Finding 448: stamping ApprovalRequestID on create requires the server-only bind scope
+        // carrying the exact request ID created in this transaction.
+        const saved = approvalRequestID
+            ? await ServerOperationScopeManager.Instance.RunWithAuthority(
+                  {
+                      operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                      source: 'ServerEngine',
+                      allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                      userId: contextUser.ID,
+                      operationToken: approvalRequestID,
+                  },
+                  () => proposal.Save(),
+              )
+            : await proposal.Save();
+        if (!saved) {
             const msg = `RecordCanonProposal failed saving '${title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
             LogError(msg);
             throw new Error(msg);
         }
 
         const sourceIDs: string[] = [];
-        for (const src of sources) {
-            const sourceRow = await saveProposalSource(proposal.ID, src, contextUser, provider);
-            sourceIDs.push(sourceRow.ID);
+        if (sources.length > 0) {
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_SOURCE_ENTITY],
+                    userId: contextUser.ID,
+                    targetRecordId: proposal.ID,
+                },
+                async () => {
+                    for (const src of sources) {
+                        const sourceRow = await saveProposalSource(proposal.ID, src, contextUser, provider);
+                        sourceIDs.push(sourceRow.ID);
+                    }
+                },
+            );
         }
 
         return {
@@ -567,7 +630,18 @@ export async function CreateProposalReviewRequest(
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
         const request = await createNonWakingProposalReviewRequest(options, contextUser, provider);
         proposal.ApprovalRequestID = request.ID;
-        if (!(await proposal.Save())) {
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+                targetRecordId: proposal.ID,
+                operationToken: request.ID,
+            },
+            () => proposal.Save(),
+        );
+        if (!saved) {
             const msg = `CreateProposalReviewRequest failed linking request '${request.ID}' to proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
             LogError(msg);
             throw new Error(msg);
@@ -667,7 +741,9 @@ export async function FindProposalsForGraphEdge(
 }
 
 /**
- * Finds the proposal ledger row linked to an `MJ: AI Agent Requests` row via `ApprovalRequestID`.
+ * Finds the unique proposal ledger row linked to an `MJ: AI Agent Requests` row via `ApprovalRequestID`.
+ * Finding 448: queries with `MaxRows: 2` and refuses (logs error + throws) if more than one proposal
+ * matches the same `ApprovalRequestID`.
  */
 export async function FindProposalForApprovalRequest(
     requestID: string,
@@ -679,7 +755,7 @@ export async function FindProposalForApprovalRequest(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
             ExtraFilter: `[ApprovalRequestID] = '${EscapeSQLString(requestID)}'`,
-            MaxRows: 1,
+            MaxRows: 2,
             ResultType: 'entity_object',
             BypassCache: true,
         },
@@ -688,7 +764,125 @@ export async function FindProposalForApprovalRequest(
     if (!res.Success) {
         throw new Error(`FindProposalForApprovalRequest failed for request '${requestID}': ${res.ErrorMessage}`);
     }
-    return res.Results?.[0] ?? null;
+    const rows = res.Results ?? [];
+    if (rows.length > 1) {
+        const msg = `FindProposalForApprovalRequest refused ambiguous binding: ${rows.length} proposals match ApprovalRequestID '${requestID}'.`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return rows[0] ?? null;
+}
+
+/**
+ * Detaches hard foreign-key references on `MJ: AI Agent Learning Cycle Proposals` (`AppliedGraphConceptID` /
+ * `AppliedGraphEdgeID`) and `MJ: AI Agent Learning Cycle Proposal Sources` (`SourceGraphConceptID` /
+ * `SourceGraphEdgeID`) for a graph concept or edge being deleted, keeping proposal rows intact as
+ * immutable audit history (Findings 455 & 457). Intended to run inside the caller's delete transaction.
+ */
+export async function DetachProposalReferencesForGraphTarget(
+    kind: 'Concept' | 'Edge',
+    recordID: string,
+    contextUser: UserInfo | undefined,
+    provider: IMetadataProvider,
+): Promise<void> {
+    if (!recordID || !HasProposalLedgerEntity(provider)) {
+        return;
+    }
+    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    if (!adminUser) {
+        throw new Error(`DetachProposalReferencesForGraphTarget requires a user context to detach references for ${kind} '${recordID}'.`);
+    }
+    const escaped = `'${EscapeSQLString(recordID)}'`;
+    const sourceCol = kind === 'Concept' ? 'SourceGraphConceptID' : 'SourceGraphEdgeID';
+    const appliedCol = kind === 'Concept' ? 'AppliedGraphConceptID' : 'AppliedGraphEdgeID';
+    const targetEntityName = kind === 'Concept' ? 'MJ: Graph Concepts' : 'MJ: Graph Edges';
+    const targetEntityID = provider.EntityByName?.(targetEntityName)?.ID ?? null;
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const [sourcesRes, proposalsRes] = await rv.RunViews(
+        [
+            {
+                EntityName: PROPOSAL_SOURCE_ENTITY,
+                ExtraFilter: `[${sourceCol}] = ${escaped}`,
+                ResultType: 'entity_object',
+                IgnoreMaxRows: true,
+                BypassCache: true,
+            },
+            {
+                EntityName: PROPOSAL_LEDGER_ENTITY,
+                ExtraFilter: `[${appliedCol}] = ${escaped}`,
+                ResultType: 'entity_object',
+                IgnoreMaxRows: true,
+                BypassCache: true,
+            },
+        ],
+        adminUser,
+    );
+    if (!sourcesRes?.Success) {
+        throw new Error(`Failed reading proposal sources referencing ${kind} '${recordID}': ${sourcesRes?.ErrorMessage ?? 'unknown error'}`);
+    }
+    if (!proposalsRes?.Success) {
+        throw new Error(`Failed reading proposals referencing ${kind} '${recordID}': ${proposalsRes?.ErrorMessage ?? 'unknown error'}`);
+    }
+
+    for (const src of (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[]) {
+        if (targetEntityID && typeof src.Save === 'function') {
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_SOURCE_ENTITY],
+                    userId: adminUser.ID,
+                    targetRecordId: src.ProposalID,
+                },
+                async () => {
+                    if (kind === 'Concept') {
+                        src.SourceGraphConceptID = null;
+                    } else {
+                        src.SourceGraphEdgeID = null;
+                    }
+                    src.SourceEntityID = targetEntityID;
+                    src.SourceRecordID = recordID;
+                    if (!(await src.Save())) {
+                        throw new Error(
+                            `Failed detaching proposal source '${src.ID}' from deleted ${kind} '${recordID}': ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
+                },
+            );
+        } else if (typeof src.Delete === 'function' && !(await src.Delete())) {
+            throw new Error(
+                `Failed deleting proposal source '${src.ID}' for deleted ${kind} '${recordID}': ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
+
+    for (const proposal of (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[]) {
+        if (typeof proposal.Save !== 'function') {
+            continue;
+        }
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: adminUser.ID,
+                targetRecordId: proposal.ID,
+            },
+            async () => {
+                if (kind === 'Concept') {
+                    proposal.AppliedGraphConceptID = null;
+                } else {
+                    proposal.AppliedGraphEdgeID = null;
+                }
+                if (!(await proposal.Save())) {
+                    throw new Error(
+                        `Failed detaching proposal '${proposal.ID}' from deleted ${kind} '${recordID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+    }
 }
 
 /**
@@ -777,18 +971,11 @@ export async function RaiseCanonSourceRetractionReviews(
             `during retraction of ${input.RetractedEntityName} (${retractedList}). ` +
             `Per D43, the concept was kept and never auto-deprecated. ` +
             `Open the linked proposal record to attach a replacement source (keeps the concept Approved) or deprecate the concept.`;
-        const claimHash = await ComputeCanonProposalClaimHash(
-            'Deprecate Concept',
-            input.GraphID,
-            `${problemKey}|${input.RetractedEntityName}|${retractedSorted.join(',')}`,
-        );
-
         const recorded = await RecordCanonProposal(
             {
                 ProposalType: 'Deprecate Concept',
                 SamplerStrategy: 'Source Retraction',
                 GraphID: input.GraphID,
-                ClaimHash: claimHash,
                 Title: `Source retracted for Approved Canon concept (${input.ConceptID})`,
                 Claim: `Approved Canon concept (${input.ConceptID}) has no remaining SourcedFrom evidence after ${input.RetractedEntityName} retraction (${retractedList}).`,
                 Rationale:

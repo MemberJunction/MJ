@@ -8100,8 +8100,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         matTotalRowCount = paginated.totalRowCount;
                     }
                     rows = this.filterQueryRows(rows, columnFilter);
+                    const preMatRcCount = rows.length;
                     rows = await this.filterRecordChangeQueryRowsIfNeeded(query, finalSQL, rows, requestedLabel, contextUser);
-                    if (rows.length < matTotalRowCount && !matUseSQLPaging) {
+                    if (rows.length < preMatRcCount) {
                         matTotalRowCount = rows.length;
                     }
                     if (params.Enrichment?.EnricherKey) {
@@ -8168,14 +8169,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Check paged cache before executing SQL
                 const pagedCacheHit = await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params));
                 if (pagedCacheHit) {
+                    const columnFilteredCached = this.filterQueryRows(pagedCacheHit.Results, columnFilter);
                     const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
                         query,
                         finalSQL,
-                        this.filterQueryRows(pagedCacheHit.Results, columnFilter),
+                        columnFilteredCached,
                         requestedLabel,
                         contextUser,
                     );
-                    return { ...pagedCacheHit, Results: filteredCached, RowCount: filteredCached.length };
+                    const deniedAnyCached = filteredCached.length < columnFilteredCached.length;
+                    return {
+                        ...pagedCacheHit,
+                        Results: filteredCached,
+                        RowCount: filteredCached.length,
+                        ...(deniedAnyCached ? { TotalRowCount: filteredCached.length } : {}),
+                    };
                 }
 
                 const paging = QueryPagingEngine.WrapWithPaging(
@@ -8195,18 +8203,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (!dataResult) throw new Error('Error executing paged query SQL');
 
                 this.ConvertByteArrayValuesToBase64(dataResult);
-                const preRcCount = dataResult.length;
+                const columnFilteredData = this.filterQueryRows(dataResult, columnFilter);
+                const preRcCount = columnFilteredData.length;
                 paginatedResult = await this.filterRecordChangeQueryRowsIfNeeded(
                     query,
                     finalSQL,
-                    this.filterQueryRows(dataResult, columnFilter),
+                    columnFilteredData,
                     requestedLabel,
                     contextUser,
                 );
                 const rawPagedTotal = countResult?.[0]?.TotalRowCount != null
                     ? Number(countResult[0].TotalRowCount)
                     : paginatedResult.length;
-                totalRowCount = Math.max(paginatedResult.length, rawPagedTotal - (preRcCount - paginatedResult.length));
+                // Finding 443: when any Record Changes row is denied on this page, do NOT subtract only
+                // this page's denied rows from the raw SQL COUNT (which would still leak denied rows on
+                // other pages); report the filtered page length instead.
+                totalRowCount = paginatedResult.length < preRcCount
+                    ? paginatedResult.length
+                    : rawPagedTotal;
             } else {
                 // Check full-result cache before executing
                 const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
@@ -8226,23 +8240,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     };
                 }
 
-                // No paging requested — execute full query, apply in-memory pagination as fallback
+                // No paging requested — execute full query, filter full result before in-memory pagination
+                // so TotalRowCount reflects the exact visible row count across the entire result (Finding 443).
                 const timing = await this.executeQueryWithTiming(finalSQL, contextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
 
-                const paginated = this.applyQueryPagination(fullResult, params);
-                const preRcLen = paginated.paginatedResult.length;
-                paginatedResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                const rowFilteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
                     query,
                     finalSQL,
-                    this.filterQueryRows(paginated.paginatedResult, columnFilter),
+                    this.filterQueryRows(fullResult, columnFilter),
                     requestedLabel,
                     contextUser,
                 );
-                totalRowCount = preRcLen === paginatedResult.length
-                    ? paginated.totalRowCount
-                    : Math.max(paginatedResult.length, paginated.totalRowCount - (preRcLen - paginatedResult.length));
+                const paginated = this.applyQueryPagination(rowFilteredFull, params);
+                paginatedResult = paginated.paginatedResult;
+                totalRowCount = paginated.totalRowCount;
 
                 // Cache full (unpaginated) results if enabled (fire-and-forget)
                 void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);

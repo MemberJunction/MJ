@@ -41,6 +41,15 @@ function fakeProvider(saved: Array<Record<string, unknown>>, failOn?: string): R
     let seq = 0;
     return {
         EntityByName: (name: string) => ({ ID: `entity:${name}` }),
+        RunView: async () => ({
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        }),
         GetEntityObject: async (entityName: string) => {
             const row: Record<string, unknown> = { entityName };
             return Object.assign(row, {

@@ -9,6 +9,7 @@ import {
     FieldValueCollection,
     IMetadataProvider,
     LogError,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
@@ -24,6 +25,7 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import {
+    DetachProposalReferencesForGraphTarget,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphBuildingEnabled,
@@ -745,13 +747,6 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         return `Deleting a ${label} graph concept is a governance decision and ${approvalDenial}.`;
     }
 
-    /**
-     * Refuses deleting an `Approved`, `Deprecated`, `Provisional`, or unknown/unloaded stored-status
-     * concept without `Graph: Approve Edges` or per-graph `Approve` permission, except an `Inferred`
-     * non-`Deprecated` concept deleted inside {@link GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION}.
-     * Saved records read stored `Status`, `Origin`, and `GraphID` (`OldValue`) and never fall back
-     * to in-memory property values.
-     */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (IsRedactedConceptEntity(this)) {
             return this.refuseOperation('delete', REDACTED_CONCEPT_WRITE_DENIED_MESSAGE);
@@ -762,7 +757,37 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
         }
         const conceptID = this.ID;
         const graphID = this.GraphID;
-        const deleted = await super.Delete(options);
+        let deleted = false;
+        if (options?.ReplayOnly) {
+            deleted = await super.Delete(options);
+        } else {
+            const provider = this.ProviderToUse;
+            const txProvider =
+                provider && 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+                    ? (provider as Parameters<typeof RunInEntityTransaction>[0])
+                    : undefined;
+            const deleteAbort = Symbol('concept-delete-aborted');
+            try {
+                await RunInEntityTransaction(txProvider, async () => {
+                    // Findings 455 & 457: detach AppliedGraphConceptID / SourceGraphConceptID on linked
+                    // proposal rows in the same tx (keeping proposals as history) before deleting.
+                    if (conceptID && IsGraphDataProvider(provider)) {
+                        await DetachProposalReferencesForGraphTarget('Concept', conceptID, this.ContextCurrentUser, provider);
+                    }
+                    deleted = await super.Delete(options);
+                    if (!deleted) {
+                        throw deleteAbort;
+                    }
+                });
+            } catch (err: unknown) {
+                if (err === deleteAbort) {
+                    return false;
+                }
+                const message = err instanceof Error ? err.message : String(err);
+                LogError(`MJGraphConceptEntityServer.Delete failed for concept '${conceptID}': ${message}`);
+                return this.refuseOperation('delete', message);
+            }
+        }
         if (deleted && !options?.ReplayOnly) {
             await this.invokeVectorDeleteHook(conceptID, graphID);
         }

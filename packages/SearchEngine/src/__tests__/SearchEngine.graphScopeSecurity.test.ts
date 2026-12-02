@@ -469,4 +469,112 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
         expect(result.Results).toHaveLength(0);
         expect(resolveSeedsSpy).not.toHaveBeenCalled();
     });
+
+    it('Finding 447 & 464 (435 post-delete without manual marker): derives governed status from loaded ScopeGraphs when marker is absent in ScopeConfig and never resurrects legacy graphNames after row removal', async () => {
+        const caller = makeUser('u-premarker-derived');
+        const resolveSeedsSpy = vi.fn(async () => []);
+        const provider = makeGraphProviderMetadata([
+            { ID: GRAPH_READABLE_ACTIVE, Name: 'Governed Graph', Status: 'Active' },
+        ]);
+        await GraphEngine.Instance.Config(true, caller, provider);
+        const { engine } = makeProbeEngine(
+            {
+                ResolveSeeds: resolveSeedsSpy,
+                Expand: async () => ({ Nodes: [], Edges: [] }),
+            },
+            provider,
+        );
+
+        // Pre-marker scope: ScopeConfig still has legacy graphNames and NO hasGovernedGraphRows marker!
+        const scope = {
+            ID: SCOPE_ID,
+            Name: 'Pre-Marker Governed Scope',
+            IsGlobal: false,
+            Status: 'Active',
+            ScopeConfig: JSON.stringify({ graphNames: ['Governed Graph'] }),
+            SearchContextConfig: null,
+        } as unknown as MJSearchScopeEntity;
+        const loadedRow = {
+            ID: 'sg-premarker-1',
+            SearchScopeID: SCOPE_ID,
+            GraphID: GRAPH_READABLE_ACTIVE,
+            Graph: 'Governed Graph',
+            Priority: 10,
+        } as unknown as MJSearchScopeGraphEntity;
+        const bundleWithoutGraphsField = {
+            Scope: scope,
+            Providers: [{ ID: 'sp-1', SearchScopeID: SCOPE_ID, SearchProviderID: PROV_ID, Enabled: true }] as unknown as MJSearchScopeProviderEntity[],
+            ExternalIndexes: [],
+            Entities: [],
+            StorageAccounts: [],
+            Graphs: [] as MJSearchScopeGraphEntity[],
+        };
+
+        vi.spyOn(SearchEngineBase.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(SearchEngineBase.Instance, 'GetActiveScopeByID').mockReturnValue(scope);
+        vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(bundleWithoutGraphsField);
+        vi.spyOn(SearchEngineBase.Instance, 'IsScopeGraphsLoadFailed').mockReturnValue(false);
+        const scopeGraphsSpy = vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue([loadedRow]);
+        vi.spyOn(SearchEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(provider);
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
+        // 1. Even with bundle.Graphs=[] and NO hasGovernedGraphRows marker, SearchEngine derives the
+        //    governed row from the single batched SearchEngineBase.ScopeGraphs cache (never legacy fallback).
+        const [explainWhilePresent] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, caller);
+        expect(explainWhilePresent.Reachable).toBe(true);
+        expect(explainWhilePresent.Lanes).toHaveLength(1);
+        expect(explainWhilePresent.Lanes[0].LaneID).toBe('sg-premarker-1');
+        expect(explainWhilePresent.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(false);
+
+        // 2. After deleting the governed row (ScopeGraphs=[] and bundle.Graphs=[]), WITHOUT manually writing
+        //    hasGovernedGraphRows into ScopeConfig, SearchEngine STILL refuses to fall back to legacy graphNames!
+        scopeGraphsSpy.mockReturnValue([]);
+        engine.ClearResultCache();
+
+        const [explainPostDelete] = await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, caller);
+        expect(explainPostDelete.Reachable).toBe(false);
+        expect(explainPostDelete.Lanes).toHaveLength(0);
+        expect(explainPostDelete.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(false);
+
+        const searchPostDelete = await engine.Search({ Query: 'revenue', ScopeIDs: [SCOPE_ID], MaxResults: 5 }, caller);
+        expect(searchPostDelete.Success).toBe(true);
+        expect(searchPostDelete.Results).toHaveLength(0);
+        expect(resolveSeedsSpy).not.toHaveBeenCalled();
+    });
+
+    it('Finding 464 (436): SearchEngineBase.IsScopeGraphsLoadFailed(unknownProvider) does NOT fall back to process-wide failure flag after another provider fails', async () => {
+        const failedProvider = {
+            ProviderType: 'Database',
+            Entities: [makeEntityInfo('e-ssg-436', 'MJ: Search Scope Graphs')],
+            EntityByName: (name: string) =>
+                name.trim().toLowerCase() === 'mj: search scope graphs' ? makeEntityInfo('e-ssg-436', 'MJ: Search Scope Graphs') : undefined,
+            RunView: async () => ({
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: 'simulated db failure',
+                UserViewRunID: '',
+            }),
+        } as unknown as IMetadataProvider;
+        const unknownProvider = {
+            ProviderType: 'Database',
+            Entities: [],
+            EntityByName: () => undefined,
+        } as unknown as IMetadataProvider;
+
+        const base = SearchEngineBase.Instance as unknown as {
+            loadScopeGraphsCache: (p: IMetadataProvider | undefined, u?: UserInfo) => Promise<void>;
+        };
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            await base.loadScopeGraphsCache(failedProvider, makeUser('u-436'));
+            expect(SearchEngineBase.Instance.IsScopeGraphsLoadFailed(failedProvider)).toBe(true);
+            // Unknown provider MUST return false — NOT inherit failedProvider's process-wide failure flag!
+            expect(SearchEngineBase.Instance.IsScopeGraphsLoadFailed(unknownProvider)).toBe(false);
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 });

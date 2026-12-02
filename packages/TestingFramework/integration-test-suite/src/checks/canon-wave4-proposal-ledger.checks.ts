@@ -181,22 +181,36 @@ async function deleteProposalsAndRequestsForGraph(
         filters.push(`[AppliedGraphEdgeID] IN (${edgeIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
     const propRes = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
-        { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: filters.join(' OR '), ResultType: 'entity_object', BypassCache: true },
+        { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: filters.join(' OR '), ResultType: 'simple', BypassCache: true },
         ctx.User,
     );
-    const requestIDs: string[] = [];
-    for (const prop of propRes.Results ?? []) {
-        const srcRes = await rv.RunView<BaseEntity>(
-            { EntityName: PROPOSAL_SOURCE_ENTITY, ExtraFilter: `[ProposalID] = '${EscapeSQLString(prop.ID)}'`, ResultType: 'entity_object', BypassCache: true },
+    const proposalIDs = (propRes.Results ?? []).map((p) => p.ID).filter((id): id is string => Boolean(id));
+    const requestIDs = (propRes.Results ?? [])
+        .map((p) => p.ApprovalRequestID)
+        .filter((id): id is string => Boolean(id));
+    // Proposal ledger rows and sources refuse entity Delete() (Finding 451); clean up throwaway
+    // fixture rows directly via the provider SQL channel during test teardown.
+    const sqlProvider = ctx.Provider as {
+        PlatformKey?: string;
+        ExecuteSQL?: (sql: string, params?: unknown[], options?: unknown, contextUser?: unknown) => Promise<unknown>;
+    };
+    if (sqlProvider.ExecuteSQL && proposalIDs.length > 0) {
+        const isPg = sqlProvider.PlatformKey === 'postgresql';
+        const idList = proposalIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
+        const tbl = (name: string): string => (isPg ? `__mj."${name}"` : `[__mj].[${name}]`);
+        await sqlProvider.ExecuteSQL(
+            `DELETE FROM ${tbl('AIAgentLearningCycleProposalSource')} WHERE ${q('ProposalID')} IN (${idList})`,
+            undefined,
+            undefined,
             ctx.User,
         );
-        for (const src of srcRes.Results ?? []) {
-            await src.Delete();
-        }
-        if (prop.ApprovalRequestID) {
-            requestIDs.push(prop.ApprovalRequestID);
-        }
-        await prop.Delete();
+        await sqlProvider.ExecuteSQL(
+            `DELETE FROM ${tbl('AIAgentLearningCycleProposal')} WHERE ${q('ID')} IN (${idList})`,
+            undefined,
+            undefined,
+            ctx.User,
+        );
     }
     for (const reqID of requestIDs) {
         const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);

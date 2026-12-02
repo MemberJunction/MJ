@@ -30,6 +30,7 @@ import {
     GraphEngine,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
+    MJSearchScopeGraphEntity,
     MJSearchExecutionLogEntity,
     MJAIAgentEntity,
     MJAISkillEntity,
@@ -352,6 +353,13 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private static readonly MAX_OVERFETCH_FACTOR = 20;
 
     private _cache: Map<string, { result: SearchResult; expires: number }> = new Map();
+    /**
+     * Per-provider set of scope IDs observed to have governed `MJ: Search Scope Graphs` rows from
+     * the single batched `SearchEngineBase.ScopeGraphs` load (Finding 447). Ensures pre-marker
+     * scopes that already had governed rows without `ScopeConfig.hasGovernedGraphRows` never fall
+     * back to legacy `ScopeConfig.graphNames` without needing a migration backfill or per-scope DB query.
+     */
+    private readonly _observedGovernedScopeIdsByProvider = new WeakMap<IMetadataProvider, UUIDSet>();
 
     /**
      * Resolver for a scope's declared Search Context dimensions. Defaults to the `ClassFactory`
@@ -1800,7 +1808,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (this.isScopeGraphsLoadFailed()) {
             return [];
         }
-        const graphRows = bundle.Graphs ?? [];
+        const graphRows = this.resolveGovernedRowsForScope(bundle);
         const hasGraphCandidates = graphRows.length > 0 || (constraints.Graphs != null && constraints.Graphs.length > 0);
         if (!hasGraphCandidates) {
             return [];
@@ -1911,7 +1919,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     ): Promise<LaneExplanation[]> {
         const problems: LaneProblemCollector = new Map();
         try {
-            if (!this.isScopeGraphsLoadFailed() && ((bundle.Graphs ?? []).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+            if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
                 await this.ensureGraphEngineLoaded(contextUser);
             }
             const constraints = this.buildScopeConstraints(bundle, effectiveContext, problems);
@@ -2138,7 +2146,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);
         }
         const effectiveContext = dimensionResult.Context;
-        if (!this.isScopeGraphsLoadFailed() && ((bundle.Graphs ?? []).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+        if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
             await this.ensureGraphEngineLoaded(contextUser);
         }
         const constraints = this.buildScopeConstraints(bundle, effectiveContext);
@@ -2586,11 +2594,69 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     }
 
     /**
+     * Resolves governed `MJ: Search Scope Graphs` rows for `bundle.Scope` and records every scope
+     * observed in the single batched `SearchEngineBase.ScopeGraphs` load (Finding 447). When a
+     * pre-marker scope already has rows in `SearchEngineBase.ScopeGraphs` (no migration backfill),
+     * derives its governed status directly from the loaded rows in one pass with zero extra DB reads.
+     */
+    private resolveGovernedRowsForScope(bundle: ScopeBundle): MJSearchScopeGraphEntity[] {
+        const provider = this.ProviderToUse;
+        let observed = provider ? this._observedGovernedScopeIdsByProvider.get(provider) : undefined;
+        if (provider && !observed) {
+            observed = new UUIDSet();
+            this._observedGovernedScopeIdsByProvider.set(provider, observed);
+        }
+        const canReadBaseCache = !this.Base.ProviderToUse || !provider || this.Base.ProviderToUse === provider;
+        const allLoadedRows = canReadBaseCache && Array.isArray(this.Base.ScopeGraphs) ? this.Base.ScopeGraphs : [];
+        const matchedFromCache: MJSearchScopeGraphEntity[] = [];
+        for (const row of allLoadedRows) {
+            if (!row?.SearchScopeID) {
+                continue;
+            }
+            observed?.Add(row.SearchScopeID);
+            if (UUIDsEqual(row.SearchScopeID, bundle.Scope.ID)) {
+                matchedFromCache.push(row);
+            }
+        }
+        const bundleRows = bundle.Graphs ?? [];
+        if (bundleRows.length > 0) {
+            observed?.Add(bundle.Scope.ID);
+            return bundleRows;
+        }
+        if (matchedFromCache.length > 0) {
+            return matchedFromCache.sort(
+                (a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0),
+            );
+        }
+        return [];
+    }
+
+    /**
+     * Returns `true` when `bundle.Scope` has governed `MJ: Search Scope Graphs` rows — either via
+     * `ScopeConfig.hasGovernedGraphRows === true` or derived from the single batched
+     * `SearchEngineBase.ScopeGraphs` load / bundle rows on this provider (Findings 432 & 447).
+     */
+    private scopeHasGovernedGraphRows(
+        bundle: ScopeBundle,
+        scopeConfig: Record<string, unknown> | null,
+    ): boolean {
+        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            return true;
+        }
+        if (this.resolveGovernedRowsForScope(bundle).length > 0) {
+            return true;
+        }
+        const provider = this.ProviderToUse;
+        return Boolean(provider && this._observedGovernedScopeIdsByProvider.get(provider)?.Has(bundle.Scope.ID));
+    }
+
+    /**
      * Build `ScopeGraphConstraint[]` from governed `MJ: Search Scope Graphs` rows (D8 / U4).
      * Finding 406 / 436: if `MJ: Search Scope Graphs` failed to load (`IsScopeGraphsLoadFailed`), fail
      * closed by returning `[]` and NEVER falling back to legacy `ScopeConfig.graphNames`.
-     * Finding 432: if `ScopeConfig.hasGovernedGraphRows === true`, NEVER fall back to legacy
-     * `ScopeConfig.graphNames` even if `bundle.Graphs` is empty (e.g. after deleting the last governed row).
+     * Findings 432 & 447: if `ScopeConfig.hasGovernedGraphRows === true` OR governed rows were
+     * derived from the batched `MJ: Search Scope Graphs` load for this scope, NEVER fall back to
+     * legacy `ScopeConfig.graphNames` even if `bundle.Graphs` is empty.
      * Otherwise fall back to legacy `ScopeConfig.graphNames` ONLY when no governed rows exist.
      */
     private buildGraphConstraints(
@@ -2600,7 +2666,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (this.isScopeGraphsLoadFailed()) {
             return [];
         }
-        const governedRows = bundle.Graphs ?? [];
+        const governedRows = this.resolveGovernedRowsForScope(bundle);
         if (governedRows.length > 0) {
             return [...governedRows]
                 .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0))
@@ -2612,7 +2678,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     MaxResults: typeof row.MaxResults === 'number' && row.MaxResults > 0 ? row.MaxResults : undefined,
                 }));
         }
-        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
             return [];
         }
         const legacyNames = scopeConfig?.['graphNames'];
@@ -2630,11 +2696,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     }
 
     private usesLegacyGraphNamesFallback(bundle: ScopeBundle): boolean {
-        if (this.isScopeGraphsLoadFailed() || (bundle.Graphs ?? []).length > 0) {
+        if (this.isScopeGraphsLoadFailed()) {
             return false;
         }
         const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
-        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
             return false;
         }
         const legacyNames = scopeConfig?.['graphNames'];
@@ -2704,7 +2770,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
                 return [];
             }
-            const boundGraphIds = new UUIDSet((bundle.Graphs ?? []).map((g) => g.GraphID));
+            const boundGraphIds = new UUIDSet(this.resolveGovernedRowsForScope(bundle).map((g) => g.GraphID));
             const indexNameById = new Map<string, string | null>();
             for (const idx of bundle.ExternalIndexes) {
                 if (idx.VectorIndexID) {

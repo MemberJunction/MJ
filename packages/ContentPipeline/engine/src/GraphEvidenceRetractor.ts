@@ -29,6 +29,7 @@
 
 import {
     BaseEntity,
+    CompositeKey,
     EntityPermissionType,
     IMetadataProvider,
     LogError,
@@ -40,12 +41,16 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    AGENT_REQUESTS_ENTITY,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
-    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     HasProposalLedgerEntity,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     type MJAIAgentLearningCycleProposalEntity,
+    type MJAIAgentLearningCycleProposalSourceEntity,
+    type MJAIAgentRequestEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
     RaiseCanonSourceRetractionReviews,
@@ -196,20 +201,109 @@ export class GraphEvidenceRetractor {
     private async resolveSystemUser(): Promise<UserInfo | null> {
         try {
             return (await WellKnownUserSource.Instance.GetSystemUser(this.provider)) ?? null;
-        } catch {
+        } catch (err: unknown) {
+            // Finding 459: never swallow errors silently in a bare catch.
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`GraphEvidenceRetractor.resolveSystemUser failed: ${msg}`);
             return null;
         }
     }
 
     /**
+     * Finding 460: when evidence retraction rolls an open proposal back to `'Rolled Back'`, also
+     * close its open `ApprovalRequestID` review request (`Status = 'Canceled'`) inside the SAME
+     * transaction under {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} so no orphaned open request stays
+     * in the steward inbox.
+     */
+    private async closeOpenProposalReviewRequest(
+        proposal: MJAIAgentLearningCycleProposalEntity,
+        adminUser: UserInfo,
+    ): Promise<void> {
+        const requestId = proposal.ApprovalRequestID?.trim();
+        if (!requestId || typeof this.provider.GetEntityObject !== 'function') {
+            return;
+        }
+        const request = await this.provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);
+        if (!(await request.InnerLoad(CompositeKey.FromID(requestId)))) { // first-pk-ok: MJ: AI Agent Requests single PK ID
+            return;
+        }
+        if (request.Status !== 'Requested') {
+            return;
+        }
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [AGENT_REQUESTS_ENTITY],
+                userId: adminUser.ID,
+                targetRecordId: request.ID,
+            },
+            async () => {
+                request.Status = 'Canceled';
+                if (!(await request.Save())) {
+                    throw new Error(
+                        `GraphEvidenceRetractor: failed closing open review request '${request.ID}' for rolled-back proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+    }
+
+    /**
+     * Detaches a `ProposalSource` row from a deleted `GraphConcept` or `GraphEdge` by converting
+     * the hard FK to its polymorphic soft reference (`SourceEntityID` + `SourceRecordID`) when
+     * metadata is available (preserving audit history and satisfying `CK_ProposalSource_OneTarget`),
+     * falling back to `Delete()` only if entity metadata is unavailable.
+     */
+    private async detachProposalSourceRow(
+        src: MJAIAgentLearningCycleProposalSourceEntity,
+        kind: 'Concept' | 'Edge',
+        targetEntityID: string | null,
+        contextLabel: string,
+    ): Promise<void> {
+        const recordID = kind === 'Concept' ? src.SourceGraphConceptID : src.SourceGraphEdgeID;
+        if (targetEntityID && recordID && typeof src.Save === 'function') {
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_SOURCE_ENTITY],
+                    userId: this.contextUser.ID,
+                    targetRecordId: src.ProposalID,
+                },
+                async () => {
+                    if (kind === 'Concept') {
+                        src.SourceGraphConceptID = null;
+                    } else {
+                        src.SourceGraphEdgeID = null;
+                    }
+                    src.SourceEntityID = targetEntityID;
+                    src.SourceRecordID = recordID;
+                    if (!(await src.Save())) {
+                        throw new Error(
+                            `GraphEvidenceRetractor: failed detaching proposal source for ${contextLabel}: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
+                },
+            );
+        } else if (typeof (src as BaseEntity).Delete === 'function' && !(await (src as BaseEntity).Delete())) {
+            throw new Error(
+                `GraphEvidenceRetractor: failed deleting proposal source for ${contextLabel}: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
+
+    /**
      * Detaches proposal-ledger FK references (`AppliedGraphEdgeID` and `SourceGraphEdgeID`) before
-     * deleting retracted `Inferred` edges so `FK_AIAgentProposal_AppliedEdge` never blocks retraction.
+     * deleting retracted `Inferred` edges so `FK_AIAgentProposal_AppliedEdge` never blocks retraction,
+     * rolling back open proposals and closing their open review requests in the same tx (Finding 460).
      */
     private async detachProposalLedgerReferencesForEdges(edgeIDs: readonly string[]): Promise<void> {
         if (edgeIDs.length === 0 || !HasProposalLedgerEntity(this.provider)) {
             return;
         }
         const adminUser = (await this.resolveSystemUser()) ?? this.contextUser;
+        const edgesEntityID = this.provider.EntityByName?.(EDGES_ENTITY)?.ID ?? null;
         const rv = RunView.FromMetadataProvider(this.provider);
         const list = inList(edgeIDs);
         const [sourcesRes, proposalsRes] = await rv.RunViews(
@@ -232,12 +326,8 @@ export class GraphEvidenceRetractor {
             adminUser,
         );
         if (sourcesRes?.Success) {
-            for (const src of (sourcesRes.Results ?? []) as BaseEntity[]) {
-                if (typeof src.Delete === 'function' && !(await src.Delete())) {
-                    throw new Error(
-                        `GraphEvidenceRetractor: failed detaching proposal source for retracted edge: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                    );
-                }
+            for (const src of (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[]) {
+                await this.detachProposalSourceRow(src, 'Edge', edgesEntityID, 'retracted edge');
             }
         }
         if (proposalsRes?.Success) {
@@ -245,9 +335,10 @@ export class GraphEvidenceRetractor {
                 if (typeof proposal.Save !== 'function') {
                     continue;
                 }
+                const shouldRollBack = proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval';
                 await ServerOperationScopeManager.Instance.RunWithAuthority(
                     {
-                        operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                        operationKey: shouldRollBack ? GRAPH_PROPOSAL_WITHDRAW_OPERATION : GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
                         source: 'ServerEngine',
                         allowedEntities: [PROPOSAL_LEDGER_ENTITY],
                         userId: adminUser.ID,
@@ -255,7 +346,7 @@ export class GraphEvidenceRetractor {
                     },
                     async () => {
                         proposal.AppliedGraphEdgeID = null;
-                        if (proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval') {
+                        if (shouldRollBack) {
                             proposal.Status = 'Rolled Back';
                         }
                         if (!(await proposal.Save())) {
@@ -265,19 +356,24 @@ export class GraphEvidenceRetractor {
                         }
                     },
                 );
+                if (shouldRollBack) {
+                    await this.closeOpenProposalReviewRequest(proposal, adminUser);
+                }
             }
         }
     }
 
     /**
      * Detaches proposal-ledger FK references (`AppliedGraphConceptID` and `SourceGraphConceptID`)
-     * before deleting an orphaned `Inferred` concept (e.g., `Proposed` concept in `W1B_M4`).
+     * before deleting an orphaned `Inferred` concept (e.g., `Proposed` concept in `W1B_M4`),
+     * rolling back open proposals and closing their open review requests in the same tx (Finding 460).
      */
     private async detachProposalLedgerReferencesForConcept(conceptID: string): Promise<void> {
         if (!HasProposalLedgerEntity(this.provider)) {
             return;
         }
         const adminUser = (await this.resolveSystemUser()) ?? this.contextUser;
+        const conceptsEntityID = this.provider.EntityByName?.(CONCEPTS_ENTITY)?.ID ?? null;
         const rv = RunView.FromMetadataProvider(this.provider);
         const escaped = `'${EscapeSQLString(conceptID)}'`;
         const [sourcesRes, proposalsRes] = await rv.RunViews(
@@ -300,12 +396,8 @@ export class GraphEvidenceRetractor {
             adminUser,
         );
         if (sourcesRes?.Success) {
-            for (const src of (sourcesRes.Results ?? []) as BaseEntity[]) {
-                if (typeof src.Delete === 'function' && !(await src.Delete())) {
-                    throw new Error(
-                        `GraphEvidenceRetractor: failed detaching proposal source for orphaned concept '${conceptID}': ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                    );
-                }
+            for (const src of (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[]) {
+                await this.detachProposalSourceRow(src, 'Concept', conceptsEntityID, `orphaned concept '${conceptID}'`);
             }
         }
         if (proposalsRes?.Success) {
@@ -313,9 +405,10 @@ export class GraphEvidenceRetractor {
                 if (typeof proposal.Save !== 'function') {
                     continue;
                 }
+                const shouldRollBack = proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval';
                 await ServerOperationScopeManager.Instance.RunWithAuthority(
                     {
-                        operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                        operationKey: shouldRollBack ? GRAPH_PROPOSAL_WITHDRAW_OPERATION : GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
                         source: 'ServerEngine',
                         allowedEntities: [PROPOSAL_LEDGER_ENTITY],
                         userId: adminUser.ID,
@@ -323,7 +416,7 @@ export class GraphEvidenceRetractor {
                     },
                     async () => {
                         proposal.AppliedGraphConceptID = null;
-                        if (proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval') {
+                        if (shouldRollBack) {
                             proposal.Status = 'Rolled Back';
                         }
                         if (!(await proposal.Save())) {
@@ -333,6 +426,9 @@ export class GraphEvidenceRetractor {
                         }
                     },
                 );
+                if (shouldRollBack) {
+                    await this.closeOpenProposalReviewRequest(proposal, adminUser);
+                }
             }
         }
     }

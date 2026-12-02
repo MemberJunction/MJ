@@ -453,24 +453,21 @@ async function evaluateGraphRecordChangeRows(
                 denied.add(pending.RowIndex);
                 continue;
             }
-            // Finding 437: if the edge has been modified/re-pointed AFTER this change row's ChangedAt,
-            // its current endpoints may no longer match the historical endpoints this change row describes -> deny!
-            const rawRowObj = rows[pending.RowIndex];
-            const rawChangedAt =
-                rawRowObj && typeof rawRowObj === 'object'
-                    ? (rawRowObj as Record<string, unknown>)['ChangedAt']
-                    : undefined;
+            // Findings 437 & 446: an endpoint-less edge change row MUST carry a valid ChangedAt timestamp
+            // so we can verify the live edge was not re-pointed after this change row was recorded.
+            // If ChangedAt is missing or unparseable, OR if the live edge was modified after ChangedAt,
+            // fail closed and deny (never fall through to checking current endpoints without ChangedAt).
+            const rawChangedAt = ReadRecordChangeRowField(rows[pending.RowIndex], 'ChangedAt');
             const changedAtMs = rawChangedAt instanceof Date
                 ? rawChangedAt.getTime()
                 : typeof rawChangedAt === 'string' && rawChangedAt.trim().length > 0
                     ? Date.parse(rawChangedAt)
                     : Number.NaN;
-            if (
-                pending.ExistingConceptIds.length === 0 &&
-                live.UpdatedAtMs != null &&
-                !Number.isNaN(changedAtMs) &&
-                live.UpdatedAtMs > changedAtMs + 1000
-            ) {
+            if (Number.isNaN(changedAtMs)) {
+                denied.add(pending.RowIndex);
+                continue;
+            }
+            if (live.UpdatedAtMs != null && live.UpdatedAtMs > changedAtMs + 1000) {
                 denied.add(pending.RowIndex);
                 continue;
             }
@@ -777,60 +774,35 @@ async function adjustCountOnlyResult(
     };
 }
 
-function sqlReferencesAnyGraphEntity(sql: string, index: GraphScopedEntityIndex): boolean {
-    if (!sql || sql.trim().length === 0) {
-        return true; // fail closed when SQL is absent/uninspectable
-    }
-    const sqlLower = sql.toLowerCase();
-    for (const [entityId, ent] of index.ByEntityId) {
-        if (sqlLower.includes(entityId.toLowerCase())) {
-            return true;
-        }
-        const names: string[] = [];
-        if (ent.BaseView) names.push(ent.BaseView);
-        if (ent.BaseTable) names.push(ent.BaseTable);
-        if (ent.Name) names.push(ent.Name);
-        for (const abv of ent.AlternateBaseViews ?? []) {
-            if (abv.ViewName) names.push(abv.ViewName);
-        }
-        for (const rawName of names) {
-            const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
-            if (!clean) continue;
-            const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
-            if (re.test(sqlLower)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 function rowHasEntityIdAndRecordId(row: Record<string, unknown>): boolean {
     let hasEntityId = false;
     let hasRecordId = false;
-    for (const key of Object.keys(row)) {
+    for (const [key, value] of Object.entries(row)) {
         const lower = key.trim().toLowerCase();
-        if (lower === 'entityid') hasEntityId = true;
-        if (lower === 'recordid') hasRecordId = true;
-        if (hasEntityId && hasRecordId) return true;
+        if (lower === 'entityid' && value != null && String(value).trim().length > 0) {
+            hasEntityId = true;
+        }
+        if (lower === 'recordid' && value != null && String(value).trim().length > 0) {
+            hasRecordId = true;
+        }
+        if (hasEntityId && hasRecordId) {
+            return true;
+        }
     }
     return false;
 }
 
 /**
- * Saved-query row filter for `MJ: Record Changes` (Finding 428):
- * - When result rows carry `EntityID` and `RecordID`, passes them through the exact same
- *   {@link evaluateGraphRecordChangeRows} visibility/redaction logic as `RunView`, letting
- *   non-graph audit queries (`ExternalChangeDetection_*`, `recent-entity-changes`,
- *   `user-activity-summary`, host audit queries) return their rows cleanly while dropping/redacting
- *   inaccessible graph rows.
- * - When rows cannot be evaluated (missing `EntityID` or `RecordID`), refuses ONLY if the SQL
- *   also references a graph entity (view, table, alternate view, name, or entity UUID).
+ * Saved-query row filter for `MJ: Record Changes` (Findings 428 & 442):
+ * - When every result row carries non-empty `EntityID` and `RecordID`, passes them through the exact
+ *   same {@link evaluateGraphRecordChangeRows} visibility/redaction logic as `RunView`, letting
+ *   non-graph audit rows return cleanly while dropping/redacting inaccessible graph rows.
+ * - When ANY returned row lacks `EntityID` or `RecordID`, ALWAYS refuses for non-Owner, non-system
+ *   callers — NEVER grants access based on whether SQL text names a graph entity (Finding 442).
  */
 export async function EvaluateGraphRecordChangeQueryRows(
     rows: readonly Record<string, unknown>[],
-    sql: string,
+    _sql: string,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<RecordChangeQueryRowFilterResult> {
@@ -847,14 +819,12 @@ export async function EvaluateGraphRecordChangeQueryRows(
 
     const canEvaluateAllRows = rows.every((r) => r != null && typeof r === 'object' && rowHasEntityIdAndRecordId(r));
     if (!canEvaluateAllRows) {
-        if (sqlReferencesAnyGraphEntity(sql, index)) {
-            return {
-                Allowed: false,
-                Rows: [],
-                RefusalReason: 'Saved query over MJ: Record Changes references a graph entity without returning EntityID and RecordID for visibility filtering.',
-            };
-        }
-        return { Allowed: true, Rows: [...rows] };
+        return {
+            Allowed: false,
+            Rows: [],
+            RefusalReason:
+                'Saved query over MJ: Record Changes must project non-empty EntityID and RecordID on every row for visibility filtering.',
+        };
     }
 
     try {

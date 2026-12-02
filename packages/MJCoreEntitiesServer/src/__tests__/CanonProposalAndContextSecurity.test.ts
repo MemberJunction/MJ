@@ -17,7 +17,10 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import {
+    GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+    GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
 } from '@memberjunction/core-entities';
 import * as CoreModule from '@memberjunction/core';
@@ -69,8 +72,14 @@ function makeProvider(proposalRows: Array<Record<string, unknown>> = []): IMetad
                 { ID: 'fp4', EntityID: 'e-prop', Name: 'Title', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true },
                 { ID: 'fp5', EntityID: 'e-prop', Name: 'Claim', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: true },
                 { ID: 'fp6', EntityID: 'e-prop', Name: 'ProposedPayload', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 6, AllowUpdateAPI: true },
-                { ID: 'fp7', EntityID: 'e-prop', Name: 'AppliedGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true },
-                { ID: 'fp8', EntityID: 'e-prop', Name: 'ApprovalRequestID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true },
+                { ID: 'fp7', EntityID: 'e-prop', Name: 'AppliedGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp8', EntityID: 'e-prop', Name: 'ApprovalRequestID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp9', EntityID: 'e-prop', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 9, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp10', EntityID: 'e-prop', Name: 'ClaimHash', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 10, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp11', EntityID: 'e-prop', Name: 'ProblemKey', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 11, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp12', EntityID: 'e-prop', Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp13', EntityID: 'e-prop', Name: 'PrimaryScopeRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp14', EntityID: 'e-prop', Name: 'AppliedGraphEdgeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
             ],
         }),
         new EntityInfo({ ID: 'e-psrc', Name: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, BaseTable: 'AIAgentLearningCycleProposalSource', BaseView: 'vwAIAgentLearningCycleProposalSources' }),
@@ -281,7 +290,179 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test 
                 targetRecordId: PROPOSAL_A,
             },
             async () => {
-                expect((await existing.ValidateAsync()).Success).toBe(true);
+                const detachRes = await existing.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
+            },
+        );
+    });
+
+    it('Findings 448, 449, 451, 455 & 463: enforces ApprovalRequestID bind scope, UserID stamping/immutability, open-request status freeze, Delete refusal, target-detach scope, and server-derived ClaimHash', async () => {
+        const REQ_1 = '66666666-6666-4666-8666-666666666661';
+        const REQ_2 = '66666666-6666-4666-8666-666666666662';
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+
+        // 449: Create ALWAYS stamps UserID from ContextCurrentUser.ID, ignoring spoofed caller UserID
+        const spoofedUser = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        spoofedUser.ContextCurrentUser = proposer;
+        spoofedUser.NewRecord();
+        spoofedUser.Status = 'Draft';
+        spoofedUser.UserID = READER_ID;
+        expect((await spoofedUser.ValidateAsync()).Success).toBe(true);
+        expect(spoofedUser.UserID).toBe(PROPOSER_ID);
+
+        // 448: Creating with ApprovalRequestID outside bind scope -> REFUSED; inside bind scope -> ALLOWED
+        const unauthReqCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        unauthReqCreate.ContextCurrentUser = proposer;
+        unauthReqCreate.NewRecord();
+        unauthReqCreate.Status = 'Awaiting Approval';
+        unauthReqCreate.ApprovalRequestID = REQ_1;
+        expect((await unauthReqCreate.ValidateAsync()).Success).toBe(false);
+
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                operationToken: REQ_1,
+            },
+            async () => {
+                expect((await unauthReqCreate.ValidateAsync()).Success).toBe(true);
+            },
+        );
+
+        // 463: Create overwrites caller-supplied ClaimHash with server-derived hash
+        const hashCheck = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        hashCheck.ContextCurrentUser = proposer;
+        hashCheck.NewRecord();
+        hashCheck.Status = 'Draft';
+        hashCheck.ProposalType = 'Create Canon Concept';
+        hashCheck.ProblemKey = 'canon:test-hash';
+        hashCheck.Claim = 'Canonical test claim';
+        hashCheck.ClaimHash = '0'.repeat(64);
+        hashCheck.PrimaryScopeEntityID = GRAPHS_ENTITY_ID;
+        hashCheck.PrimaryScopeRecordID = GRAPH_1;
+        expect((await hashCheck.ValidateAsync()).Success).toBe(true);
+        expect(hashCheck.ClaimHash).toHaveLength(64);
+        expect(hashCheck.ClaimHash).not.toBe('0'.repeat(64));
+
+        // 449: Updating UserID on a saved proposal -> REFUSED
+        const existing = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        existing.ContextCurrentUser = proposer;
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.UserID = READER_ID;
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        // 448: Reassigning ApprovalRequestID once bound -> REFUSED (even inside bind scope)
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.ApprovalRequestID = REQ_2;
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+                operationToken: REQ_2,
+            },
+            async () => {
+                expect((await existing.ValidateAsync()).Success).toBe(false);
+            },
+        );
+
+        // 451: Awaiting Approval -> Draft is REFUSED while approval request is open;
+        // Awaiting Approval -> Rolled Back allowed ONLY inside GRAPH_PROPOSAL_WITHDRAW_OPERATION
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.Status = 'Draft';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        existing.Status = 'Rolled Back';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const detachRes = await existing.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
+            },
+        );
+
+        // 451: Delete() on proposals is unconditionally refused
+        expect(await existing.Delete()).toBe(false);
+        expect(existing.LatestResult?.Message).toContain('cannot be deleted');
+
+        // 455/457: Detaching AppliedGraphConceptID -> null on an Applied historical proposal succeeds
+        // ONLY inside GRAPH_PROPOSAL_DETACH_TARGET_OPERATION
+        const appliedProposal = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        appliedProposal.ContextCurrentUser = proposer;
+        await appliedProposal.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Applied',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Applied Historical',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        appliedProposal.AppliedGraphConceptID = null;
+        expect((await appliedProposal.ValidateAsync()).Success).toBe(false);
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const detachRes = await appliedProposal.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
             },
         );
     });

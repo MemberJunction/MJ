@@ -135,10 +135,21 @@ describe('graphInitialProvenanceCheck (Finding 418)', () => {
                 const ok = await CheckInitialPipelineProvenanceSource(baseInput(), goodProvider, CALLER);
                 expect(ok).toEqual([]);
 
-                // Already sourced -> REFUSED!
-                const alreadySourced = await CheckInitialPipelineProvenanceSource(
+                // Finding 453: subsequent SourcedFrom edge (e.g. chunk 2) on the SAME brand-new concept
+                // under the SAME operationToken after initial 0-edge check passed -> ALLOWED!
+                const secondChunkUnderSameToken = await CheckInitialPipelineProvenanceSource(
                     baseInput(),
                     makeProvider({ concept: { ID: CONCEPT_ID, GraphID: GRAPH_A, Origin: 'Inferred', Status: 'Proposed' }, existingSourcedFromCount: 1 }),
+                    CALLER,
+                );
+                expect(secondChunkUnderSameToken).toEqual([]);
+
+                // Concept that ALREADY had a SourcedFrom edge BEFORE its first check -> REFUSED!
+                const preSourcedConceptId = '44444444-4444-4444-8444-444444444449';
+                RecordInitialProvenanceConceptCreation(preSourcedConceptId, CALLER);
+                const alreadySourced = await CheckInitialPipelineProvenanceSource(
+                    baseInput({ SourceRecordID: preSourcedConceptId }),
+                    makeProvider({ concept: { ID: preSourcedConceptId, GraphID: GRAPH_A, Origin: 'Inferred', Status: 'Proposed' }, existingSourcedFromCount: 1 }),
                     CALLER,
                 );
                 expect(alreadySourced).toHaveLength(1);

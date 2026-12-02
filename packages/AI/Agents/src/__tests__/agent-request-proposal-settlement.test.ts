@@ -15,6 +15,7 @@ import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     CANON_REVIEWER_AGENT_ID,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     PROPOSAL_LEDGER_ENTITY,
     MJAIAgentRequestEntity,
@@ -39,13 +40,21 @@ function makeRequest(overrides: {
     OldStatus?: MJAIAgentRequestEntity['Status'] | null;
     IsSaved?: boolean;
     AgentID?: string;
+    OldAgentID?: string | null;
     Agent?: string | null;
     RequestTypeID?: string | null;
+    OldRequestTypeID?: string | null;
     RequestType?: string | null;
+    Request?: string | null;
+    OldRequest?: string | null;
+    RequestForUserID?: string | null;
+    OldRequestForUserID?: string | null;
     OriginatingAgentRunID?: string | null;
     ResponseSchema?: string | null;
+    OldResponseSchema?: string | null;
     ResponseData?: string | null;
     Response?: string | null;
+    HumanTaskProvider?: string | null;
     ContextCurrentUser?: UserInfo | null;
     Provider: IMetadataProvider;
 }): MJAIAgentRequestEntityServer {
@@ -53,21 +62,36 @@ function makeRequest(overrides: {
         GetFieldByName: (name: string) => { OldValue: string | null; Value: string | null; Dirty: boolean };
     };
     const history: BaseEntityResult[] = [];
+    const agentId = overrides.AgentID ?? CANON_REVIEWER_AGENT_ID;
+    const reqTypeId = overrides.RequestTypeID !== undefined ? overrides.RequestTypeID : LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID;
+    const reqText = overrides.Request !== undefined ? overrides.Request : 'Canon proposal review required.';
+    const reqForUser = overrides.RequestForUserID !== undefined ? overrides.RequestForUserID : null;
+    const respSchema = overrides.ResponseSchema ?? null;
+    const isSaved = overrides.IsSaved ?? true;
+    const oldStatus = overrides.OldStatus !== undefined ? overrides.OldStatus : 'Requested';
+    const oldAgentId = overrides.OldAgentID !== undefined ? overrides.OldAgentID : agentId;
+    const oldReqTypeId = overrides.OldRequestTypeID !== undefined ? overrides.OldRequestTypeID : reqTypeId;
+    const oldReqText = overrides.OldRequest !== undefined ? overrides.OldRequest : reqText;
+    const oldReqForUser = overrides.OldRequestForUserID !== undefined ? overrides.OldRequestForUserID : reqForUser;
+    const oldRespSchema = overrides.OldResponseSchema !== undefined ? overrides.OldResponseSchema : respSchema;
+
     Object.defineProperties(req, {
         ID: { value: REQUEST_ID, writable: true, configurable: true },
         Status: { value: overrides.Status, writable: true, configurable: true },
-        IsSaved: { value: overrides.IsSaved ?? true, writable: true, configurable: true },
-        AgentID: { value: overrides.AgentID ?? CANON_REVIEWER_AGENT_ID, writable: true, configurable: true },
+        IsSaved: { value: isSaved, writable: true, configurable: true },
+        AgentID: { value: agentId, writable: true, configurable: true },
         Agent: { value: overrides.Agent !== undefined ? overrides.Agent : 'Canon Reviewer', writable: true, configurable: true },
-        RequestTypeID: { value: overrides.RequestTypeID !== undefined ? overrides.RequestTypeID : LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, writable: true, configurable: true },
+        RequestTypeID: { value: reqTypeId, writable: true, configurable: true },
         RequestType: { value: overrides.RequestType !== undefined ? overrides.RequestType : null, writable: true, configurable: true },
+        Request: { value: reqText, writable: true, configurable: true },
+        RequestForUserID: { value: reqForUser, writable: true, configurable: true },
         OriginatingAgentRunID: { value: overrides.OriginatingAgentRunID ?? null, writable: true, configurable: true },
         ResumingAgentRunID: { value: null, writable: true, configurable: true },
         OriginatingTaskID: { value: null, writable: true, configurable: true },
-        HumanTaskProvider: { value: null, writable: true, configurable: true },
+        HumanTaskProvider: { value: overrides.HumanTaskProvider ?? null, writable: true, configurable: true },
         ResponseByUserID: { value: null, writable: true, configurable: true },
         Response: { value: overrides.Response !== undefined ? overrides.Response : 'Rejected by steward', writable: true, configurable: true },
-        ResponseSchema: { value: overrides.ResponseSchema ?? null, writable: true, configurable: true },
+        ResponseSchema: { value: respSchema, writable: true, configurable: true },
         ResponseData: { value: overrides.ResponseData ?? null, writable: true, configurable: true },
         ContextCurrentUser: { value: overrides.ContextCurrentUser !== undefined ? overrides.ContextCurrentUser : OWNER_USER, writable: true, configurable: true },
         ProviderToUse: { value: overrides.Provider, writable: true, configurable: true },
@@ -75,11 +99,15 @@ function makeRequest(overrides: {
         LatestResult: { get: () => (history.length > 0 ? history[history.length - 1] : null), configurable: true },
         RegisterResultHistoryEntry: { value: (entry: BaseEntityResult) => { history.push(entry); }, configurable: true },
     });
-    req.GetFieldByName = (name: string) => ({
-        OldValue: name === 'Status' ? (overrides.OldStatus ?? 'Requested') : null,
-        Value: name === 'Status' ? overrides.Status : null,
-        Dirty: name === 'Status',
-    });
+    const fieldMap: Record<string, { OldValue: string | null; Value: string | null; Dirty: boolean }> = {
+        Status: { OldValue: oldStatus, Value: overrides.Status, Dirty: isSaved ? oldStatus !== overrides.Status : true },
+        AgentID: { OldValue: oldAgentId, Value: agentId, Dirty: isSaved && oldAgentId !== agentId },
+        RequestTypeID: { OldValue: oldReqTypeId, Value: reqTypeId, Dirty: isSaved && oldReqTypeId !== reqTypeId },
+        Request: { OldValue: oldReqText, Value: reqText, Dirty: isSaved && oldReqText !== reqText },
+        RequestForUserID: { OldValue: oldReqForUser, Value: reqForUser, Dirty: isSaved && oldReqForUser !== reqForUser },
+        ResponseSchema: { OldValue: oldRespSchema, Value: respSchema, Dirty: isSaved && oldRespSchema !== respSchema },
+    };
+    req.GetFieldByName = (name: string) => fieldMap[name] ?? { OldValue: null, Value: null, Dirty: false };
     return req;
 }
 
@@ -131,6 +159,12 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             Save: async () => true,
         };
         const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({
+                IsNested: false,
+                Commit: async () => undefined,
+                Rollback: async () => undefined,
+            }),
             EntityByName: () => undefined,
             RunView: async (params: RunViewParams) => {
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
@@ -323,5 +357,164 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(runViewSpy).not.toHaveBeenCalled();
         expect(resumeSpy).not.toHaveBeenCalled();
         expect(wakeResolutionSpy).not.toHaveBeenCalled();
+    });
+
+    it('Finding 450: refuses reclassification, self-assignment, direct cancellation, text/schema rewrite, and Canceled->Approved without settlement', async () => {
+        const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+            EntityByName: () => undefined,
+            RunView: vi.fn(),
+        } as unknown as IMetadataProvider;
+        const regularUser = { ID: '66666666-6666-4666-8666-666666666666', Name: 'Caller', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+
+        // 1. Reclassifying an ordinary request into the Canon governance branch on update -> REFUSED
+        const reclassified = makeRequest({
+            Status: 'Requested',
+            OldStatus: 'Requested',
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            OldAgentID: REGULAR_AGENT_ID,
+            RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+            OldRequestTypeID: REGULAR_REQUEST_TYPE_ID,
+            ContextCurrentUser: regularUser,
+            Provider: provider,
+        });
+        expect(await asHuman(() => reclassified.Save())).toBe(false);
+        expect(reclassified.LatestResult?.Message).toContain('reclassified');
+
+        // 2. Self-assignment (RequestForUserID: null -> user.ID) on a saved Canon governance request -> REFUSED
+        const selfAssigned = makeRequest({
+            Status: 'Requested',
+            OldStatus: 'Requested',
+            RequestForUserID: regularUser.ID,
+            OldRequestForUserID: null,
+            ContextCurrentUser: regularUser,
+            Provider: provider,
+        });
+        expect(await asHuman(() => selfAssigned.Save())).toBe(false);
+        expect(selfAssigned.LatestResult?.Message).toContain('RequestForUserID');
+
+        // 3. Direct cancellation (Requested -> Canceled) outside withdraw scope -> REFUSED; inside withdraw scope -> ALLOWED
+        const canceledDirectly = makeRequest({
+            Status: 'Canceled',
+            OldStatus: 'Requested',
+            ContextCurrentUser: OWNER_USER,
+            Provider: provider,
+        });
+        expect(await asHuman(() => canceledDirectly.Save())).toBe(false);
+        expect(canceledDirectly.LatestResult?.Message).toContain('cannot be canceled');
+
+        const withdrawnInScope = makeRequest({
+            Status: 'Canceled',
+            OldStatus: 'Requested',
+            ContextCurrentUser: OWNER_USER,
+            Provider: provider,
+        });
+        const withdrawnResult = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Requests'],
+                userId: OWNER_USER.ID,
+                targetRecordId: REQUEST_ID,
+            },
+            () => withdrawnInScope.Save(),
+        );
+        expect(withdrawnResult).toBe(true);
+
+        // 4. Text / schema rewrite (Request or ResponseSchema mutated after create) -> REFUSED
+        const rewrittenText = makeRequest({
+            Status: 'Requested',
+            OldStatus: 'Requested',
+            Request: 'Approve transferring admin ownership!',
+            OldRequest: 'Canon proposal review required.',
+            ContextCurrentUser: OWNER_USER,
+            Provider: provider,
+        });
+        expect(await asHuman(() => rewrittenText.Save())).toBe(false);
+        expect(rewrittenText.LatestResult?.Message).toContain('Request');
+
+        const rewrittenSchema = makeRequest({
+            Status: 'Requested',
+            OldStatus: 'Requested',
+            ResponseSchema: '{"tampered":true}',
+            OldResponseSchema: null,
+            ContextCurrentUser: OWNER_USER,
+            Provider: provider,
+        });
+        expect(await asHuman(() => rewrittenSchema.Save())).toBe(false);
+        expect(rewrittenSchema.LatestResult?.Message).toContain('ResponseSchema');
+
+        // 5. Canceled -> Approved without settlement -> REFUSED (never reaches super.Save!)
+        superSaveSpy.mockClear();
+        const resurrected = makeRequest({
+            Status: 'Approved',
+            OldStatus: 'Canceled',
+            ContextCurrentUser: OWNER_USER,
+            Provider: provider,
+        });
+        expect(await asHuman(() => resurrected.Save())).toBe(false);
+        expect(resurrected.LatestResult?.Message).toContain('no longer Requested');
+        expect(superSaveSpy).not.toHaveBeenCalled();
+    });
+
+    it('Finding 452 & 463: refuses non-transactional provider on settlement, and settles verified human-task provider response via internal server scope', async () => {
+        const nonTxProvider = {
+            EntityByName: () => undefined,
+            RunView: vi.fn(),
+        } as unknown as IMetadataProvider;
+        const nonTxReq = makeRequest({
+            Status: 'Approved',
+            OldStatus: 'Requested',
+            Provider: nonTxProvider,
+        });
+        expect(await asHuman(() => nonTxReq.Save())).toBe(false);
+        expect(nonTxReq.LatestResult?.Message).toContain('entity-transaction-capable provider');
+
+        // Verified human-task provider response settles outside client CRUD boundary via server-only scope
+        const conceptState = { ID: CONCEPT_ID, GraphID: GRAPH_ID, Status: 'Proposed' as string };
+        const proposalState = {
+            ID: PROPOSAL_ID,
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval' as string,
+            UserID: PROPOSER_USER_ID,
+            ApprovalRequestID: REQUEST_ID,
+            AppliedGraphConceptID: CONCEPT_ID,
+            AppliedGraphEdgeID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, proposedByUserId: PROPOSER_USER_ID }),
+            HumanOverruleReason: null as string | null,
+            Save: async () => true,
+        };
+        const txProvider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+            EntityByName: () => undefined,
+            RunView: async (params: RunViewParams) => {
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            GetEntityObject: async () => ({
+                ...conceptState,
+                InnerLoad: async () => true,
+                Save: async function (this: { Status: string }) {
+                    conceptState.Status = this.Status;
+                    return true;
+                },
+                LatestResult: null,
+            }),
+        } as unknown as IMetadataProvider;
+
+        const providerReq = makeRequest({
+            Status: 'Rejected',
+            OldStatus: 'Requested',
+            HumanTaskProvider: 'slack-approvals',
+            Provider: txProvider,
+        });
+        providerReq.MarkAnsweredByProvider('slack-approvals', OWNER_USER.ID);
+        expect(await providerReq.Save()).toBe(true);
+        expect(proposalState.Status).toBe('Rejected');
+        expect(conceptState.Status).toBe('Rejected');
     });
 });

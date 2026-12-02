@@ -58,7 +58,7 @@ export interface ProtectedEntityReadHookConfig {
     readonly ExemptOwners?: boolean;
     /** Fields required on rows for evaluation when caller specifies a narrow `Fields` list. */
     readonly RequiredFields: (params: RunViewParams) => readonly string[];
-    /** Fields fetched by the internal system-user probe when computing visible `TotalRowCount`. */
+    /** Fields fetched by the internal caller-scoped probe when computing visible `TotalRowCount`. */
     readonly ProbeFields?: (params: RunViewParams) => readonly string[];
     /** Optional re-entrancy predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
     readonly IsInternalCall?: () => boolean;
@@ -264,14 +264,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         provider: IMetadataProvider,
     ): Promise<number> => {
         const probeFields = config.ProbeFields ? config.ProbeFields(params) : config.RequiredFields(params);
-        let systemUser: UserInfo | null = null;
-        try {
-            systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
-        } catch (err: unknown) {
-            LogError(`${config.LogTag}: failed resolving system user for count probe; failing closed: ${err instanceof Error ? err.message : String(err)}`);
-            return 0;
-        }
-        const readUser = systemUser ?? UserCache.Instance?.GetSystemUser?.() ?? contextUser;
+        // Finding 444: run the count probe as contextUser (NOT systemUser) so SQL RLS and caller
+        // role/API-key row filters remain enforced on Proposals, Context Items, and all protected entities.
+        // Adding probeParams to internalParams prevents our own PreRunView/PostRunView hooks from re-entering.
         const probeParams: RunViewParams = {
             EntityName: config.EntityName,
             ExtraFilter: params.ExtraFilter,
@@ -284,7 +279,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             IgnoreMaxRows: true,
         };
         internalParams.add(probeParams);
-        const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, readUser);
+        const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, contextUser);
         if (!probeRes.Success) {
             LogError(`${config.LogTag}: visible-count probe failed; failing closed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
             return 0;
@@ -454,7 +449,15 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         contextUser: UserInfo | undefined,
         provider: IMetadataProvider | null | undefined,
     ): Promise<boolean> => {
-        if (!provider || provider.ProviderType !== 'Database') {
+        // Finding 445: resolve provider and fail closed (blank record + return false) when no
+        // provider resolves. Return true only for a resolved non-Database provider (e.g. client Network).
+        const resolvedProvider = ResolveProtectedHookProvider(provider, contextUser);
+        if (!resolvedProvider) {
+            LogError(`${config.LogTag} direct InnerLoad could not resolve a metadata provider; failing closed.`);
+            entity.NewRecord();
+            return false;
+        }
+        if (resolvedProvider.ProviderType !== 'Database') {
             return true;
         }
         if (!contextUser) {
@@ -465,7 +468,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             return true;
         }
         try {
-            const decisions = await config.EvaluateRows([entity], { EntityName: config.EntityName }, contextUser, provider);
+            const decisions = await config.EvaluateRows([entity], { EntityName: config.EntityName }, contextUser, resolvedProvider);
             const decision = decisions[0];
             if (!decision || decision.Action === 'Drop') {
                 entity.NewRecord();

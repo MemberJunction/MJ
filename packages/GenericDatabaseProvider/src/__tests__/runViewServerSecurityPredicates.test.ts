@@ -184,22 +184,48 @@ describe('RunView server security predicate channel (Findings 427, 439 & 441)', 
             expect(sql).toContain('WITH RECURSIVE "_sa_walk"');
         }
 
-        // 2. Coalesced count batch (InternalRunViews with 2 count_only queries on same entity)
+        // 2. Coalesced count batch (Finding 441 & 464: InternalRunViews with 2 count_only queries sharing
+        //    IDENTICAL ExtraFilter and distinct server security predicates MUST coalesce into ONE UNION ALL
+        //    statement preserving BOTH predicates without dropping or conflating either branch).
         provider.ExecutedSQL = [];
+        const predA = `${PG_RECURSIVE_PREDICATE} AND "ArtifactID" = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'`;
+        const predB = `${PG_RECURSIVE_PREDICATE} AND "ArtifactID" = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'`;
         const batch1 = AttachServerSecurityPredicate(
-            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'a'", ResultType: 'count_only' },
-            PG_RECURSIVE_PREDICATE,
+            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'shared'", ResultType: 'count_only' },
+            predA,
         );
         const batch2 = AttachServerSecurityPredicate(
-            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'b'", ResultType: 'count_only' },
-            PG_RECURSIVE_PREDICATE,
+            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'shared'", ResultType: 'count_only' },
+            predB,
         );
         const batchRes = await provider.InternalRunViews([batch1, batch2], user);
         expect(batchRes.every((r) => r.Success)).toBe(true);
-        expect(provider.ExecutedSQL.length).toBeGreaterThan(0);
-        for (const sql of provider.ExecutedSQL) {
-            expect(sql).toContain('WITH RECURSIVE "_sa_walk"');
-        }
+        // Proves the coalesced count batch path actually executed ONE combined UNION ALL query
+        expect(provider.ExecutedSQL).toHaveLength(1);
+        expect(provider.ExecutedSQL[0]).toContain('BatchIndex');
+        expect(provider.ExecutedSQL[0]).toContain('UNION ALL');
+        expect(provider.ExecutedSQL[0]).toContain('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+        expect(provider.ExecutedSQL[0]).toContain('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+        // 2b. Concurrent single-flight coalescing with identical ExtraFilter and DIFFERENT security
+        //     predicates MUST NOT coalesce into one SQL execution (each predicate gets its own query).
+        provider.ExecutedSQL = [];
+        const sf1 = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'shared'", ResultType: 'simple' },
+            predA,
+        );
+        const sf2 = AttachServerSecurityPredicate(
+            { EntityName: 'MJ: Artifact Versions', ExtraFilter: "Content = 'shared'", ResultType: 'simple' },
+            predB,
+        );
+        const [sfRes1, sfRes2] = await Promise.all([
+            provider.InternalRunView(sf1, user),
+            provider.InternalRunView(sf2, user),
+        ]);
+        expect(sfRes1.Success).toBe(true);
+        expect(sfRes2.Success).toBe(true);
+        expect(provider.ExecutedSQL.some((s) => s.includes('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'))).toBe(true);
+        expect(provider.ExecutedSQL.some((s) => s.includes('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))).toBe(true);
 
         // 3. Aggregates
         provider.ExecutedSQL = [];

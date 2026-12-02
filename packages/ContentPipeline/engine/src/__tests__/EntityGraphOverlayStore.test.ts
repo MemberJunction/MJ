@@ -690,6 +690,107 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         expect(store.RejectedEdgeCount).toBe(0);
     });
 
+    it('Finding 453 & 462: writes 3 initial SourcedFrom edges for a concept cited by 3 chunks under the SAME operationToken and expires token after tx', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        const edgeSaves: SaveRecord[] = [];
+        const txEvents = { commits: 0, rollbacks: 0 };
+        const conceptWithThreeChunks: SynthesizedGraphConcept = {
+            ...synthesizedConcept(),
+            Citations: [
+                { ContentItemID: CONTENT_ITEM_ID, ChunkID: '9C1E2F00-0000-4000-8000-0000000000C1', AuthorityTier: null, Excerpt: 'Chunk 1.' },
+                { ContentItemID: CONTENT_ITEM_ID, ChunkID: '9C1E2F00-0000-4000-8000-0000000000C2', AuthorityTier: null, Excerpt: 'Chunk 2.' },
+                { ContentItemID: CONTENT_ITEM_ID, ChunkID: '9C1E2F00-0000-4000-8000-0000000000C3', AuthorityTier: null, Excerpt: 'Chunk 3.' },
+            ],
+        };
+        const store = new EntityGraphOverlayStore();
+        await store.UpsertConcept(
+            GRAPH_ID,
+            conceptWithThreeChunks,
+            'Proposed',
+            runUser,
+            makeConceptProvider(saves, new Map(), { edgeSaves, txEvents }),
+        );
+        expect(txEvents).toEqual({ commits: 1, rollbacks: 0 });
+        expect(edgeSaves).toHaveLength(3);
+        const tokens = new Set(edgeSaves.map((s) => s.InitialProvToken));
+        expect(tokens.size).toBe(1);
+        expect(edgeSaves[0].InitialProvToken).toBeTruthy();
+    });
+
+    it('Finding 454: concurrent items sharing one EntityGraphOverlayStore keep isolated per-run tracking so item A finishing never clobbers item B', async () => {
+        const store = new EntityGraphOverlayStore();
+        const savesA: ConceptSaveRecord[] = [];
+        const savesB: ConceptSaveRecord[] = [];
+        const edgeSavesB: SaveRecord[] = [];
+
+        let releaseItemB!: () => void;
+        const itemBGate = new Promise<void>((resolve) => {
+            releaseItemB = resolve;
+        });
+
+        // Start item B (creates concept without citations -> stores InitialProvenanceToken & ConceptIDByName, then pauses)
+        let itemBConceptId = '';
+        const itemBWork = store.RunWithTrackingScope('item-B-run', async () => {
+            itemBConceptId = await store.UpsertConcept(
+                GRAPH_ID,
+                { ...synthesizedConcept(), Name: 'Concurrent B Concept', Citations: [] },
+                'Proposed',
+                runUser,
+                makeConceptProvider(savesB, new Map()),
+            );
+            await itemBGate;
+            // After item A has already finished and cleared its own tracking bucket, item B's
+            // concept placeholder resolution AND initial provenance token MUST still be intact!
+            const written = await store.UpsertEdges(
+                GRAPH_ID,
+                itemBConceptId,
+                [
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'concept:Concurrent B Concept',
+                        TargetEntityName: 'MJ: Content Items',
+                        TargetRecordID: CONTENT_ITEM_ID,
+                        Weight: 1.0,
+                        Confidence: 0.9,
+                        Description: 'B chunk 1',
+                    },
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        SourceEntityName: 'MJ: Graph Concepts',
+                        SourceRecordID: 'concept:Concurrent B Concept',
+                        TargetEntityName: 'MJ: Content Item Chunks',
+                        TargetRecordID: '9C1E2F00-0000-4000-8000-0000000000C8',
+                        Weight: 1.0,
+                        Confidence: 0.9,
+                        Description: 'B chunk 2',
+                    },
+                ],
+                'Proposed',
+                runUser,
+                makeProvider(edgeSavesB, []),
+            );
+            expect(written).toBe(2);
+            expect(edgeSavesB).toHaveLength(2);
+            expect(edgeSavesB[0].InitialProvToken).toBeTruthy();
+            expect(edgeSavesB[1].InitialProvToken).toBe(edgeSavesB[0].InitialProvToken);
+        });
+
+        // Run item A to completion (its finally clears ONLY item-A-run) while item B is mid-flight
+        await store.RunWithTrackingScope('item-A-run', async () => {
+            await store.UpsertConcept(
+                GRAPH_ID,
+                { ...synthesizedConcept(), Name: 'Concurrent A Concept', Citations: [] },
+                'Proposed',
+                runUser,
+                makeConceptProvider(savesA, new Map()),
+            );
+        });
+
+        releaseItemB();
+        await itemBWork;
+    });
+
     it('Finding 420 (A36): refuses run user lacking Use permission on target graph with a plain message', async () => {
         const saves: ConceptSaveRecord[] = [];
         const provider = makeConceptProvider(saves, new Map(), {

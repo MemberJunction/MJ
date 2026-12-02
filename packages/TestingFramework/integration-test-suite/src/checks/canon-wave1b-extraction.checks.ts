@@ -141,7 +141,10 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `GraphID = '${EscapeSQLString(fixture.Graph.ID)}'`, ResultType: 'simple' },
                     ctx.User,
                 );
-                AssertEqual(edgeRes.Results.length, 0, 'Zero unreturned edges may be persisted when model returned []');
+                const nonProvenanceEdges = edgeRes.Results.filter((e) => e.EdgeType !== 'SourcedFrom');
+                const provenanceEdges = edgeRes.Results.filter((e) => e.EdgeType === 'SourcedFrom');
+                AssertEqual(nonProvenanceEdges.length, 0, 'Zero unreturned model edges may be persisted when model returned []');
+                AssertEqual(provenanceEdges.length, 1, 'Initial SourcedFrom provenance edge must be persisted atomically with the extracted concept');
             } catch (err) {
                 failed = true;
                 throw err;
@@ -264,12 +267,15 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                     ctx.User,
                 );
                 Assert(offeredEntity !== undefined, `'${DESCRIBED_ENTITY_NAME}', named in the section, must be offered as a grounding target`);
-                AssertEqual(edges.Results.length, 1, 'Only the valid Describes edge persists; the reversed endpoint is rejected');
+                const modelEdges = edges.Results.filter((e) => e.EdgeType !== 'SourcedFrom');
+                const sourcedFromEdges = edges.Results.filter((e) => e.EdgeType === 'SourcedFrom');
+                AssertEqual(modelEdges.length, 1, 'Only the valid Describes edge persists; the reversed endpoint is rejected');
+                AssertEqual(sourcedFromEdges.length, 1, 'Initial SourcedFrom provenance edge must be persisted atomically with the extracted concept');
                 Assert(
-                    UUIDsEqual(edges.Results[0].SourceRecordID, offeredEntity!.RecordID) && edges.Results[0].EdgeType === 'Describes',
-                    `The persisted edge must be the entity -> concept Describes edge, got ${JSON.stringify([edges.Results[0].EdgeType, edges.Results[0].SourceRecordID, edges.Results[0].TargetRecordID])}`,
+                    UUIDsEqual(modelEdges[0].SourceRecordID, offeredEntity!.RecordID) && modelEdges[0].EdgeType === 'Describes',
+                    `The persisted edge must be the entity -> concept Describes edge, got ${JSON.stringify([modelEdges[0].EdgeType, modelEdges[0].SourceRecordID, modelEdges[0].TargetRecordID])}`,
                 );
-                AssertEqual(edges.Results[0].Status, 'Proposed', 'Edge status must remain Proposed');
+                AssertEqual(modelEdges[0].Status, 'Proposed', 'Edge status must remain Proposed');
             } catch (err) {
                 failed = true;
                 throw err;

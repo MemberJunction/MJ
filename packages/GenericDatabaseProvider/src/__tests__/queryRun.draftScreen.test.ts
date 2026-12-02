@@ -469,4 +469,67 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
             RegisterRecordChangeQueryRowFilter(null);
         }
     });
+
+    it('Finding 443: paged saved query over vwRecordChanges with denied rows reports filtered page length instead of rawTotal - pageDenied (and filters full result on in-memory pagination)', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DA';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc443-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc443-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc443-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            // 1. SQL-paged path (StartRow: 0, MaxRows: 2): raw CountSQL reports 10 rows total; page returns 1 visible + 1 denied.
+            // TotalRowCount MUST be 1 (filtered page length), NOT 9 (10 - 1) which would leak denied rows on later pages!
+            const execSpy = vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                if (/COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(executedSql)) {
+                    return [{ TotalRowCount: 10 }] as never;
+                }
+                return [
+                    { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                    { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-1' },
+                ] as never;
+            });
+
+            const pagedRes = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(pagedRes.Success).toBe(true);
+            expect(pagedRes.RowCount).toBe(1);
+            expect(pagedRes.TotalRowCount).toBe(1);
+
+            // 2. In-memory pagination path (StartRow: 1, no MaxRows): full query has 2 visible + 2 denied rows.
+            // Filtering runs on the full result before slicing, so TotalRowCount is the exact visible count (2), not 4 or 3!
+            execSpy.mockResolvedValue([
+                { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-1' },
+                { ID: 'rc-3', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-2' },
+                { ID: 'rc-4', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-2' },
+            ] as never);
+
+            const inMemRes = await provider.Run({ QueryID: 'q-1', StartRow: 1 }, uiUser);
+            expect(inMemRes.Success).toBe(true);
+            expect(inMemRes.RowCount).toBe(1);
+            expect(inMemRes.TotalRowCount).toBe(2);
+            expect((inMemRes.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual(['rc-3']);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
 });
