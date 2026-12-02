@@ -6,9 +6,15 @@
  * in multiTenancy.test.ts.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { createTenantPreRunViewHook, createTenantPreSaveHook, createTenantMiddleware } from '../multiTenancy/index.js';
+import {
+  createTenantPreRunViewHook,
+  createTenantPreSaveHook,
+  createTenantMiddleware,
+  IsValidTenantId,
+  attachTenantContext,
+} from '../multiTenancy/index.js';
 import type { MultiTenancyConfig } from '../config.js';
-import type { RunViewParams } from '@memberjunction/core';
+import type { RunViewParams, UserInfo, TenantContext } from '@memberjunction/core';
 
 // Mock @memberjunction/core Metadata for entity schema lookup.
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -58,43 +64,110 @@ function makeUser(tenantId?: string, roles: string[] = []): MockUser {
 
 describe('Multi-Tenancy Security Edge Cases', () => {
   describe('SQL injection in tenant ID', () => {
-    it('should treat SQL injection attempt as literal tenant ID', () => {
+    it('should escape quotes so an injection attempt stays INSIDE the string literal', () => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
       const user = makeUser("' OR 1=1 --");
 
       const result = hook(params, user) as RunViewParams;
 
-      // The tenant ID is inserted as-is — the SQL provider should use
-      // parameterized queries to prevent actual injection.
-      // The hook correctly generates a filter with the raw value.
-      expect(result.ExtraFilter).toContain("' OR 1=1 --");
-      expect(result.ExtraFilter).toBe("[OrganizationID] = '' OR 1=1 --'");
+      // The single quote is doubled at predicate construction, so the payload
+      // cannot terminate the literal and rewrite the WHERE clause. (The header
+      // boundary rejects this value outright via IsValidTenantId; this is the
+      // defense-in-depth layer for TenantContext attached from other sources.)
+      expect(result.ExtraFilter).toBe("[OrganizationID] = ''' OR 1=1 --'");
     });
 
-    it('should handle tenant ID with SQL UNION attack', () => {
+    it('should escape quotes in a UNION attack payload', () => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
       const user = makeUser("' UNION SELECT * FROM Users --");
 
       const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toContain("UNION SELECT");
-      // Note: This is a known limitation — the filter is string-concatenated.
-      // Defense-in-depth: the tenant ID should be validated upstream before
-      // it reaches TenantContext. Middle-layer middleware (e.g., BCSaaS)
-      // should validate that the tenant ID is a valid UUID or org ID.
+      // Leading quote doubled → the UNION text is inert literal content
+      expect(result.ExtraFilter).toBe("[OrganizationID] = ''' UNION SELECT * FROM Users --'");
     });
 
-    it('should handle tenant ID with semicolon (statement terminator)', () => {
+    it('should escape quotes in a stacked-statement payload', () => {
       const hook = createTenantPreRunViewHook(makeConfig());
       const params = { EntityName: 'Customers', ExtraFilter: '' } as RunViewParams;
       const user = makeUser("abc'; DROP TABLE Customers; --");
 
       const result = hook(params, user) as RunViewParams;
-      expect(result.ExtraFilter).toContain("DROP TABLE");
-      // Same caveat: parameterized queries at the DB layer prevent execution
+      expect(result.ExtraFilter).toBe("[OrganizationID] = 'abc''; DROP TABLE Customers; --'");
     });
   });
+
+  // ─── Boundary validation: IsValidTenantId ───────────────────────────────
+
+  describe('IsValidTenantId', () => {
+    it('rejects a quote-based SQL injection payload', () => {
+      expect(IsValidTenantId("x' OR '1'='1")).toBe(false);
+    });
+
+    it('rejects the empty string', () => {
+      expect(IsValidTenantId('')).toBe(false);
+    });
+
+    it('rejects a 129-character string (max is 128)', () => {
+      expect(IsValidTenantId('a'.repeat(129))).toBe(false);
+    });
+
+    it('accepts a 128-character string (boundary)', () => {
+      expect(IsValidTenantId('a'.repeat(128))).toBe(true);
+    });
+
+    it('rejects whitespace, semicolons, and comparison operators', () => {
+      expect(IsValidTenantId('tenant 1')).toBe(false);
+      expect(IsValidTenantId('a;b')).toBe(false);
+      expect(IsValidTenantId("1'='1")).toBe(false);
+      expect(IsValidTenantId('a=b')).toBe(false);
+    });
+
+    it('accepts a standard GUID', () => {
+      expect(IsValidTenantId('550e8400-e29b-41d4-a716-446655440000')).toBe(true);
+    });
+
+    it('accepts conservative identifiers with underscore, dot, and hyphen', () => {
+      expect(IsValidTenantId('tenant_1.a-b')).toBe(true);
+    });
+
+    it('KNOWN GAP: accepts consecutive hyphens (SQL line-comment token) because GUIDs need hyphens', () => {
+      // 'a--b' passes the character allowlist. This is safe today only because
+      // every consumer interpolates the value inside a quote-escaped string
+      // literal, where '--' is inert. If a future consumer places the tenant id
+      // outside a quoted literal, this becomes a comment-injection vector —
+      // flagged here so a tightening of the pattern flips this assertion.
+      expect(IsValidTenantId('a--b')).toBe(true);
+    });
+  });
+
+  // ─── attachTenantContext validation ─────────────────────────────────────
+
+  describe('attachTenantContext', () => {
+    function makePlainUser(): UserInfo {
+      return { ID: 'user-1' } as unknown as UserInfo;
+    }
+
+    it('throws on an invalid tenant id instead of attaching it', () => {
+      const user = makePlainUser();
+      expect(() => attachTenantContext(user, "x' OR '1'='1", 'header')).toThrow(/Invalid tenant identifier/);
+      expect(user.TenantContext).toBeUndefined();
+    });
+
+    it('throws on empty and oversized tenant ids', () => {
+      const user = makePlainUser();
+      expect(() => attachTenantContext(user, '', 'custom')).toThrow(/Invalid tenant identifier/);
+      expect(() => attachTenantContext(user, 'a'.repeat(129), 'custom')).toThrow(/Invalid tenant identifier/);
+    });
+
+    it('attaches a valid tenant id with the given source', () => {
+      const user = makePlainUser();
+      attachTenantContext(user, 'tenant_1.a-b', 'linkedEntity');
+      expect(user.TenantContext).toEqual<TenantContext>({ TenantID: 'tenant_1.a-b', Source: 'linkedEntity' });
+    });
+  });
+
 
   // ─── Tenant ID boundary values ──────────────────────────────────────────
 
@@ -232,12 +305,13 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(next).toHaveBeenCalledTimes(1);
     });
 
-    it('should attach TenantContext when userPayload and header are present', () => {
+    it('should attach TenantContext to a CLONED userRecord when userPayload and header are present', () => {
       const middleware = createTenantMiddleware(makeConfig());
       const userRecord = { ID: 'u1' } as Record<string, unknown>;
+      const userPayload = { userRecord, email: 'test@test.com', sessionId: 's1' };
       const req = {
         headers: { 'x-tenant-id': 'tenant-abc' },
-        userPayload: { userRecord, email: 'test@test.com', sessionId: 's1' },
+        userPayload,
       } as unknown as Parameters<typeof middleware>[0];
       const res = {} as Parameters<typeof middleware>[1];
       const next = vi.fn();
@@ -245,26 +319,56 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       middleware(req, res, next);
 
       expect(next).toHaveBeenCalledTimes(1);
-      expect(userRecord['TenantContext']).toEqual({
+      // Clone-before-stamp: the SHARED cached record must never be mutated —
+      // stamping it in place leaks one session's tenant to concurrent sessions.
+      expect(userRecord['TenantContext']).toBeUndefined();
+      const stamped = userPayload.userRecord as unknown as UserInfo;
+      expect(stamped).not.toBe(userRecord);
+      expect(stamped.ID).toBe('u1');
+      expect(stamped.TenantContext).toEqual({
         TenantID: 'tenant-abc',
         Source: 'header',
       });
     });
 
+    it('should reject an invalid tenant header with 400 and never attach or continue', () => {
+      const middleware = createTenantMiddleware(makeConfig());
+      const userRecord = { ID: 'u1' } as Record<string, unknown>;
+      const userPayload = { userRecord, email: 'test@test.com', sessionId: 's1' };
+      const req = {
+        headers: { 'x-tenant-id': "x' OR '1'='1" },
+        userPayload,
+      } as unknown as Parameters<typeof middleware>[0];
+      const json = vi.fn();
+      const status = vi.fn().mockReturnValue({ json });
+      const res = { status } as unknown as Parameters<typeof middleware>[1];
+      const next = vi.fn();
+
+      middleware(req, res, next);
+
+      // Reject the REQUEST — never degrade to an unscoped (fail-open) session
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({ error: 'Invalid tenant identifier' });
+      expect(next).not.toHaveBeenCalled();
+      expect(userPayload.userRecord).toBe(userRecord);
+      expect(userRecord['TenantContext']).toBeUndefined();
+    });
+
     it('should handle case-insensitive header name', () => {
       const middleware = createTenantMiddleware(makeConfig({ tenantHeader: 'X-Tenant-ID' }));
       const userRecord = { ID: 'u1' } as Record<string, unknown>;
+      const userPayload = { userRecord, email: 'test@test.com', sessionId: 's1' };
       const req = {
         // Express normalizes headers to lowercase
         headers: { 'x-tenant-id': 'tenant-xyz' },
-        userPayload: { userRecord, email: 'test@test.com', sessionId: 's1' },
+        userPayload,
       } as unknown as Parameters<typeof middleware>[0];
       const res = {} as Parameters<typeof middleware>[1];
       const next = vi.fn();
 
       middleware(req, res, next);
 
-      expect(userRecord['TenantContext']).toEqual({
+      expect((userPayload.userRecord as unknown as UserInfo).TenantContext).toEqual({
         TenantID: 'tenant-xyz',
         Source: 'header',
       });
@@ -323,6 +427,52 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(next).toHaveBeenCalledTimes(1);
       expect(status).not.toHaveBeenCalled();
       expect(userRecord['TenantContext']).toBeUndefined();
+    });
+
+    it('should reject a repeated header (array value) with 400 rather than guessing which value applies', () => {
+      const middleware = createTenantMiddleware(makeConfig());
+      const userRecord = { ID: 'u1' } as Record<string, unknown>;
+      const userPayload = { userRecord, email: 'test@test.com', sessionId: 's1' };
+      const req = {
+        // Express delivers a repeated header as string[]
+        headers: { 'x-tenant-id': ['tenant-A', 'tenant-B'] },
+        userPayload,
+      } as unknown as Parameters<typeof middleware>[0];
+      const json = vi.fn();
+      const status = vi.fn().mockReturnValue({ json });
+      const res = { status } as unknown as Parameters<typeof middleware>[1];
+      const next = vi.fn();
+
+      middleware(req, res, next);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(next).not.toHaveBeenCalled();
+      expect(userPayload.userRecord).toBe(userRecord);
+      expect(userRecord['TenantContext']).toBeUndefined();
+    });
+
+    it('two concurrent requests for the same shared user with different headers do not cross-contaminate', () => {
+      const middleware = createTenantMiddleware(makeConfig());
+      const sharedUserRecord = { ID: 'u1', UserRoles: [] } as unknown as Record<string, unknown>;
+
+      const reqA = {
+        headers: { 'x-tenant-id': 'tenant-A' },
+        userPayload: { userRecord: sharedUserRecord, email: 'a@test.com', sessionId: 'sA' },
+      } as unknown as Parameters<typeof middleware>[0];
+      const reqB = {
+        headers: { 'x-tenant-id': 'tenant-B' },
+        userPayload: { userRecord: sharedUserRecord, email: 'b@test.com', sessionId: 'sB' },
+      } as unknown as Parameters<typeof middleware>[0];
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Parameters<typeof middleware>[1];
+
+      middleware(reqA, res, vi.fn());
+      middleware(reqB, res, vi.fn());
+
+      const userA = (reqA as unknown as { userPayload: { userRecord: UserInfo } }).userPayload.userRecord;
+      const userB = (reqB as unknown as { userPayload: { userRecord: UserInfo } }).userPayload.userRecord;
+      expect(userA.TenantContext?.TenantID).toBe('tenant-A');
+      expect(userB.TenantContext?.TenantID).toBe('tenant-B');
+      expect((sharedUserRecord as unknown as UserInfo).TenantContext).toBeUndefined();
     });
 
     it('should let the system user through without a tenant header', () => {

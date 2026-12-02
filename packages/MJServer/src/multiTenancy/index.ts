@@ -14,6 +14,22 @@ import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@mem
 import { IsBalancedSQLFragment } from '@memberjunction/sql-parser';
 import type { MultiTenancyConfig } from '../config.js';
 import type { UserPayload } from '../types.js';
+import { CloneUserForSessionContext } from '../auth/sessionUserClone.js';
+
+/**
+ * Allowlist for tenant identifiers arriving from a request header: GUIDs and
+ * conservative identifiers only. Anything else is rejected AT THE BOUNDARY with
+ * a 400 — never silently dropped, because a dropped tenant header degrades to an
+ * UNSCOPED session, which is the fail-open case validation exists to prevent.
+ * Escaping at predicate construction is defense in depth behind this, not a
+ * substitute.
+ */
+const TENANT_ID_PATTERN = /^[A-Za-z0-9_.\-]{1,128}$/;
+
+/** True when the value is acceptable as a tenant identifier. Exported for tests. */
+export function IsValidTenantId(tenantId: string): boolean {
+  return TENANT_ID_PATTERN.test(tenantId);
+}
 
 /** Custom tenant context extractor signature */
 export type TenantContextExtractor = (
@@ -42,7 +58,14 @@ export function createTenantMiddleware(config: MultiTenancyConfig): RequestHandl
     }
 
     if (config.contextSource === 'header') {
-      const tenantId = req.headers[config.tenantHeader.toLowerCase()] as string | undefined;
+      const rawHeader = req.headers[config.tenantHeader.toLowerCase()];
+      // A repeated header arrives as string[] — ambiguous which value is authoritative, so
+      // reject rather than silently pick one.
+      if (Array.isArray(rawHeader)) {
+        res.status(400).json({ error: `Malformed ${config.tenantHeader} header: expected a single value.` });
+        return;
+      }
+      const tenantId = rawHeader;
       if (!tenantId) {
         // An ABSENT header is a fail-open case: the tenant hooks treat a user with no
         // TenantContext as unscoped, so a client that simply omits the header would see every
@@ -59,7 +82,17 @@ export function createTenantMiddleware(config: MultiTenancyConfig): RequestHandl
         });
         return;
       }
-      attachTenantContext(userPayload.userRecord as UserInfo, tenantId, 'header');
+      if (!IsValidTenantId(tenantId)) {
+        // Reject the REQUEST, never degrade to an unscoped session.
+        res.status(400).json({ error: 'Invalid tenant identifier' });
+        return;
+      }
+      // Clone before stamping: userRecord is very often the SHARED UserCache
+      // instance, and stamping it in place races concurrent requests for the
+      // same user (one request's tenant becomes another's, same-instant).
+      const sessionUser = CloneUserForSessionContext(userPayload.userRecord as UserInfo);
+      attachTenantContext(sessionUser, tenantId, 'header');
+      userPayload.userRecord = sessionUser;
     }
     next();
   };
@@ -74,6 +107,9 @@ export function attachTenantContext(
   tenantId: string,
   source: TenantContext['Source']
 ): void {
+  if (!IsValidTenantId(tenantId)) {
+    throw new Error(`Invalid tenant identifier (must match ${TENANT_ID_PATTERN})`);
+  }
   user.TenantContext = { TenantID: tenantId, Source: source };
 }
 
@@ -155,7 +191,10 @@ export function createTenantPreRunViewHook(config: MultiTenancyConfig): PreRunVi
 
     // Determine which column holds the tenant ID
     const tenantColumn = config.entityColumnMappings[entityName] ?? config.defaultTenantColumn;
-    const tenantFilter = `[${tenantColumn}] = '${contextUser.TenantContext.TenantID}'`;
+    // Escape the value at construction even though the boundary validated it —
+    // defense in depth for callers that attach TenantContext from other sources.
+    const safeTenantId = contextUser.TenantContext.TenantID.replace(/'/g, "''");
+    const tenantFilter = `[${tenantColumn}] = '${safeTenantId}'`;
 
     // Inject the tenant filter
     if (params.ExtraFilter && typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0) {
