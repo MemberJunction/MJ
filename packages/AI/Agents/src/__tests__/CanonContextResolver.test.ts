@@ -26,6 +26,7 @@ import { UUIDMap } from '@memberjunction/global';
 import { AgentPromptContextAndDiscoveryHelper } from '../helpers/prompt/AgentPromptContextAndDiscoveryHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../canon/CanonGovernanceRequestHelpers';
+import { SanitizeStructuralEdgesForPrincipals } from '../canon/CanonContextTelemetry';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import {
     AssembleCanonContextPrompt,
@@ -1729,6 +1730,90 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             const citedStructural = savedItems.filter((r) => r.EventType === 'Cited' && r.ItemEntityID === entitiesEntityId);
             expect(citedStructural).toHaveLength(1);
             expect(citedStructural[0].ItemRecordID).toBe(ordersEntityId);
+        });
+
+        it('Finding 575: absent or partial metadata provider never fails Resolve or SanitizeStructuralEdgesForPrincipals and omits edge descriptions fail-closed', async () => {
+            const reader = makeUser('55555555-4444-4555-8555-555555555555', 'Providerless Reader');
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const entitiesEntityId = '99999999-0000-4000-8000-000000000001';
+            const ordersEntityId = '99999999-0000-4000-8000-000000000010';
+            const customersEntityId = '99999999-0000-4000-8000-000000000011';
+
+            // 1. Direct SanitizeStructuralEdgesForPrincipals with undefined provider: empty returns [], non-empty strips Description fail-closed
+            expect(SanitizeStructuralEdgesForPrincipals([], [reader], undefined)).toEqual([]);
+            const sanitized = SanitizeStructuralEdgesForPrincipals(
+                [
+                    {
+                        ID: 'e-stored-575',
+                        GraphName: 'MJ Canon',
+                        TypeName: 'RelatedTo',
+                        IsDirected: false,
+                        Weight: 0.8,
+                        Description: 'STORED_DESC_MUST_OMIT_WITHOUT_PROVIDER',
+                        Attributes: null,
+                        Origin: 'Declared',
+                        Status: 'Approved',
+                        Confidence: 0.9,
+                        Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId },
+                        Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId },
+                    },
+                ],
+                [reader],
+                undefined,
+            );
+            expect(sanitized).toHaveLength(1);
+            expect(sanitized[0].Description).toBeNull();
+
+            // 2. End-to-end CanonContextResolver.Resolve when GraphEngine.ProviderToUse and Metadata.Provider are undefined
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(undefined as unknown as IMetadataProvider);
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({
+                Nodes: [],
+                Edges: [
+                    {
+                        ID: 'e-stored-575-resolve',
+                        GraphName: 'MJ Canon',
+                        TypeName: 'RelatedTo',
+                        IsDirected: false,
+                        Weight: 0.8,
+                        Description: 'SHOULD_BE_OMITTED_WITHOUT_PROVIDER',
+                        Attributes: null,
+                        Origin: 'Declared',
+                        Status: 'Approved',
+                        Confidence: 0.9,
+                        Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId },
+                        Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId },
+                    },
+                ],
+            });
+            const resolver = new CanonContextResolver();
+            // 2a. Exact GetGraphContextAction path (Question only, no Seeds, undefined provider) -> succeeds cleanly
+            const questionOnlyRes = await resolver.Resolve({
+                Question: 'Open AR',
+                AgentRunID: 'run-575-q',
+                EmitGapAlerts: true,
+                ContextUser: reader,
+            });
+            expect(questionOnlyRes.BudgetStats).toBeDefined();
+            expect(Array.isArray(questionOnlyRes.BudgetStats.CapsHit)).toBe(true);
+
+            // 2b. Seeded Subgraph path with undefined provider -> succeeds without throwing, fails closed on
+            //     unverified structural nodes/edges (zero leakage of edge Description into PromptText)
+            const seededRes = await resolver.Resolve({
+                Seeds: [{ EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }],
+                AgentRunID: 'run-575-s',
+                EmitGapAlerts: true,
+                ContextUser: reader,
+            });
+            expect(seededRes.BudgetStats).toBeDefined();
+            expect(seededRes.StructuralNodes).toEqual([]);
+            expect(seededRes.StructuralEdges).toEqual([]);
+            expect(seededRes.PromptText).not.toContain('SHOULD_BE_OMITTED_WITHOUT_PROVIDER');
         });
     });
 });

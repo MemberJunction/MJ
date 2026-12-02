@@ -75,18 +75,22 @@ const ENTITY_FIELDS_ENTITY_NAME = 'MJ: Entity Fields';
 export function SanitizeStructuralEdgesForPrincipals(
     edges: readonly GraphEdgeView[],
     principals: readonly UserInfo[],
-    provider: IMetadataProvider,
+    provider: IMetadataProvider | null | undefined,
 ): CanonStructuralEdgeItem[] {
-    const graphEdgesEntity = provider.EntityByName(GRAPH_EDGES_ENTITY);
+    if (edges.length === 0) {
+        return [];
+    }
+    const hasEntityByName = typeof provider?.EntityByName === 'function';
+    const graphEdgesEntity = hasEntityByName ? provider.EntityByName(GRAPH_EDGES_ENTITY) : undefined;
     const canReadStoredEdgeDesc = graphEdgesEntity ? IsFieldReadableByAll(graphEdgesEntity, 'Description', principals) : false;
-    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY_NAME);
+    const entitiesEntity = hasEntityByName ? provider.EntityByName(ENTITIES_ENTITY_NAME) : undefined;
     const canReadEntitiesName = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Name', principals) : false;
-    const entityFieldsEntity = provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME);
+    const entityFieldsEntity = hasEntityByName ? provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME) : undefined;
     const canReadEntityFieldsName = entityFieldsEntity ? IsFieldReadableByAll(entityFieldsEntity, 'Name', principals) : false;
-    const entitiesById = IndexByUUID(provider.Entities ?? []);
+    const entitiesById = IndexByUUID(provider?.Entities ?? []);
 
     const resolveEntity = (entityId: string): ReturnType<IMetadataProvider['EntityByID']> =>
-        provider.EntityByID?.(entityId) ?? entitiesById.Get(entityId);
+        provider?.EntityByID?.(entityId) ?? entitiesById.Get(entityId);
 
     const hasReadableRealField = (
         entity: ReturnType<IMetadataProvider['EntityByID']>,
@@ -174,7 +178,7 @@ export async function PersistCanonContextItems(
         return [];
     }
     const provider = params.Provider ?? Metadata.Provider;
-    if (!provider || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+    if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         return [];
     }
     const writer = await resolveTelemetryWriter(provider, params.ContextUser);
@@ -433,7 +437,7 @@ export async function RecordCitedCanonConcepts(
     const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
     const provider = params.Provider ?? Metadata.Provider;
     const hasAnyCited = citedIds.length > 0 || citedStructuralNodes.length > 0;
-    if (hasRunOrSession && hasAnyCited && provider && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+    if (hasRunOrSession && hasAnyCited && provider && typeof provider.EntityByName === 'function' && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         const writer = await resolveTelemetryWriter(provider, params.ContextUser);
         const citationSource = params.CitationSource ?? 'Agent Response';
         for (let i = 0; i < citedIds.length; i++) {
@@ -531,7 +535,7 @@ export async function EmitCanonGapAlerts(params: EmitGapAlertsParams): Promise<s
         return [];
     }
     const provider = params.Provider ?? Metadata.Provider;
-    if (!provider || !provider.EntityByName(AUDIT_LOGS_ENTITY)) {
+    if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName(AUDIT_LOGS_ENTITY)) {
         return [];
     }
 

@@ -562,7 +562,7 @@ export class CanonContextResolver {
         readonly provider: IMetadataProvider;
         readonly withheldSink: CanonWithheldConceptTrace[];
     }): Promise<CanonResolvedConceptItem[]> {
-        if (input.entries.length === 0) {
+        if (input.entries.length === 0 || !input.provider || typeof input.provider.EntityByName !== 'function') {
             return [];
         }
         const conceptEntity = input.provider.EntityByName(GRAPH_CONCEPTS_ENTITY);
@@ -837,7 +837,7 @@ export class CanonContextResolver {
         readonly provider: IMetadataProvider;
     }): Promise<CanonStructuralNodeItem[]> {
         const candidates = input.nodes.filter((n) => n.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER && !n.IsRedacted);
-        if (candidates.length === 0) return [];
+        if (candidates.length === 0 || !input.provider || typeof input.provider.EntityByName !== 'function') return [];
         const refs: GraphNodeRef[] = candidates.map((n) => ({
             EntityName: n.EntityName,
             EntityID: n.EntityID ?? input.provider.EntityByName(n.EntityName)?.ID,
@@ -925,9 +925,10 @@ function findWholePhraseSpans(haystackLower: string, needleLower: string): Array
  */
 function matchVisibleEntitySeedsFromQuestion(
     question: string,
-    provider: IMetadataProvider,
+    provider: IMetadataProvider | null | undefined,
     principals: readonly UserInfo[],
 ): GraphNodeRef[] {
+    if (!provider || typeof provider.EntityByName !== 'function') return [];
     const qLower = question.slice(0, MAX_ENTITY_MATCH_QUESTION_LENGTH).toLowerCase();
     const entities = provider.Entities ?? [];
     if (qLower.trim().length < MIN_ENTITY_MATCH_LENGTH || entities.length === 0) return [];
