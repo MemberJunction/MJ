@@ -309,14 +309,16 @@ function isAnonymousConversationAccessAllowed(
     // only when the principal positively resolves at least one non-Widget-Guest role (e.g. UI).
     // Blank or unresolved role entries fail closed.
     const roles = user.UserRoles ?? [];
+    const roleNamesById = new Map<string, string>();
+    for (const r of provider.Roles ?? []) {
+        if (r.ID && r.Name) {
+            roleNamesById.set(NormalizeUUID(r.ID), r.Name);
+        }
+    }
     const hasNonWidgetGuestRole = roles.some((ur) => {
         const withOptionalRoleName = ur as UserRoleInfo & { RoleName?: string };
-        const resolvedName = (
-            ur.Role ||
-            withOptionalRoleName.RoleName ||
-            provider.Roles?.find((r) => UUIDsEqual(r.ID, ur.RoleID))?.Name ||
-            ''
-        )
+        const lookupName = ur.RoleID ? roleNamesById.get(NormalizeUUID(ur.RoleID)) : undefined;
+        const resolvedName = (ur.Role || withOptionalRoleName.RoleName || lookupName || '')
             .trim()
             .toLowerCase();
         return resolvedName.length > 0 && resolvedName !== 'widget guest';
