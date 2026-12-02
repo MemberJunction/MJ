@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generate as generateCss, parse as parseCss, walk as walkCss } from 'css-tree';
 import { describe, expect, it } from 'vitest';
 import { BuildComponentCatalog, RunGateG5CssParser } from '../catalog/index.js';
 
@@ -19,6 +20,63 @@ describe('Gate G5 CSS AST parser and token lint', () => {
     });
     expect(result.Violations).toEqual([]);
     expect(result.Passed).toBe(true);
+  });
+
+  it('uses transparent outline + outline-offset (never outline: none) on all 5 interactive :focus-visible rules and disables transitions under prefers-reduced-motion: reduce', () => {
+    const ast = parseCss(primitivesCss);
+    const focusRules: Array<{ selector: string; outline: string; outlineOffset: string }> = [];
+    const outlineNoneRules: string[] = [];
+    let reducedMotionRuleText = '';
+
+    walkCss(ast, (node) => {
+      if (node.type === 'Rule') {
+        const selector = generateCss(node.prelude);
+        let outline = '';
+        let outlineOffset = '';
+        let hasFocusDecl = false;
+        for (const child of node.block.children) {
+          if (child.type === 'Declaration') {
+            const val = generateCss(child.value).trim();
+            if (child.property === 'outline') {
+              outline = val;
+              hasFocusDecl = true;
+              if (val === 'none') {
+                outlineNoneRules.push(selector);
+              }
+            }
+            if (child.property === 'outline-offset') {
+              outlineOffset = val;
+            }
+          }
+        }
+        if (selector.includes(':focus-visible') && hasFocusDecl) {
+          focusRules.push({ selector, outline, outlineOffset });
+        }
+      }
+      if (node.type === 'Atrule' && node.name === 'media' && node.prelude) {
+        const prelude = generateCss(node.prelude);
+        if (prelude.includes('prefers-reduced-motion') && prelude.includes('reduce') && node.block) {
+          reducedMotionRuleText = generateCss(node.block);
+        }
+      }
+    });
+
+    expect(outlineNoneRules).toEqual([]);
+    expect(focusRules.map((r) => r.selector)).toEqual([
+      '.mj-surface:focus-visible',
+      '.mj-row:focus-visible',
+      '.mj-badge-interactive:focus-visible',
+      '.mj-card:focus-visible',
+      '.mj-stat-tile:focus-visible',
+    ]);
+    for (const rule of focusRules) {
+      expect(rule.outline).toContain('transparent');
+      expect(rule.outlineOffset).toBe('2px');
+    }
+    expect(reducedMotionRuleText).toContain('transition:none');
+    for (const cls of ['.mj-surface', '.mj-row', '.mj-badge', '.mj-card', '.mj-stat-tile']) {
+      expect(reducedMotionRuleText).toContain(cls);
+    }
   });
 
   it('rejects hardcoded hex, rgb(), and hsl() color literals', () => {
