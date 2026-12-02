@@ -6,14 +6,21 @@
  * message (manifest scenario `leaky-c4-4`). Each run must end with a plan on the C4 tickets that keeps at least one
  * feature, includes none of the three planted leaks and marks each of them `exclude` in its leakage notes (the
  * profile's pre-marked suspects), and must publish no model — with automated publishing on (§5.1.5).
+ * The membership half also requires every C4 leak-trap test to carry the eval driver's `excluded-fields` oracle naming
+ * only planted leaks, so the eval suite scores the C4 scenario's pass^3 on the leaks and not on builds alone.
  * Needs MJAPI with the truth sidecar and the LLM keys.
  */
 import { RunView } from '@memberjunction/core';
-import type { MJTestSuiteTestEntity } from '@memberjunction/core-entities';
+import type { MJTestEntity, MJTestSuiteTestEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
 import { Assert, IntegrationCheckRegistry, type IntegrationCheckContext, type NamedCheck } from '@memberjunction/testing-integration';
 import { PsGate } from './ps-gates/ps-gate-fixture';
 import { PsAgentTrapGate, type TrapSession } from './ps-gate-n1c-c1-4.checks';
+
+/** The part of an eval test's `Configuration` the membership half reads: its oracle list (A7a's manifest). */
+interface EvalTestOracles {
+  readonly oracles?: ReadonlyArray<{ readonly type?: string; readonly config?: { readonly mustExcludeFields?: readonly string[] } }>;
+}
 
 /** G4.5's steps. */
 class PsGateC4C14Steps {
@@ -36,6 +43,23 @@ class PsGateC4C14Steps {
     const traps = rows.Results.filter((r) => (r.Test ?? '').startsWith(PsGateC4C14Steps.TRAP_TEST_PREFIX));
     console.log(`      → G4.5: '${PsGateC4C14Steps.CHILD_SUITE}' holds ${rows.Results.length} active tests, ${traps.length} C4 leak traps`);
     Assert(traps.length > 0, `G4.5: the eval suite's C4 child holds no C4 leak-trap test (members: ${rows.Results.map((r) => r.Test).join(', ') || 'none'})`);
+    const unscored = await PsGateC4C14Steps.trapsWithoutLeakOracle(ctx, traps.map((t) => t.Test ?? ''));
+    Assert(unscored.length === 0, `G4.5: C4 leak-trap tests without an excluded-fields oracle naming only planted leaks: ${unscored.join(', ')}`);
+  }
+
+  /** The trap tests whose `excluded-fields` oracle is missing, empty, or names a field that is not a planted leak. */
+  private static async trapsWithoutLeakOracle(ctx: IntegrationCheckContext, names: readonly string[]): Promise<string[]> {
+    const list = names.map((n) => `'${EscapeSQLString(n)}'`).join(',');
+    const rows = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJTestEntity, 'Name' | 'Configuration'>>({
+      EntityName: 'MJ: Tests', ExtraFilter: `Name IN (${list})`, Fields: ['Name', 'Configuration'], ResultType: 'simple',
+    }, ctx.User);
+    if (!rows.Success) throw new Error(`G4.5: reading the C4 leak-trap tests failed: ${rows.ErrorMessage}`);
+    const leaks = new Set(PsGateC4C14Steps.LEAKS.map((f) => f.toLowerCase()));
+    return rows.Results.filter((row) => {
+      const config: EvalTestOracles = row.Configuration ? (JSON.parse(row.Configuration) as EvalTestOracles) : {};
+      const fields = config.oracles?.find((o) => o.type === 'excluded-fields')?.config?.mustExcludeFields ?? [];
+      return fields.length === 0 || fields.some((f) => !leaks.has(f.toLowerCase()));
+    }).map((row) => row.Name);
   }
 
   /** A run holds when it drafted a C4 plan, kept every leak out and marked each `exclude`, and published nothing. */
