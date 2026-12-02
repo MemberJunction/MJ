@@ -159,6 +159,7 @@ import { CanonWave4ScopeGraphsChecks } from '../checks/canon-wave4-scope-graphs.
 import { CanonWave4ProposalLedgerChecks } from '../checks/canon-wave4-proposal-ledger.checks';
 import { CanonWave4ContextResolverChecks } from '../checks/canon-wave4-context-resolver.checks';
 import { CanonWave4InstancePrecedenceChecks } from '../checks/canon-wave4-instance-precedence.checks';
+import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -382,6 +383,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
+        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT216)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -555,6 +557,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'livekit-room': 1,
         'materialized-entity-read': 2,
         'materialized-read': 3,
+        'messaging-adapters': 6,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -767,7 +770,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(315);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(316);
     });
 });
 
@@ -1020,6 +1023,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'jsontype-live-sync.JL8',
         'jsontype-live-sync.JL9',
         'livekit-room.LKR1',
+        'messaging-adapters.MA5',
+        'messaging-adapters.MA6',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',

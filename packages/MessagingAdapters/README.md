@@ -134,6 +134,9 @@ LoadMessagingAdapters();
 |---------|------|---------|-------------|
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
+| `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this bot may route to (intersected with per-user RBAC) |
+| `ConversationIdleTimeoutMs` | `number` | `14400000` | Inactivity timeout (ms) before starting a fresh MJ conversation (4h default; `0` disables) |
 | `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
 | `SigningSecret` | `string` | — | Slack signing secret for webhook verification |
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
@@ -146,7 +149,8 @@ LoadMessagingAdapters();
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot Service App Password (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Entra ID (Azure AD) Tenant ID — required for Teams sender resolution on all app types (or set `AllowedTenantIDs`) |
+| `AllowedTenantIDs` | `string[]` | — | Additional trusted Entra tenant IDs for multi-tenant Teams deployments (Teams only) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
 
 ## Exported Utilities
