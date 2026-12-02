@@ -462,6 +462,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           // 'launcher' | 'compact' | 'auto' — invalid/absent values fall back
           // to 'auto' (compact under a handful of apps, launcher otherwise)
           appSwitcherStyle: rawStyle === 'launcher' || rawStyle === 'compact' ? rawStyle : 'auto',
+          // No Instance Config key: each application opts in with its TopNavLocation.
+          navBarApps: true,
           appNav: engine.GetBoolean('Shell.AppNav.Enabled', true),
           // The same key explorer-app read directly before the overlay went through the policy;
           // explorer-app now reads the resolved bit from ChromeFlags.
@@ -604,6 +606,13 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   /** Instance Config presentation style for the app switcher (launcher/compact/auto). */
   get AppSwitcherStyle(): AppSwitcherStyle {
       return this.chromeFlags.appSwitcherStyle;
+  }
+  /**
+   * Gate for the header app buttons (apps placed by `TopNavLocation`). Independent of
+   * {@link ShowAppSwitcher}: a host policy may hide the switcher and keep these.
+   */
+  get ShowNavBarApps(): boolean {
+      return this.chromeFlags.navBarApps;
   }
   /** Instance Config gate for the app navigation strip (desktop and the mobile drawer). */
   get ShowAppNav(): boolean {
