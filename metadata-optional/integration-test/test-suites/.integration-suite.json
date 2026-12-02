@@ -361,6 +361,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT214 - Canon Wave 4: CanonContextResolver, Citations, Context Items, D44 Answerability and Frozen Test #7 (Slice 4.3)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "908EB2C3-1A88-4A19-94E7-E809FC43644A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"

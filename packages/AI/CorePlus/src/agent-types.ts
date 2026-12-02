@@ -2251,6 +2251,31 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
 
     /**
+     * Feature flag opting this run into the unified `CanonContextResolver` (Wave 4, Slice 4.3 / U5).
+     * **OFF (`false`) by default** so existing agent context injection behavior is unchanged until opted in.
+     */
+    useCanonContextResolver?: boolean;
+
+    /**
+     * Optional settings forwarded to `CanonContextResolver` when `useCanonContextResolver` is `true`.
+     */
+    canonContextOptions?: {
+        graphName?: string;
+        graphNames?: readonly string[];
+        includeProposed?: boolean;
+        asOfDate?: Date | string;
+        includeSynonymsInPrompt?: boolean;
+        recordRetrievedTelemetry?: boolean;
+        emitGapAlerts?: boolean;
+        maxTotalItems?: number;
+        maxTotalChars?: number;
+        maxConcepts?: number;
+        maxNotes?: number;
+        maxExamples?: number;
+        maxSearchResults?: number;
+    };
+
+    /**
      * Optional flag to convert UI markup (@{...} syntax) in user messages to plain text
      * before passing to the agent.
      *

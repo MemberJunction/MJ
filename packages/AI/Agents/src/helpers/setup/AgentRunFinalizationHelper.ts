@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
@@ -235,6 +236,28 @@ export class AgentRunFinalizationHelper {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
+            }
+
+            // D11 / D13: persist 'Cited' context items when CanonContextResolver ran and response cited concepts.
+            if (ctx.CanonContext && ctx.CanonContext.Concepts.length > 0 && finalStep.message && (_contextUser || ctx.ExecuteParams?.contextUser)) {
+                const citationUser = _contextUser ?? ctx.ExecuteParams!.contextUser;
+                try {
+                    await new CanonContextResolver().RecordCitedContextItems({
+                        ResponseText: finalStep.message,
+                        InjectedConcepts: ctx.CanonContext.Concepts,
+                        AgentRunID: ctx.AgentRun.ID,
+                        AgentSessionID: ctx.AgentRun.AgentSessionID ?? null,
+                        ConversationDetailID: ctx.AgentRun.ConversationDetailID ?? null,
+                        CitationSource: 'Agent Response',
+                        ContextUser: citationUser,
+                        Provider: ctx.ExecuteParams?.provider ?? ctx.ActiveProvider,
+                    });
+                } catch (citationErr) {
+                    LogError(
+                        `CanonContextResolver citation recording error for agent run ${ctx.AgentRun.ID} (contained): ` +
+                            `${citationErr instanceof Error ? citationErr.message : String(citationErr)}`
+                    );
+                }
             }
 
             ctx.Hooks.StartPostTurnCompaction();

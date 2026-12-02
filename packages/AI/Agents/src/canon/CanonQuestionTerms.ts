@@ -1,0 +1,157 @@
+/**
+ * @fileoverview Deterministic domain-term extraction and graph-scope/synonym parsing helpers
+ * for {@link CanonContextResolver} (Canon Wave 4, Slice 4.3 / D44 / D63).
+ *
+ * Pure and side-effect-free.
+ *
+ * @module @memberjunction/ai-agents
+ */
+
+import { GraphEngine } from '@memberjunction/core-entities';
+import { UUIDMap } from '@memberjunction/global';
+
+const QUESTION_PREFIX_PATTERNS: readonly RegExp[] = [
+    /^(?:please\s+)?(?:can|could|would)\s+you\s+(?:tell\s+me\s+about|explain|define|describe|compare|clarify|summarize|list)\s+/i,
+    /^(?:what\s+(?:is|are|does|do)\s+(?:the\s+(?:definition|meaning|policy|rule|formula)\s+(?:of|for)\s+)?)/i,
+    /^(?:how\s+(?:is|are|do|does)\s+(?:we\s+)?(?:calculate|compute|measure|define|handle|apply|use|determine)\s+)/i,
+    /^(?:explain|define|describe|compare|summarize|tell\s+me\s+about|what\s+about)\s+/i,
+];
+
+const TRAILING_NOISE_PATTERNS: readonly RegExp[] = [
+    /\s+(?:work|works|mean|means|calculated|computed|defined|measured|apply|applies|differ|differs)\s*$/i,
+    /\s+(?:in\s+(?:our|this|the)\s+(?:org|organization|company|system|canon|graph))\s*$/i,
+];
+
+const STOP_TERMS = new Set([
+    'a', 'an', 'the', 'this', 'that', 'these', 'those', 'it', 'its', 'they', 'them',
+    'we', 'our', 'us', 'you', 'your', 'i', 'me', 'my', 'what', 'which', 'who', 'whom',
+    'how', 'why', 'when', 'where', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+    'do', 'does', 'did', 'of', 'for', 'to', 'in', 'on', 'at', 'by', 'with', 'from',
+    'about', 'between', 'into', 'please', 'thanks', 'thank',
+]);
+
+/**
+ * Deterministically extracts candidate domain terms from a natural-language question for
+ * D44 per-term answerability resolution.
+ *
+ * Handles:
+ * - Quoted phrases (`"Active Member" and "Frobnitz Quotient"`)
+ * - Conjunction-separated terms (`What is Active Member and Frobnitz Quotient?`)
+ * - Single-clause questions / paraphrases (`How do we measure yearly subscription earnings?`)
+ */
+export function ExtractQuestionTerms(question: string): string[] {
+    const trimmed = question.trim();
+    if (!trimmed) {
+        return [];
+    }
+
+    const cleaned = trimmed.replace(/[?!.]+$/g, '').trim();
+    if (!cleaned) {
+        return [];
+    }
+
+    let body = cleaned;
+    for (const pattern of QUESTION_PREFIX_PATTERNS) {
+        body = body.replace(pattern, '').trim();
+    }
+    for (const pattern of TRAILING_NOISE_PATTERNS) {
+        body = body.replace(pattern, '').trim();
+    }
+    if (!body) {
+        body = cleaned;
+    }
+
+    const rawParts: string[] = [];
+    const quotedRegex = /"([^"]+)"|'([^']+)'/g;
+    let remaining = body;
+    let quoteMatch: RegExpExecArray | null;
+    while ((quoteMatch = quotedRegex.exec(body)) !== null) {
+        const inner = (quoteMatch[1] ?? quoteMatch[2] ?? '').trim();
+        if (inner.length > 0) {
+            rawParts.push(inner);
+        }
+    }
+    if (rawParts.length > 0) {
+        remaining = body.replace(quotedRegex, ',');
+    }
+
+    const splitParts = remaining
+        .split(/\s*(?:,|;|\bvs\.?\b|\bversus\b|\band\b|\bor\b)\s*/i)
+        .map((p) => p.replace(/^(?:the|a|an)\s+/i, '').trim())
+        .filter((p) => p.length > 0);
+
+    const candidates = rawParts.length > 0 ? [...rawParts, ...splitParts] : splitParts;
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const part of candidates) {
+        const normalized = part.replace(/\s+/g, ' ').trim();
+        const lower = normalized.toLowerCase();
+        if (!normalized || STOP_TERMS.has(lower) || seen.has(lower)) {
+            continue;
+        }
+        seen.add(lower);
+        deduped.push(normalized);
+    }
+
+    return deduped.length > 0 ? deduped : [cleaned];
+}
+
+/** Resolves explicit graph scope list from optional `GraphName` and `GraphNames`. */
+export function ResolveCanonGraphScope(
+    graphName: string | undefined,
+    graphNames: readonly string[] | undefined,
+): { Explicit: boolean; Names: string[] } {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw: string | undefined): void => {
+        const trimmed = raw?.trim();
+        if (!trimmed) return;
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            names.push(trimmed);
+        }
+    };
+    const explicit = graphName !== undefined || graphNames !== undefined;
+    add(graphName);
+    for (const g of graphNames ?? []) {
+        add(g);
+    }
+    return { Explicit: explicit, Names: names };
+}
+
+/** Parses concept `Synonyms` (JSON array or comma/semicolon/newline-delimited text). */
+export function ParseConceptSynonyms(raw: string | null | undefined): string[] {
+    if (!raw || !raw.trim()) {
+        return [];
+    }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+                return parsed
+                    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+                    .map((v) => v.trim());
+            }
+        } catch {
+            // Fall through to comma-separated parsing
+        }
+    }
+    return trimmed
+        .split(/[,;\n]/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+}
+
+/** Builds a `UUIDMap` from `AuthorityTierID` to evidentiary `Rank` (higher number = higher authority). */
+export function BuildAuthorityRankMap(): UUIDMap<number> {
+    const map = new UUIDMap<number>();
+    for (const tier of GraphEngine.Instance.AuthorityTiers) {
+        if (tier.ID) {
+            const rank = typeof tier.Rank === 'number' && Number.isFinite(tier.Rank) ? tier.Rank : 0;
+            map.Set(tier.ID, rank);
+        }
+    }
+    return map;
+}

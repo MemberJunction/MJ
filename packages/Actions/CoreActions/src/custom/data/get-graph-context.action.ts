@@ -1,5 +1,6 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
+import { CanonContextResolver, type CanonAnswerability } from '@memberjunction/ai-agents';
 import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
@@ -53,6 +54,8 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
     Candidates?: ConceptMatch[];
     /** Semantic coverage score in `[0, 1]` (D44) when concepts were resolved semantically. */
     CoverageScore?: number;
+    /** Structured D44 answerability returned when `UseCanonContextResolver` is enabled. */
+    Answerability?: CanonAnswerability;
 }
 
 /** Seeds resolved from the inputs, and any concepts a piece of text fitted equally well. */
@@ -225,6 +228,10 @@ export class GetGraphContextAction extends BaseAction {
 
             const options = this.buildTraversalOptions(params, effectiveAsOf);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
+            const useCanonResolver = GetGraphActionBoolean(params, 'UseCanonContextResolver', false);
+            if (useCanonResolver) {
+                return await this.runViaCanonContextResolver(params, visibleGraphNames, question, rawSeeds, options);
+            }
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
                 IncludeProposed: options.IncludeProposed === true,
@@ -618,5 +625,77 @@ export class GetGraphContextAction extends BaseAction {
             0,
             GetGraphContextAction.MAX_AUDIT_DESCRIPTION_LENGTH,
         );
+    }
+
+    /** Routes `Get Graph Context` through {@link CanonContextResolver} when `UseCanonContextResolver` is true (U5). */
+    private async runViaCanonContextResolver(
+        params: RunActionParams,
+        visibleGraphNames: readonly string[],
+        question: string | undefined,
+        rawSeeds: unknown,
+        options: GraphTraversalOptions,
+    ): Promise<GetGraphContextActionResult> {
+        const recordSeeds: GraphNodeRef[] = [];
+        for (const item of ParseGraphActionItemList(rawSeeds)) {
+            const parsed = ParseGraphRecordRef(item);
+            if (parsed) {
+                recordSeeds.push(parsed);
+            }
+        }
+        const includeSynonymsInPrompt = GetGraphActionBoolean(params, 'IncludeSynonymsInPrompt', true);
+        const resolved = await new CanonContextResolver().Resolve({
+            Question: recordSeeds.length === 0 ? question : undefined,
+            Seeds: recordSeeds.length > 0 ? recordSeeds : undefined,
+            GraphNames: visibleGraphNames,
+            MaxDepth: options.Depth,
+            MaxNodes: options.MaxNodes,
+            EdgeTypes: options.EdgeTypes,
+            IncludeProposed: options.IncludeProposed === true,
+            AsOfDate: options.AsOfDate,
+            IncludeSynonymsInPrompt: includeSynonymsInPrompt,
+            ContextUser: params.ContextUser,
+            Provider: params.Provider,
+        });
+
+        const nodeCount = resolved.Subgraph.Nodes.length;
+        const edgeCount = resolved.Subgraph.Edges.length;
+        const resolution: GetGraphContextActionResult['Resolution'] =
+            resolved.Answerability.AmbiguousTerms.length > 0
+                ? 'Ambiguous'
+                : resolved.Concepts.length > 0 || nodeCount > 0
+                  ? 'Matched'
+                  : 'NoMatch';
+
+        SetGraphActionOutput(params, 'Subgraph', resolved.Subgraph);
+        SetGraphActionOutput(params, 'PromptText', resolved.PromptText);
+        SetGraphActionOutput(params, 'NodeCount', nodeCount);
+        SetGraphActionOutput(params, 'EdgeCount', edgeCount);
+        SetGraphActionOutput(params, 'Resolution', resolution);
+        SetGraphActionOutput(params, 'CoverageScore', resolved.Answerability.CoverageScore);
+        SetGraphActionOutput(params, 'Answerability', resolved.Answerability);
+
+        const resultCode =
+            resolution === 'Ambiguous'
+                ? 'AMBIGUOUS_CONCEPT'
+                : resolution === 'NoMatch'
+                  ? 'NO_MATCH'
+                  : 'SUCCESS';
+
+        return {
+            Success: true,
+            ResultCode: resultCode,
+            Resolution: resolution,
+            Subgraph: resolved.Subgraph,
+            PromptText: resolved.PromptText,
+            NodeCount: nodeCount,
+            EdgeCount: edgeCount,
+            CoverageScore: resolved.Answerability.CoverageScore,
+            Answerability: resolved.Answerability,
+            Message:
+                resolved.PromptText ||
+                (resolved.Answerability.UnavailableReason
+                    ? `No matching graph nodes found. ${resolved.Answerability.UnavailableReason}`
+                    : 'No matching graph nodes found for the supplied inputs.'),
+        };
     }
 }

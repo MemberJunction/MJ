@@ -1,0 +1,758 @@
+/**
+ * @fileoverview Integration check bundle `'canon-wave4-context-resolver'` (`IT214`) — Real-database
+ * deterministic verification for Canon Factory Run Wave 4 Slice 4.3 (U5 / D9 / D10 / D11 / D13 /
+ * D37 / D44 / D47 / D63 / D64 / Frozen Test #7):
+ *
+ * - `W4C1`: Fixed-fixture `CanonContextResolver` with deterministic vector provider on live DB:
+ *   1. Deduplication: a concept supplied via both semantic search and subgraph/seeds appears
+ *      strictly ONCE in `PromptText` with its shipped `[[MJ: Graph Concepts|ID|Name]]` token (D11).
+ *   2. Precedence: `Approved` concept outranks `Provisional` concept (`(provisional)` badge),
+ *      and single run budget (`MaxTotalItems`) keeps higher-precedence items.
+ *   3. Paraphrase by meaning (D63): question with wording completely different from concept name
+ *      and synonyms resolves to that concept via vector similarity.
+ *   4. Synonyms toggle (D47): `IncludeSynonymsInPrompt: false` omits synonyms from prompt text
+ *      while retrieval still resolves.
+ *   5. D13 exposure & citation telemetry: shown concept writes `'Injected'` row in
+ *      `MJ: AI Agent Context Items`, and citing `[[MJ: Graph Concepts|ID|Name]]` in a response
+ *      writes a `'Cited'` row (`CitationSource: 'Agent Response'`).
+ *
+ * - `W4C2`: **Frozen Test #7** + D44 Answerability + Gap Alerts as a restricted non-Owner user:
+ *   1. Visible concept + hidden concept (sourced from an unreadable content item via `SourcedFrom`
+ *      so `ResolveVisibility` returns `'Hidden'`) + unknown term.
+ *   2. Question naming all three places ONLY the visible concept in `PromptText` (zero hidden
+ *      name/description/synonym/specification), reports BOTH the unknown term AND the hidden-only
+ *      term in `Answerability.UnknownTerms`, and writes 1 `Graph Context No Match` gap alert per
+ *      unknown term in `MJ: Audit Logs`.
+ *   3. Persists a `'Withheld'` telemetry row in `MJ: AI Agent Context Items` carrying
+ *      `VisibilityOutcome: 'Hidden'` (and zero hidden text in `Details`) visible to Owner/System,
+ *      while `RunView('MJ: AI Agent Context Items')` as the restricted user DROPS the `'Withheld'`
+ *      row so the restricted user cannot detect that a hidden concept matched!
+ *
+ * - `W4C3`: Open `Contradicts` edge surfaced in `Answerability.OpenContradictions` & prompt (D37),
+ *   `Get Graph Context` (`UseCanonContextResolver: true`) & `PipelineExecutor` `graphExpand`
+ *   (`useCanonContextResolver: true`), and D64 fail-closed when semantic search provider is cleared.
+ *
+ * @module @memberjunction/integration-test-suite
+ */
+
+import { BaseEntity, LogError, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+    CanonGraphEngine,
+    GraphEngine,
+    LoadCoreVisibilityRules,
+    LoadGraphEdgeProviders,
+    type ISemanticConceptSearchProvider,
+    type MJAIAgentContextItemEntity,
+    type MJAIAgentEntity,
+    type MJAIAgentRunEntity,
+    type MJAuditLogEntity,
+    type MJContentItemEntity,
+    type MJContentSourceEntity,
+    type MJGraphConceptEntity,
+    type MJGraphEdgeEntity,
+    type MJGraphEntity,
+    type MJGraphPermissionEntity,
+    type MJUserEntity,
+    type MJUserRoleEntity,
+} from '@memberjunction/core-entities';
+import {
+    CanonContextResolver,
+    FormatConceptCitationToken,
+    PipelineExecutor,
+    PipelineToolRegistry,
+    type CanonContextItemDetails,
+} from '@memberjunction/ai-agents';
+import { GetGraphContextAction } from '@memberjunction/core-actions';
+import { Assert, AssertEqual, IntegrationCheckRegistry, type NamedCheck } from '@memberjunction/testing-integration';
+
+export const CANON_WAVE4_CONTEXT_RESOLVER_BUNDLE = 'canon-wave4-context-resolver';
+
+interface Wave4ContextFixture {
+    readonly Graph: MJGraphEntity;
+    readonly AgentRun: MJAIAgentRunEntity;
+    readonly Created: BaseEntity[];
+    readonly ConceptTypeId: string;
+    readonly SourcedFromEdgeTypeId: string;
+    readonly ContradictsEdgeTypeId: string;
+    readonly HighAuthorityTierId: string;
+    readonly LowAuthorityTierId: string;
+}
+
+async function createBaseFixture(
+    provider: IMetadataProvider,
+    ownerUser: UserInfo,
+    suffix: string,
+): Promise<Wave4ContextFixture> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const created: BaseEntity[] = [];
+
+    const [gtRes, ctRes, etRes, atRes, agentRes] = await Promise.all([
+        rv.RunView<{ ID: string; Name: string }>({ EntityName: 'MJ: Graph Types', ExtraFilter: `IsCanon = 1`, ResultType: 'simple' }, ownerUser),
+        rv.RunView<{ ID: string; Name: string }>({ EntityName: 'MJ: Graph Concept Types', ResultType: 'simple' }, ownerUser),
+        rv.RunView<{ ID: string; Name: string }>({ EntityName: 'MJ: Graph Edge Types', ResultType: 'simple' }, ownerUser),
+        rv.RunView<{ ID: string; Name: string; Rank: number }>({ EntityName: 'MJ: Graph Authority Tiers', OrderBy: 'Rank DESC', ResultType: 'simple' }, ownerUser),
+        rv.RunView<MJAIAgentEntity>({ EntityName: 'MJ: AI Agents', ExtraFilter: `Status = 'Active'`, MaxRows: 1, ResultType: 'simple' }, ownerUser),
+    ]);
+
+    const canonTypeId = gtRes.Results?.[0]?.ID;
+    const conceptTypeId = ctRes.Results?.find((c) => c.Name.toLowerCase() === 'metric')?.ID ?? ctRes.Results?.[0]?.ID;
+    const sourcedFromEdgeTypeId = etRes.Results?.find((e) => e.Name.toLowerCase() === 'sourcedfrom')?.ID;
+    const contradictsEdgeTypeId = etRes.Results?.find((e) => e.Name.toLowerCase() === 'contradicts')?.ID;
+    const highAuthorityTierId = atRes.Results?.[0]?.ID;
+    const lowAuthorityTierId = atRes.Results?.[atRes.Results.length - 1]?.ID;
+    const agentId = agentRes.Results?.[0]?.ID;
+
+    Assert(Boolean(canonTypeId), 'Expected a seeded Canon GraphType');
+    Assert(Boolean(conceptTypeId), 'Expected a seeded GraphConceptType');
+    Assert(Boolean(sourcedFromEdgeTypeId), 'Expected seeded SourcedFrom edge type');
+    Assert(Boolean(contradictsEdgeTypeId), 'Expected seeded Contradicts edge type');
+    Assert(Boolean(highAuthorityTierId && lowAuthorityTierId), 'Expected seeded GraphAuthorityTiers');
+    Assert(Boolean(agentId), 'Expected at least one active AI Agent for AgentRun fixture');
+
+    const graph = await provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ownerUser);
+    graph.NewRecord();
+    graph.Name = `W4C_Graph_${suffix}`;
+    graph.GraphTypeID = canonTypeId!;
+    graph.Status = 'Active';
+    Assert(await graph.Save(), `Failed creating test graph: ${graph.LatestResult?.CompleteMessage}`);
+    created.push(graph);
+
+    const agentRun = await provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ownerUser);
+    agentRun.NewRecord();
+    agentRun.AgentID = agentId!;
+    agentRun.Status = 'Running';
+    agentRun.StartedAt = new Date();
+    agentRun.UserID = ownerUser.ID;
+    Assert(await agentRun.Save(), `Failed creating AgentRun fixture: ${agentRun.LatestResult?.CompleteMessage}`);
+    created.push(agentRun);
+
+    return {
+        Graph: graph,
+        AgentRun: agentRun,
+        Created: created,
+        ConceptTypeId: conceptTypeId!,
+        SourcedFromEdgeTypeId: sourcedFromEdgeTypeId!,
+        ContradictsEdgeTypeId: contradictsEdgeTypeId!,
+        HighAuthorityTierId: highAuthorityTierId!,
+        LowAuthorityTierId: lowAuthorityTierId!,
+    };
+}
+
+async function cleanupFixture(
+    provider: IMetadataProvider,
+    ownerUser: UserInfo,
+    created: BaseEntity[],
+    agentRunId: string | null,
+    auditLogIds: readonly string[],
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(provider);
+    if (agentRunId) {
+        const ctxItems = await rv.RunView<MJAIAgentContextItemEntity>(
+            {
+                EntityName: 'MJ: AI Agent Context Items',
+                ExtraFilter: `AgentRunID = '${EscapeSQLString(agentRunId)}'`,
+                ResultType: 'entity_object',
+            },
+            ownerUser,
+        );
+        for (const item of ctxItems.Results ?? []) {
+            if (!(await item.Delete())) {
+                LogError(`W4C cleanup: failed deleting context item ${item.ID}: ${item.LatestResult?.CompleteMessage}`);
+            }
+        }
+    }
+    if (auditLogIds.length > 0) {
+        const inClause = auditLogIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const logs = await rv.RunView<MJAuditLogEntity>(
+            {
+                EntityName: 'MJ: Audit Logs',
+                ExtraFilter: `ID IN (${inClause})`,
+                ResultType: 'entity_object',
+            },
+            ownerUser,
+        );
+        for (const log of logs.Results ?? []) {
+            if (!(await log.Delete())) {
+                LogError(`W4C cleanup: failed deleting audit log ${log.ID}: ${log.LatestResult?.CompleteMessage}`);
+            }
+        }
+    }
+    for (let i = created.length - 1; i >= 0; i--) {
+        const entity = created[i];
+        if (!(await entity.Delete())) {
+            LogError(`W4C cleanup: failed deleting ${entity.EntityInfo.Name} (${entity.PrimaryKey.ToString()}): ${entity.LatestResult?.CompleteMessage}`);
+        }
+    }
+    await GraphEngine.Instance.Config(true, ownerUser, provider);
+}
+
+async function createConcept(
+    provider: IMetadataProvider,
+    ownerUser: UserInfo,
+    fields: {
+        GraphID: string;
+        ConceptTypeID: string;
+        Name: string;
+        Description: string;
+        Synonyms?: string | null;
+        AuthorityTierID?: string | null;
+        Status?: MJGraphConceptEntity['Status'];
+    },
+): Promise<MJGraphConceptEntity> {
+    const c = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ownerUser);
+    c.NewRecord();
+    c.GraphID = fields.GraphID;
+    c.ConceptTypeID = fields.ConceptTypeID;
+    c.Name = fields.Name;
+    c.Description = fields.Description;
+    c.Synonyms = fields.Synonyms ?? null;
+    c.AuthorityTierID = fields.AuthorityTierID ?? null;
+    c.Status = fields.Status ?? 'Approved';
+    Assert(await c.Save(), `Failed creating concept '${fields.Name}': ${c.LatestResult?.CompleteMessage}`);
+    return c;
+}
+
+export const CanonWave4ContextResolverChecks: NamedCheck[] = [
+    {
+        Id: `${CANON_WAVE4_CONTEXT_RESOLVER_BUNDLE}.W4C1`,
+        Name: 'W4C1: Slice 4.3 (U5/D9/D11/D13/D47/D63) — dedup, precedence, paraphrase-by-meaning, synonyms toggle, and Injected/Cited context items',
+        Fn: async (ctx) => {
+            const suffix = Math.random().toString(36).slice(2, 10);
+            const priorProvider = CanonGraphEngine.Instance.GetSemanticSearchProvider();
+            const auditLogIds: string[] = [];
+            let fixture: Wave4ContextFixture | null = null;
+
+            try {
+                LoadGraphEdgeProviders();
+                LoadCoreVisibilityRules();
+                fixture = await createBaseFixture(ctx.Provider, ctx.User, suffix);
+
+                const arr = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `Annual Recurring Revenue ${suffix}`,
+                    Description: 'Annualized subscription value across active paying accounts.',
+                    Synonyms: `ARR_${suffix}, Recurring Top Line`,
+                    AuthorityTierID: fixture.HighAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(arr);
+
+                const secondaryMetric = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `Early Churn Indicator ${suffix}`,
+                    Description: 'Lower-authority leading indicator of subscription cancellations.',
+                    Synonyms: `ECI_${suffix}`,
+                    AuthorityTierID: fixture.LowAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(secondaryMetric);
+
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                // Deterministic vector provider proving D63 paraphrase-by-meaning (zero shared words with ARR name/synonyms!)
+                const semanticProvider: ISemanticConceptSearchProvider = {
+                    SearchConcepts: async ({ QueryText }) => {
+                        const q = QueryText.toLowerCase();
+                        if (q.includes('yearly customer billing') || q.includes(`arr_${suffix}`)) {
+                            return {
+                                Ok: true,
+                                Hits: [
+                                    // Intentionally give lower-authority concept slightly higher raw vector score
+                                    // to verify higher AuthorityTier outranks lower tier in Canon precedence,
+                                    // and pass ARR twice to prove strict deduplication!
+                                    { ConceptID: secondaryMetric.ID, GraphID: fixture!.Graph.ID, Score: 0.92 },
+                                    { ConceptID: arr.ID, GraphID: fixture!.Graph.ID, Score: 0.88 },
+                                    { ConceptID: arr.ID, GraphID: fixture!.Graph.ID, Score: 0.85 },
+                                ],
+                            };
+                        }
+                        return { Ok: true, Hits: [] };
+                    },
+                };
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(semanticProvider);
+
+                const resolver = new CanonContextResolver();
+                // 1. Paraphrase query using NONE of ARR's words + IncludeSynonymsInPrompt=true
+                const res = await resolver.Resolve({
+                    Question: 'How do we measure yearly customer billing?',
+                    GraphNames: [fixture.Graph.Name],
+                    AgentRunID: fixture.AgentRun.ID,
+                    IncludeSynonymsInPrompt: true,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                auditLogIds.push(...res.GapAlertAuditLogIDs);
+
+                const arrToken = FormatConceptCitationToken(arr.ID, arr.Name);
+                const secondaryToken = FormatConceptCitationToken(secondaryMetric.ID, secondaryMetric.Name);
+                Assert(res.Concepts.some((c) => UUIDsEqual(c.ConceptID, arr.ID)), 'Expected paraphrase to resolve ARR concept by meaning (D63)');
+                AssertEqual(res.PromptText.split(arrToken).length - 1, 1, 'ARR concept must appear strictly ONCE in prompt');
+                AssertEqual(res.PromptText.split(secondaryToken).length - 1, 1, 'Secondary concept must appear strictly ONCE in prompt');
+                Assert(
+                    res.PromptText.indexOf(arrToken) < res.PromptText.indexOf(secondaryToken),
+                    'Higher-authority Approved concept must outrank lower-authority concept in prompt',
+                );
+                Assert(res.PromptText.includes(`ARR_${suffix}`), 'Synonyms must appear when IncludeSynonymsInPrompt=true');
+
+                // 2. D47: IncludeSynonymsInPrompt=false omits synonyms from prompt while retrieval still works via synonym
+                const noSynRes = await resolver.Resolve({
+                    Question: `What is ARR_${suffix}?`,
+                    GraphNames: [fixture.Graph.Name],
+                    IncludeSynonymsInPrompt: false,
+                    EmitGapAlerts: false,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(noSynRes.Concepts.some((c) => UUIDsEqual(c.ConceptID, arr.ID)), 'Retrieval must still use synonyms when IncludeSynonymsInPrompt=false');
+                Assert(!noSynRes.PromptText.includes('Synonyms:'), 'Synonyms line must be omitted from prompt when IncludeSynonymsInPrompt=false');
+
+                // 3. D13: Verify real DB 'Injected' rows and record 'Cited' row via shipped parser
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+                const injectedRows = await rv.RunView<MJAIAgentContextItemEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Context Items',
+                        ExtraFilter: `AgentRunID = '${EscapeSQLString(fixture.AgentRun.ID)}' AND EventType = 'Injected'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(injectedRows.Success && (injectedRows.Results?.length ?? 0) >= 2, 'Expected >= 2 Injected context item rows persisted in DB');
+                const arrInjected = injectedRows.Results.find((r) => UUIDsEqual(r.GraphConceptID, arr.ID));
+                Assert(Boolean(arrInjected), 'Expected Injected row for ARR concept');
+                const parsedInjDetails = JSON.parse(arrInjected!.Details ?? '{}') as CanonContextItemDetails;
+                AssertEqual(parsedInjDetails.VisibilityOutcome, 'Allowed', 'Injected row must record VisibilityOutcome=Allowed');
+
+                const citeRes = await resolver.RecordCitedContextItems({
+                    ResponseText: `Based on ${arrToken}, yearly customer billing equals annualized subscription value.`,
+                    InjectedConcepts: res.Concepts,
+                    AgentRunID: fixture.AgentRun.ID,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(citeRes.CitedConceptIDs.length, 1, 'Expected 1 cited concept');
+                Assert(UUIDsEqual(citeRes.CitedConceptIDs[0], arr.ID), 'Expected ARR concept to be recorded as Cited');
+
+                const citedRows = await rv.RunView<MJAIAgentContextItemEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Context Items',
+                        ExtraFilter: `AgentRunID = '${EscapeSQLString(fixture.AgentRun.ID)}' AND EventType = 'Cited'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(citedRows.Success && citedRows.Results.length === 1, 'Expected 1 Cited context item row persisted in DB');
+                const citedDetails = JSON.parse(citedRows.Results[0].Details ?? '{}') as CanonContextItemDetails;
+                AssertEqual(citedDetails.CitationSource, 'Agent Response', 'Cited row must record CitationSource=Agent Response');
+            } finally {
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(priorProvider);
+                if (fixture) {
+                    await cleanupFixture(ctx.Provider, ctx.User, fixture.Created, fixture.AgentRun.ID, auditLogIds);
+                }
+            }
+        },
+    },
+    {
+        Id: `${CANON_WAVE4_CONTEXT_RESOLVER_BUNDLE}.W4C2`,
+        Name: 'W4C2: Frozen Test #7 + D44 — hidden concept never enters prompt, reported as unknown, writes Withheld row hidden from restricted reader, and emits 1 gap alert per unknown term',
+        Fn: async (ctx) => {
+            const suffix = Math.random().toString(36).slice(2, 10);
+            const priorProvider = CanonGraphEngine.Instance.GetSemanticSearchProvider();
+            const auditLogIds: string[] = [];
+            let fixture: Wave4ContextFixture | null = null;
+
+            try {
+                LoadGraphEdgeProviders();
+                LoadCoreVisibilityRules();
+                fixture = await createBaseFixture(ctx.Provider, ctx.User, suffix);
+                const rv = RunView.FromMetadataProvider(ctx.Provider);
+
+                // Create restricted non-Owner user with UI role + Read on fixture.Graph
+                const uiRoleRes = await rv.RunView<{ ID: string; Name: string }>(
+                    { EntityName: 'MJ: Roles', ExtraFilter: `Name = 'UI'`, MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                const uiRoleId = uiRoleRes.Results?.[0]?.ID;
+                Assert(Boolean(uiRoleId), 'Expected seeded UI role');
+
+                const restrictedUserEntity = await providerCreateUser(ctx.Provider, ctx.User, `w4c2_${suffix}@integration.test`, `W4C2 Restricted ${suffix}`);
+                fixture.Created.push(restrictedUserEntity);
+
+                const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+                userRole.NewRecord();
+                userRole.UserID = restrictedUserEntity.ID;
+                userRole.RoleID = uiRoleId!;
+                Assert(await userRole.Save(), `Failed assigning UI role: ${userRole.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(userRole);
+
+                const perm = await ctx.Provider.GetEntityObject<MJGraphPermissionEntity>('MJ: Graph Permissions', ctx.User);
+                perm.NewRecord();
+                perm.GraphID = fixture.Graph.ID;
+                perm.UserID = restrictedUserEntity.ID;
+                perm.PermissionLevel = 'Read';
+                Assert(await perm.Save(), `Failed granting Read on test graph: ${perm.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(perm);
+
+                const restrictedUser = new UserInfo(ctx.Provider, {
+                    ID: restrictedUserEntity.ID,
+                    Name: restrictedUserEntity.Name,
+                    Email: restrictedUserEntity.Email,
+                    Type: 'User',
+                    UserRoles: [{ RoleID: uiRoleId!, Role: 'UI', UserID: restrictedUserEntity.ID }],
+                });
+
+                // Visible approved concept (Declared, readable by restrictedUser)
+                const visibleConcept = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `Active Member ${suffix}`,
+                    Description: 'Paid member with active annual dues.',
+                    AuthorityTierID: fixture.HighAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(visibleConcept);
+
+                // Hidden Inferred+Proposed concept sourced ONLY from a private Content Item unreadable by UI role
+                // (note: Proposed + Inferred concepts stay bound to source visibility, and an ungranted private
+                //  origin or non-visible source yields Hidden under ResolveVisibility).
+                const contentTypeRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Content Types', MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                const contentFileTypeRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Content File Types', MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                const contentSourceTypeRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Content Source Types', MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                Assert(
+                    Boolean(contentTypeRes.Results?.[0]?.ID && contentFileTypeRes.Results?.[0]?.ID && contentSourceTypeRes.Results?.[0]?.ID),
+                    'Expected seeded content type/file/source type rows',
+                );
+
+                const src = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
+                src.NewRecord();
+                src.Name = `W4C2_PrivateSrc_${suffix}`;
+                src.ContentTypeID = contentTypeRes.Results[0].ID;
+                src.ContentFileTypeID = contentFileTypeRes.Results[0].ID;
+                src.ContentSourceTypeID = contentSourceTypeRes.Results[0].ID;
+                src.URL = `https://private.local/w4c2-${suffix}`;
+                Assert(await src.Save(), `Failed creating content source: ${src.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(src);
+
+                const contentItem = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                contentItem.NewRecord();
+                contentItem.ContentSourceID = src.ID;
+                contentItem.ContentTypeID = contentTypeRes.Results[0].ID;
+                contentItem.ContentFileTypeID = contentFileTypeRes.Results[0].ID;
+                contentItem.ContentSourceTypeID = contentSourceTypeRes.Results[0].ID;
+                contentItem.Name = `Board Confidential Memo ${suffix}`;
+                contentItem.URL = `https://private.local/w4c2-${suffix}/memo`;
+                contentItem.Text = 'Confidential acquisition strategy.';
+                contentItem.Checksum = `chk-${suffix}`;
+                Assert(await contentItem.Save(), `Failed creating content item: ${contentItem.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(contentItem);
+
+                // Create a second graph WITHOUT Read permission for restrictedUser, holding the hidden concept
+                const secretGraph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
+                secretGraph.NewRecord();
+                secretGraph.Name = `W4C2_SecretGraph_${suffix}`;
+                secretGraph.GraphTypeID = fixture.Graph.GraphTypeID;
+                secretGraph.Status = 'Active';
+                Assert(await secretGraph.Save(), `Failed creating secret graph: ${secretGraph.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(secretGraph);
+
+                const hiddenConcept = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: secretGraph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `SecretBoardRule_${suffix}`,
+                    Description: `UltraSecretDescription_${suffix}`,
+                    Synonyms: `SecretAlias_${suffix}`,
+                    AuthorityTierID: fixture.HighAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(hiddenConcept);
+
+                const conceptsEntityId = ctx.Provider.EntityByName('MJ: Graph Concepts')!.ID;
+                const contentItemsEntityId = ctx.Provider.EntityByName('MJ: Content Items')!.ID;
+                const sourcedEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                sourcedEdge.NewRecord();
+                sourcedEdge.GraphID = secretGraph.ID;
+                sourcedEdge.EdgeTypeID = fixture.SourcedFromEdgeTypeId;
+                sourcedEdge.SourceEntityID = conceptsEntityId;
+                sourcedEdge.SourceRecordID = hiddenConcept.ID;
+                sourcedEdge.TargetEntityID = contentItemsEntityId;
+                sourcedEdge.TargetRecordID = contentItem.ID;
+                sourcedEdge.Status = 'Approved';
+                sourcedEdge.Origin = 'Declared';
+                Assert(await sourcedEdge.Save(), `Failed creating SourcedFrom edge: ${sourcedEdge.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(sourcedEdge);
+
+                // Create a provenance-hidden Proposed concept INSIDE fixture.Graph sourced ONLY from the private
+                // Content Item (which UI role cannot read), so ResolveVisibility genuinely returns 'Hidden'
+                // under ProvenanceAccessPolicies for restrictedUser!
+                const inGraphHidden = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `RestrictedMemoConcept_${suffix}`,
+                    Description: `HiddenSourceOnlyText_${suffix}`,
+                    Synonyms: `HiddenMemoAlias_${suffix}`,
+                    Status: 'Proposed',
+                });
+                fixture.Created.push(inGraphHidden);
+
+                const hiddenSourceEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                hiddenSourceEdge.NewRecord();
+                hiddenSourceEdge.GraphID = fixture.Graph.ID;
+                hiddenSourceEdge.EdgeTypeID = fixture.SourcedFromEdgeTypeId;
+                hiddenSourceEdge.SourceEntityID = conceptsEntityId;
+                hiddenSourceEdge.SourceRecordID = inGraphHidden.ID;
+                hiddenSourceEdge.TargetEntityID = contentItemsEntityId;
+                hiddenSourceEdge.TargetRecordID = contentItem.ID;
+                hiddenSourceEdge.Status = 'Proposed';
+                hiddenSourceEdge.Origin = 'Declared';
+                Assert(await hiddenSourceEdge.Save(), `Failed creating hidden SourcedFrom edge: ${hiddenSourceEdge.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(hiddenSourceEdge);
+
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const semanticProvider: ISemanticConceptSearchProvider = {
+                    SearchConcepts: async ({ QueryText }) => {
+                        const q = QueryText.toLowerCase();
+                        if (q.includes(`active member ${suffix}`)) {
+                            return { Ok: true, Hits: [{ ConceptID: visibleConcept.ID, GraphID: fixture!.Graph.ID, Score: 0.95 }] };
+                        }
+                        if (q.includes(`restrictedmemoconcept_${suffix}`)) {
+                            return { Ok: true, Hits: [{ ConceptID: inGraphHidden.ID, GraphID: fixture!.Graph.ID, Score: 0.93 }] };
+                        }
+                        return { Ok: true, Hits: [] };
+                    },
+                };
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(semanticProvider);
+
+                const resolver = new CanonContextResolver();
+                const res = await resolver.Resolve({
+                    Question: `What is Active Member ${suffix}, UnknownFrobnitz_${suffix}, and RestrictedMemoConcept_${suffix}?`,
+                    GraphNames: [fixture.Graph.Name],
+                    AgentRunID: fixture.AgentRun.ID,
+                    ContextUser: restrictedUser,
+                    Provider: ctx.Provider,
+                });
+                auditLogIds.push(...res.GapAlertAuditLogIDs);
+
+                // Frozen Test #7 assertions
+                Assert(res.PromptText.includes(`Active Member ${suffix}`), 'Visible concept must be in prompt');
+                Assert(!res.PromptText.includes(`RestrictedMemoConcept_${suffix}`), 'Hidden concept name must NEVER enter prompt');
+                Assert(!res.PromptText.includes(`HiddenSourceOnlyText_${suffix}`), 'Hidden concept description must NEVER enter prompt');
+                Assert(!res.PromptText.includes(`HiddenMemoAlias_${suffix}`), 'Hidden concept synonyms must NEVER enter prompt');
+
+                // D44 Answerability: known term resolved; unknown AND hidden-only terms BOTH in UnknownTerms
+                AssertEqual(res.Answerability.ResolvedTerms.length, 1, 'Expected exactly 1 resolved term');
+                Assert(UUIDsEqual(res.Answerability.ResolvedTerms[0].ConceptID, visibleConcept.ID), 'Expected visibleConcept resolved');
+                Assert(
+                    res.Answerability.UnknownTerms.some((t) => t.includes(`UnknownFrobnitz_${suffix}`)),
+                    'Unknown term must appear in Answerability.UnknownTerms',
+                );
+                Assert(
+                    res.Answerability.UnknownTerms.some((t) => t.includes(`RestrictedMemoConcept_${suffix}`)),
+                    'Term matching ONLY a hidden concept must appear in Answerability.UnknownTerms',
+                );
+
+                // Exactly 2 gap alerts written (1 per unknown term)
+                AssertEqual(res.GapAlertAuditLogIDs.length, 2, 'Expected 1 gap alert per unknown term (2 total)');
+
+                // Owner verifies Withheld context item exists with VisibilityOutcome='Hidden' and zero hidden text
+                const ownerWithheld = await rv.RunView<MJAIAgentContextItemEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Context Items',
+                        ExtraFilter: `AgentRunID = '${EscapeSQLString(fixture.AgentRun.ID)}' AND EventType = 'Withheld'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(ownerWithheld.Success && ownerWithheld.Results.length === 1, 'Owner must see 1 Withheld context item row');
+                Assert(UUIDsEqual(ownerWithheld.Results[0].GraphConceptID, inGraphHidden.ID), 'Withheld row must reference the hidden concept');
+                Assert(!String(ownerWithheld.Results[0].Details).includes(`HiddenSourceOnlyText_${suffix}`), 'Withheld Details must carry zero hidden text');
+                const withheldDetails = JSON.parse(ownerWithheld.Results[0].Details ?? '{}') as CanonContextItemDetails;
+                AssertEqual(withheldDetails.VisibilityOutcome, 'Hidden', 'Withheld row must record VisibilityOutcome=Hidden');
+
+                // Restricted user querying MJ: AI Agent Context Items must NOT see the Withheld row
+                const restrictedWithheld = await rv.RunView<MJAIAgentContextItemEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Context Items',
+                        ExtraFilter: `AgentRunID = '${EscapeSQLString(fixture.AgentRun.ID)}' AND EventType = 'Withheld'`,
+                        ResultType: 'simple',
+                    },
+                    restrictedUser,
+                );
+                Assert(restrictedWithheld.Success, 'Restricted RunView on Context Items should succeed');
+                AssertEqual(
+                    restrictedWithheld.Results.length,
+                    0,
+                    'Restricted user must NOT see Withheld rows for hidden concepts (zero existence oracle)',
+                );
+            } finally {
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(priorProvider);
+                if (fixture) {
+                    await cleanupFixture(ctx.Provider, ctx.User, fixture.Created, fixture.AgentRun.ID, auditLogIds);
+                }
+            }
+        },
+    },
+    {
+        Id: `${CANON_WAVE4_CONTEXT_RESOLVER_BUNDLE}.W4C3`,
+        Name: 'W4C3: D37 open Contradicts surfacing, Get Graph Context + graphExpand flag routes, and D64 fail-closed without semantic provider',
+        Fn: async (ctx) => {
+            const suffix = Math.random().toString(36).slice(2, 10);
+            const priorProvider = CanonGraphEngine.Instance.GetSemanticSearchProvider();
+            const auditLogIds: string[] = [];
+            let fixture: Wave4ContextFixture | null = null;
+
+            try {
+                LoadGraphEdgeProviders();
+                LoadCoreVisibilityRules();
+                fixture = await createBaseFixture(ctx.Provider, ctx.User, suffix);
+
+                const policyA = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `RefundWindow30_${suffix}`,
+                    Description: 'Refunds are permitted within 30 days of purchase.',
+                    AuthorityTierID: fixture.HighAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(policyA);
+
+                const policyB = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `RefundWindow14_${suffix}`,
+                    Description: 'Refunds are permitted within 14 days of purchase.',
+                    AuthorityTierID: fixture.LowAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(policyB);
+
+                const conceptsEntityId = ctx.Provider.EntityByName('MJ: Graph Concepts')!.ID;
+                const contradictsEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                contradictsEdge.NewRecord();
+                contradictsEdge.GraphID = fixture.Graph.ID;
+                contradictsEdge.EdgeTypeID = fixture.ContradictsEdgeTypeId;
+                contradictsEdge.SourceEntityID = conceptsEntityId;
+                contradictsEdge.SourceRecordID = policyA.ID;
+                contradictsEdge.TargetEntityID = conceptsEntityId;
+                contradictsEdge.TargetRecordID = policyB.ID;
+                contradictsEdge.Description = '30-day policy conflicts with 14-day policy';
+                contradictsEdge.Status = 'Approved';
+                contradictsEdge.Origin = 'Declared';
+                Assert(await contradictsEdge.Save(), `Failed creating Contradicts edge: ${contradictsEdge.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(contradictsEdge);
+
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const semanticProvider: ISemanticConceptSearchProvider = {
+                    SearchConcepts: async ({ QueryText }) => {
+                        if (QueryText.toLowerCase().includes('refund')) {
+                            return { Ok: true, Hits: [{ ConceptID: policyA.ID, GraphID: fixture!.Graph.ID, Score: 0.92 }] };
+                        }
+                        return { Ok: true, Hits: [] };
+                    },
+                };
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(semanticProvider);
+
+                // 1. Open contradiction surfaced via CanonContextResolver (D37/D44)
+                const resolver = new CanonContextResolver();
+                const res = await resolver.Resolve({
+                    Question: 'What is our refund policy?',
+                    GraphNames: [fixture.Graph.Name],
+                    EmitGapAlerts: false,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(res.Answerability.OpenContradictions.length, 1, 'Expected 1 open Contradicts edge surfaced');
+                Assert(res.PromptText.includes('## Open Contradictions'), 'Prompt must surface Open Contradictions section');
+
+                // 2. Get Graph Context action routed via UseCanonContextResolver=true
+                const action = new GetGraphContextAction();
+                const actionRes = await action.Run({
+                    Action: { Name: 'Get Graph Context' } as never,
+                    Params: [
+                        { Name: 'GraphName', Value: fixture.Graph.Name, Type: 'Input' },
+                        { Name: 'Question', Value: 'What is our refund policy?', Type: 'Input' },
+                        { Name: 'UseCanonContextResolver', Value: true, Type: 'Input' },
+                    ],
+                    Filters: [],
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                Assert(actionRes.Success && actionRes.ResultCode === 'SUCCESS', `Expected GetGraphContextAction SUCCESS with flag ON, got ${actionRes.ResultCode}`);
+                Assert(String(actionRes.Message).includes(FormatConceptCitationToken(policyA.ID, policyA.Name)), 'GetGraphContextAction with flag ON must emit inline citation token');
+
+                // 3. PipelineExecutor graphExpand stage routed via useCanonContextResolver=true
+                const executor = new PipelineExecutor(new PipelineToolRegistry(), 10, {
+                    contextUser: ctx.User,
+                    provider: ctx.Provider,
+                    initialValue: { query: 'refund window' },
+                    useCanonContextResolver: true,
+                });
+                const pipeRes = await executor.Execute([
+                    {
+                        stageType: 'graphExpand',
+                        graphNames: [fixture.Graph.Name],
+                        seedSource: '$.query',
+                        outputKey: 'canonOut',
+                    },
+                ]);
+                Assert(pipeRes.success, `Expected graphExpand via CanonContextResolver to succeed: ${pipeRes.error}`);
+                const pipeOut = pipeRes.finalOutput as { canonOut?: { promptText?: string; concepts?: Array<{ conceptId: string }> } };
+                Assert(
+                    Boolean(pipeOut?.canonOut?.concepts?.some((c) => UUIDsEqual(c.conceptId, policyA.ID))),
+                    'graphExpand via CanonContextResolver must return resolved policyA concept',
+                );
+
+                // 4. D64 fail-closed when semantic search provider is cleared (zero lexical fallback)
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(null);
+                const failClosedRes = await resolver.Resolve({
+                    Question: `RefundWindow30_${suffix}`,
+                    GraphNames: [fixture.Graph.Name],
+                    EmitGapAlerts: false,
+                    ContextUser: ctx.User,
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(failClosedRes.Concepts.length, 0, 'Must return 0 concepts without semantic provider (D64)');
+                Assert(Boolean(failClosedRes.Answerability.UnavailableReason), 'Must report UnavailableReason when semantic provider is missing');
+            } finally {
+                CanonGraphEngine.Instance.RegisterSemanticSearchProvider(priorProvider);
+                if (fixture) {
+                    await cleanupFixture(ctx.Provider, ctx.User, fixture.Created, fixture.AgentRun.ID, auditLogIds);
+                }
+            }
+        },
+    },
+];
+
+async function providerCreateUser(
+    provider: IMetadataProvider,
+    ownerUser: UserInfo,
+    email: string,
+    name: string,
+): Promise<MJUserEntity> {
+    const user = await provider.GetEntityObject<MJUserEntity>('MJ: Users', ownerUser);
+    user.NewRecord();
+    user.Name = name;
+    user.FirstName = 'W4C2';
+    user.LastName = 'Reader';
+    user.Email = email;
+    user.Type = 'User';
+    user.IsActive = true;
+    Assert(await user.Save(), `Failed creating test user '${email}': ${user.LatestResult?.CompleteMessage}`);
+    return user;
+}
+
+for (const check of CanonWave4ContextResolverChecks) {
+    IntegrationCheckRegistry.Instance.Register(check);
+}

@@ -14,6 +14,7 @@
  * @module @memberjunction/ai-agents
  */
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { CanonContextResolver } from '../canon/CanonContextResolver';
 import {
     ClampGraphDepth,
     ClampGraphMaxNodes,
@@ -65,6 +66,8 @@ export interface PipelineExecutorOptions {
      * hands them to the expansion service, which admits a node only when every one of them may see it.
      */
     audienceReaders?: readonly UserInfo[];
+    /** Feature flag opting `graphExpand` stages into `CanonContextResolver` (default `false`). */
+    useCanonContextResolver?: boolean;
 }
 
 /** Internal outcome of running a single stage (never throws). */
@@ -96,6 +99,7 @@ export class PipelineExecutor {
     private readonly contextUser?: UserInfo;
     private readonly provider?: IMetadataProvider;
     private readonly audienceReaders: readonly UserInfo[];
+    private readonly useCanonContextResolver: boolean;
 
     constructor(
         private readonly registry: PipelineToolRegistry,
@@ -110,6 +114,7 @@ export class PipelineExecutor {
         this.contextUser = opts.contextUser;
         this.provider = opts.provider;
         this.audienceReaders = opts.audienceReaders ?? [];
+        this.useCanonContextResolver = opts.useCanonContextResolver === true;
     }
 
     /**
@@ -342,10 +347,15 @@ export class PipelineExecutor {
         scope: TemplateScope,
     ): Promise<StageOutcome> {
         const cfg = this.extractGraphExpandConfig(stage);
-        // No registered service (no graph runtime in this process) means the stage is a no-op.
-        const service = this.graphExpansionService ?? GetRegisteredGraphExpansionService();
         const seedInput = this.extractSeedInput(cfg.seedSource, current, scope);
         const effectiveUser = this.contextUser;
+
+        if ((cfg.useCanonContextResolver ?? this.useCanonContextResolver) && effectiveUser) {
+            return await this.runGraphExpandViaCanonContextResolver(cfg, seedInput, current, scope, effectiveUser);
+        }
+
+        // No registered service (no graph runtime in this process) means the stage is a no-op.
+        const service = this.graphExpansionService ?? GetRegisteredGraphExpansionService();
 
         const seeds = effectiveUser
             ? await this.resolveGraphExpandSeeds(seedInput, cfg.graphNames, service, effectiveUser)
@@ -508,6 +518,111 @@ export class PipelineExecutor {
             }
         }
         return resolvedSeeds;
+    }
+
+    /** Routes `graphExpand` through {@link CanonContextResolver} when `useCanonContextResolver` is enabled. */
+    private async runGraphExpandViaCanonContextResolver(
+        cfg: GraphExpandPipelineStage,
+        seedInput: unknown,
+        current: PipeValue,
+        scope: TemplateScope,
+        contextUser: UserInfo,
+    ): Promise<StageOutcome> {
+        const items = seedInput == null ? [] : Array.isArray(seedInput) ? seedInput : [seedInput];
+        const textTerms: string[] = [];
+        const recordSeeds: Array<{ EntityName: string; RecordID: string }> = [];
+        for (const item of items) {
+            if (typeof item === 'string' && item.trim().length > 0) {
+                textTerms.push(item.trim());
+            } else if (item !== null && typeof item === 'object') {
+                const rec = item as Record<string, unknown>;
+                const entityName =
+                    typeof rec['EntityName'] === 'string'
+                        ? rec['EntityName']
+                        : typeof rec['entityName'] === 'string'
+                          ? rec['entityName']
+                          : undefined;
+                const recordId =
+                    typeof rec['RecordID'] === 'string'
+                        ? rec['RecordID']
+                        : typeof rec['recordId'] === 'string'
+                          ? rec['recordId']
+                          : undefined;
+                if (entityName && recordId) {
+                    recordSeeds.push({ EntityName: entityName, RecordID: recordId });
+                }
+            }
+        }
+
+        const resolved = await new CanonContextResolver().Resolve({
+            Question: recordSeeds.length === 0 ? textTerms.join(' and ') : undefined,
+            Terms: recordSeeds.length === 0 && textTerms.length > 0 ? textTerms : undefined,
+            Seeds: recordSeeds.length > 0 ? recordSeeds : undefined,
+            GraphNames: cfg.graphNames,
+            MaxDepth: ClampGraphDepth(cfg.maxDepth),
+            MaxNodes: ClampGraphMaxNodes(cfg.maxNodes, 25),
+            EdgeTypes: cfg.edgeTypeFilter,
+            AudienceReaders: this.audienceReaders,
+            ContextUser: contextUser,
+            Provider: this.provider,
+        });
+
+        const formattedSubgraph: PipeValue = {
+            graphNames: [...cfg.graphNames],
+            promptText: resolved.PromptText,
+            concepts: resolved.Concepts.map((c) => ({
+                conceptId: c.ConceptID,
+                name: c.Name,
+                conceptType: c.ConceptType,
+                status: c.Status,
+                graphId: c.GraphID,
+                graphName: c.GraphName,
+                score: c.Score,
+                citationToken: c.CitationToken,
+            })),
+            nodes: resolved.Subgraph.Nodes.map((n) => ({
+                nodeId: n.Key,
+                entityName: n.EntityName,
+                recordId: n.RecordID,
+                title: n.Label,
+            })),
+            edges: resolved.Subgraph.Edges.map((e) => ({
+                fromNodeId: `${e.Source.EntityName}:${e.Source.RecordID}`,
+                toNodeId: `${e.Target.EntityName}:${e.Target.RecordID}`,
+                edgeType: e.TypeName,
+                weight: e.Weight,
+            })),
+            answerability: {
+                resolvedTerms: resolved.Answerability.ResolvedTerms.map((t) => ({
+                    term: t.Term,
+                    conceptId: t.ConceptID,
+                    conceptName: t.ConceptName,
+                    citationToken: t.CitationToken,
+                    score: t.Score,
+                })),
+                ambiguousTerms: resolved.Answerability.AmbiguousTerms.map((a) => ({
+                    term: a.Term,
+                    candidateCount: a.Candidates.length,
+                })),
+                unknownTerms: [...resolved.Answerability.UnknownTerms],
+                coverageScore: resolved.Answerability.CoverageScore,
+            },
+        };
+
+        scope[cfg.outputKey] = formattedSubgraph;
+        const output: PipeValue =
+            current !== null && typeof current === 'object' && !Array.isArray(current)
+                ? { ...current, [cfg.outputKey]: formattedSubgraph }
+                : { [cfg.outputKey]: formattedSubgraph };
+
+        const label = cfg.id ? `graphExpand:${cfg.id}` : 'graphExpand';
+        return {
+            output,
+            success: true,
+            providerKind: 'Transform',
+            toolName: label,
+            preview: PreviewOf(formattedSubgraph),
+        };
     }
 
     /** Run a sub-pipeline (map/let) with no top-level record-keeping; fails fast internally. */

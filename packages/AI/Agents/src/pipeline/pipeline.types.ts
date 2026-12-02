@@ -73,6 +73,11 @@ export interface GraphExpandPipelineStage {
     readonly edgeTypeFilter?: readonly string[]; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
     /** Target payload key or context variable where the formatted subgraph is written */
     readonly outputKey: string; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
+    /**
+     * Feature flag opting this `graphExpand` stage into `CanonContextResolver` (Wave 4, Slice 4.3 / U5).
+     * Defaults to `false` (existing `IGraphExpansionService` path unchanged unless opted in).
+     */
+    readonly useCanonContextResolver?: boolean; // case-violation-ok-legacy-back-compat: matches PR #6180 WS-4.2 pipeline stage contract
 }
 
 /**
