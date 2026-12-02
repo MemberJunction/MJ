@@ -23,7 +23,7 @@ export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-sui
 export { MJTestSuiteFormComponentExtended } from './lib/custom/Tests/test-suite-form.component';
 export { MJTestRunFeedbackFormComponentExtended } from './lib/custom/Tests/test-run-feedback-form.component';
 export { MJTestRubricFormComponentExtended } from './lib/custom/Tests/test-rubric-form.component';
-export { MJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
+export { MJListFormComponentExtended, MJListFormPolicy, LoadMJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
 export { MJAIAgentSessionFormComponentExtended } from './lib/custom/AIAgentSessions/ai-agent-session-form.component';
 export { MJAIAgentChannelFormComponentExtended } from './lib/custom/AIAgentChannels/ai-agent-channel-form.component';
 export { MJRubricFormComponentExtended, RubricFormPolicy } from './lib/custom/Rubrics/rubric-form.component';
@@ -86,3 +86,16 @@ export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
 // Brand Kit Form Panels
 export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
 export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
+
+// Content Source Form Panels
+export {
+    GraphOverlayConfigurationPanel,
+    LoadGraphOverlayConfigurationPanel,
+    type GraphTargetTaxonomyMode,
+    type GraphTargetGroundingMode,
+    type GraphTargetConfig,
+    type GraphOverlayWithTargets,
+    type ContentSourceConfigWithGraphTargets,
+    type GraphLookupOption,
+    type AuthorityTierLookupOption,
+} from './lib/panels/content-sources/graph-overlay-configuration.panel';

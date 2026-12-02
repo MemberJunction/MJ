@@ -368,9 +368,11 @@ mj app list
 # Show detailed info for one app
 mj app info acme-crm
 
-# Install from a GitHub repository, a multi-app repo subpath, or a local workspace folder
+# Install from a GitHub repository, a multi-app repo subpath, an unpublished Git branch/ref, or a local workspace folder
 mj app install https://github.com/acme/mj-crm
 mj app install https://github.com/acme/mj-crm --version 1.2.0 --non-interactive
+mj app install https://github.com/MemberJunction/more-cheese --ref next
+mj app install https://github.com/MemberJunction/more-cheese --ref feat/new-ui --dep-ref next --local-workspace
 mj app install https://github.com/MemberJunction/Integrations/CRM/HubSpot
 mj app install ./openapps/analytics
 

@@ -182,4 +182,74 @@ describe('dashboard viewer stylesheet: Golden Layout part tabs', () => {
         );
         expect(animated.map(rule => rule.selectorText)).toEqual([]);
     });
+
+    it('keeps component-part background transparent inside card-grid items so frameless Home sections blend into the page canvas', () => {
+        expect(declared('.card-grid-item', '--mj-component-part-bg')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item--frameless', '--mj-component-part-bg')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item--frameless', 'background')?.Value).toBe('transparent');
+        expect(declared('.card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body', 'padding')?.Value).toBe('var(--mj-space-4)');
+
+        const componentPartSrc = readFileSync(join(__dirname, '../parts/component-part.component.ts'), 'utf8');
+        expect(componentPartSrc).toContain('background: var(--mj-component-part-bg, var(--mj-bg-surface));');
+    });
+
+    it('enables fluid 48px micro-row geometry, explicit-height scrolling body, pointer-safe drag ghost, mobile move pills, and uses only semantic tokens in Card Grid rules', () => {
+        expect(declared('.card-grid-container', 'grid-auto-flow')?.Value).toBe('row');
+        expect(declared('.card-grid-container', 'grid-auto-rows')?.Value).toContain('minmax(48px, auto)');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'overflow-y')?.Value).toBe('auto');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'min-height')?.Value).toBe('0');
+        expect(declared('.card-grid-item--explicit-height > .card-grid-item__body', 'flex')?.Value).toContain('1');
+
+        expect(declared('.card-grid-drag-ghost', 'position')?.Value).toBe('fixed');
+        expect(declared('.card-grid-drag-ghost', 'pointer-events')?.Value).toBe('none');
+        expect(Number(declared('.card-grid-drag-ghost', 'z-index')?.Value)).toBeGreaterThanOrEqual(1000);
+
+        expect(declared('.card-grid-landing-zone', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('dashed');
+        expect(declared('.card-grid-landing-zone', 'border')?.Value).toContain('var(--mj-brand-primary)');
+        expect(declared('.card-grid-edge-drop-band', 'pointer-events')).toBeNull();
+        expect(declared('.card-grid-container--mobile', 'grid-template-columns')?.Value).toBe('minmax(0, 1fr)');
+        expect(declared('.card-grid-container--mobile', 'overflow-x')?.Value).toBe('hidden');
+
+        // Edit-mode interaction shield: pointer-events none + user-select none with zero opacity dimming
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'user-select')?.Value).toBe('none');
+        expect(declared('.card-grid-container--customizing .card-grid-item__body', 'opacity')).toBeNull();
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'pointer-events')?.Value).toBe('none');
+        expect(declared('.dashboard-viewer.editing .dashboard-part-content', 'user-select')?.Value).toBe('none');
+
+        const rawColorPattern = /#[0-9a-f]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/i;
+        const newSelectors = [
+            '.card-grid-move-pill',
+            '.card-grid-drop-blueprint',
+            '.card-grid-drop-blueprint__pill',
+            '.card-grid-drop-blueprint__size',
+            '.card-grid-landing-zone',
+            '.card-grid-landing-zone__pill',
+            '.card-grid-landing-zone__size',
+            '.card-grid-drag-ghost',
+            '.card-grid-drag-ghost__icon',
+            '.card-grid-drag-ghost__title',
+            '.card-grid-drag-ghost__badge',
+            '.card-grid-drag-ghost__hint',
+            '.card-grid-origin-pill',
+            '.card-grid-origin-pill--global',
+            '.card-grid-origin-pill--role',
+            '.card-grid-origin-pill--custom',
+            '.card-grid-origin-pill--locked',
+            '.card-grid-lock-pill',
+            '.card-grid-lock-pill--locked',
+            '.card-grid-resize-handle-bottom',
+            '.card-grid-resize-pill-horizontal',
+            '.card-grid-resize-handle-corner',
+            '.card-grid-resize-corner-grip',
+        ];
+        for (const sel of newSelectors) {
+            const matching = rules.filter(r => selectorsOf(r).includes(sel));
+            expect(matching.length, `expected rule for ${sel}`).toBeGreaterThan(0);
+            for (const rule of matching) {
+                expect(rawColorPattern.test(rule.style.cssText), `raw color in ${sel}: ${rule.style.cssText}`).toBe(false);
+            }
+        }
+    });
 });

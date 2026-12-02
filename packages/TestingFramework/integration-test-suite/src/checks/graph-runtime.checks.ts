@@ -217,7 +217,7 @@ async function runActionAsCaller(ctx: IntegrationCheckContext, name: string, par
 export const GraphRuntimeChecks: NamedCheck[] = [
     {
         Id: 'graph-runtime.GR1',
-        Name: 'GR1: the seeded "MJ Canon" graph is Preload with its metadata providers and traverses entity References edges',
+        Name: 'GR1: the seeded "MJ Canon" graph is Preload with its eight active edge providers and traverses entity References edges',
         Fn: async (ctx: IntegrationCheckContext) => {
             const engine = await configuredGraphEngine(ctx);
             const canon = engine.GetGraph(CANON);
@@ -228,8 +228,8 @@ export const GraphRuntimeChecks: NamedCheck[] = [
                 .sort();
             AssertEqual(
                 drivers.join(','),
-                'AlternateBaseViewEdgeProvider,EntityMetadataEdgeProvider,QueryMetadataEdgeProvider',
-                `"${CANON}" runs its three metadata edge providers`,
+                'AISkillMetadataEdgeProvider,ActionMetadataEdgeProvider,AlternateBaseViewEdgeProvider,ComponentMetadataEdgeProvider,EntityMetadataEdgeProvider,FlowAgentEdgeProvider,QueryMetadataEdgeProvider,TagEdgeProvider',
+                `"${CANON}" runs its eight active edge providers`,
             );
 
             const seed = entityNode(ctx, 'MJ: Entity Fields');

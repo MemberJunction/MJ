@@ -15,7 +15,7 @@ import {
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { HomeAppPinService, NavigationService, RecentAccessService, type HomeAppPinnedItem, type RecentAccessItem } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent, UseFakeGlobalProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
-import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import {
     MJBadgeComponent,
     MJCardComponent,
@@ -133,10 +133,8 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
 
         const appBtn = Query(fixture, '.qa-app-card') as HTMLElement;
         expect(appBtn.tagName.toLowerCase()).toBe('mj-card');
-        expect(Query(fixture, 'mj-badge.qa-count-pill')?.textContent?.trim()).toBe('1');
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowLeading]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowContent]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.qa-app-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
+        expect(Query(fixture, '.qa-app-icon')).not.toBeNull();
+        expect(Query(fixture, '.qa-app-name')?.textContent?.trim()).toBe('CRM');
         appBtn.click();
         expect(navEvents).toHaveLength(1);
         expect(navEvents[0].request).toMatchObject({ type: 'OpenApplication', applicationId: 'APP-CRM' });
@@ -151,7 +149,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(navEvents[1].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-1' });
     });
 
-    it('HomePinnedShortcutsWidgetComponent renders pinned summary, filters by kind, and emits upward dashboard navigation', async () => {
+    it('HomePinnedShortcutsWidgetComponent renders classic Pinned cards, supports User Views entity pins, and emits upward dashboard navigation', async () => {
         const provider = installProvider();
         vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
         vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
@@ -168,25 +166,26 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
             },
             {
                 Id: 'pin-2',
-                DisplayName: 'Open Pipeline',
-                ResourceType: 'Queries',
-                Configuration: { queryId: 'Q-PIPE' },
+                DisplayName: 'MJ: Entities (489 Live Entities)',
+                ResourceType: 'User Views',
+                Configuration: { entity: 'MJ: Entities', resourceType: 'User Views' },
                 Sequence: 1,
                 PinnedAt: '2026-11-01T00:00:00.000Z',
             },
         ];
         const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
+        const navStub = { OpenDashboard: vi.fn(), OpenQuery: vi.fn(), OpenDynamicView: vi.fn(), OpenView: vi.fn() };
 
         const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
-            imports: [CommonModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [HomePinnedShortcutsWidgetComponent],
             providers: [
                 { provide: HomeAppPinService, useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined) } },
-                { provide: NavigationService, useValue: { OpenDashboard: vi.fn(), OpenQuery: vi.fn() } },
+                { provide: NavigationService, useValue: navStub },
             ],
             setup: (instance) => {
                 instance.Provider = provider;
-                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned Shortcuts', partTypeId: '', config: { type: 'Component' } };
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
             },
         });
 
@@ -197,19 +196,21 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(fixture.componentInstance.DashboardPinCount).toBe(1);
         expect(fixture.componentInstance.GroupCount).toBe(1);
         expect(QueryAll(fixture, 'mj-card.ps-card')).toHaveLength(2);
-        expect(QueryAll(fixture, 'mj-badge.ps-metric-pill').length).toBeGreaterThanOrEqual(3);
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowLeading]')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowContent] mj-badge')).not.toBeNull();
-        expect(Query(fixture, 'mj-card.ps-card mj-row [mjRowTrailing] mj-icon')).not.toBeNull();
+        expect(Query(fixture, 'mj-card.ps-card .ps-thumbnail')).not.toBeNull();
 
-        const filterButtons = QueryAll(fixture, '.ps-filter-btn') as HTMLButtonElement[];
-        filterButtons[1].click(); // Dashboards only
+        // Clicking a User Views pin that specifies `entity` (without `isDynamic: true`) opens the dynamic entity view
+        const cards = QueryAll(fixture, 'mj-card.ps-card') as HTMLElement[];
+        cards[1].click();
+        expect(navStub.OpenDynamicView).toHaveBeenCalledWith('MJ: Entities', undefined);
+
+        // Filtering via SetFilterKind filters to dashboards only
+        fixture.componentInstance.SetFilterKind('dashboards');
         fixture.detectChanges();
         expect(QueryAll(fixture, '.ps-card')).toHaveLength(1);
 
         const navEvents: DashboardNavRequestEvent[] = [];
         fixture.componentInstance.NavigationRequested.subscribe(e => navEvents.push(e));
-        (Query(fixture, '.ps-card') as HTMLButtonElement).click();
+        (Query(fixture, '.ps-card') as HTMLElement).click();
         expect(navEvents[0].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-EXEC' });
     });
 
@@ -314,7 +315,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         };
 
         const fixture = RenderComponentFixture(DashboardViewerComponent, {
-            imports: [CommonModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            imports: [CommonModule, MJAccordionModule, MJEmptyStateComponent, StubLoadingComponent, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
             declarations: [
                 DashboardViewerComponent,
                 DashboardBreadcrumbComponent,
@@ -354,8 +355,147 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(Query(fixture, 'mj-home-pinned-shortcuts-widget')).not.toBeNull();
         expect(Query(fixture, 'mj-home-quick-access-widget')).not.toBeNull();
         expect(Query(fixture, 'mj-home-notifications-summary-widget')).not.toBeNull();
+
+        // Verify all 3 default Home widgets declare SelfHeaded: true and emit ZERO double .card-grid-item__header bars when resized below full width
+        expect(HomePinnedShortcutsWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+        expect(HomeQuickAccessWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+        expect(HomeNotificationsSummaryWidgetComponent.WidgetDiscoveryMetadata.SelfHeaded).toBe(true);
+
+        fixture.componentRef.setInput('UserOverrides', {
+            placements: {
+                'home-pinned-shortcuts': { placementId: 'home-pinned-shortcuts', colSpan: 4 },
+                'home-quick-access': { placementId: 'home-quick-access', colSpan: 8 },
+            },
+        });
+        await settle();
+        fixture.detectChanges();
+        expect(QueryAll(fixture, '.card-grid-item__header')).toHaveLength(0);
         // Keep unused import check clean
         expect(typeof CompositeKey.FromID).toBe('function');
+    });
+
+    it('HomePinnedShortcutsWidgetComponent hides collapse chevron by default, uses the Pinned title itself as an accessible dropdown trigger (no gear button), and declares @container adaptive CSS', async () => {
+        const provider = installProvider();
+        vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
+        const saveSettingsSpy = vi.fn();
+
+        const pins: HomeAppPinnedItem[] = [
+            {
+                Id: 'pin-a',
+                DisplayName: 'Executive Metrics',
+                ResourceType: 'Dashboards',
+                Configuration: { dashboardId: 'DASH-A' },
+                Sequence: 0,
+                PinnedAt: '2026-11-01T00:00:00.000Z',
+            },
+        ];
+        const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
+
+        const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            declarations: [HomePinnedShortcutsWidgetComponent],
+            providers: [
+                { provide: HomeAppPinService, useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined) } },
+                { provide: NavigationService, useValue: { OpenDashboard: vi.fn() } },
+            ],
+            setup: (instance) => {
+                instance.Provider = provider;
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
+                instance.WidgetHostProps = {
+                    componentRole: 'widget',
+                    surface: 'home',
+                    placementId: 'home-pinned-shortcuts',
+                    sizeClass: 'wide',
+                    hostContext: { userId: provider.CurrentUser.ID },
+                    userSettings: {},
+                    onOpenRecord: vi.fn(),
+                    onInvokeAction: vi.fn(async () => ({ success: true })),
+                    onNotify: vi.fn(),
+                    onSaveUserSettings: saveSettingsSpy,
+                };
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        // Default state: NO collapse chevron, NO gear icon button on Pinned widget, clickable Pinned title trigger
+        expect(Query(fixture, '.ps-collapse-btn')).toBeNull();
+        expect(Query(fixture, '.ps-gear-btn')).toBeNull();
+        expect(Query(fixture, '.fa-gear')).toBeNull();
+        const titleTrigger = Query(fixture, '.ps-title-trigger') as HTMLButtonElement;
+        expect(titleTrigger).not.toBeNull();
+        expect(titleTrigger.textContent).toContain('Pinned');
+        expect(titleTrigger.getAttribute('aria-haspopup')).toBe('menu');
+        expect(titleTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(titleTrigger.querySelector('.fa-chevron-down')).not.toBeNull();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
+        expect(fixture.componentInstance.LayoutMode).toBe('auto');
+        expect(fixture.componentInstance.AllowCollapse).toBe(false);
+
+        // Clicking Pinned title opens the dropdown menu with Add Pin, Open Dashboards, Layout options, and Allow Collapse
+        titleTrigger.click();
+        fixture.detectChanges();
+        expect(titleTrigger.getAttribute('aria-expanded')).toBe('true');
+
+        const menu = Query(fixture, '.ps-title-menu[role="menu"]') as HTMLElement;
+        expect(menu).not.toBeNull();
+        const menuText = menu.textContent ?? '';
+        expect(menuText).toContain('Add Pin');
+        expect(menuText).toContain('Open Dashboards');
+        expect(menuText).toContain('Auto (Adapts to Size)');
+        expect(menuText).toContain('Cards');
+        expect(menuText).toContain('Compact List');
+        expect(menuText).toContain('Allow Collapse');
+
+        // Selecting Compact List updates layout mode, persists via onSaveUserSettings, and closes menu
+        const compactBtn = Array.from(menu.querySelectorAll('button')).find(b => b.textContent?.includes('Compact List')) as HTMLButtonElement;
+        compactBtn.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.LayoutMode).toBe('compact');
+        expect(Query(fixture, '.ps-surface--compact')).not.toBeNull();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
+        expect(saveSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ layoutMode: 'compact' }));
+
+        // ArrowDown on Pinned title trigger opens menu cleanly via keyboard
+        titleTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).not.toBeNull();
+
+        // Toggle Allow Collapse on -> collapse chevron appears
+        const allowCollapseBtn = Array.from(Query(fixture, '.ps-title-menu')!.querySelectorAll('button'))
+            .find(b => b.textContent?.includes('Allow Collapse')) as HTMLButtonElement;
+        allowCollapseBtn.click();
+        fixture.detectChanges();
+        expect(fixture.componentInstance.AllowCollapse).toBe(true);
+        const collapseBtn = Query(fixture, '.ps-collapse-btn') as HTMLButtonElement;
+        expect(collapseBtn).not.toBeNull();
+
+        // Escape closes open title menu
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
+
+        // Re-open and verify clicking outside (e.g. document body) closes menu cleanly
+        titleTrigger.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).not.toBeNull();
+        document.body.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
+
+        // Collapse chevron hides body when clicked
+        collapseBtn.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-body')).toBeNull();
+
+        // Verify @container query declarations in stylesheet
+        const pinnedCss = readFileSync(join(__dirname, 'home-pinned-shortcuts-widget.component.css'), 'utf8');
+        expect(pinnedCss).toContain('container-type: inline-size');
+        expect(pinnedCss).toContain('container-name: pinned-widget');
+        expect(pinnedCss).toContain('@container pinned-widget (max-width: 680px)');
+        expect(pinnedCss).toContain('@container pinned-widget (max-width: 420px)');
     });
 
     it('enforces semantic --mj-* design tokens across all Home widget and dashboard CSS files (zero raw color literals)', () => {

@@ -8,7 +8,7 @@
 export type OpenAxisValue<TBuiltIn extends string> = TBuiltIn | (string & Record<never, never>);
 
 /** Built-in surface elevation/nesting levels. */
-export const BUILTIN_SURFACE_LEVELS = ['sunken', 'base', 'elevated', 'overlay'] as const;
+export const BUILTIN_SURFACE_LEVELS = ['sunken', 'base', 'elevated', 'overlay', 'bare'] as const;
 
 /** Surface level axis (`sunken`, `base`, `elevated`, `overlay`, or custom brand slug). */
 export type SurfaceLevel = OpenAxisValue<(typeof BUILTIN_SURFACE_LEVELS)[number]>;
@@ -79,6 +79,7 @@ export interface SurfaceInputProps {
   Interactive?: boolean | null;
   Selected?: boolean | null;
   Hovered?: boolean | null;
+  Frameless?: boolean | null;
   Padding?: SurfacePadding | null;
   Radius?: SurfaceRadius | null;
   Tone?: PrimitiveTone | null;
@@ -94,6 +95,7 @@ export interface ComputedSurfaceProps {
   SafeTone: string;
   SafeVisualRole: string;
   IsSunken: boolean;
+  IsFrameless: boolean;
   IsInteractive: boolean;
   IsSelected: boolean;
   IsHovered: boolean;
@@ -263,6 +265,7 @@ export interface CardInputProps {
   Selected?: boolean | null;
   Hovered?: boolean | null;
   Disabled?: boolean | null;
+  Frameless?: boolean | null;
   Padding?: SurfacePadding | null;
   Gap?: CardGap | null;
   Radius?: SurfaceRadius | null;
@@ -281,6 +284,7 @@ export interface ComputedCardProps {
   SafeTone: string;
   SafeVisualRole: string;
   IsSunken: boolean;
+  IsFrameless: boolean;
   IsInteractive: boolean;
   IsSelected: boolean;
   IsHovered: boolean;

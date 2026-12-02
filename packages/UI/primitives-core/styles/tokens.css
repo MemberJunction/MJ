@@ -58,54 +58,54 @@
     /* Motion */
     --mj-transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
 
-    /* Shadows */
+    /* Shadows — subtle native MJ Explorer elevation */
     --mj-shadow-none: 0 0 transparent;
-    --mj-shadow-sm: 0 1px 2px 0 oklch(0.18 0.02 258 / 0.06);
-    --mj-shadow-md: 0 4px 6px -1px oklch(0.18 0.02 258 / 0.08), 0 2px 4px -2px oklch(0.18 0.02 258 / 0.05);
-    --mj-shadow-lg: 0 10px 15px -3px oklch(0.18 0.02 258 / 0.10), 0 4px 6px -4px oklch(0.18 0.02 258 / 0.06);
-    --mj-shadow-xl: 0 20px 25px -5px oklch(0.18 0.02 258 / 0.12), 0 8px 10px -6px oklch(0.18 0.02 258 / 0.08);
+    --mj-shadow-sm: 0 1px 2px 0 oklch(0.18 0.02 258 / 0.04);
+    --mj-shadow-md: 0 4px 12px -2px oklch(0.18 0.02 258 / 0.07), 0 2px 4px -2px oklch(0.18 0.02 258 / 0.04);
+    --mj-shadow-lg: 0 10px 20px -4px oklch(0.18 0.02 258 / 0.09), 0 4px 8px -4px oklch(0.18 0.02 258 / 0.05);
+    --mj-shadow-xl: 0 20px 28px -6px oklch(0.18 0.02 258 / 0.12), 0 8px 12px -6px oklch(0.18 0.02 258 / 0.06);
 
-    /* Semantic surface & text roles (CSS Color 4 oklch; zero hex/rgb/hsl) */
-    --mj-bg-page: oklch(0.985 0.003 247);
-    --mj-bg-canvas: oklch(0.968 0.007 247);
+    /* Semantic surface & text roles (CSS Color 4 oklch; aligned with MJ Explorer _tokens.scss) */
+    --mj-bg-page: oklch(0.984 0.003 248);
+    --mj-bg-canvas: oklch(0.968 0.007 248);
     --mj-bg-surface: oklch(1 0 0);
     --mj-bg-surface-elevated: oklch(1 0 0);
-    --mj-bg-surface-sunken: oklch(0.962 0.007 247);
-    --mj-bg-surface-hover: oklch(0.952 0.009 247);
+    --mj-bg-surface-sunken: oklch(0.968 0.007 248);
+    --mj-bg-surface-hover: oklch(0.962 0.008 248);
 
-    --mj-text-primary: oklch(0.235 0.024 258);
-    --mj-text-secondary: oklch(0.415 0.024 258);
-    --mj-text-muted: oklch(0.475 0.022 258);
-    --mj-text-disabled: oklch(0.60 0.015 258);
-    --mj-text-link: oklch(0.47 0.14 244);
-    --mj-text-link-hover: oklch(0.40 0.14 244);
+    --mj-text-primary: oklch(0.279 0.041 260);
+    --mj-text-secondary: oklch(0.446 0.043 257);
+    --mj-text-muted: oklch(0.51 0.036 257);
+    --mj-text-disabled: oklch(0.68 0.025 256);
+    --mj-text-link: oklch(0.535 0.138 242);
+    --mj-text-link-hover: oklch(0.465 0.135 242);
 
-    --mj-border-default: oklch(0.89 0.012 247);
-    --mj-border-subtle: oklch(0.93 0.008 247);
-    --mj-border-strong: oklch(0.79 0.015 247);
-    --mj-brand-primary: oklch(0.48 0.14 244);
-    --mj-brand-primary-hover: oklch(0.42 0.14 244);
+    --mj-border-default: oklch(0.922 0.011 255);
+    --mj-border-subtle: oklch(0.961 0.007 248);
+    --mj-border-strong: oklch(0.858 0.015 253);
+    --mj-brand-primary: oklch(0.535 0.138 242);
+    --mj-brand-primary-hover: oklch(0.48 0.135 242);
     --mj-brand-on-primary: oklch(1 0 0);
     --mj-border-focus: var(--mj-brand-primary);
 
     --mj-focus-ring: 0 0 0 2px var(--mj-bg-surface), 0 0 0 4px var(--mj-border-focus);
 
-    /* Status & Tone defaults */
-    --mj-status-success-bg: oklch(0.96 0.03 150);
-    --mj-status-success-text: oklch(0.40 0.13 150);
-    --mj-status-success-border: oklch(0.74 0.10 150);
+    /* Status & Tone defaults — soft native MJE semantic pills */
+    --mj-status-success-bg: oklch(0.97 0.022 150);
+    --mj-status-success-text: oklch(0.39 0.13 150);
+    --mj-status-success-border: oklch(0.88 0.055 150);
 
-    --mj-status-warning-bg: oklch(0.97 0.04 85);
+    --mj-status-warning-bg: oklch(0.975 0.028 85);
     --mj-status-warning-text: oklch(0.42 0.13 65);
-    --mj-status-warning-border: oklch(0.77 0.13 75);
+    --mj-status-warning-border: oklch(0.88 0.075 80);
 
-    --mj-status-error-bg: oklch(0.96 0.03 25);
+    --mj-status-error-bg: oklch(0.97 0.022 25);
     --mj-status-error-text: oklch(0.45 0.17 25);
-    --mj-status-error-border: oklch(0.75 0.12 25);
+    --mj-status-error-border: oklch(0.87 0.065 25);
 
-    --mj-status-info-bg: oklch(0.96 0.03 245);
+    --mj-status-info-bg: oklch(0.97 0.022 245);
     --mj-status-info-text: oklch(0.43 0.14 245);
-    --mj-status-info-border: oklch(0.75 0.11 245);
+    --mj-status-info-border: oklch(0.87 0.065 245);
 
     --mj-tone-neutral-bg: var(--mj-bg-surface-sunken);
     --mj-tone-neutral-text: var(--mj-text-secondary);
@@ -191,33 +191,33 @@
     --mj-text-link: oklch(0.76 0.12 230);
     --mj-text-link-hover: oklch(0.84 0.10 230);
 
-    --mj-border-default: oklch(0.39 0.022 258);
-    --mj-border-subtle: oklch(0.32 0.022 258);
-    --mj-border-strong: oklch(0.52 0.022 258);
+    --mj-border-default: oklch(0.34 0.02 258);
+    --mj-border-subtle: oklch(0.28 0.018 258);
+    --mj-border-strong: oklch(0.46 0.022 258);
     --mj-brand-primary: oklch(0.68 0.13 230);
     --mj-brand-primary-hover: oklch(0.76 0.11 230);
     --mj-brand-on-primary: oklch(0.16 0.02 258);
 
-    --mj-shadow-sm: 0 1px 2px 0 oklch(0 0 0 / 0.35);
-    --mj-shadow-md: 0 4px 6px -1px oklch(0 0 0 / 0.45), 0 2px 4px -2px oklch(0 0 0 / 0.35);
-    --mj-shadow-lg: 0 10px 15px -3px oklch(0 0 0 / 0.45), 0 4px 6px -4px oklch(0 0 0 / 0.35);
-    --mj-shadow-xl: 0 20px 25px -5px oklch(0 0 0 / 0.55), 0 8px 10px -6px oklch(0 0 0 / 0.45);
+    --mj-shadow-sm: 0 1px 2px 0 oklch(0 0 0 / 0.28);
+    --mj-shadow-md: 0 4px 12px -2px oklch(0 0 0 / 0.38), 0 2px 4px -2px oklch(0 0 0 / 0.28);
+    --mj-shadow-lg: 0 10px 20px -4px oklch(0 0 0 / 0.44), 0 4px 8px -4px oklch(0 0 0 / 0.32);
+    --mj-shadow-xl: 0 20px 28px -6px oklch(0 0 0 / 0.52), 0 8px 12px -6px oklch(0 0 0 / 0.40);
 
-    --mj-status-success-bg: oklch(0.28 0.05 150);
+    --mj-status-success-bg: oklch(0.27 0.045 150);
     --mj-status-success-text: oklch(0.82 0.13 150);
-    --mj-status-success-border: oklch(0.55 0.12 150);
+    --mj-status-success-border: oklch(0.44 0.085 150);
 
-    --mj-status-warning-bg: oklch(0.30 0.06 75);
+    --mj-status-warning-bg: oklch(0.29 0.05 75);
     --mj-status-warning-text: oklch(0.85 0.14 80);
-    --mj-status-warning-border: oklch(0.58 0.13 75);
+    --mj-status-warning-border: oklch(0.46 0.095 75);
 
-    --mj-status-error-bg: oklch(0.28 0.06 25);
+    --mj-status-error-bg: oklch(0.27 0.05 25);
     --mj-status-error-text: oklch(0.82 0.14 25);
-    --mj-status-error-border: oklch(0.56 0.14 25);
+    --mj-status-error-border: oklch(0.45 0.095 25);
 
-    --mj-status-info-bg: oklch(0.28 0.06 245);
+    --mj-status-info-bg: oklch(0.27 0.05 245);
     --mj-status-info-text: oklch(0.82 0.12 245);
-    --mj-status-info-border: oklch(0.56 0.12 245);
+    --mj-status-info-border: oklch(0.45 0.09 245);
 
     --mj-surface-text-muted-selected: oklch(0.84 0.012 247);
     --mj-surface-sunken-bg: var(--mj-bg-surface-sunken);

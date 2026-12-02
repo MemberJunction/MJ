@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="stepIdentificationHierarchy"
         SectionName="Step Identification & Hierarchy"
-        Icon="fa fa-layer-group"
+        Icon="fa-solid fa-layer-group"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -122,7 +122,7 @@
     <mj-collapsible-panel
         SectionKey="executionStatusValidation"
         SectionName="Execution Status & Validation"
-        Icon="fa fa-flag-checkered"
+        Icon="fa-solid fa-flag-checkered"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -188,7 +188,7 @@
     <mj-collapsible-panel
         SectionKey="dataPayload"
         SectionName="Data & Payload"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -288,7 +288,7 @@
     <mj-collapsible-panel
         SectionKey="notesSystemMetadata"
         SectionName="Notes & System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -306,7 +306,7 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -325,7 +325,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -357,7 +357,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRunStepsParentID"
         SectionName="AI Agent Run Steps (Parent Step)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -382,7 +382,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRunStepsPayloadAtStartSourceStepID"
         SectionName="AI Agent Run Steps (Payload At Start Source Step ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -407,7 +407,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRequests"
         SectionName="AI Agent Requests"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -432,7 +432,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentRunStepsPayloadAtEndSourceStepID"
         SectionName="AI Agent Run Steps (Payload At End Source Step ID)"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -447,6 +447,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIAgentRunStepsPayloadAtEndSourceStepID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- AI Agent Context Items Section -->
+    <mj-collapsible-panel
+        SectionKey="mJAIAgentContextItems"
+        SectionName="AI Agent Context Items"
+        Icon="fa-solid fa-network-wired"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJAIAgentContextItems')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: AI Agent Context Items','AgentRunStepID')"
+                [NewRecordValues]="NewRecordValues('MJ: AI Agent Context Items','AgentRunStepID')"
+                [AllowLoad]="IsSectionExpanded('mJAIAgentContextItems')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJAIAgentContextItems', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

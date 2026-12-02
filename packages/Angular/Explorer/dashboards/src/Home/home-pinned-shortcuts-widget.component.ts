@@ -2,13 +2,16 @@ import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    ElementRef,
     EventEmitter,
+    HostListener,
     Input,
     Output,
+    ViewChild,
     inject,
 } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
-import { DashboardEngine } from '@memberjunction/core-entities';
+import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
@@ -17,14 +20,44 @@ import {
     BuildWidgetDiscoveryFromCompiledClass,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
-import { HomeAppPinnedItem, HomeAppPinService, NavigationService } from '@memberjunction/ng-shared';
+import { ActionPinConfiguration, HomeAppPinnedItem, HomeAppPinService, NavigationService } from '@memberjunction/ng-shared';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { HOME_PINNED_SHORTCUTS_WIDGET_CLASS, StripMarkdownPreview } from './home-layered-layout';
 import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-pinned-dashboards';
 
-/** Default maximum number of pinned shortcut tiles displayed inside the Home summary widget. */
-const DEFAULT_MAX_SHORTCUTS = 8; // Keeps the 6-col Home card balanced beside Quick Access
+/** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
+const DEFAULT_MAX_SHORTCUTS = 24; // Shows full classic Quiet Home pin grid without artificial truncation
+
+/** Vertical gap in pixels between the Pinned title trigger button and its floating dropdown menu. */
+const TITLE_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below Pinned title dropdown trigger
+
+/** Approximate width of the Pinned title dropdown menu used to clamp left offset inside the viewport. */
+const TITLE_MENU_ESTIMATED_WIDTH_PX = 232; // Matches min-width: 224px plus 8px safety buffer for narrow sidebars
+
+/** Approximate height of the Pinned title dropdown menu used to flip above when near viewport bottom. */
+const TITLE_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+
+/** Minimum edge margin in pixels keeping the floating Pinned dropdown menu inside the viewport. */
+const TITLE_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
+
+/** Fallback viewport width in pixels when `window.innerWidth` is unavailable in stripped test environments. */
+const FALLBACK_VIEWPORT_WIDTH_PX = 1280; // Standard desktop viewport width fallback for menu clamping
+
+/** Fallback viewport height in pixels when `window.innerHeight` is unavailable in stripped test environments. */
+const FALLBACK_VIEWPORT_HEIGHT_PX = 800; // Standard desktop viewport height fallback for menu vertical flip
+
+/** User setting key shared with classic Home for collapsing/expanding the Pinned section. */
+const PINNED_COLLAPSED_SETTING = 'HomeApp.PinnedCollapsed';
+
+/** User setting key persisting the Pinned widget layout mode (`auto` | `cards` | `compact`) via `UserInfoEngine`. */
+const PINNED_LAYOUT_MODE_SETTING = 'HomeApp.PinnedLayoutMode';
+
+/** User setting key persisting whether the Pinned widget shows its collapse chevron (`false` by default) via `UserInfoEngine`. */
+const PINNED_ALLOW_COLLAPSE_SETTING = 'HomeApp.PinnedAllowCollapse';
+
+/** Display layout mode for {@link HomePinnedShortcutsWidgetComponent}. */
+export type HomePinnedLayoutMode = 'auto' | 'cards' | 'compact';
 
 /** View model for one pinned shortcut rendered inside {@link HomePinnedShortcutsWidgetComponent}. */
 export interface HomePinnedShortcutSummary {
@@ -34,12 +67,22 @@ export interface HomePinnedShortcutSummary {
     KindLabel: string;
     GroupName: string | null;
     Icon: string;
+    Thumbnail: string | null;
+    AccentColor: string;
     Pin: HomeAppPinnedItem;
 }
 
+/** Fixed-position coordinates anchoring the Pinned title dropdown menu outside card overflow bounds. */
+export interface PinnedMenuPositionStyle {
+    Top: string;
+    Left: string;
+}
+
 /**
- * Compiled Angular default widget for Core Home rendering pinned shortcuts and pinned dashboards
- * summary with instant first paint and zero React or BizApps dependencies (P13).
+ * Compiled Angular default widget for Core Home rendering the adaptive Pinned shortcuts surface.
+ * Uses CSS `@container` queries (`pinned-widget`) to flow seamlessly from wide 16:9 thumbnail cards
+ * to medium 2-column compact cards to a dense horizontal row list in narrow sidebars, paired with a
+ * clean clickable `Pinned` title dropdown trigger and opt-in collapse toggle (off by default).
  */
 @RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
 @Component({
@@ -53,13 +96,14 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         HOME_PINNED_SHORTCUTS_WIDGET_CLASS,
         {
-            Title: 'Pinned Shortcuts',
-            Description: 'Summary of pinned dashboards, views, queries, and app shortcuts.',
+            Title: 'Pinned',
+            Description: 'Pinned dashboards, views, queries, actions, and app shortcuts.',
             Icon: 'fa-solid fa-thumbtack',
             SupportedSurfaces: ['home', 'dashboard'],
-            DefaultSizeClass: 'lg',
-            DefaultColSpan: 6, // Half of the 12-column Core Home grid
-            DefaultRowSpan: 2, // Matches Quick Access height
+            DefaultSizeClass: 'wide',
+            DefaultColSpan: 12, // Full-width Quiet Home section by default
+            DefaultRowSpan: 1, // Natural intrinsic Auto height by default
+            SelfHeaded: true,
             Properties: [
                 {
                     name: 'maxItems',
@@ -79,6 +123,17 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
                         enum: ['all', 'dashboards', 'other'],
                         default: 'all',
                     },
+                    layoutMode: {
+                        type: 'string',
+                        title: 'Display layout mode',
+                        enum: ['auto', 'cards', 'compact'],
+                        default: 'auto',
+                    },
+                    allowCollapse: {
+                        type: 'boolean',
+                        title: 'Allow collapsing section',
+                        default: false,
+                    },
                 },
                 additionalProperties: false,
             },
@@ -90,14 +145,22 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     @Input() MaxItems: number = DEFAULT_MAX_SHORTCUTS;
     @Output() UserSettingsChanged = new EventEmitter<JsonObject>();
 
+    @ViewChild('menuAnchor') private menuAnchorRef?: ElementRef<HTMLElement>;
+
     public Shortcuts: HomePinnedShortcutSummary[] = [];
     public TotalPinCount = 0;
     public DashboardPinCount = 0;
     public GroupCount = 0;
+    public PinnedExpanded = true;
+    public TitleMenuOpen = false;
+    public TitleMenuFixedStyle: PinnedMenuPositionStyle | null = null;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
+    private selectedLayoutMode: HomePinnedLayoutMode = 'auto';
+    private allowCollapseEnabled = false;
     private readonly destroy$ = new Subject<void>();
+    private readonly elementRef = inject(ElementRef<HTMLElement>);
     private readonly pinService = inject(HomeAppPinService, { optional: true });
     private readonly navigationService = inject(NavigationService, { optional: true });
     private readonly appManager = inject(ApplicationManager, { optional: true });
@@ -114,7 +177,69 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         return this.selectedFilterKind;
     }
 
+    public get LayoutMode(): HomePinnedLayoutMode {
+        const setting = this.WidgetHostProps?.userSettings?.['layoutMode'];
+        if (setting === 'auto' || setting === 'cards' || setting === 'compact') {
+            return setting;
+        }
+        return this.selectedLayoutMode;
+    }
+
+    public get AllowCollapse(): boolean {
+        const setting = this.WidgetHostProps?.userSettings?.['allowCollapse'];
+        if (typeof setting === 'boolean') {
+            return setting;
+        }
+        return this.allowCollapseEnabled;
+    }
+
+    /** True when the body should be visible (always true unless `AllowCollapse` is enabled and user collapsed it). */
+    public get IsBodyExpanded(): boolean {
+        return !this.AllowCollapse || this.PinnedExpanded;
+    }
+
+    @HostListener('document:keydown.escape')
+    public OnEscapeKey(): void {
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
+        }
+    }
+
+    @HostListener('document:click', ['$event'])
+    public OnDocumentClick(event: MouseEvent): void {
+        if (!this.TitleMenuOpen) return;
+        const target = event.target as Node | null;
+        const anchorEl = this.menuAnchorRef?.nativeElement ?? this.elementRef.nativeElement;
+        if (target && anchorEl.contains(target)) {
+            return;
+        }
+        this.CloseTitleMenu();
+    }
+
+    @HostListener('window:resize')
+    public OnWindowResize(): void {
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
+        }
+    }
+
     protected override initialize(): void {
+        try {
+            const rawLayout = UserInfoEngine.Instance?.GetSetting(PINNED_LAYOUT_MODE_SETTING);
+            if (rawLayout === 'auto' || rawLayout === 'cards' || rawLayout === 'compact') {
+                this.selectedLayoutMode = rawLayout;
+            }
+            const rawAllowCollapse = UserInfoEngine.Instance?.GetSetting(PINNED_ALLOW_COLLAPSE_SETTING);
+            this.allowCollapseEnabled = rawAllowCollapse === 'true';
+
+            const collapsed = UserInfoEngine.Instance?.GetSetting(PINNED_COLLAPSED_SETTING);
+            this.PinnedExpanded = !this.AllowCollapse || collapsed !== 'true';
+        } catch {
+            this.selectedLayoutMode = 'auto';
+            this.allowCollapseEnabled = false;
+            this.PinnedExpanded = true;
+        }
+
         if (this.pinService?.Pins$) {
             this.pinService.Pins$
                 .pipe(takeUntil(this.destroy$))
@@ -145,20 +270,86 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.rebuildShortcuts();
     }
 
+    public ToggleTitleMenu(event: Event): void {
+        event.stopPropagation();
+        if (this.TitleMenuOpen) {
+            this.CloseTitleMenu();
+            return;
+        }
+        this.TitleMenuOpen = true;
+        this.TitleMenuFixedStyle = this.computeTitleMenuFixedStyle(event.currentTarget as HTMLElement | null);
+        this.cdr.markForCheck();
+    }
+
+    public OnTitleTriggerKeydown(event: KeyboardEvent): void {
+        if (event.key === 'ArrowDown' && !this.TitleMenuOpen) {
+            event.preventDefault();
+            this.ToggleTitleMenu(event);
+        }
+    }
+
+    public CloseTitleMenu(): void {
+        if (!this.TitleMenuOpen) return;
+        this.TitleMenuOpen = false;
+        this.TitleMenuFixedStyle = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnMenuAddPin(): void {
+        this.CloseTitleMenu();
+        this.RequestAddPin();
+    }
+
+    public OnMenuOpenDashboards(): void {
+        this.CloseTitleMenu();
+        this.RequestOpenDashboards();
+    }
+
+    public TogglePinnedExpanded(): void {
+        if (!this.AllowCollapse) return;
+        this.OnPinnedExpandedChange(!this.PinnedExpanded);
+    }
+
+    public OnPinnedExpandedChange(expanded: boolean): void {
+        this.PinnedExpanded = expanded;
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_COLLAPSED_SETTING, expanded ? 'false' : 'true');
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.cdr.markForCheck();
+    }
+
+    public SetLayoutMode(mode: HomePinnedLayoutMode): void {
+        this.selectedLayoutMode = mode;
+        this.persistWidgetSettingsPatch({ layoutMode: mode });
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_LAYOUT_MODE_SETTING, mode);
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.CloseTitleMenu();
+        this.cdr.markForCheck();
+    }
+
+    public ToggleAllowCollapse(): void {
+        const nextAllow = !this.AllowCollapse;
+        this.allowCollapseEnabled = nextAllow;
+        if (!nextAllow && !this.PinnedExpanded) {
+            this.OnPinnedExpandedChange(true);
+        }
+        this.persistWidgetSettingsPatch({ allowCollapse: nextAllow });
+        try {
+            UserInfoEngine.Instance?.SetSettingDebounced(PINNED_ALLOW_COLLAPSE_SETTING, nextAllow ? 'true' : 'false');
+        } catch {
+            // Non-fatal when settings store is unavailable in unit tests
+        }
+        this.cdr.markForCheck();
+    }
+
     public SetFilterKind(kind: 'all' | 'dashboards' | 'other'): void {
         this.selectedFilterKind = kind;
-        const nextSettings: JsonObject = {
-            ...(this.WidgetHostProps?.userSettings ?? {}),
-            filterKind: kind,
-        };
-        if (this.WidgetHostProps) {
-            this.WidgetHostProps = {
-                ...this.WidgetHostProps,
-                userSettings: nextSettings,
-            };
-        }
-        this.UserSettingsChanged.emit(nextSettings);
-        this.WidgetHostProps?.onSaveUserSettings(nextSettings);
+        this.persistWidgetSettingsPatch({ filterKind: kind });
         this.rebuildShortcuts();
     }
 
@@ -166,10 +357,19 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.EmitPartEvent('AddPinRequested', {});
     }
 
+    public RequestOpenDashboards(): void {
+        this.EmitPartEvent('OpenDashboardsRequested', {});
+    }
+
     public OnShortcutClick(shortcut: HomePinnedShortcutSummary): void {
         const pin = shortcut.Pin;
         const resourceType = shortcut.ResourceType;
         const config = pin.Configuration;
+
+        if (resourceType === 'Actions') {
+            this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+            return;
+        }
 
         if (resourceType === 'Dashboards') {
             const dashboardId = DashboardIdOfPin(pin);
@@ -212,17 +412,25 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         }
 
         if (resourceType === 'User Views') {
-            if (config['isDynamic']) {
-                const entityName = readString(config['Entity']) ?? readString(config['entity']);
-                if (entityName) {
-                    this.navigationService?.OpenDynamicView(entityName, readString(config['extraFilter']) ?? undefined);
+            const viewId = readString(config['viewId']);
+            if (!config['isDynamic'] && viewId) {
+                if (this.navigationService) {
+                    this.navigationService.OpenView(viewId, shortcut.DisplayName);
+                } else {
+                    this.EmitPartEvent('OpenPin', { pinId: pin.Id });
                 }
                 return;
             }
-            const viewId = readString(config['viewId']);
-            if (viewId) {
-                this.navigationService?.OpenView(viewId, shortcut.DisplayName);
+            const entityName = readString(config['Entity']) ?? readString(config['entity']);
+            if (entityName) {
+                if (this.navigationService) {
+                    this.navigationService.OpenDynamicView(entityName, readString(config['extraFilter']) ?? undefined);
+                } else {
+                    this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+                }
+                return;
             }
+            this.EmitPartEvent('OpenPin', { pinId: pin.Id });
             return;
         }
 
@@ -238,7 +446,45 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
             if (app && this.navigationService) {
                 void this.navigationService.SwitchToApp(app.ID, navItemName ?? undefined);
             }
+            return;
         }
+
+        this.EmitPartEvent('OpenPin', { pinId: pin.Id });
+    }
+
+    private persistWidgetSettingsPatch(patch: JsonObject): void {
+        const nextSettings: JsonObject = {
+            ...(this.WidgetHostProps?.userSettings ?? {}),
+            ...patch,
+        };
+        if (this.WidgetHostProps) {
+            this.WidgetHostProps = {
+                ...this.WidgetHostProps,
+                userSettings: nextSettings,
+            };
+        }
+        this.UserSettingsChanged.emit(nextSettings);
+        this.WidgetHostProps?.onSaveUserSettings(nextSettings);
+    }
+
+    private computeTitleMenuFixedStyle(triggerEl: HTMLElement | null): PinnedMenuPositionStyle | null {
+        if (!triggerEl || typeof window === 'undefined') return null;
+        const rect = triggerEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+
+        const viewportW = window.innerWidth || FALLBACK_VIEWPORT_WIDTH_PX;
+        const viewportH = window.innerHeight || FALLBACK_VIEWPORT_HEIGHT_PX;
+        const spaceBelow = viewportH - rect.bottom - TITLE_MENU_VERTICAL_GAP_PX;
+        const rawTop = spaceBelow >= TITLE_MENU_ESTIMATED_HEIGHT_PX
+            ? rect.bottom + TITLE_MENU_VERTICAL_GAP_PX
+            : Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, rect.top - TITLE_MENU_ESTIMATED_HEIGHT_PX - TITLE_MENU_VERTICAL_GAP_PX);
+        const maxLeft = Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, viewportW - TITLE_MENU_ESTIMATED_WIDTH_PX - TITLE_MENU_VIEWPORT_MARGIN_PX);
+        const clampedLeft = Math.min(Math.max(TITLE_MENU_VIEWPORT_MARGIN_PX, rect.left), maxLeft);
+
+        return {
+            Top: `${Math.round(rawTop)}px`,
+            Left: `${Math.round(clampedLeft)}px`,
+        };
     }
 
     private rebuildShortcuts(): void {
@@ -257,6 +503,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
             const dashId = DashboardIdOfPin(pin);
             const matchedDash = dashId ? FindDashboard(dashboards, dashId) : null;
             const displayName = StripMarkdownPreview(matchedDash?.Name || pin.DisplayName || 'Shortcut');
+            const actionCfg = pin.Configuration as unknown as Partial<ActionPinConfiguration>;
 
             return {
                 Id: pin.Id,
@@ -265,6 +512,8 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
                 KindLabel: formatResourceKindLabel(resourceType, pin),
                 GroupName: pin.Group?.trim() || null,
                 Icon: pin.Icon || resolveDefaultPinIcon(resourceType),
+                Thumbnail: pin.Thumbnail || null,
+                AccentColor: actionCfg?.accentColor || pin.Color || 'var(--mj-brand-primary)',
                 Pin: pin,
             };
         });

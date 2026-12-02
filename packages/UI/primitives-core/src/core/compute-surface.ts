@@ -18,6 +18,7 @@ export const SURFACE_DEFAULTS = {
   Interactive: false,
   Selected: false,
   Hovered: false,
+  Frameless: false,
   Padding: 'md',
   Radius: 'surface',
   Tone: 'neutral',
@@ -33,11 +34,15 @@ const SURFACE_PADDING_SPACE_MAP: Readonly<Record<string, string>> = {
 
 function resolveSurfaceClasses(params: {
   safeLevel: string;
+  isFrameless: boolean;
   isInteractive: boolean;
   isSelected: boolean;
   isHovered: boolean;
 }): readonly string[] {
   const classes = ['mj-surface', `mj-surface-${params.safeLevel}`];
+  if (params.isFrameless) {
+    classes.push('mj-surface-frameless');
+  }
   if (params.isInteractive) {
     classes.push('mj-surface-interactive');
   }
@@ -116,11 +121,12 @@ export function ComputeSurfaceProps(input: SurfaceInputProps = {}): ComputedSurf
   const safeVisualRole = SanitizeAxisSlug(input.VisualRole, SURFACE_DEFAULTS.VisualRole);
 
   const isSunken = safeLevel === 'sunken';
+  const isFrameless = Boolean(input.Frameless) || safeLevel === 'bare';
   const isInteractive = Boolean(input.Interactive) && !isSunken;
   const isSelected = Boolean(input.Selected) && !isSunken;
   const isHovered = Boolean(input.Hovered) && !isSunken;
 
-  const classes = resolveSurfaceClasses({ safeLevel, isInteractive, isSelected, isHovered });
+  const classes = resolveSurfaceClasses({ safeLevel, isFrameless, isInteractive, isSelected, isHovered });
   const cssVars: Record<string, string> = {};
   appendSurfaceLevelVars(cssVars, safeLevel);
   appendSurfaceLayoutVars(cssVars, safeElevation, safePadding, safeRadius);
@@ -135,6 +141,7 @@ export function ComputeSurfaceProps(input: SurfaceInputProps = {}): ComputedSurf
     SafeTone: safeTone,
     SafeVisualRole: safeVisualRole,
     IsSunken: isSunken,
+    IsFrameless: isFrameless,
     IsInteractive: isInteractive,
     IsSelected: isSelected,
     IsHovered: isHovered,

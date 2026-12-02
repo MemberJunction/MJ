@@ -69,7 +69,7 @@
                     </div>
 
                     <!-- KPI Cards -->
-                    <mj-surface class="kpi-strip" Level="base" Padding="sm" Radius="surface">
+                    <mj-surface class="kpi-strip" Level="bare" [Frameless]="true" Padding="none">
                         <div class="kpi-row">
                             @for (kpi of KPIs; track kpi.Label) {
                                 <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs" [Interactive]="true" [AriaLabel]="kpi.Label" (AfterActivate)="OpenDrillDown(kpi.DrillDownKey)">

@@ -149,21 +149,29 @@ export class GeminiLLM extends BaseLLM {
     }
 
     /**
-     * Gemini supports a wide range of file types natively, including via the Files API.
+     * Static file capability descriptor so `AIPromptRunner.InspectDriverFileCapabilities`
+     * can inspect Gemini/Vertex capabilities without constructing a driver with a dummy key (Finding 195).
      */
-    public override GetFileCapabilities(): FileCapabilities | null {
+    public static GetFileCapabilities(): FileCapabilities {
         return {
             SupportedMimeTypes: [
                 'application/pdf',
                 'image/jpeg', 'image/png', 'image/gif', 'image/webp',
-                'audio/mp3', 'audio/wav', 'audio/ogg',
-                'video/mp4', 'video/webm',
+                'audio/mp3', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/flac',
+                'video/mp4', 'video/mpeg', 'video/webm', 'video/quicktime',
                 'text/plain', 'text/csv', 'text/html',
             ],
             MaxFileSize: 20 * 1024 * 1024,
             MaxFilesPerRequest: 10,
             HasFileAPI: true,
         };
+    }
+
+    /**
+     * Gemini supports a wide range of file types natively, including via the Files API.
+     */
+    public override GetFileCapabilities(): FileCapabilities | null {
+        return GeminiLLM.GetFileCapabilities();
     }
 
     /**
