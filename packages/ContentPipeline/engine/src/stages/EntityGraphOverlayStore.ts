@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { CompositeKey, IMetadataProvider, LogError, LogStatus, RunInEntityTransaction, RunView, ServerOperationScopeManager, UserInfo } from '@memberjunction/core';
 import {
+    FormatGraphNodeKey,
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
     GraphEdgeEndpointAllows,
     GraphEngine,
@@ -780,10 +781,20 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             if (!sourceRecordID || !targetRecordID) {
                 continue;
             }
-            candidates.push({
-                Edge: edge,
-                Key: { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.SourceEntityID, SourceRecordID: sourceRecordID, TargetEntityID: contract.TargetEntityID, TargetRecordID: targetRecordID },
-            });
+            if (UUIDsEqual(contract.SourceEntityID, contract.TargetEntityID) && sourceRecordID.trim().toLowerCase() === targetRecordID.trim().toLowerCase()) {
+                continue; // skip self-loop (MJGraphEdgeEntityServer rejects self-loops)
+            }
+            // Canonicalize undirected edges (IsDirected === false) to match MJGraphEdgeEntityServer.Save()
+            // so reversed duplicates (A<->B vs B<->A) deduplicate cleanly against both DB rows and the batch.
+            const edgeTypeRow = this.allEdgeTypeRows.find((r) => UUIDsEqual(r.ID, contract.EdgeTypeID));
+            const shouldSwap =
+                edgeTypeRow?.IsDirected === false &&
+                FormatGraphNodeKey(contract.SourceEntityID, sourceRecordID) >
+                    FormatGraphNodeKey(contract.TargetEntityID, targetRecordID);
+            const key: GraphEdgeKey = shouldSwap
+                ? { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.TargetEntityID, SourceRecordID: targetRecordID, TargetEntityID: contract.SourceEntityID, TargetRecordID: sourceRecordID }
+                : { GraphID: graphID, EdgeTypeID: contract.EdgeTypeID, SourceEntityID: contract.SourceEntityID, SourceRecordID: sourceRecordID, TargetEntityID: contract.TargetEntityID, TargetRecordID: targetRecordID };
+            candidates.push({ Edge: edge, Key: key });
         }
 
         // Finding 420 (A36): write ALL SourcedFrom provenance edges FIRST before any

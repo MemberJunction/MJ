@@ -190,9 +190,9 @@ function makeProvider(
     const rowsFor = (params: RunViewParams): unknown[] => {
         if (params.EntityName === 'MJ: Graph Edge Types') {
             return [
-                { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null },
-                { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null },
-                { ID: EDGE_TYPE_IDS.RelatedTo, Name: 'Related To', GraphID: null },
+                { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null, IsDirected: true },
+                { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null, IsDirected: true },
+                { ID: EDGE_TYPE_IDS.RelatedTo, Name: 'Related To', GraphID: null, IsDirected: false },
             ];
         }
         if (params.EntityName === 'MJ: Graph Edges') {
@@ -1163,5 +1163,57 @@ describe('EntityGraphOverlayStore item-state persistence (Findings 144, 154, 155
         const r4 = await store.IncrementGraphItemRetry(CONTENT_ITEM_ID, 5, 'state read failed', runUser, provider);
         expect(r4.TransitionedToFatal).toBe(false);
         expect(map().get(GRAPH_RETRY_COUNT_ATTRIBUTE)).toBe('4');
+    });
+
+    it('canonicalizes undirected RelatedTo edges for deduplication across batch and DB rows, and skips self-loops', async () => {
+        const CONCEPT_A = '9C1E2F00-0000-4000-8000-000000000011';
+        const CONCEPT_B = '9C1E2F00-0000-4000-8000-000000000022';
+        const saves: SaveRecord[] = [];
+        const provider = makeProvider(saves, [], [], {
+            knownConcepts: new Map([
+                [CONCEPT_A, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+                [CONCEPT_B, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+            ]),
+        });
+        const store = new EntityGraphOverlayStore();
+        // Batch contains reversed pair (B->A and A->B) plus self-loop (A->A): must write exactly 1 edge!
+        const written = await store.UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_A,
+            [
+                { EdgeTypeName: 'RelatedTo', SourceEntityName: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_B, TargetEntityName: 'MJ: Graph Concepts', TargetRecordID: CONCEPT_A, Weight: 0.7, Confidence: 0.8, Description: 'B to A' },
+                { EdgeTypeName: 'RelatedTo', SourceEntityName: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_A, TargetEntityName: 'MJ: Graph Concepts', TargetRecordID: CONCEPT_B, Weight: 0.7, Confidence: 0.8, Description: 'A to B' },
+                { EdgeTypeName: 'RelatedTo', SourceEntityName: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_A, TargetEntityName: 'MJ: Graph Concepts', TargetRecordID: CONCEPT_A, Weight: 0.7, Confidence: 0.8, Description: 'self loop' },
+            ],
+            'Proposed',
+            runUser,
+            provider,
+        );
+        expect(written).toBe(1);
+        expect(saves).toHaveLength(1);
+
+        // Existing canonical row (A->B) in DB must suppress reversed candidate (B->A)
+        const saves2: SaveRecord[] = [];
+        const providerWithExisting = makeProvider(
+            saves2,
+            [],
+            [{ GraphID: GRAPH_ID, EdgeTypeID: EDGE_TYPE_IDS.RelatedTo, SourceEntityID: ENTITY_IDS.Concepts, SourceRecordID: CONCEPT_A, TargetEntityID: ENTITY_IDS.Concepts, TargetRecordID: CONCEPT_B }],
+            {
+                knownConcepts: new Map([
+                    [CONCEPT_A, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+                    [CONCEPT_B, { GraphID: GRAPH_ID, Status: 'Proposed' }],
+                ]),
+            },
+        );
+        const written2 = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_A,
+            [{ EdgeTypeName: 'RelatedTo', SourceEntityName: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_B, TargetEntityName: 'MJ: Graph Concepts', TargetRecordID: CONCEPT_A, Weight: 0.7, Confidence: 0.8, Description: 'reversed existing' }],
+            'Proposed',
+            runUser,
+            providerWithExisting,
+        );
+        expect(written2).toBe(0);
+        expect(saves2).toHaveLength(0);
     });
 });
