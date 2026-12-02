@@ -374,7 +374,7 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(typeof CompositeKey.FromID).toBe('function');
     });
 
-    it('HomePinnedShortcutsWidgetComponent hides collapse chevron by default, renders a single accessible gear menu with Layout + Allow Collapse, and declares @container adaptive CSS', async () => {
+    it('HomePinnedShortcutsWidgetComponent hides collapse chevron by default, uses the Pinned title itself as an accessible dropdown trigger (no gear button), and declares @container adaptive CSS', async () => {
         const provider = installProvider();
         vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
         vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
@@ -420,19 +420,26 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         await settle();
         fixture.detectChanges();
 
-        // Default state: NO collapse chevron, single gear button, no standalone Add Pin / Dashboards header buttons
+        // Default state: NO collapse chevron, NO gear icon button on Pinned widget, clickable Pinned title trigger
         expect(Query(fixture, '.ps-collapse-btn')).toBeNull();
-        expect(Query(fixture, '.ps-gear-btn')).not.toBeNull();
-        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+        expect(Query(fixture, '.ps-gear-btn')).toBeNull();
+        expect(Query(fixture, '.fa-gear')).toBeNull();
+        const titleTrigger = Query(fixture, '.ps-title-trigger') as HTMLButtonElement;
+        expect(titleTrigger).not.toBeNull();
+        expect(titleTrigger.textContent).toContain('Pinned');
+        expect(titleTrigger.getAttribute('aria-haspopup')).toBe('menu');
+        expect(titleTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(titleTrigger.querySelector('.fa-chevron-down')).not.toBeNull();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
         expect(fixture.componentInstance.LayoutMode).toBe('auto');
         expect(fixture.componentInstance.AllowCollapse).toBe(false);
 
-        // Open gear menu -> verify Add Pin, Open Dashboards, Layout options, and Allow Collapse toggle
-        const gearBtn = Query(fixture, '.ps-gear-btn') as HTMLButtonElement;
-        gearBtn.click();
+        // Clicking Pinned title opens the dropdown menu with Add Pin, Open Dashboards, Layout options, and Allow Collapse
+        titleTrigger.click();
         fixture.detectChanges();
+        expect(titleTrigger.getAttribute('aria-expanded')).toBe('true');
 
-        const menu = Query(fixture, '.ps-gear-menu[role="menu"]') as HTMLElement;
+        const menu = Query(fixture, '.ps-title-menu[role="menu"]') as HTMLElement;
         expect(menu).not.toBeNull();
         const menuText = menu.textContent ?? '';
         expect(menuText).toContain('Add Pin');
@@ -448,13 +455,16 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         fixture.detectChanges();
         expect(fixture.componentInstance.LayoutMode).toBe('compact');
         expect(Query(fixture, '.ps-surface--compact')).not.toBeNull();
-        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
         expect(saveSettingsSpy).toHaveBeenCalledWith(expect.objectContaining({ layoutMode: 'compact' }));
 
-        // Re-open menu and toggle Allow Collapse on -> collapse chevron appears and collapses/expands body
-        gearBtn.click();
+        // ArrowDown on Pinned title trigger opens menu cleanly via keyboard
+        titleTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
         fixture.detectChanges();
-        const allowCollapseBtn = Array.from(Query(fixture, '.ps-gear-menu')!.querySelectorAll('button'))
+        expect(Query(fixture, '.ps-title-menu')).not.toBeNull();
+
+        // Toggle Allow Collapse on -> collapse chevron appears
+        const allowCollapseBtn = Array.from(Query(fixture, '.ps-title-menu')!.querySelectorAll('button'))
             .find(b => b.textContent?.includes('Allow Collapse')) as HTMLButtonElement;
         allowCollapseBtn.click();
         fixture.detectChanges();
@@ -462,10 +472,18 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         const collapseBtn = Query(fixture, '.ps-collapse-btn') as HTMLButtonElement;
         expect(collapseBtn).not.toBeNull();
 
-        // Escape closes open gear menu
+        // Escape closes open title menu
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         fixture.detectChanges();
-        expect(Query(fixture, '.ps-gear-menu')).toBeNull();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
+
+        // Re-open and verify clicking outside (e.g. document body) closes menu cleanly
+        titleTrigger.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).not.toBeNull();
+        document.body.click();
+        fixture.detectChanges();
+        expect(Query(fixture, '.ps-title-menu')).toBeNull();
 
         // Collapse chevron hides body when clicked
         collapseBtn.click();

@@ -168,7 +168,19 @@
     align-content: start;
     padding: var(--mj-card-grid-padding, var(--mj-space-4));
     min-height: 0;
+    box-sizing: border-box;
     transition: padding var(--mj-transition-fast);
+}
+
+.card-grid-container--standard {
+    width: 100%;
+    max-width: var(--mj-card-grid-standard-max-width, 1360px);
+    margin-inline: auto;
+}
+
+.card-grid-container--full {
+    width: 100%;
+    max-width: none;
 }
 
 .card-grid-container--customizing {
@@ -254,6 +266,17 @@
     overflow-y: auto;
     min-height: 0;
     flex: 1;
+}
+
+/* Data & Views parts mounted in Card Grid slots fill their card body cleanly */
+.card-grid-item__body > mj-view-part,
+.card-grid-item__body > mj-query-part,
+.card-grid-item__body > mj-artifact-part,
+.card-grid-item__body > mj-weburl-part {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 240px;
 }
 
 .card-grid-item--locked {
@@ -639,6 +662,33 @@
     box-shadow: var(--mj-focus-ring);
 }
 
+.card-grid-configure-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--mj-radius-full);
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-configure-pill:hover {
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 40%, var(--mj-border-default));
+    color: var(--mj-brand-primary);
+    transform: scale(1.06);
+}
+
+.card-grid-configure-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
 .card-grid-remove-pill {
     display: inline-flex;
     align-items: center;
@@ -898,6 +948,7 @@
 
     .card-grid-move-pill,
     .card-grid-lock-pill,
+    .card-grid-configure-pill,
     .card-grid-remove-pill {
         width: 36px;
         height: 36px;

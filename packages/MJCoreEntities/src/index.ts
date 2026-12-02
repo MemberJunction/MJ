@@ -70,6 +70,7 @@ export * from './engines/BrandKitEngine';
 export * from './engines/VideoStudioEngine';
 export * from './engines/CanonGraphEngine';
 export * from './graph';
+export * from './graph/GraphOverlayConfig';
 
 export * from './custom/PermissionProviders';
 export * from './custom/Permissions';

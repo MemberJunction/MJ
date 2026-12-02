@@ -1,5 +1,24 @@
 # @memberjunction/ng-forms
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [77de7d0]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

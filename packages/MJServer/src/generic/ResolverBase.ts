@@ -104,6 +104,14 @@ import { Subscription } from 'rxjs';
  * governed columns (and `Attributes` review stamp on edges) in `MJGraphEdgeEntityServer` /
  * `MJGraphConceptEntityServer`, so the baseline must always come from the stored row even if a host stops
  * tracking changes.
+ *
+ * `mj: actions` gates code approval on `Dirty` (`Code`, `UserPrompt`, `Type`, `RuntimeActionConfiguration`)
+ * and stored `CodeApprovalStatus` in `MJActionEntityServer`, so the baseline must always come from the
+ * stored row rather than client-supplied prior values.
+ *
+ * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
+ * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
+ * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -112,10 +120,12 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: conversations',
   'mj: ai agent sessions',
   'mj: ai agent runs',
+  'mj: ai agent notes',
   'mj: projects',
   'mj: diagnostic sender registrations',
   'mj: graph edges',
   'mj: graph concepts',
+  'mj: actions',
   'mj: artifacts',
   'mj: artifact versions',
   'mj: artifact permissions',

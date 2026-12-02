@@ -86,3 +86,16 @@ export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
 // Brand Kit Form Panels
 export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
 export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
+
+// Content Source Form Panels
+export {
+    GraphOverlayConfigurationPanel,
+    LoadGraphOverlayConfigurationPanel,
+    type GraphTargetTaxonomyMode,
+    type GraphTargetGroundingMode,
+    type GraphTargetConfig,
+    type GraphOverlayWithTargets,
+    type ContentSourceConfigWithGraphTargets,
+    type GraphLookupOption,
+    type AuthorityTierLookupOption,
+} from './lib/panels/content-sources/graph-overlay-configuration.panel';
