@@ -68,22 +68,11 @@ function currentClassCount(): number {
 }
 
 /**
- * The key a form host asks the class factory's lazy loaders for, to load every chunk that registers a form panel for
- * `entityName` (PR 5, D5-67). Explorer's lazy registry reads a key ending in `:*` as a prefix, so a panel in a lazily
- * loaded chunk is found only when its own registration key is `form-panel:<its metadata entity>:<name>`.
+ * Drops the remembered registration count, so the next collection re-reads the class factory at once rather than
+ * within {@link CLASS_COUNT_PROBE_INTERVAL_MS}. Call it after loading a chunk that registers form panels, before the
+ * form that shows them renders.
  */
-export function FormPanelEntityWildcardKey(entityName: string): string {
-    return `form-panel:${entityName}:*`;
-}
-
-/**
- * Loads every lazily loaded chunk that registers a form panel for `entityName`, so the form's slots see those panels
- * on their first render. A panel in a lazy chunk otherwise appears only after something else has loaded its chunk: a
- * deep link or a reload of the record showed none. Without a lazy loader (a host outside Explorer) this is a no-op.
- * The registration-count probe is reset afterwards, so the next collection reads the panels the load added.
- */
-export async function LoadLazyFormPanels(entityName: string): Promise<void> {
-    await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseFormPanel, FormPanelEntityWildcardKey(entityName));
+export function ForgetFormPanelRegistrationCount(): void {
     lastClassCount = -1;
     lastClassCountAt = 0;
 }
@@ -92,8 +81,7 @@ export async function LoadLazyFormPanels(entityName: string): Promise<void> {
 export function InvalidateFormContributionRegistrationCache(): void {
     cache.clear();
     ForgetHiddenPanelsSettings();
-    lastClassCount = -1;
-    lastClassCountAt = 0;
+    ForgetFormPanelRegistrationCount();
     providerKeys = new WeakMap<IMetadataProvider, string>();
     nextProviderKey = 0;
 }

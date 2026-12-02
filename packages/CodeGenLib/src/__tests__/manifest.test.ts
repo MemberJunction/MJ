@@ -1206,6 +1206,61 @@ describe('Lazy Config Generation - Integration', () => {
         expect(content).not.toContain('featureLoader');
     });
 
+    it('indexes lazy registrations by the entity their metadata declares, never by key text', async () => {
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/dist/ai/run-panel.component.d.ts`] =
+            'export declare class RunPanel extends BaseFormPanel {}\n';
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/dist/ai/everywhere-panel.component.d.ts`] =
+            'export declare class EverywherePanel extends BaseFormPanel {}\n';
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/dist/ai/computed-panel.component.d.ts`] =
+            'export declare class ComputedPanel extends BaseFormPanel {}\n';
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/dist/ai.module.d.ts`] = [
+            'import * as i0 from "@angular/core";',
+            'import * as i1 from "./ai/model.component";',
+            'import * as i2 from "./ai/run-panel.component";',
+            'import * as i3 from "./ai/everywhere-panel.component";',
+            'import * as i4 from "./ai/computed-panel.component";',
+            'export declare class AIDashboardsModule {}',
+        ].join('\n');
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/src/ai/run-panel.component.ts`] = [
+            "import { RegisterClassEx } from '@memberjunction/global';",
+            "@RegisterClassEx(BaseFormPanel, { key: 'run-decisions', metadata: { entity: 'MJ: AI Agent Runs', slot: 'after-fields' } })",
+            "export class RunPanel extends BaseFormPanel {}"
+        ].join('\n');
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/src/ai/everywhere-panel.component.ts`] = [
+            "import { RegisterClassEx } from '@memberjunction/global';",
+            "@RegisterClassEx(BaseFormPanel, { key: 'everywhere', metadata: { entity: '*', slot: 'top-area' } })",
+            "export class EverywherePanel extends BaseFormPanel {}"
+        ].join('\n');
+        virtualFiles[`${appDir}/node_modules/@test/dashboards/src/ai/computed-panel.component.ts`] = [
+            "import { RegisterClassEx } from '@memberjunction/global';",
+            "@RegisterClassEx(BaseFormPanel, { key: 'computed', metadata: { entity: ENTITY_NAME, slot: 'top-area' } })",
+            "export class ComputedPanel extends BaseFormPanel {}"
+        ].join('\n');
+
+        const result = await GenerateClassRegistrationsManifest({
+            outputPath,
+            appDir,
+            verbose: false,
+            syncDependencies: false,
+            excludePackages: ['@test/dashboards'],
+            lazyConfigPath,
+            lazyBaseClasses: ['BaseResourceComponent', 'BaseFormPanel'],
+        });
+
+        expect(result.success).toBe(true);
+        const content = writtenFiles.find(w => w.path === lazyConfigPath)!.content;
+        const indexStart = content.indexOf('export const LAZY_FEATURE_ENTITY_INDEX');
+        expect(indexStart).toBeGreaterThan(-1);
+        const index = content.slice(indexStart);
+        expect(index).toMatch(/'BaseFormPanel': \{\n\s+'\*': \[loadDashboardsAiModule\],\n\s+'MJ: AI Agent Runs': \[loadDashboardsAiModule\],\n\s+\},/);
+        // Only registrations that declare a literal entity are indexed.
+        expect(index).not.toContain('BaseResourceComponent');
+        expect(index).not.toContain('ENTITY_NAME');
+        // Every registration still has its compound key.
+        expect(content).toContain("'BaseFormPanel::run-decisions'");
+        expect(content).toContain("'BaseFormPanel::computed'");
+    });
+
     it('should not generate lazy config when lazyConfigPath is not set', async () => {
         const result = await GenerateClassRegistrationsManifest({
             outputPath,

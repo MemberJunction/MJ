@@ -410,4 +410,18 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
+/**
+ * Lazy chunks indexed by base class, then by the `metadata.entity` their registrations declare
+ * (`'*'` for an entity-agnostic registration). Only literal entities are indexed.
+ */
+export const LAZY_FEATURE_ENTITY_INDEX: Record<string, Record<string, Array<{ chunkId: string; load: () => Promise<void> }>>> = {
+  'BaseFormPanel': {
+    'MJ: AI Agent Runs': [loadNgDashboardsPredictiveStudioDashboardsModule],
+    'MJ: ML Evaluation Protocols': [loadNgDashboardsPredictiveStudioDashboardsModule],
+    'MJ: ML Models': [loadNgDashboardsPredictiveStudioDashboardsModule],
+    'MJ: ML Prediction Units': [loadNgDashboardsPredictiveStudioDashboardsModule],
+    'MJ: ML Training Pipelines': [loadNgDashboardsPredictiveStudioDashboardsModule],
+  },
+};
+
 export const LAZY_FEATURE_CONFIG_COUNT = 154;

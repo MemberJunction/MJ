@@ -14,7 +14,8 @@ import { IsPhoneViewport } from '../chrome/phone-viewport';
 import { BaseFormComponent } from '../base-form-component';
 import { BaseFormSectionComponent } from '../base-form-section-component';
 import { InteractiveFormComponent } from '../interactive-form/interactive-form.component';
-import { LoadLazyFormPanels } from '../panel-slot/collect-form-contribution-registrations';
+import { ForgetFormPanelRegistrationCount } from '../panel-slot/collect-form-contribution-registrations';
+import { LAZY_FORM_PANEL_LOADER } from '../panel-slot/lazy-form-panel-loader';
 import {
   EntityFormMode, FormResolution, FormResolverService,
   HasStandardFormAlternative as hasStandardFormAlternative
@@ -79,6 +80,7 @@ export const CUSTOM_VIEW_BANNER_DISMISSED_KEY = 'mj.forms.customViewBannerDismis
 export class MjEntityFormHostComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
   private cdr = inject(ChangeDetectorRef);
   private formResolver = inject(FormResolverService);
+  private lazyFormPanelLoader = inject(LAZY_FORM_PANEL_LOADER, { optional: true });
 
   /** Anchor for the dynamically-created form component. Always present in the DOM. */
   @ViewChild('anchor', { read: ViewContainerRef, static: true }) private anchor!: ViewContainerRef;
@@ -476,8 +478,8 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
         return;
       }
 
-      // Panels other chunks register for this entity load alongside the resolve and the record, and must be
-      // registered before the form's slots first render (PR 5, D5-67).
+      // Panels that lazily loaded chunks register for this entity load alongside the resolve and the record, and
+      // must be registered before the form's slots first render.
       const lazyPanels = this.loadLazyFormPanels(entityName);
       const resolution = await this.formResolver.ResolveFormForEntity(entity, md.CurrentUser, md);
       if (this.isSuperseded(generation)) return;
@@ -545,12 +547,16 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
   }
 
   /**
-   * Loads the lazily loaded chunks that register form panels for `entityName` (PR 5, D5-67). A failed chunk load
-   * costs only those panels, never the form, so it is logged and the load goes on.
+   * Loads, through the application's {@link LAZY_FORM_PANEL_LOADER}, the lazily loaded chunks that register form
+   * panels for `entityName`, then drops the remembered registration count so the next collection sees them. With no
+   * loader provided this is a no-op. A failed chunk load costs only those panels, never the form, so it is logged and
+   * the load goes on.
    */
   private async loadLazyFormPanels(entityName: string): Promise<void> {
+    if (!this.lazyFormPanelLoader) return;
     try {
-      await LoadLazyFormPanels(entityName);
+      await this.lazyFormPanelLoader.LoadFormPanelsForEntity(entityName);
+      ForgetFormPanelRegistrationCount();
     } catch (err) {
       LogError(`MjEntityFormHost: loading the lazy form panels of "${entityName}" failed: ${err instanceof Error ? err.message : String(err)}`);
     }

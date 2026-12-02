@@ -1,6 +1,6 @@
 /**
  * The AI Agent Run form is a custom form, and it is the view a run opens in by default. Panels other packages register
- * for `MJ: AI Agent Runs` (Predictive Studio's decision log, PR 5 D5-67) mount only where a form hosts a
+ * for `MJ: AI Agent Runs` mount only where a form hosts a
  * `<mj-form-panel-slot>`; before this fix the custom form hosted none, so they showed only on the standard form.
  *
  * The real template renders with the form's own data loads skipped; the slot is a stub that records its inputs, and
@@ -39,7 +39,7 @@ const AGENT_RUN_ENTITY = new EntityInfo({
     })),
 });
 
-describe('MJAIAgentRunFormComponentExtended — panel slots (D5-67)', () => {
+describe('MJAIAgentRunFormComponentExtended — panel slots', () => {
     beforeEach(() => {
         // The form's own bootstrap loads the run tree and the agent from a live provider; the slot does not need it.
         vi.spyOn(MJAIAgentRunFormComponentExtended.prototype, 'ngOnInit').mockResolvedValue(undefined);
