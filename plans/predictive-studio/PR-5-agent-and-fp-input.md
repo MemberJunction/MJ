@@ -2908,7 +2908,7 @@ attack 2 goes red.
 
 ### MZ — Integration, guides and PR completion
 
-**Status:** `not-started`
+**Status:** `in-progress` (part 1 — the guide and attack 1 — done 2026-11-28; part 2 follows A7b's candidate arm)
 
 **Outcome.** The last wave's sub-branches merged; CodeGen rebuilt once on a fresh database from the merged head; all
 12 gates required-pass; the guide corrected for every changed behaviour (§5.2.6: the budget paragraph, the agent's
@@ -2928,8 +2928,11 @@ side).
 
 **Attack list**
 1. A guide-claims test (`packages/AI/PredictiveStudio/Engine/src/__tests__/guide-claims.test.ts`) reads
-   `guides/PREDICTIVE_STUDIO_GUIDE.md` and asserts: the budget paragraph says only scored iterations count and names the
-   budget halt and real compute cost; the Action list equals the agent JSON's Actions; the write-path list equals
+   `guides/PREDICTIVE_STUDIO_GUIDE.md` and asserts (D5-MZ-2): the budget paragraph says every attempt, a failed one
+   included, counts against the budget and only scored attempts rank on the leaderboard, names the budget halt (the
+   session `Paused` with `budget-maxRuns`, `budget-maxComputeCost` or `budget-maxWallclock`, dispatch stopped by
+   `shouldStop`, compute seconds reserved per in-flight attempt) and the real compute cost (`ComputeSeconds` always,
+   `ComputeCost` priced by `PS_COMPUTE_USD_PER_SECOND`), and no sentence says "no in-flight overrun"; the Action list equals the agent JSON's Actions; the write-path list equals
    `PayloadSelfWritePaths`; no sentence says the Data Scout may draft a `Pending` query; the `FeaturePipelineEngine`
    paragraph names the cap.
 2. No previously green gate regressed: the five PS gate suites and the deterministic integration tier run on the merged
@@ -2941,6 +2944,7 @@ PR 5 goes in the PS guide (a PS-side route).
 ```ownership
 guides/PREDICTIVE_STUDIO_GUIDE.md
 packages/AI/PredictiveStudio/Engine/src/__tests__/guide-claims.test.ts
+packages/AI/PredictiveStudio/Engine/turbo.json
 .changeset/ps-agent-fp-input.md
 ```
 
@@ -3832,6 +3836,19 @@ Record every decision taken in §9 and, when it changes another plan's interface
   claudeint's CodeGen generated but never executed; they are next's core-index metadata, not PS DDL. · Appending them
   (they would ship next's core metadata in a PS migration). Integrator ruling, 2026-12-01 merge; reported to the owner
   as a CodeGen non-determinism (§11).
+
+- D5-MZ-1 · 2026-11-28 · Caller maintenance of MZ's own test (D-082, as D5-B1-3): the guide-claims test reads
+  `guides/PREDICTIVE_STUDIO_GUIDE.md`, so `packages/AI/PredictiveStudio/Engine/turbo.json` gains the test input
+  `$TURBO_ROOT$/guides/PREDICTIVE_STUDIO_GUIDE.md` (one additive line) and joins MZ's ownership block. ·
+  `check:guards`' `check-turbo-root-inputs.mjs` requires it: without it turbo replays a cached pass after the guide
+  changes. · Leaving the input out. Controller ruling.
+- D5-MZ-2 · 2026-11-28 · The guide states shipped behaviour: attack 1's budget claim is that every attempt, a failed one
+  included, counts against the budget (`experiment-orchestrator.ts` `foldOutcome`), only scored attempts rank on the
+  leaderboard, the budget halt (session `Paused` with `budget-maxRuns` / `budget-maxComputeCost` /
+  `budget-maxWallclock`, dispatch stopped by `shouldStop`, seconds reserved per in-flight attempt) and the real compute
+  cost (`ComputeSeconds` always, `ComputeCost` priced by `PS_COMPUTE_USD_PER_SECOND`), with no "no in-flight overrun"
+  sentence. · "Only scored iterations count" was R-DOC-3's interim wording (F-DOC-9), valid only until the budget halt
+  and real compute cost shipped, and they have. · Asserting the interim wording. Controller ruling.
 
 **Owner batch (D-091; non-PS items with no PS-side route).** Work proceeds on each item's default; only the milestone
 named waits, and only if the owner rejects it (then that milestone is re-planned and the others continue). An approved
@@ -5314,6 +5331,55 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   15:10:14Z: 443 runs $0.2582). Total measured **$7.01**.
 - **Rulings:** D5-W4-1..6 (integrator), D5-60, D5-61 (controller); owner-batch items 13–17. A6 **Status: `done`**.
 
+### 2026-11-28 — the guide and its claims test, part 1 (council 30st24) — MZ
+
+- **Branch:** `ps/pr-5-agent-fp-input--MZ` from `origin/ps/pr-5-agent-fp-input` @ `d0166042f7` (upstream unset; local
+  only, D5-53). Commits: `e3bf219c77` (attack 1 red, D5-MZ-1, D5-MZ-2), `9f9248fb48` (the guide; attack 1 green), and
+  this entry.
+- **Rulings (controller):** D5-MZ-1 (Engine `turbo.json` declares the guide as a test input, caller maintenance; joins
+  MZ's ownership), D5-MZ-2 (attack 1's budget claim states the shipped rule; "only scored iterations count" was
+  R-DOC-3's interim wording). Attack 1's text in the contract updated to match.
+- **Attack 1** (`Engine/src/__tests__/guide-claims.test.ts`, 10 tests): red on `d0166042f7`'s guide **8 failed / 2
+  passed** (the two passing are guards on text already right: the compute-cost names, no "no in-flight overrun"); green
+  after the guide **10/10**. It reads the agent JSON (Active, non-deleted Actions; `PayloadSelfWritePaths`) and
+  `FeaturePipelineEngine.MAX_RUNS_PER_PIPELINE`, so a change on either side reddens it.
+- **Mutation table** (guide flipped in a copy, test run, the guide restored byte-identical — `diff -q` clean):
+
+  | Flip | Attack that went red |
+  |---|---|
+  | `PayloadSelfWritePaths: ["Name", "Report"]` → `["*"]` | states the orchestrator's PayloadSelfWritePaths exactly as the agent JSON holds them |
+  | a `Train ML Model` row added to the §12.1 Action table | lists exactly the agent JSON's Active Actions |
+  | "The Data Scout may draft a new MJ: Query as Pending." added to §12.2 | has no sentence saying the Data Scout may draft a Pending query |
+  | "so there is no in-flight overrun" added to §7.1 | nowhere says the gate leaves "no in-flight overrun" |
+  | `MAX_RUNS_PER_PIPELINE` = 50 removed from the §11 bullet | names the run cache cap and its value |
+  | "Every attempt counts against the budget:" → "Only scored iterations count:" | says every attempt, a failed one included, counts against the budget |
+
+- **The guide** (`guides/PREDICTIVE_STUDIO_GUIDE.md`, +251 −62), every claim read from the code at `d0166042f7`: §7.1 the
+  budget gate (F-DOC-9) and the default `SeededRandomWaveStrategist`; new §7.2 the search-strategy policy; §8 the three
+  new PS entities and effective-dated Feature Value columns; §10 nine Actions, `FEATURE_VERSION_MISMATCH`,
+  `decision-date-before-feature-history`; §6.7 `feature-version-mismatch`; §11 the `FeaturePipelineEngine` cap (F-DOC-10),
+  new subsections on effective-dated Feature Values and the write-back, version pins and the scoring refusal,
+  re-derivation estimates and the per-run budget; §12 rewritten — the three Actions and the removed five (F-DOC-13),
+  `PayloadSelfWritePaths` (F-DOC-14), the catalog and plan validation (F-DOC-15), the Pending-query sentence removed
+  (F-DOC-16), and new §12.5 profiling and the fixed refusals, §12.6 build approval, §12.7 decision log and replay, §12.8
+  caps, token accounting and cost, §12.9 the PS note policy written as the per-agent `PreSave` example, §12.10 the eval
+  suite and its cost (344 runs per arm, ≈ $9.13 at M0's measured $0.026532 per run); §16 the agent no longer schedules
+  scoring; §17 the §9 owner follow-ups (D5-61's worker pool, DD-6's back-derivation). `AGENT_MEMORY_GUIDE.md` and
+  `RECORD_SET_PROCESSING_GUIDE.md` untouched (contract's non-PS list).
+- **Verification:** `pnpm install` 0, `pnpm run build` 355/355 + 325/325; Engine `pnpm run build` exit 0 and the test
+  file under `tsc --noEmit` 0 errors; Engine `pnpm test` **158 files · 2,360 passed · 0 failed · 0 skipped**;
+  `check-turbo-root-inputs.mjs` ok. `milestone-exit --milestone MZ` (commands run, on `9f9248fb48`): 50 checks, every
+  `cmd:test` of the 25 touched packages, `check:guards`, `check:ui`, `check:esm`, `check:standards`, `check:changeset`,
+  `check:codegen-tail` and `test:types` ok; the two `test:python` checks failed only because this new worktree had no
+  venvs — after `pnpm run setup:python` in each: Sidecar **541 passed**, TruthSuite **24 passed** + mypy "no issues found
+  in 55 source files"; the handoff check is this entry.
+- **Left for MZ part 2** (after A7b's candidate arm): attack 2 and the Exit's runtime items — the 12 gates and the five
+  PS gate suites re-run on the merged head; `MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1` deterministic tier; the full
+  end-to-end pass (servers restarted, gate suites, the decision-log panel and plan-card UI walk, the §7 `sqlcmd` checks);
+  the changeset finalised `minor`; `ci-mirror --tier full`; `pr-body.mjs --edit-pr`; the final §11 entry; the PR marked
+  ready. Part 1 ran no `ci-mirror --tier full` (no database or env file in this task).
+- **LLM spend:** $0 (no database, no agent or prompt run).
+
 ### 2026-12-01 — merge of `next` (council 30st24, owner's request) — integration
 
 - **Merge** `56ddbe35c6` (parents `d0166042f7` and `origin/next` `06a6104e88`, 613 commits: the BaseAgent S0–S14
@@ -5397,6 +5463,7 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   Total measured **$4.29**.
 - **Rulings:** D5-65 (owner, §9), D5-M1-1 (integrator, above).
 - 2026-12-01 — controller: merged `ps/pr-5-agent-fp-input--pg` (`6fe42a834a`): the PostgreSQL migration `migrations-pg/v6/V202612011301__v6.3.x__PS_Agent_FP_Input.pg.sql` via pg-migrate-v2 (0 gaps; fresh PG apply 226 migrations, sync push 0 errors) and owner-batch item 18 (three converter fixes, test-first). Owner ruling D5-65 (follow next's CLAUDE.md: PG migration + Live Model suite). Live Model suite blocked on an invalid Anthropic key (401), owner to supply.
+- 2026-12-02 — controller: merged `ps/pr-5-agent-fp-input--MZ` (MZ part 1: the guide corrected to what shipped, guide-claims test 10/10, D5-MZ-1/D5-MZ-2); §11 conflict resolved by keeping both entries in time order.
 
 ## 12. Refresh log (append-only)
 
