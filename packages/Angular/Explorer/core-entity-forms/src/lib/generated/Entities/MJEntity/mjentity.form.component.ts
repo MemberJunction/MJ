@@ -130,7 +130,9 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentContextItems', sectionName: 'AI Agent Context Items', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalSources', sectionName: 'AI Agent Learning Cycle Proposal Sources', isExpanded: false },
             { sectionKey: 'mJAIAgentLearningCycleProposalsPrimaryScopeEntityID', sectionName: 'AI Agent Learning Cycle Proposals (Primary Scope Entity)', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycleProposalsAppliedEntityID', sectionName: 'AI Agent Learning Cycle Proposals (Applied Entity ID)', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycleProposalsAppliedEntityID', sectionName: 'AI Agent Learning Cycle Proposals (Applied Entity ID)', isExpanded: false },
+            { sectionKey: 'mJGraphLinks', sectionName: 'Graph Links', isExpanded: false },
+            { sectionKey: 'mJEntityIndices', sectionName: 'Entity Indices', isExpanded: false }
         ]);
     }
 }

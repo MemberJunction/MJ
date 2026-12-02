@@ -114,6 +114,10 @@ export interface ContentMediaLoaderOptions extends MediaLoaderLimits {
     readonly AllowedRemoteMediaHosts?: readonly string[];
     /** Optional run-level scope token for once-per-run fallback limit warning deduplication (Finding 139). */
     readonly RunScope?: object | null;
+    /** Optional resolved driver class name included in fallback limit diagnostic notices (Finding 228). */
+    readonly DriverClass?: string | null;
+    /** Optional resolved model name included in fallback limit diagnostic notices (Finding 228). */
+    readonly ModelName?: string | null;
 }
 
 /** Shared run-scoped deduplication set for fallback media-limit notices across ContentMediaLoader, GraphStageSectionLoader, and ManagedPromptConceptSynthesizer (Findings 139, 195). */
@@ -255,6 +259,10 @@ export interface LoadMediaOptions {
     readonly ContentLength?: number | null;
     /** Opt-in allow-list of remote hosts permitted for server-side HTTP fetch (empty/unset disables fetch, Finding 152). */
     readonly AllowedRemoteMediaHosts?: readonly string[];
+    /** Optional resolved driver class name included in fallback limit diagnostic notices (Finding 228). */
+    readonly DriverClass?: string | null;
+    /** Optional resolved model name included in fallback limit diagnostic notices (Finding 228). */
+    readonly ModelName?: string | null;
 }
 
 interface CachedFilePayload {
@@ -391,6 +399,8 @@ export class ContentMediaLoader {
     private readonly configuredLimits: MediaLoaderLimits;
     private readonly allowedRemoteMediaHosts: readonly string[];
     private readonly runScope: object | null;
+    private readonly driverClass: string | null;
+    private readonly modelName: string | null;
     private inferredRunScope: object | null = null;
     private loggedRemoteFetchDisabledNotice = false;
 
@@ -404,6 +414,8 @@ export class ContentMediaLoader {
             ? options.AllowedRemoteMediaHosts.filter((h) => typeof h === 'string' && h.trim().length > 0)
             : [];
         this.runScope = options?.RunScope ?? null;
+        this.driverClass = typeof options?.DriverClass === 'string' && options.DriverClass.trim().length > 0 ? options.DriverClass.trim() : null;
+        this.modelName = typeof options?.ModelName === 'string' && options.ModelName.trim().length > 0 ? options.ModelName.trim() : null;
     }
 
     /** Resolves media blocks for a `WorkingRecord` (`mediaBlocks` → `embedContent` → `FileID`), enforcing count, unknown-size, and cumulative byte caps (Finding 139). */
@@ -521,8 +533,18 @@ export class ContentMediaLoader {
         const scopeKey = this.runScope ?? this.inferredRunScope ?? this;
         if (detailed.UsedFallbackDefaults && !HasLoggedMediaLimitFallback(scopeKey)) {
             MarkMediaLimitFallbackLogged(scopeKey);
+            const driverClass = (typeof options.DriverClass === 'string' && options.DriverClass.trim()) || this.driverClass;
+            const modelName = (typeof options.ModelName === 'string' && options.ModelName.trim()) || this.modelName;
+            const targetContext =
+                driverClass && modelName
+                    ? `model '${modelName}' (driver '${driverClass}')`
+                    : driverClass
+                      ? `driver '${driverClass}' (model unconfigured)`
+                      : modelName
+                        ? `model '${modelName}' (driver unconfigured)`
+                        : 'driver/model unconfigured';
             LogStatus(
-                `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}]; ` +
+                `[ContentMediaLoader] Driver/configured media limits unavailable for [${detailed.FallbackFields.join(', ')}] (${targetContext}); ` +
                     `applying fallback ceilings (${detailed.Limits.MaxBytesPerBlock} bytes/block, ${detailed.Limits.MaxBlocksPerSection} blocks/section, ${detailed.Limits.MaxTotalBytesPerCall} bytes/call).`,
             );
         }

@@ -37,23 +37,32 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (555 classes)
+// @memberjunction/core-entities (571 classes)
 import {
+    AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AIAgentVisibilityRule,
+    AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
+    AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
+    AISkillVisibilityRule,
     AccessControlRuleProvider,
     ActionCanonMemberAdapter,
+    ActionMetadataEdgeProvider,
     AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
+    ArtifactAccessPolicy,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
+    ArtifactVisibilityRule,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
     ComponentCanonMemberAdapter,
+    ComponentMetadataEdgeProvider,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
     DashboardCanonMemberAdapter,
@@ -62,9 +71,11 @@ import {
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
+    FlowAgentEdgeProvider,
     ForeignKeyEdgeProvider,
     GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
@@ -333,6 +344,8 @@ import {
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -373,6 +386,7 @@ import {
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -589,10 +603,12 @@ import {
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+    QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    TagEdgeProvider,
     UserViewCanonMemberAdapter,
 } from '@memberjunction/core-entities';
 
@@ -861,21 +877,30 @@ const CLASS_REGISTRATIONS_0: any[] = [
     BaseVectorAccelerator,
     SimpleVectorDatabase,
     SimpleVectorServiceProvider,
+    AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
     AIAgentPermissionProvider,
+    AIAgentVisibilityRule,
+    AISkillAccessPolicy,
     AISkillCanonMemberAdapter,
+    AISkillMetadataEdgeProvider,
     AISkillPermissionProvider,
+    AISkillVisibilityRule,
     AccessControlRuleProvider,
     ActionCanonMemberAdapter,
+    ActionMetadataEdgeProvider,
     AlternateBaseViewCanonMemberAdapter,
     AlternateBaseViewEdgeProvider,
     ApplicationRolePermissionProvider,
+    ArtifactAccessPolicy,
     ArtifactDocumentBlock,
     ArtifactPermissionProvider,
+    ArtifactVisibilityRule,
     AuthorizationCheckServerOperation,
     CollectionPermissionProvider,
     ComponentCanonMemberAdapter,
+    ComponentMetadataEdgeProvider,
     ContentChunkProvenancePolicy,
     ContentItemProvenancePolicy,
     DashboardCanonMemberAdapter,
@@ -884,9 +909,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     EntityMetadataEdgeProvider,
     EntityPermissionProvider,
     EntityViewDocumentBlock,
+    FlowAgentEdgeProvider,
     ForeignKeyEdgeProvider,
     GraphConceptCanonMemberAdapter,
     GraphConceptProvenancePolicy,
+    GraphConceptVisibilityRule,
     GraphEdgeCanonMemberAdapter,
     GraphPermissionProvider,
     InteractiveComponentDocumentBlock,
@@ -1036,6 +1063,10 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationComplianceRegimeJurisdictionEntity,
     MJCommunicationComplianceRegimeRuleEntity,
     MJCommunicationComplianceRuleTypeEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJCommunicationConsentAuditLogEntity,
     MJCommunicationEndpointEntity,
     MJCommunicationEndpointPrincipalEntity,
@@ -1047,10 +1078,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCommunicationProviderEventEntity,
     MJCommunicationProviderMessageTypeEntity,
     MJCommunicationRunChunkEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJCommunicationRunEntity,
     MJCommunicationSenderEntity,
     MJCommunicationSenderPermissionEntity,
@@ -1159,6 +1186,8 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldValueEntity,
     MJEntityFormContributionEntity,
     MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -1199,6 +1228,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphEdgeTypeEndpointEntity,
     MJGraphEdgeTypeEntity,
     MJGraphEntity,
+    MJGraphLinkEntity,
     MJGraphPermissionEntity,
     MJGraphTypeEntity,
     MJIdentityClaimEntity,
@@ -1237,6 +1267,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMLAlgorithmUseCaseRankingEntity,
     MJMLEvaluationProtocolEntity,
     MJMLModelEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJMLModelPublishRecordEntity,
     MJMLModelScoringBindingEntity,
     MJMLMonitoringResultEntity,
@@ -1251,10 +1285,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJMagicLinkInviteApplicationEntity,
     MJMagicLinkInviteEntity,
     MJMagicLinkInviteRoleEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
@@ -1419,10 +1449,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     QueryEdgeProvider,
     QueryMetadataEdgeProvider,
     QueryPermissionProvider,
+    QueryVisibilityRule,
     RecordLinkEdgeProvider,
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
+    TagEdgeProvider,
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
@@ -1439,6 +1471,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     PerHundredThousandTokensPriceUnitType,
     PerImagePriceUnitType,
     PerMillionTokensPriceUnitType,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     PerThousandTokensPriceUnitType,
     TimePerHourPriceUnitType,
     TimePerMinutePriceUnitType,
@@ -1455,10 +1491,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     TimelineViewType,
     FileBrowserResource,
     FieldSuggestionCardComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -1616,7 +1648,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 743;
+export const CLASS_REGISTRATIONS_COUNT = 759;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

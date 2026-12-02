@@ -256,6 +256,8 @@ import type {
   MJEntityFieldEntityType,
   MJEntityFormContributionEntityType,
   MJEntityFormOverrideEntityType,
+  MJEntityIndexFieldEntityType,
+  MJEntityIndexEntityType,
   MJEntityOrganicKeyRelatedEntityEntityType,
   MJEntityOrganicKeyEntityType,
   MJEntityPermissionEntityType,
@@ -294,6 +296,7 @@ import type {
   MJGraphEdgeTypeEndpointEntityType,
   MJGraphEdgeTypeEntityType,
   MJGraphEdgeEntityType,
+  MJGraphLinkEntityType,
   MJGraphPermissionEntityType,
   MJGraphTypeEntityType,
   MJGraphEntityType,
@@ -58631,7 +58634,8 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      * `SourceSpecificConfiguration`, then the source's own, then a run's `Options`. For example the
      * `Manifest` extractor (a CSV or TSV listing documents) reads `{ "Manifest": { "LinkColumn": "Link",
      * "TextColumn": "Body", "TitleColumn": "Title", "DateColumn": "Published", "DecoratorColumn": "Journal",
-     * "KeyColumn": "ID", "Columns": { "Member Type": "Audience" }, "Delimiter": "," } }`.
+     * "KeyColumn": "ID", "Columns": { "Member Type": "Audience" }, "Delimiter": "," } }`, and the `Html` extractor
+     * reads `{ "Html": { "TitleSelector": "h1.article-title" } }` (the element whose text is the page's title).
      */
     ExtractorOptions?: Record<string, Record<string, unknown>>;
 
@@ -58641,6 +58645,16 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      * `playwright` package). Used by the website crawler and by Extract. Unset: a plain HTTP GET.
      */
     PageRenderer?: string;
+    /**
+     * When {@link PageRenderer} is used. `Always` (default): every page is rendered, except an address whose HEAD names a
+     * document file (a PDF, Word, Excel, PowerPoint, an image...), which is fetched plainly. `WhenEmpty`: a page is
+     * fetched plainly first and rendered only when that finds an empty, script-only page (under
+     * `Tuning.EmptyPageTextChars` characters of text, default 200), or when the site refused the plain fetch (a 401,
+     * 403 or 5xx; not a 404, 410 or 429).
+     */
+    PageRenderMode?: 'Always' | 'WhenEmpty';
+    /** How {@link PageRenderer} loads a page and when it counts as settled. Unset: the renderer's defaults. */
+    PageRendererOptions?: MJContentSourceEntity_IContentSourcePageRendererOptions;
     /**
      * Website-crawler settings — only meaningful for content sources whose ContentSourceType is
      * "Website". Replaces the legacy per-key ContentSourceParam rows; AutotagWebsite reads from
@@ -58865,25 +58879,129 @@ export interface MJContentSourceEntity_IContentSourceWebsiteConfiguration {
      */
     URLPattern?: string;
     /**
-     * URL prefix used for the in-domain check. When unset, derived as the parent directory of
-     * the seed URL. Override to expand or constrain the crawl boundary (e.g., set to the bare
-     * origin to crawl the whole site).
+     * The crawl boundary for the in-domain check. When unset, derived as the parent directory of
+     * the seed URL. Override to expand or constrain it (e.g., set to the bare origin to crawl the
+     * whole site). A page is inside when it has the same origin (another port or a look-alike host
+     * such as `site.test.evil.com` is not; www/apex and http/https count as one only with
+     * {@link MergeWwwAndScheme}) and its path is the root's path or under it at a `/` boundary
+     * (`/docs` covers `/docs/a`, not `/docs-private`).
      */
     RootURL?: string;
     /**
      * Seed the crawl from the site's sitemaps: those in {@link SitemapURLs}, else the ones robots.txt
      * names, else `/sitemap.xml`. Each in-scope page a sitemap lists is found (unless its `lastmod` is
-     * older than the walk's `Since`) and its links are followed like any other page's. Default false.
+     * older than the walk's `Since`) and its links are followed like any other page's. A sitemap that
+     * robots.txt or a sitemap index names is read only on the start page's own site; an answer that is
+     * HTML is not a sitemap and is ignored. Sitemap pages count toward {@link LoopLimit}. Reading
+     * stops at the walk's deadline and carries on in its next part. Default false.
      */
     UseSitemaps?: boolean;
-    /** Sitemaps to read instead of looking in robots.txt. A sitemap index is followed. */
+    /** Sitemaps to read instead of looking in robots.txt, wherever they are. A sitemap index is followed. */
     SitemapURLs?: string[];
     /** Pause after reading each page, in ms, to be polite to the site. Default 1000. */
     CrawlDelayMs?: number;
-    /** The most pages whose links one walk reads (across all its parts). Unset: no limit. */
+    /**
+     * The most pages whose links one walk reads (across all its parts). The pages already found when it is reached
+     * are still checked and reported, but their links are not read; dead pages, files, retries and pages found to
+     * be duplicates ({@link DedupCanonical} / {@link DedupRedirects}, whose links are not read) do not count.
+     * Unset, or 0 or less: no limit.
+     */
     MaxPages?: number;
     /** How long the page renderer may take to load and settle a page, in ms. Default 30000. */
     RenderTimeoutMs?: number;
+    /**
+     * How many pages the crawl fetches at a time. Default 1. Politeness (below) still applies per host, so a host
+     * that rate-limits the crawl is paced however many fetches are in flight.
+     */
+    Concurrency?: number;
+    /**
+     * Fetch a page whose links will not be read (one level past {@link MaxDepth}, a sibling path, any page past
+     * {@link MaxPages}) to know it is alive before reporting it. Default true: a dead link never becomes an item.
+     * `false` reports such pages unfetched, saving the crawl one request per page (Extract fetches each one anyway),
+     * at the cost of dead links becoming items that fail in Extract. Decided page by page, whatever
+     * {@link Concurrency} is; unchecked pages count toward the walk's deadline, and a sitemap page dated at or
+     * before the walk's `Since` is not reported.
+     */
+    CheckLeafPages?: boolean;
+    /**
+     * How a host that answers 429 (or 503 with Retry-After) is handled: the host is slowed (its rate limiter halves), and
+     * the fetch is retried after the longer of what the host asks and an exponential backoff. A page still limited after
+     * its retries is tried once more at the end of the crawl rather than losing its links.
+     */
+    RateLimit?: MJContentSourceEntity_IContentSourceRateLimitConfiguration;
+    /** The `User-Agent` the crawl's and Extract's plain HTTP requests send. Default `Mozilla/5.0 (compatible; MemberJunction/1.0)`. */
+    UserAgent?: string;
+    /**
+     * The most bytes of one response read (a page, an item Extract fetches). An item past it fails as a lasting
+     * error (an error answer past it keeps its status); a page read for its links is read up to it. A sitemap is
+     * held to the sitemap protocol's own 50 MB instead. Unset: no limit.
+     */
+    MaxResponseBytes?: number;
+    /** Treat `www.` and the bare host, and `http` and `https`, as one site: one page, one scope. Default false. */
+    MergeWwwAndScheme?: boolean;
+    /**
+     * Remove tracking and back-link query parameters (`utm_*`, `gclid`, `fbclid`, `msclkid`, `mc_cid`, `mc_eid`,
+     * `_ga`, `_gl`, `_gac_*`, `redirect`, `_token`) from every URL, so one page is not found as many. Default false.
+     */
+    StripTrackingParams?: boolean;
+    /** The query parameters to remove instead of the default list (names; a trailing `*` is a prefix). Setting it turns stripping on. */
+    StripQueryParams?: string[];
+    /** A page whose `<link rel="canonical">` names a page already found is a duplicate and is not reported. Default false. */
+    DedupCanonical?: boolean;
+    /** A page that redirects to a page already found is a duplicate and is not reported, and the target is not read again. Default false. */
+    DedupRedirects?: boolean;
+    /**
+     * More than this many distinct query strings on one path and the crawl stops following that path (filters,
+     * paginators and calendars that never end). Unset: no limit.
+     */
+    LoopLimit?: number;
+    /** Do not follow links whose path is a date (`/2026/05/01/`, `/01-05-2026/`): an endless calendar. Default false. */
+    SkipCalendarPaths?: boolean;
+    /**
+     * Only pages matching one of these are visited and reported; the start page is always visited for its links.
+     * Each entry is a substring of the URL, or a regular expression when written `re:<pattern>`. Applies on top of
+     * {@link URLPattern}. A blank `re:` entry is ignored (and logged). Unset: everything in scope.
+     */
+    IncludePatterns?: string[];
+    /**
+     * Pages matching one of these are neither visited nor reported; the start page is still visited for its links,
+     * but not reported. Same syntax as {@link IncludePatterns}.
+     */
+    ExcludePatterns?: string[];
+}
+
+/**
+ * How the website crawl backs off and paces a host that rate-limits it. Every field is optional. Each host has its own
+ * rate limiter (network-utils `RateLimiter`); a rate-limited fetch is retried with exponential backoff (`WithRetry`).
+ */
+export interface MJContentSourceEntity_IContentSourceRateLimitConfiguration {
+    /** How many times a rate-limited fetch is retried. Default 3. */
+    MaxRetries?: number;
+    /** The first backoff wait, in ms; it doubles with each retry (with jitter). Default 2000. */
+    BackoffMs?: number;
+    /** The longest any one wait may be, in ms, and the longest a rate-limited host is paused. Default 60000. */
+    MaxBackoffMs?: number;
+    /** The most requests a second to one host; a host that rate-limits the crawl is halved, then recovers. Default 10. */
+    RequestsPerSecond?: number;
+    /** The slowest a rate-limited host is paced, in requests a second. Default 0.5. */
+    MinRequestsPerSecond?: number;
+}
+
+/** How the page renderer (e.g. `Headless`) loads a page. Every field is optional. */
+export interface MJContentSourceEntity_IContentSourcePageRendererOptions {
+    /**
+     * When navigation counts as done: `load`, `domcontentloaded`, `networkidle` (default) or `commit`. A site that
+     * polls forever never goes network-idle; use `load` with a {@link WaitSelector} there.
+     */
+    WaitUntil?: 'load' | 'domcontentloaded' | 'networkidle' | 'commit';
+    /** A CSS selector that must be visible before the page is read, for content that arrives after load. */
+    WaitSelector?: string;
+    /** How long to wait for {@link WaitSelector}, in ms. Default 10000; a selector that never appears fails the render. */
+    WaitSelectorTimeoutMs?: number;
+    /** Scroll to the bottom before reading, so content loaded on scroll is there. Default false. */
+    ScrollToBottom?: boolean;
+    /** The `User-Agent` the browser presents. Unset: the browser's own. */
+    UserAgent?: string;
 }
 
 /**
@@ -76997,6 +77115,439 @@ export class MJEntityFormOverrideEntity extends BaseEntity<MJEntityFormOverrideE
 
 
 /**
+ * MJ: Entity Index Fields - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: EntityIndexField
+ * * Base View: vwEntityIndexFields
+ * * @description Ordered key and INCLUDE column (or expression) entries belonging to an EntityIndex.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Entity Index Fields')
+export class MJEntityIndexFieldEntity extends BaseEntity<MJEntityIndexFieldEntityType> {
+    /**
+    * Loads the MJ: Entity Index Fields record from the database
+    * @param ID: string - primary key value to load the MJ: Entity Index Fields record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJEntityIndexFieldEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityIndexID
+    * * Display Name: Entity Index ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entity Indices (vwEntityIndices.ID)
+    * * Description: The parent EntityIndex row.
+    */
+    get EntityIndexID(): string {
+        return this.Get('EntityIndexID');
+    }
+    set EntityIndexID(value: string) {
+        this.Set('EntityIndexID', value);
+    }
+
+    /**
+    * * Field Name: EntityFieldID
+    * * Display Name: Entity Field ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entity Fields (vwEntityFields.ID)
+    * * Description: The indexed entity field, or NULL when this key position is an expression.
+    */
+    get EntityFieldID(): string | null {
+        return this.Get('EntityFieldID');
+    }
+    set EntityFieldID(value: string | null) {
+        this.Set('EntityFieldID', value);
+    }
+
+    /**
+    * * Field Name: Expression
+    * * Display Name: Expression
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Expression text for an expression key part when EntityFieldID is NULL (for example lower(email)).
+    */
+    get Expression(): string | null {
+        return this.Get('Expression');
+    }
+    set Expression(value: string | null) {
+        this.Set('Expression', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Description: 1-based ordinal position within the index (key parts first, followed by INCLUDE columns).
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: Role
+    * * Display Name: Role
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Key
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Include
+    *   * Key
+    * * Description: Whether this entry is a Key column/expression or a non-key Include column.
+    */
+    get Role(): 'Include' | 'Key' {
+        return this.Get('Role');
+    }
+    set Role(value: 'Include' | 'Key') {
+        this.Set('Role', value);
+    }
+
+    /**
+    * * Field Name: SortDirection
+    * * Display Name: Sort Direction
+    * * SQL Data Type: nvarchar(10)
+    * * Default Value: ASC
+    * * Value List Type: List
+    * * Possible Values 
+    *   * ASC
+    *   * DESC
+    * * Description: Sort direction of a Key column (ASC or DESC). INCLUDE columns default to ASC.
+    */
+    get SortDirection(): 'ASC' | 'DESC' {
+        return this.Get('SortDirection');
+    }
+    set SortDirection(value: 'ASC' | 'DESC') {
+        this.Set('SortDirection', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: EntityIndex
+    * * Display Name: Entity Index
+    * * SQL Data Type: nvarchar(255)
+    */
+    get EntityIndex(): string | null {
+        return this.Get('EntityIndex');
+    }
+
+    /**
+    * * Field Name: EntityField
+    * * Display Name: Entity Field
+    * * SQL Data Type: nvarchar(255)
+    */
+    get EntityField(): string | null {
+        return this.Get('EntityField');
+    }
+}
+
+
+/**
+ * MJ: Entity Indices - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: EntityIndex
+ * * Base View: vwEntityIndices
+ * * @description Database indexes on each entity's base table (Status = Active) and index proposals from advisors such as DBAutoDoc (Status = Proposed or Rejected). Kept in sync with the database catalog by CodeGen.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Entity Indices')
+export class MJEntityIndexEntity extends BaseEntity<MJEntityIndexEntityType> {
+    /**
+    * Loads the MJ: Entity Indices record from the database
+    * @param ID: string - primary key value to load the MJ: Entity Indices record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJEntityIndexEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: The entity whose base table owns this index.
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: The index name in the database (or proposed index name when Status is Proposed/Rejected).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: IndexType
+    * * Display Name: Index Type
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: BTree
+    * * Value List Type: List
+    * * Possible Values 
+    *   * BRIN
+    *   * BTree
+    *   * Columnstore
+    *   * FullText
+    *   * GIN
+    *   * GiST
+    *   * Hash
+    *   * Other
+    *   * Spatial
+    *   * XML
+    * * Description: Normalized cross-database index type: BTree, Hash, FullText, Columnstore, GIN, GiST, BRIN, Spatial, XML, or Other.
+    */
+    get IndexType(): 'BRIN' | 'BTree' | 'Columnstore' | 'FullText' | 'GIN' | 'GiST' | 'Hash' | 'Other' | 'Spatial' | 'XML' {
+        return this.Get('IndexType');
+    }
+    set IndexType(value: 'BRIN' | 'BTree' | 'Columnstore' | 'FullText' | 'GIN' | 'GiST' | 'Hash' | 'Other' | 'Spatial' | 'XML') {
+        this.Set('IndexType', value);
+    }
+
+    /**
+    * * Field Name: NativeType
+    * * Display Name: Native Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Database-native index type or access method name (for example CLUSTERED, NONCLUSTERED, btree, gin).
+    */
+    get NativeType(): string {
+        return this.Get('NativeType');
+    }
+    set NativeType(value: string) {
+        this.Set('NativeType', value);
+    }
+
+    /**
+    * * Field Name: IsUnique
+    * * Display Name: Is Unique
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when the index enforces uniqueness across its key columns.
+    */
+    get IsUnique(): boolean {
+        return this.Get('IsUnique');
+    }
+    set IsUnique(value: boolean) {
+        this.Set('IsUnique', value);
+    }
+
+    /**
+    * * Field Name: IsPrimaryKey
+    * * Display Name: Is Primary Key
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when this index backs the table's primary key constraint.
+    */
+    get IsPrimaryKey(): boolean {
+        return this.Get('IsPrimaryKey');
+    }
+    set IsPrimaryKey(value: boolean) {
+        this.Set('IsPrimaryKey', value);
+    }
+
+    /**
+    * * Field Name: IsClustered
+    * * Display Name: Is Clustered
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when the index is clustered (SQL Server CLUSTERED / CLUSTERED COLUMNSTORE or PostgreSQL indisclustered).
+    */
+    get IsClustered(): boolean {
+        return this.Get('IsClustered');
+    }
+    set IsClustered(value: boolean) {
+        this.Set('IsClustered', value);
+    }
+
+    /**
+    * * Field Name: FilterDefinition
+    * * Display Name: Filter Definition
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Predicate expression for a filtered (SQL Server) or partial (PostgreSQL) index; NULL when unfiltered.
+    */
+    get FilterDefinition(): string | null {
+        return this.Get('FilterDefinition');
+    }
+    set FilterDefinition(value: string | null) {
+        this.Set('FilterDefinition', value);
+    }
+
+    /**
+    * * Field Name: HasExpressions
+    * * Display Name: Has Expressions
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when one or more key parts are expressions rather than plain base-table columns.
+    */
+    get HasExpressions(): boolean {
+        return this.Get('HasExpressions');
+    }
+    set HasExpressions(value: boolean) {
+        this.Set('HasExpressions', value);
+    }
+
+    /**
+    * * Field Name: Source
+    * * Display Name: Source
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Database
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CodeGen
+    *   * DBAutoDoc
+    *   * Database
+    * * Description: Origin of the index record: Database (discovered in catalog), CodeGen (auto-generated IDX_AUTO_MJ_FKEY_* index), or DBAutoDoc (proposed by DBAutoDoc Index Advisor).
+    */
+    get Source(): 'CodeGen' | 'DBAutoDoc' | 'Database' {
+        return this.Get('Source');
+    }
+    set Source(value: 'CodeGen' | 'DBAutoDoc' | 'Database') {
+        this.Set('Source', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Proposed
+    *   * Rejected
+    * * Description: Lifecycle status of the index: Active (exists in database), Proposed (recommended but not yet created), or Rejected (proposal dismissed).
+    */
+    get Status(): 'Active' | 'Proposed' | 'Rejected' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Proposed' | 'Rejected') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional human-readable description or advisor rationale for why this index exists or is proposed.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+}
+
+
+/**
  * MJ: Entity Organic Key Related Entities - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: EntityOrganicKeyRelatedEntity
@@ -86112,6 +86663,190 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
     */
     get ApprovedByUser(): string | null {
         return this.Get('ApprovedByUser');
+    }
+}
+
+
+/**
+ * MJ: Graph Links - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphLink
+ * * Base View: vwGraphLinks
+ * * @description Polymorphic links connecting any MemberJunction record (EntityID, RecordID) to a Graph. Informational link only: grants no permissions and does not alter Canon ranking, visibility, extraction, or matching.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Links')
+export class MJGraphLinkEntity extends BaseEntity<MJGraphLinkEntityType> {
+    /**
+    * Loads the MJ: Graph Links record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Links record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphLinkEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: The graph linked to the target record.
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: The entity of the linked record.
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(700)
+    * * Description: Primary key value of the linked record (scalar or concatenated composite key string). Polymorphic FK paired with EntityID.
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: LinkType
+    * * Display Name: Link Type
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: References
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Other
+    *   * Owns
+    *   * References
+    *   * Scope
+    *   * Source
+    * * Description: Classification of the link between the record and the graph: Owns, Scope, References, Source, or Other.
+    */
+    get LinkType(): 'Other' | 'Owns' | 'References' | 'Scope' | 'Source' {
+        return this.Get('LinkType');
+    }
+    set LinkType(value: 'Other' | 'Owns' | 'References' | 'Scope' | 'Source') {
+        this.Set('LinkType', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional human-readable description explaining why the record is linked to this graph.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Description: Optional display or ordering sequence for links associated with a graph or record.
+    */
+    get Sequence(): number | null {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number | null) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: Metadata
+    * * Display Name: Metadata
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON metadata payload associated with this graph link.
+    */
+    get Metadata(): string | null {
+        return this.Get('Metadata');
+    }
+    set Metadata(value: string | null) {
+        this.Set('Metadata', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
     }
 }
 

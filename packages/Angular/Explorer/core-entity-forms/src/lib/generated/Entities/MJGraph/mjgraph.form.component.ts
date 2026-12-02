@@ -26,7 +26,8 @@ export class MJGraphFormComponent extends BaseFormComponent {
             { sectionKey: 'mJContentSources', sectionName: 'Content Sources', isExpanded: false },
             { sectionKey: 'mJSearchScopeGraphs', sectionName: 'Search Scope Graphs', isExpanded: false },
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
-            { sectionKey: 'mJGraphDecisionClasses', sectionName: 'Graph Decision Classes', isExpanded: false }
+            { sectionKey: 'mJGraphDecisionClasses', sectionName: 'Graph Decision Classes', isExpanded: false },
+            { sectionKey: 'mJGraphLinks', sectionName: 'Graph Links', isExpanded: false }
         ]);
     }
 }

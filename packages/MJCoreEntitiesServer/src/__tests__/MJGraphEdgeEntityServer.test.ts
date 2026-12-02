@@ -62,6 +62,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public Origin: 'Declared' | 'Inferred' = 'Declared';
         public Status: 'Approved' | 'Provisional' | 'Proposed' | 'Rejected' = 'Proposed';
         public Confidence: number | null = null;
+        public AuthorityTierID: string | null = null;
         public ApprovalMode: 'Person' | 'Policy' | 'AI Reviewer' | null = null;
         public ApprovedByUserID: string | null = null;
         public ApprovedAt: Date | null = null;
@@ -121,8 +122,12 @@ const GRAPH_ID = 'E0000001-0000-0000-0000-000000000001';
 const OTHER_GRAPH_ID = 'E0000001-0000-0000-0000-000000000099';
 const EDGE_TYPE_STORED_ID = 'D0000001-0000-0000-0000-000000000001';
 const EDGE_TYPE_PROVIDER_ONLY_ID = 'D0000001-0000-0000-0000-000000000002';
+const EDGE_TYPE_AUTHORITATIVE_FOR_ID = '3C4E0BA3-1EEB-4C9E-B1E5-52BC12F0E2D5';
 const ENTITY_CONCEPTS_ID = 'A0000001-0000-0000-0000-000000000001';
 const ENTITY_QUERIES_ID = 'B0000001-0000-0000-0000-000000000002';
+const ENTITY_CONTENT_SOURCES_ID = 'B0000001-0000-0000-0000-000000000003';
+const ENTITY_CONTENT_ITEMS_ID = 'B0000001-0000-0000-0000-000000000004';
+const AUTHORITY_TIER_BYLAWS_ID = '631B9519-0A5E-45CA-8810-D638D1F91E79';
 const APPROVE_AUTH_ID = 'C0000001-0000-0000-0000-000000000001';
 const CURATOR_ROLE_ID = 'F1000001-0000-0000-0000-000000000001';
 const STAFF_ROLE_ID = 'F1000001-0000-0000-0000-000000000002';
@@ -383,6 +388,8 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
     const entities = [
         { ID: ENTITY_CONCEPTS_ID, Name: 'MJ: Graph Concepts', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_QUERIES_ID, Name: 'MJ: Queries', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: ENTITY_CONTENT_SOURCES_ID, Name: 'MJ: Content Sources', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: ENTITY_CONTENT_ITEMS_ID, Name: 'MJ: Content Items', FirstPrimaryKey: { Name: 'ID' } },
     ] as unknown as EntityInfo[];
     const stub: ProviderStub = {
         Entities: entities,
@@ -737,6 +744,94 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             markSaved(forgedUpdate, 'Approved', ['ApprovedByUserID']);
             expect((await forgedUpdate.ValidateAsync()).Success).toBe(false);
         }
+    });
+
+    it('requires Graph: Approve Edges to edit AuthorityTierID on an Approved AuthoritativeFor edge, and enforces AuthoritativeFor endpoints (D17)', async () => {
+        const authForEdgeType = {
+            ID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+            Name: 'AuthoritativeFor',
+            GraphID: null,
+            IsDirected: true,
+            AllowStored: true,
+        };
+        engine.EdgeTypes = [storedEdgeType, authForEdgeType];
+        engine.ValidateEdgeEndpoint = (edgeTypeId, side, entityId) => {
+            if (edgeTypeId.toUpperCase() !== EDGE_TYPE_AUTHORITATIVE_FOR_ID) {
+                return true;
+            }
+            if (side === 'Source') {
+                return entityId === ENTITY_CONTENT_SOURCES_ID || entityId === ENTITY_CONTENT_ITEMS_ID;
+            }
+            return entityId === ENTITY_CONCEPTS_ID;
+        };
+
+        const auths = makeApproveAuthorizations();
+        const validFields: Partial<EdgeFields> = {
+            EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+            SourceEntityID: ENTITY_CONTENT_SOURCES_ID,
+            TargetEntityID: ENTITY_CONCEPTS_ID,
+        };
+
+        // 1. Editing AuthorityTierID on an Approved AuthoritativeFor edge without Graph: Approve Edges is refused
+        const byStaff = makeEdge({ ...validFields, Status: 'Approved', IsSaved: true }, staff, makeProvider({ Authorizations: auths }));
+        byStaff.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        markSaved(byStaff, 'Approved', ['AuthorityTierID']);
+        const staffRes = await byStaff.ValidateAsync();
+        expect(staffRes.Success).toBe(false);
+        expect(staffRes.Errors.some((e) => e.Source === 'Status' && e.Message.includes(GRAPH_APPROVE_EDGES_AUTHORIZATION))).toBe(true);
+
+        // 2. Editing AuthorityTierID on an Approved AuthoritativeFor edge WITH Graph: Approve Edges succeeds & re-stamps reviewer
+        const byCurator = makeEdge({ ...validFields, Status: 'Approved', IsSaved: true }, curator, makeProvider({ Authorizations: auths }));
+        byCurator.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        markSaved(byCurator, 'Approved', ['AuthorityTierID']);
+        const curatorRes = await byCurator.ValidateAsync();
+        expect(curatorRes.Success).toBe(true);
+        expect(byCurator.ApprovalMode).toBe('Person');
+        expect(byCurator.ApprovedByUserID).toBe(curator.ID);
+
+        // 3. Valid ContentItem -> GraphConcept Proposed edge with AuthorityTierID is allowed for staff
+        const proposedItemEdge = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_CONTENT_ITEMS_ID,
+                TargetEntityID: ENTITY_CONCEPTS_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        proposedItemEdge.AuthorityTierID = AUTHORITY_TIER_BYLAWS_ID;
+        expect((await proposedItemEdge.ValidateAsync()).Success).toBe(true);
+
+        // 4. Invalid endpoints (reversed Concept -> ContentSource, or Query -> Concept) are rejected
+        const reversed = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_CONCEPTS_ID,
+                TargetEntityID: ENTITY_CONTENT_SOURCES_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        const reversedRes = await reversed.ValidateAsync();
+        expect(reversedRes.Success).toBe(false);
+        expect(reversedRes.Errors.some((e) => e.Source === 'SourceEntityID')).toBe(true);
+        expect(reversedRes.Errors.some((e) => e.Source === 'TargetEntityID')).toBe(true);
+
+        const wrongSource = makeEdge(
+            {
+                EdgeTypeID: EDGE_TYPE_AUTHORITATIVE_FOR_ID,
+                SourceEntityID: ENTITY_QUERIES_ID,
+                TargetEntityID: ENTITY_CONCEPTS_ID,
+                Status: 'Proposed',
+            },
+            staff,
+            makeProvider({ Authorizations: auths }),
+        );
+        const wrongSourceRes = await wrongSource.ValidateAsync();
+        expect(wrongSourceRes.Success).toBe(false);
+        expect(wrongSourceRes.Errors.some((e) => e.Source === 'SourceEntityID')).toBe(true);
     });
 });
 

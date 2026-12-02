@@ -993,4 +993,35 @@ describe('GraphStage — multimodal cache, cost cap, injection defense & corpus 
         expect(Buffer.from(mp4Bytes.subarray(4, 8)).toString('ascii')).toBe('ftyp');
         expect(BuildMediaBlockFromBytes(mp4Bytes, 'video/mp4', { FileName: 'clip.mp4' }).Type).toBe('video_url');
     });
+
+    it('Finding 228: ContentMediaLoader fallback limit notice names the resolved model and driver (or notes when unconfigured)', async () => {
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const pngBytes = Uint8Array.from([...PNG_SIGNATURE, 0, 0, 0, 1]);
+        const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://example.test/doc', 'ITEM-228'));
+        item.Propose('Title', 'Diag', 6, 'Extract');
+        item.SetExtension('Pipeline', 'rawBytes', pngBytes);
+        item.SetExtension('Pipeline', 'mimeType', 'image/png');
+
+        const namedLoader = new ContentMediaLoader({
+            DriverClass: 'GeminiLLM',
+            ModelName: 'gemini-2.5-flash',
+        });
+        await namedLoader.LoadForWorkingRecord(item, {
+            Provider: {} as IMetadataProvider,
+            ContextUser: new UserInfo(undefined, { ID: 'u-228', Name: 'Tester', Email: 't@example.com' }),
+        });
+        const namedLogs = logSpy.mock.calls.map((c) => c.map(String).join(' ')).join('\n');
+        expect(namedLogs).toContain('gemini-2.5-flash');
+        expect(namedLogs).toContain('GeminiLLM');
+
+        logSpy.mockClear();
+        const unnamedLoader = new ContentMediaLoader();
+        await unnamedLoader.LoadForWorkingRecord(item, {
+            Provider: {} as IMetadataProvider,
+            ContextUser: new UserInfo(undefined, { ID: 'u-228', Name: 'Tester', Email: 't@example.com' }),
+        });
+        const unnamedLogs = logSpy.mock.calls.map((c) => c.map(String).join(' ')).join('\n');
+        expect(unnamedLogs).toContain('driver/model unconfigured');
+        logSpy.mockRestore();
+    });
 });

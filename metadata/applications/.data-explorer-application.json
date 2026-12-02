@@ -51,12 +51,19 @@
             "type": "widget",
             "driverClass": "DataExplorerEntitiesWidget",
             "defaultColSpan": 6,
-            "supportedSurfaces": ["home", "dashboard"],
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
             "selfHeaded": false
           }
         },
         "primaryKey": {
           "ID": "1B22EF90-056C-49B6-A994-2868D9BDE36B"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.241Z",
+          "checksum": "f6850bf68e453a0e6e6c47f2202f9261976225e6d07e7e4238faef382afa96c4"
         }
       }
     ]

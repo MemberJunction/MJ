@@ -41,6 +41,7 @@ import {
     Metadata,
     RunView,
     RunViewParams,
+    GetServerSecurityPredicates,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -4182,6 +4183,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 bHasWhere = true;
             }
 
+            // 5b. Server-authored PreRunView security predicates (Finding 427): attached via the
+            //     unforgeable AttachServerSecurityPredicate Symbol channel so server security hooks
+            //     (such as PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed
+            //     beside Row-Level Security without weakening ValidateUserProvidedSQLClause for
+            //     caller-supplied ExtraFilter.
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            for (const pred of serverSecurityPredicates) {
+                whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+                bHasWhere = true;
+            }
+
             // 6. Keyset (AfterKey) seek predicate — only on the data query, NOT the count query.
             //    The count is the total matching the user-visible filters; the seek predicate is
             //    a pagination cursor, conceptually distinct from "how many records match overall".
@@ -4945,18 +4957,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 );
             }
             // The denylist alone cannot close the unquoted-format hole its own comment above
-            // describes: a term made of balanced parentheses and comparison operators carries no
-            // forbidden keyword yet still rewrites the predicate structure around `{0}`. When a
-            // format splices the term outside a string literal, refuse the characters that give
-            // SQL its STRUCTURE — parens, quotes, comparison operators, brackets, semicolons.
-            // Ordinary search text (words, numbers, emails, hyphens) is unaffected. A format that
-            // quotes its slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so
-            // those characters are data there and stay allowed.
-            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && /[()=<>;'"[\]`]/.test(safeUserSearchString)) {
+            // describes. Outside a string literal the only safe value is a plain number, so when a
+            // format splices the term unquoted, the term must be one. Anything else there would be
+            // read as SQL, not data (a word becomes a column reference). A format that quotes its
+            // slot (` = '{0}'`) keeps the quote-doubled term inside the literal, so text stays allowed there.
+            if (this.userSearchFieldsSpliceTermUnquoted(entityInfo, deniedSearchFields) && !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(safeUserSearchString)) {
                 throw new Error(
                     `Invalid User Search string: this entity has a field using UserSearchParamFormatAPI, ` +
-                    `which splices the term directly into SQL unquoted, so structural SQL characters ` +
-                    `(parentheses, quotes, comparison operators, brackets, semicolons) are not allowed in the term.`,
+                    `which splices the term directly into SQL unquoted, so the term must be a plain number; ` +
+                    `text and structural SQL characters are not allowed in the term.`,
                 );
             }
             // The built-in predicates have no phrase syntax, so they search a quoted phrase without its
@@ -5945,6 +5954,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
         if (rlsWhereClause && rlsWhereClause.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
+            bHasWhere = true;
+        }
+
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        for (const pred of serverSecurityPredicates) {
+            whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+            bHasWhere = true;
         }
 
         return whereSQL;
@@ -6178,6 +6194,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         if (params.Parameters && Object.keys(params.Parameters).some((k) => params.Parameters![k] !== undefined)) {
             throw new Error(`Parameterized ExtraFilter (Parameters) is not supported for external-data-source entity '${entityName}'.`);
+        }
+        if (GetServerSecurityPredicates(params).length > 0) {
+            throw new Error(`Server security predicates cannot be enforced on external-data-source entity '${entityName}'.`);
         }
         // Apply the same forbidden-keyword screen the MJ-DB path runs on caller-supplied SQL
         // clauses before they're passed to the remote driver. The driver still parameterizes

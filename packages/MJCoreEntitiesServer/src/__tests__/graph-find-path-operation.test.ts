@@ -156,4 +156,26 @@ describe('GraphFindPathServerOperation', () => {
         expect(HasEndpoint({ Concept: 'Open AR' })).toBe(true);
         expect(TraversalOptionsOf({ From: {}, To: {}, MinWeight: 4, EdgeTypes: [] })).toMatchObject({ MinWeight: 1, EdgeTypes: undefined });
     });
+
+    it('surfaces LimitReached and EndpointUnavailable optional wire flags when engine stops at limit or unavailable endpoint (Finding 320)', async () => {
+        betweenSpy.mockResolvedValueOnce({
+            Status: 'NodeLimitReached',
+            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, LimitReached: true, Message: 'Node budget reached' },
+            Candidates: [],
+        });
+        const limited = await new TestableOperation().Run({ From: { Concept: 'Open AR' }, To: { Concept: 'Invoices' } });
+        expect(limited.Status).toBe('NoPath');
+        expect(limited.LimitReached).toBe(true);
+        expect(limited.EndpointUnavailable).toBeUndefined();
+
+        betweenSpy.mockResolvedValueOnce({
+            Status: 'EndpointUnavailable',
+            Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: 'Endpoint entity is Deprecated' },
+            Candidates: [],
+        });
+        const unavailable = await new TestableOperation().Run({ From: { EntityName: 'Legacy', RecordID: '1' }, To: { Concept: 'Invoices' } });
+        expect(unavailable.Status).toBe('NoPath');
+        expect(unavailable.EndpointUnavailable).toBe(true);
+        expect(unavailable.LimitReached).toBeUndefined();
+    });
 });

@@ -48,7 +48,7 @@ export class ProposeCanonDomainsAction extends BaseAction {
             const provider = params.Provider ?? Metadata.Provider;
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const graphName = GetGraphActionString(params, 'GraphName') ?? ProposeCanonDomainsAction.DEFAULT_GRAPH_NAME;
-            const graph = GraphEngine.Instance.GetGraph(graphName);
+            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, params.ContextUser, undefined, provider, 'Read');
             if (!graph) {
                 return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${graphName}' was not found or is not active.` };
             }

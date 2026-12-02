@@ -195,6 +195,10 @@
     },
     "primaryKey": {
       "ID": "96F66B7D-20FB-4C44-8FD5-FD5870F79E42"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:38.141Z",
+      "checksum": "ab839afc728ec4f25419baa307bebfb51019caa7683ab07ef813663903a99f3e"
     }
   }
 ]

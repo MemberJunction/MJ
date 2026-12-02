@@ -149,6 +149,12 @@ import { GeminiDecisionsChecks } from '../checks/gemini-decisions.checks';
 import { CanonWave1bExtractionReplayChecks } from '../checks/canon-wave1b-extraction-replay.checks';
 import { CanonWave1bPerSourceGraphsChecks } from '../checks/canon-wave1b-per-source-graphs.checks';
 import { CanonWave1bMultimodalChecks } from '../checks/canon-wave1b-multimodal.checks';
+import { CanonWave2U2Checks } from '../checks/canon-wave2-u2.checks';
+import { CanonWave2AuthorityChecks } from '../checks/canon-wave2-authority.checks';
+import { CanonWave2EffectiveDatesChecks } from '../checks/canon-wave2-effective-dates.checks';
+import { CanonWave2PathRankingChecks } from '../checks/canon-wave2-path-ranking.checks';
+import { CanonWave2GraphLinksChecks } from '../checks/canon-wave2-graph-links.checks';
+import { CanonWave3AccessControlChecks } from '../checks/canon-wave3-access-control.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -362,6 +368,12 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave1b-extraction-replay', CanonWave1bExtractionReplayChecks, 6], // W1B_R1-W1B_R5 + W1B_D69_AUDIT_DB tier metadata resolution, config indirection, STRONG/DRAFT replay parity, >=5 DRAFT variance & D49 judge validation, labeled SG5 replay, and real-DB D69 human spot-audit lifecycle (IT203)
         ['canon-wave1b-per-source-graphs', CanonWave1bPerSourceGraphsChecks, 3], // W1B_G1-W1B_G3 single-extraction multi-graph fan-out, per-graph authority tiers, cross-graph reader isolation, hostile-doc prompt isolation, and off-switch silence (IT204)
         ['canon-wave1b-multimodal', CanonWave1bMultimodalChecks, 5], // W1B_M1-W1B_M5 persisted MJ: Files diagram PNG + video/mp4 -> SegmentStage (MediaPassthrough) -> EmbedStage -> GraphStage, skip-unchanged media hash, prompt-injection defense, and zero-orphan teardown (IT205)
+        ['canon-wave2-u2', CanonWave2U2Checks, 2], // W2U1-W2U2 U2 derived edge providers and D22 derived Tagged edges (IT206)
+        ['canon-wave2-authority', CanonWave2AuthorityChecks, 3], // W2A1-W2A3 per-concept AuthoritativeFor and AuthorityTierID overrides (IT207)
+        ['canon-wave2-effective-dates', CanonWave2EffectiveDatesChecks, 3], // W2E1-W2E3 concept EffectiveFrom/EffectiveTo filtering across GetGraphContext, search, and authority ranking (IT208)
+        ['canon-wave2-path-ranking', CanonWave2PathRankingChecks, 5], // W2P1-W2P5 EntityIndex metadata, MJ Schema graph, weighted path ranking, D45 active-only entity guard, and Finding 260 indexed-column drop cascade (IT209)
+        ['canon-wave2-graph-links', CanonWave2GraphLinksChecks, 4], // W2L1-W2L4 D70 MJ: Graph Links polymorphic FK, bidirectional lookup, cascade, RLS read isolation, write gate, and zero-side-effect parity (IT210)
+        ['canon-wave3-access-control', CanonWave3AccessControlChecks, 4], // W3A1-W3A4 Wave 3 unified visibility, per-graph permissions, concept read security, D31/D43, Record Changes, and visibility audit logs (IT211)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -463,6 +475,12 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1b-extraction-replay': 6,
         'canon-wave1b-multimodal': 5,
         'canon-wave1b-per-source-graphs': 3,
+        'canon-wave2-authority': 3,
+        'canon-wave2-effective-dates': 3,
+        'canon-wave2-graph-links': 4,
+        'canon-wave2-path-ranking': 5,
+        'canon-wave2-u2': 2,
+        'canon-wave3-access-control': 4,
         'chief-of-staff': 14,
         'chief-of-staff-live': 4,
         'chief-of-staff-world': 3,
@@ -737,7 +755,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(305);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(311);
     });
 });
 

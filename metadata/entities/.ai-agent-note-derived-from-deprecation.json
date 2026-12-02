@@ -19,6 +19,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Notes&Name=DerivedFromNoteIDs"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:23.965Z",
+            "checksum": "710a1fce06fb411092a51ac691c869eedc23da11b200235f7d0a982c796efe76"
           }
         }
       ]

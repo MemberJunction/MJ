@@ -5,7 +5,9 @@ import {
     CanonGraphEngine,
     ComputeTermCoverageScore,
     GraphEngine,
+    IsConceptEffectiveAsOf,
     IsGraphConceptStatusVisible,
+    ResolveEffectiveAsOfDate,
     type ConceptMatch,
     type ConceptResolution,
     type FindConceptsOptions,
@@ -20,6 +22,7 @@ import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/gl
 import {
     DescribeConceptCandidates,
     GetGraphActionBoolean,
+    GetGraphActionDate,
     GetGraphActionNumber,
     GetGraphActionParam,
     GetGraphActionString,
@@ -125,8 +128,31 @@ export class GetGraphContextAction extends BaseAction {
                         Message: 'No active graph names were provided.',
                     };
                 }
+                const provider = params.Provider ?? Metadata.Provider;
+                const graphsEntity = provider?.EntityByName('MJ: Graphs');
+                const canReadGraphsEntity = graphsEntity ? Boolean(graphsEntity.GetUserPermisions(params.ContextUser)?.CanRead) : true;
+                if (!canReadGraphsEntity) {
+                    const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+                    SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+                    SetGraphActionOutput(params, 'PromptText', '');
+                    SetGraphActionOutput(params, 'NodeCount', 0);
+                    SetGraphActionOutput(params, 'EdgeCount', 0);
+                    SetGraphActionOutput(params, 'Candidates', []);
+                    SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                    return {
+                        Success: true,
+                        ResultCode: 'ACCESS_DENIED',
+                        Resolution: 'NoAccess',
+                        Subgraph: emptySubgraph,
+                        PromptText: '',
+                        NodeCount: 0,
+                        EdgeCount: 0,
+                        Candidates: [],
+                        Message: `Caller does not have permission to read requested graph(s): ${scope.Names.join(', ')}.`,
+                    };
+                }
                 for (const name of scope.Names) {
-                    if (!GraphEngine.Instance.GetGraph(name)) {
+                    if (!(await GraphEngine.Instance.GetGraphForUser(name, params.ContextUser, undefined, params.Provider, 'Read'))) {
                         return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
                     }
                 }
@@ -136,6 +162,20 @@ export class GetGraphContextAction extends BaseAction {
             if (!question && ParseGraphActionItemList(rawSeeds).length === 0) {
                 return { Success: false, ResultCode: 'MISSING_PARAMETER', Message: 'Either Question or Seeds must be provided to Get Graph Context.' };
             }
+
+            const asOfDate = GetGraphActionDate(params, 'AsOfDate');
+            if (asOfDate.Provided && !asOfDate.Valid) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: "Parameter 'AsOfDate' must be a valid ISO date or timestamp with timezone offset (for example, '2024-06-15' or '2024-06-15T00:00:00Z').",
+                };
+            }
+            // Findings 247 & 249: resolve "now" ONCE per action call when AsOfDate is omitted, and preserve
+            // date-only strings verbatim so action and engine agree on whole-UTC-day overlap semantics.
+            const effectiveAsOf: Date | string = asOfDate.Provided && asOfDate.AsOfValue !== undefined
+                ? asOfDate.AsOfValue
+                : ResolveEffectiveAsOfDate(undefined);
 
             const visibleGraphs = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(
                 scope.Explicit ? scope.Names : undefined,
@@ -183,11 +223,12 @@ export class GetGraphContextAction extends BaseAction {
                 };
             }
 
-            const options = this.buildTraversalOptions(params);
+            const options = this.buildTraversalOptions(params, effectiveAsOf);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
                 IncludeProposed: options.IncludeProposed === true,
+                AsOfDate: effectiveAsOf,
                 provider: params.Provider,
             };
             const visibleGraphIds = new UUIDSet(visibleGraphs.map((g) => g.ID));
@@ -223,7 +264,7 @@ export class GetGraphContextAction extends BaseAction {
         return visibleGraphs[0];
     }
 
-    private buildTraversalOptions(params: RunActionParams): GraphTraversalOptions {
+    private buildTraversalOptions(params: RunActionParams, asOfDate?: Date | string): GraphTraversalOptions {
         const depth = GetGraphActionNumber(params, 'Depth', GetGraphContextAction.DEFAULT_DEPTH);
         const maxNodes = GetGraphActionNumber(params, 'MaxNodes', GetGraphContextAction.DEFAULT_MAX_NODES);
         return {
@@ -233,6 +274,7 @@ export class GetGraphContextAction extends BaseAction {
             EdgeTypes: ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')),
             MinWeight: GetGraphActionWeight(params, 'MinWeight'),
             IncludeProposed: GetGraphActionBoolean(params, 'IncludeProposed', false),
+            ...(asOfDate !== undefined ? { AsOfDate: asOfDate } : {}),
         };
     }
 
@@ -385,7 +427,10 @@ export class GetGraphContextAction extends BaseAction {
                 const text = item.trim();
                 const byId = conceptsById.Get(text);
                 if (byId) {
-                    if (IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true)) {
+                    if (
+                        IsGraphConceptStatusVisible(byId.Status, conceptSearch.IncludeProposed === true) &&
+                        IsConceptEffectiveAsOf(byId.EffectiveFrom, byId.EffectiveTo, conceptSearch.AsOfDate)
+                    ) {
                         pushSeed({ EntityName: 'MJ: Graph Concepts', RecordID: byId.ID });
                     }
                 } else {
@@ -416,6 +461,7 @@ export class GetGraphContextAction extends BaseAction {
                       GraphNames: conceptSearch.GraphNames,
                       AudienceReaders: conceptSearch.AudienceReaders,
                       IncludeProposed: conceptSearch.IncludeProposed,
+                      ...(conceptSearch.AsOfDate !== undefined ? { AsOfDate: conceptSearch.AsOfDate } : {}),
                   },
               )
             : await CanonGraphEngine.Instance.ResolveConcepts(text, params.ContextUser, conceptSearch);

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Find Graph Path",
-      "Description": "Finds how two things are connected in active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted): the fewest-hop path between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, and AMBIGUOUS_ENDPOINT with the candidate concepts and their graphs when a name fits several equally well, so you can ask which one is meant.",
+      "Description": "Finds how two things are connected in active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted): the fewest-hop path (Strategy 'HopFirst', default, MaxPaths=1) or top-k ranked paths (Strategy 'Weighted', MaxPaths clamped to 1..5 and reported in MaxPathsUsed) between From and To that the caller may see, as JSON and as prompt text. From and To are each a concept (its name, a synonym or its ID) or a record ({ EntityName, RecordID }). Use it to explain how a business term relates to an entity, a query or another term. Returns NO_PATH when they are not connected within the limits, NODE_LIMIT_REACHED when the search stopped at the MaxNodes budget (returned paths may not be optimal), ENDPOINT_UNAVAILABLE when the start or end is not an active entity the caller can read, and AMBIGUOUS_ENDPOINT with the candidate concepts and their graphs when a name fits several equally well.",
       "DriverClass": "Find Graph Path",
       "Type": "Custom",
       "Status": "Active",
@@ -26,8 +26,8 @@
             "ID": "AB4AE859-6720-492B-9AEC-0615B7995544"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:56.768Z",
-            "checksum": "967ce22938ee708a7d0f05dc0841738b5a7aa3a6950e5cefdb9aeeab42c2ccc1"
+            "lastModified": "2026-12-02T00:02:43.689Z",
+            "checksum": "6d99a47785ef27af5f1aa87463a5e38616836a1122b1b01ec8ebf872e1ee4443"
           }
         },
         {
@@ -42,6 +42,10 @@
           },
           "primaryKey": {
             "ID": "2168A3E8-620B-4B00-83E5-16A6EE96DFAE"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.757Z",
+            "checksum": "30dbf9faf1af40fdf22da7d08ebafc1f04e9c52e3ce654798a467e80f8cff548"
           }
         },
         {
@@ -176,6 +180,80 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "Strategy",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Path search strategy: 'HopFirst' (default fewest-hop BFS; requires MaxPaths=1) or 'Weighted' (exact additive-cost lexicographic search where Canon meaning wins and physical index/row-count cost only breaks ties on equal meaning).",
+            "IsRequired": false,
+            "DefaultValue": "HopFirst"
+          },
+          "primaryKey": {
+            "ID": "D2400010-0000-4000-B000-000000000010"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.796Z",
+            "checksum": "175e2b325286182a4be7685a61f20fbb3dc0b7363f4473fb84fa3baaeddb2aed"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPaths",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum alternative loopless paths to return; values outside 1..5 are clamped to 1..5 (see MaxPathsUsed output). Requires Strategy='Weighted' when greater than 1. Default: 1.",
+            "IsRequired": false,
+            "DefaultValue": "1"
+          },
+          "primaryKey": {
+            "ID": "D2400011-0000-4000-B000-000000000011"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.818Z",
+            "checksum": "1f0da3384b3684076b25e7393e66c2af085eeda1ef647599c1b8753933a9ab9c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxPathsUsed",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Effective MaxPaths value used after clamping into 1..5.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2400014-0000-4000-B000-000000000014"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.840Z",
+            "checksum": "61e5e910bc5ee526fcff470b448eb1c88c92b68640737f874d13aad5c965c4e1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Paths",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Top-k ranked paths found (when MaxPaths > 1 or Strategy is Weighted), each with Nodes, Edges, PathWeight, SemanticTier, TotalCost, and PhysicalCost.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D2400012-0000-4000-B000-000000000012"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.862Z",
+            "checksum": "8cfa8027c7b7e7a1f24d97151006299bd09f39f20bec62069e71088374517eb2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Path",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -241,8 +319,8 @@
             "ID": "0497DF28-9EC6-4258-BBFA-B17FA450049D"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:57.006Z",
-            "checksum": "5c8ae068cc43192f1daa20f755298d1985257b28dc315582c1fb3c8f854f9cdd"
+            "lastModified": "2026-12-02T00:02:43.879Z",
+            "checksum": "f673e5a9f7c2b19ac0a47d44e96b7c0d72944fa16fcc7bc6c4b6607f8302b0a3"
           }
         }
       ],
@@ -288,8 +366,8 @@
             "ID": "9FE19E37-70CE-4253-B0A3-2126E17B1D18"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:57.049Z",
-            "checksum": "8deb152e13c67865a61c3e82d11996ded6202702841a01711cfe2a03ce3b9b61"
+            "lastModified": "2026-12-02T00:02:43.899Z",
+            "checksum": "ddb04075c2f46c2676256aa851afde685daca8f5f4066c0ca9fa1da29949e22e"
           }
         },
         {
@@ -320,6 +398,51 @@
           "sync": {
             "lastModified": "2026-11-24T20:26:57.076Z",
             "checksum": "5135f93951979068bbb754f0d90b8948be5b8617b21b2c84aa03ea41f5abdee8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NODE_LIMIT_REACHED",
+            "IsSuccess": true,
+            "Description": "The search stopped at the MaxNodes limit; any returned path(s) may not be optimal, or a path may exist beyond the node budget."
+          },
+          "primaryKey": {
+            "ID": "D2400015-0000-4000-B000-000000000015"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.955Z",
+            "checksum": "f03c86471f2d2b427413bb2e9c1af5f88530a3186a260f230efaad97c3c96116"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ENDPOINT_UNAVAILABLE",
+            "IsSuccess": false,
+            "Description": "The start or end is not an active entity you can read. Worded identically for inactive entities and unreadable records so nothing leaks."
+          },
+          "primaryKey": {
+            "ID": "D2400016-0000-4000-B000-000000000016"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.968Z",
+            "checksum": "9639b7039fe60cd4dee3fa33d44209996900ed2a6afbd0bf1c5983e6a462f8a5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "An optional parameter had an invalid value or unsupported combination (such as an unrecognized Strategy, or Strategy 'HopFirst' with MaxPaths > 1)."
+          },
+          "primaryKey": {
+            "ID": "D2400013-0000-4000-B000-000000000013"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:43.982Z",
+            "checksum": "a6274e400610ca72d02aa00f2226148416de8d5e1958025ccc4f90b6ee2c8cf9"
           }
         },
         {
@@ -358,8 +481,8 @@
       "ID": "D0AD349E-678A-4305-8724-D9C7130A9D42"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:26:56.746Z",
-      "checksum": "3fbc485dbea2161cbd4b0135f1069b8fd4de064a4317bf79d10cfa999b40575e"
+      "lastModified": "2026-12-02T00:02:43.660Z",
+      "checksum": "875cdc260e6f6d0ada839aeaee3420fc0e5d020c8e7ccdd921d63c441810d1d3"
     }
   }
 ]

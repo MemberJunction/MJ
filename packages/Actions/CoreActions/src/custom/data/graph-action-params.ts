@@ -1,5 +1,5 @@
 import type { RunActionParams } from '@memberjunction/actions-base';
-import type { ConceptMatch, GraphEndpointInput } from '@memberjunction/core-entities';
+import { ParseAsOfDate, type ConceptMatch, type GraphEndpointInput } from '@memberjunction/core-entities';
 import { IsPlainObject } from '@memberjunction/global';
 
 /**
@@ -86,6 +86,53 @@ export function GetGraphActionWeight(params: RunActionParams, name: string): num
     const value = GetGraphActionParam(params, name);
     const num = value != null && value !== '' ? Number(value) : NaN;
     return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : undefined;
+}
+
+/** Result of parsing an optional point-in-time date action parameter (such as `AsOfDate`). */
+export interface ParsedGraphActionDate {
+    Provided: boolean;
+    Valid: boolean;
+    /** Parsed `Date` instant (UTC midnight for date-only strings). */
+    Value?: Date;
+    /**
+     * Value to forward into engine/resolver `AsOfDate` options (Finding 247): preserves date-only
+     * ISO strings (`'YYYY-MM-DD'`) verbatim so action and engine agree on whole-UTC-day overlap
+     * semantics, and carries a `Date` for full timestamps or `Date` inputs.
+     */
+    AsOfValue?: Date | string;
+    /** `true` when the raw input was a date-only ISO string (`'YYYY-MM-DD'`). */
+    IsDateOnly?: boolean;
+}
+
+/**
+ * Parse an optional date parameter (`Date` or strict ISO date/timestamp string).
+ * - Absent, `null`, or blank string → `{ Provided: false, Valid: true }`.
+ * - Valid date-only string (`'YYYY-MM-DD'`) → `{ Provided: true, Valid: true, Value: Date, AsOfValue: 'YYYY-MM-DD', IsDateOnly: true }`.
+ * - Valid ISO datetime (with explicit offset) or `Date` → `{ Provided: true, Valid: true, Value: Date, AsOfValue: Date, IsDateOnly: false }`.
+ * - Invalid value → `{ Provided: true, Valid: false }` so callers fail closed rather than silently defaulting to today.
+ */
+export function GetGraphActionDate(params: RunActionParams, name: string): ParsedGraphActionDate {
+    const raw = GetGraphActionParam(params, name);
+    if (raw === undefined || raw === null) {
+        return { Provided: false, Valid: true };
+    }
+    if (typeof raw === 'string' && raw.trim().length === 0) {
+        return { Provided: false, Valid: true };
+    }
+    if (raw instanceof Date || typeof raw === 'string') {
+        const parsed = ParseAsOfDate(raw);
+        if (!parsed.Valid) {
+            return { Provided: true, Valid: false };
+        }
+        return {
+            Provided: true,
+            Valid: true,
+            Value: parsed.Date,
+            AsOfValue: parsed.IsDateOnly && typeof raw === 'string' ? raw.trim() : parsed.Date,
+            IsDateOnly: parsed.IsDateOnly,
+        };
+    }
+    return { Provided: true, Valid: false };
 }
 
 /**
