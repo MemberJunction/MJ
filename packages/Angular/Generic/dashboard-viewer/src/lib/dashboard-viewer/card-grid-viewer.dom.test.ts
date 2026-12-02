@@ -1995,4 +1995,90 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             window.dispatchEvent(new Event('resize'));
         }
     });
+
+    it('keeps move-button focus when the host rebuilds the Dashboard entity on every reorder (Home pattern)', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const originalInnerWidth = window.innerWidth;
+        try {
+            Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+
+            const uiConfig = JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            { placementId: 'h1', title: 'First', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 1 },
+                            { placementId: 'h2', title: 'Second', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 2 },
+                            { placementId: 'h3', title: 'Third', widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' }, colSpan: 4, rowSpan: 1, order: 3 },
+                        ],
+                    },
+                },
+            });
+            const buildHomeLikeDashboard = (): MJDashboardEntity =>
+                createDashboardEntity('dash-home-like-reorder', 'Home Like Reorder', uiConfig);
+
+            const homeFixture = RenderComponentFixture(DashboardViewerComponent, {
+                imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+                declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+                inputs: {
+                    ShowToolbar: false,
+                    ShowBreadcrumb: false,
+                    IsEditing: true,
+                    UserOverrides: { placements: {} },
+                    Dashboard: buildHomeLikeDashboard(),
+                },
+            });
+
+            await settle();
+            homeFixture.detectChanges();
+
+            // Core Home binds [Dashboard] before [UserOverrides] and hands the viewer a freshly built
+            // virtual dashboard entity (same ID, new object) on every reorder.
+            homeFixture.componentInstance.CardGridPlacementReordered.subscribe(evt => {
+                const nextPlacements: Record<string, { placementId: string; order: number }> = {};
+                evt.orderedIds.forEach((id, i) => {
+                    nextPlacements[id] = { placementId: id, order: i + 1 };
+                });
+                homeFixture.componentRef.setInput('Dashboard', buildHomeLikeDashboard());
+                homeFixture.componentRef.setInput('UserOverrides', { placements: nextPlacements });
+            });
+
+            // Move UP: Angular detaches the lower card of an adjacent swap, so the pressed button leaves
+            // the DOM and focus is only kept if the viewer restores it.
+            const h3Up = homeFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="h3"] [data-move-up]',
+            ) as HTMLButtonElement;
+            h3Up.focus();
+            h3Up.click();
+            await settle();
+            homeFixture.detectChanges();
+
+            const homeDomOrder = Array.from(
+                homeFixture.nativeElement.querySelectorAll('.card-grid-item') as NodeListOf<HTMLElement>,
+            ).map(el => el.getAttribute('data-placement-id'));
+            expect(homeDomOrder).toEqual(['h1', 'h3', 'h2']);
+            const h3UpAfter = homeFixture.nativeElement.querySelector(
+                '.card-grid-item[data-placement-id="h3"] [data-move-up]',
+            ) as HTMLButtonElement;
+            expect(document.activeElement).toBe(h3UpAfter);
+            expect(document.activeElement).not.toBe(document.body);
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
+            window.dispatchEvent(new Event('resize'));
+        }
+    });
 });

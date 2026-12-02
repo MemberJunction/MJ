@@ -195,6 +195,11 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         const previous = this._dashboard;
         this._dashboard = value;
         if (value && value !== previous) {
+            // A host may hand over a rebuilt entity for the SAME dashboard on every reorder (Core Home does).
+            // Only a different dashboard invalidates a pending move-button focus restore.
+            if (!previous || !UUIDsEqual(previous.ID, value.ID)) {
+                this.pendingCardMoveFocus = null;
+            }
             this.onDashboardChanged();
         }
     }
@@ -1250,6 +1255,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
 
             if (loaded) {
                 this._dashboard = dashboard;
+                this.pendingCardMoveFocus = null;
                 this.onDashboardChanged();
             } else {
                 this.error.emit({ message: `Dashboard not found: ${id}` });
@@ -1270,7 +1276,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
      */
     private async onDashboardChanged(limitSizeWait = true): Promise<void> {
         if (!this._dashboard) return;
-        this.pendingCardMoveFocus = null;
 
         const generation = this.startLayoutReadyCycle();
 
