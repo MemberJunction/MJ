@@ -1,22 +1,17 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Sends a file in a Teams 1:1 chat. First a card asks whether the user wants the file.
- * On Yes, the bot makes the file and sends Teams's card that asks to upload it. When the user clicks
- * Allow, Teams gives the bot an upload URL in the user's OneDrive. The bot uploads the file there and
- * posts a card that opens it.
+ * @description Sends a file in a Teams 1:1 chat. The reply card has a button for each file type of its
+ * artifact. On a click, the bot makes the file and sends Teams's card that asks to upload it. When the
+ * user clicks Allow, Teams gives the bot an upload URL in the user's OneDrive. The bot uploads the file
+ * there and changes the upload card into a card that opens the file.
  */
 
 import type { Attachment, FileConsentCard, FileConsentCardResponse, FileInfoCard, FileUploadInfo } from 'botbuilder';
 import { UUIDMap, uuidv4 } from '@memberjunction/global';
-import { DataFile } from '../base/artifact-csv.js';
-import { DescribeRowCount } from '../base/artifact-preview.js';
-import { BuildAdaptiveCard } from './teams-card-builder.js';
+import { ArtifactFile, ArtifactFileType } from '../base/artifact-file-exporter.js';
 
-/** The `action` value of a click on a question card that offers a file. */
+/** The `action` value of a click on a file button. */
 const FILE_OFFER_ACTION = 'mj:file_offer';
-
-/** Content type of an Adaptive Card. */
-const ADAPTIVE_CARD_TYPE = 'application/vnd.microsoft.card.adaptive';
 
 /** Content type of the card that asks the user to allow a file. */
 const FILE_CONSENT_CARD_TYPE = 'application/vnd.microsoft.teams.card.file.consent';
@@ -43,12 +38,12 @@ export interface FileConsentClick {
     UploadInfo: TeamsUploadInfo | null;
 }
 
-/** The user's click on a question card that offers a file. */
+/** The user's click on a file button. */
 export interface FileOfferClick {
-    /** True for Yes, false for No. */
-    Accepted: boolean;
-    /** The ID of the pending offer that the card names. */
-    OfferID: string;
+    /** The artifact the file is made from. */
+    ArtifactID: string;
+    /** The key of the file type the user chose. */
+    FileTypeKey: string;
 }
 
 /** A value waiting for a user's click. */
@@ -98,45 +93,41 @@ export class PendingTeamsClicks<T> {
     }
 }
 
-/** The card that asks whether the user wants the file, for example "Do you want the CSV file?". */
-export function BuildFileOfferCard(offerId: string, fileTypeName: string): Attachment {
-    const answer = (title: 'Yes' | 'No') => ({
+/**
+ * A button for each file type of the artifact, for the reply card, for example "Word file". The
+ * button carries the artifact ID and the file type. The file is made as the user who clicks.
+ */
+export function BuildFileButtons(artifactId: string, fileTypes: ArtifactFileType[]): Array<Record<string, unknown>> {
+    return fileTypes.map((type) => ({
         type: 'Action.Submit',
-        title,
-        data: { action: FILE_OFFER_ACTION, mj_offer: offerId, mj_answer: title === 'Yes' ? 'yes' : 'no' },
-    });
-    const body = [{ type: 'TextBlock', text: `Do you want the ${fileTypeName} file?`, wrap: true }];
-    return { contentType: ADAPTIVE_CARD_TYPE, content: BuildAdaptiveCard(body, [answer('Yes'), answer('No')]) };
+        title: `${type.Name} file`,
+        data: { action: FILE_OFFER_ACTION, mj_artifact: artifactId, mj_file: type.Key },
+    }));
 }
 
-/** The question card after the click: the text only, so the user cannot click again. */
-export function BuildClosedFileOfferCard(text: string): Attachment {
-    return { contentType: ADAPTIVE_CARD_TYPE, content: BuildAdaptiveCard([{ type: 'TextBlock', text, wrap: true }], []) };
-}
-
-/** True when the activity value is a click on a question card that offers a file. */
+/** True when the activity value is a click on a file button. */
 export function IsFileOfferClick(value: unknown): boolean {
     return typeof value === 'object' && value !== null && (value as Record<string, unknown>)['action'] === FILE_OFFER_ACTION;
 }
 
-/** Reads the user's click on a question card that offers a file, or `null` when it is not one. */
+/** Reads the user's click on a file button, or `null` when it is not one. */
 export function ReadFileOfferClick(value: unknown): FileOfferClick | null {
     if (!IsFileOfferClick(value)) {
         return null;
     }
     const fields = value as Record<string, unknown>;
-    const offerId = fields['mj_offer'];
-    const answer = fields['mj_answer'];
-    if (typeof offerId !== 'string' || (answer !== 'yes' && answer !== 'no')) {
+    const artifactId = fields['mj_artifact'];
+    const fileTypeKey = fields['mj_file'];
+    if (typeof artifactId !== 'string' || !artifactId || typeof fileTypeKey !== 'string' || !fileTypeKey) {
         return null;
     }
-    return { Accepted: answer === 'yes', OfferID: offerId };
+    return { ArtifactID: artifactId, FileTypeKey: fileTypeKey };
 }
 
 /** Teams's card that asks the user to allow the upload. It carries `fileId` back on Allow and Decline. */
-export function BuildFileConsentCard(file: DataFile, fileId: string): Attachment {
+export function BuildFileConsentCard(file: ArtifactFile, fileId: string): Attachment {
     const card: FileConsentCard = {
-        description: [`${DescribeRowCount(file.RowCount)} as a CSV file.`, file.Note].filter(Boolean).join(' '),
+        description: file.Description,
         sizeInBytes: file.Data.length,
         acceptContext: { mjFileId: fileId },
         declineContext: { mjFileId: fileId },
@@ -163,19 +154,35 @@ export function ReadFileConsentClick(value: FileConsentCardResponse | undefined)
 /**
  * Uploads the file to the upload URL Teams gave, in parts of at most `partBytes`.
  *
+ * @returns The time OneDrive created the stored file, or `null` when OneDrive does not say. When
+ * OneDrive already has a file with the name, it keeps that file and gives its earlier time.
  * @throws When the upload URL refuses a part.
  */
-export async function UploadFileToTeams(uploadInfo: TeamsUploadInfo, data: Uint8Array, partBytes: number = UPLOAD_PART_BYTES): Promise<void> {
+export async function UploadFileToTeams(uploadInfo: TeamsUploadInfo, data: Uint8Array, partBytes: number = UPLOAD_PART_BYTES): Promise<Date | null> {
+    let lastResponse: Response | null = null;
     for (let start = 0; start < data.length; start += partBytes) {
         const part = data.slice(start, Math.min(start + partBytes, data.length));
-        const response = await fetch(uploadInfo.uploadUrl, {
+        lastResponse = await fetch(uploadInfo.uploadUrl, {
             method: 'PUT',
             headers: { 'Content-Range': `bytes ${start}-${start + part.length - 1}/${data.length}` },
             body: part,
         });
-        if (!response.ok) {
-            throw new Error(`The upload of ${uploadInfo.name} failed: HTTP ${response.status}`);
+        if (!lastResponse.ok) {
+            throw new Error(`The upload of ${uploadInfo.name} failed: HTTP ${lastResponse.status}`);
         }
+    }
+    return lastResponse ? readCreatedTime(lastResponse) : null;
+}
+
+/** The creation time of the stored file in OneDrive's answer to the last part, or `null`. */
+async function readCreatedTime(response: Response): Promise<Date | null> {
+    try {
+        const item = await response.json() as { createdDateTime?: unknown };
+        const created = typeof item.createdDateTime === 'string' ? new Date(item.createdDateTime) : null;
+        return created && !Number.isNaN(created.getTime()) ? created : null;
+    } catch {
+        // The answer has no JSON body.
+        return null;
     }
 }
 

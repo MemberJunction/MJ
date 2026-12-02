@@ -1004,6 +1004,21 @@ describe('BuildActionButtons — compose:email', () => {
     });
 });
 
+describe('artifact links', () => {
+    it('has no button that opens the artifact when the reply already links to it', () => {
+        const blocks = BuildRichResponse(
+            createMockResult({ actionableCommands: [{ type: 'open:resource' as const, label: 'Open Markdown Document', resourceType: 'Record' as const, entityName: 'MJ: Artifacts', resourceId: '6A6C3995-8B3A-47E8-9C69-6AE98733E544' }] }) as never,
+            createMockAgent() as never,
+            'Created the Markdown document.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: '6a6c3995-8b3a-47e8-9c69-6ae98733e544' }
+        );
+
+        const text = JSON.stringify(blocks);
+        expect(text).not.toContain('Open Markdown Document');
+        expect(text).toContain('<https://explorer.example.com/resource/artifact/6a6c3995-8b3a-47e8-9c69-6ae98733e544|View full artifact in MJ Explorer>');
+    });
+});
+
 describe('report summary', () => {
     // A report runs as a live component in Explorer, so the reply names it and links to it there.
     it('shows the report title and description and an "Open report" link', () => {

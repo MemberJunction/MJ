@@ -35,6 +35,12 @@ describe('UploadFileToTeams', () => {
         ]);
     });
 
+    it('returns the time OneDrive created the stored file', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ createdDateTime: '2026-12-02T04:09:14Z' }), { status: 200 })));
+
+        expect(await UploadFileToTeams(uploadInfo, new Uint8Array([1, 2, 3]))).toEqual(new Date('2026-12-02T04:09:14Z'));
+    });
+
     it('fails when the upload is refused', async () => {
         vi.stubGlobal('fetch', vi.fn(async () => new Response('denied', { status: 401 })));
 

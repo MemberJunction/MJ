@@ -1,69 +1,56 @@
 /**
  * @module @memberjunction/messaging-adapters
- * @description Builds a CSV file with all rows of a data artifact. The artifact's SQL runs again as
- * the user, with the checks MJ Explorer applies to an ad hoc query.
+ * @description Makes Excel, CSV and JSON files with all rows of a data artifact. The artifact's SQL
+ * runs again as the user, with the checks MJ Explorer applies to an ad hoc query.
  */
 
 import { ActionEngineServer } from '@memberjunction/actions';
 import { DataTable, LogError, LogStatus, UserInfo } from '@memberjunction/core';
-import { CSVExporter, ExportColumn } from '@memberjunction/export-engine';
-import { SQLExpressionValidator } from '@memberjunction/global';
+import { ExportColumn, ExportEngine, ExportFormat } from '@memberjunction/export-engine';
+import { RegisterClass, SQLExpressionValidator } from '@memberjunction/global';
+import {
+    ArtifactFile, ArtifactFileBaseName, ArtifactFileSource, ArtifactFileType, BaseArtifactFileExporter,
+} from './artifact-file-exporter.js';
 import { DATA_VIEWER_DRIVER_CLASS, DescribeRowCount, ReadDataArtifactContent } from './artifact-preview.js';
-import { FirstText, LoadLatestArtifact, ResolveViewerDriverClass } from './artifact-source.js';
-
-/** The name a user knows the file type of {@link BuildDataArtifactCsv} by. */
-export const CSV_FILE_TYPE_NAME = 'CSV';
-
-/** A CSV file with the rows of a data artifact. */
-export interface DataFile {
-    /** The file name, with the `.csv` extension. */
-    FileName: string;
-    /** UTF-8 text with a byte order mark, so Excel reads every character correctly. */
-    Data: Uint8Array;
-    /** Rows in the file. */
-    RowCount: number;
-    /** What the file leaves out, or `null` when it holds every row. */
-    Note: string | null;
-}
+import { FirstText } from './artifact-source.js';
 
 /** The rows that go in the file. */
 interface FileRows {
     Rows: Record<string, unknown>[];
+    /** What the file leaves out, or `null` when it holds every row. */
     Note: string | null;
 }
 
-/** File name when the artifact has no usable title. MJ Explorer's export uses the same name. */
-const DEFAULT_FILE_NAME = 'query-results';
+/** The file types of a data artifact, in the order of MJ Explorer's Export menu. */
+const DATA_FILE_TYPES: ReadonlyArray<ArtifactFileType & { Key: ExportFormat }> = [
+    { Key: 'excel', Name: 'Excel' },
+    { Key: 'csv', Name: 'CSV' },
+    { Key: 'json', Name: 'JSON' },
+];
 
-/** Characters a file name keeps, so the name stays readable in the chat. */
-const MAX_FILE_NAME_CHARS = 100;
-
-/** Characters that OneDrive and Windows do not allow in a file name. */
-const FILE_NAME_FORBIDDEN_CHARACTERS = /[\\/:*?"<>|\u0000-\u001f]/g;
+/** Rows a data file holds. MJ Explorer's export of a data artifact uses the same limit. */
+const DATA_FILE_MAX_ROWS = 100_000;
 
 /**
- * Builds a CSV file of the first table of a data artifact, read with the user's permissions. When the
- * table has SQL, the SQL runs again as the user to get up to `maxRows` rows. When the SQL cannot run
- * again, the file holds the rows saved in the artifact, and its note says so.
- *
- * @returns The file, or `null` when the artifact is not data or cannot be read.
+ * Makes files of the first table of a data artifact, read with the user's permissions. When the table
+ * has SQL, the SQL runs again as the user to get all rows, up to {@link DATA_FILE_MAX_ROWS}. When the
+ * SQL cannot run again, the file holds the rows saved in the artifact, and its description says so.
  */
-export async function BuildDataArtifactCsv(artifactId: string, contextUser: UserInfo, maxRows: number): Promise<DataFile | null> {
-    try {
-        const latest = await LoadLatestArtifact(artifactId, contextUser);
-        if (!latest || await ResolveViewerDriverClass(latest.Artifact.TypeID, contextUser) !== DATA_VIEWER_DRIVER_CLASS) {
-            return null;
-        }
-        const content = ReadDataArtifactContent(latest);
-        if (!content) {
+@RegisterClass(BaseArtifactFileExporter, DATA_VIEWER_DRIVER_CLASS)
+export class DataArtifactFileExporter extends BaseArtifactFileExporter {
+    public FileTypes(source: ArtifactFileSource): ArtifactFileType[] {
+        return ReadDataArtifactContent(source.Latest) ? DATA_FILE_TYPES.map(({ Key, Name }) => ({ Key, Name })) : [];
+    }
+
+    public async BuildFile(source: ArtifactFileSource, fileType: ArtifactFileType, contextUser: UserInfo): Promise<ArtifactFile | null> {
+        const format = DATA_FILE_TYPES.find((type) => type.Key === fileType.Key);
+        const content = ReadDataArtifactContent(source.Latest);
+        if (!format || !content) {
             return null;
         }
         const table = content.Tables[0];
-        const rows = await fileRows(table, contextUser, maxRows);
-        return await writeCsv(content.Title, table, rows);
-    } catch (error) {
-        LogError(`Could not make a CSV file of artifact ${artifactId}`, undefined, error);
-        return null;
+        const rows = await fileRows(table, contextUser, DATA_FILE_MAX_ROWS);
+        return writeDataFile(format, content.Title, table, rows);
     }
 }
 
@@ -99,13 +86,13 @@ async function runQueryAgain(sql: string, contextUser: UserInfo, maxRows: number
     const authorizer = ActionEngineServer.Instance.AdhocSQLAuthorizer;
     const provider = authorizer ? await ActionEngineServer.Instance.GetReadOnlyProvider() : null;
     if (!authorizer || !provider) {
-        LogStatus('CSV file: ad hoc queries are not configured on this server, so the file has the saved rows');
+        LogStatus('Data file: ad hoc queries are not configured on this server, so the file has the saved rows');
         return null;
     }
     const screen = SQLExpressionValidator.Instance.validateFullQuery(sql);
     const refusal = screen.valid ? authorizer.Authorize(sql, provider, contextUser) : screen.error ?? 'SQL validation failed';
     if (refusal) {
-        LogStatus(`CSV file: the query may not run again: ${refusal}`);
+        LogStatus(`Data file: the query may not run again: ${refusal}`);
         return null;
     }
     const result = await provider.RunQuery({
@@ -115,7 +102,7 @@ async function runQueryAgain(sql: string, contextUser: UserInfo, maxRows: number
         TimeoutSeconds: authorizer.ClampTimeoutSeconds(undefined),
     }, contextUser);
     if (!result.Success) {
-        LogError(`CSV file: the query failed: ${result.ErrorMessage}`);
+        LogError(`Data file: the query failed: ${result.ErrorMessage}`);
         return null;
     }
     return result.Results;
@@ -130,15 +117,16 @@ function isScopeLimited(user: UserInfo): boolean {
     return !!(user.IsMagicLinkAnonymous || scope?.ResourceID || scope?.ResourceType);
 }
 
-/** Writes the rows as CSV, with the table's column names as the header. */
-async function writeCsv(title: string, table: DataTable, rows: FileRows): Promise<DataFile | null> {
-    const exporter = new CSVExporter({ fileName: fileBaseName(title), columns: fileColumns(table, rows.Rows) });
+/** Writes the rows in the file format, with the table's column names as the header. */
+async function writeDataFile(format: ArtifactFileType & { Key: ExportFormat }, title: string, table: DataTable, rows: FileRows): Promise<ArtifactFile | null> {
+    const exporter = await ExportEngine.CreateExporterAsync(format.Key, { fileName: ArtifactFileBaseName(title), columns: fileColumns(table, rows.Rows) });
     const result = await exporter.export(rows.Rows);
     if (!result.success || !result.data || !result.fileName) {
-        LogError(`CSV file: the export failed: ${result.error ?? 'no data'}`);
+        LogError(`Data file: the ${format.Name} export failed: ${result.error ?? 'no data'}`);
         return null;
     }
-    return { FileName: result.fileName, Data: result.data, RowCount: rows.Rows.length, Note: rows.Note };
+    const description = [`${DescribeRowCount(rows.Rows.length)} in ${format.Name} format.`, rows.Note].filter(Boolean).join(' ');
+    return { FileName: result.fileName, Data: result.data, Description: description };
 }
 
 /** The table's columns, or the first row's fields when the table describes no columns. */
@@ -147,10 +135,4 @@ function fileColumns(table: DataTable, rows: Record<string, unknown>[]): ExportC
         return table.columns.map((column) => ({ name: column.field, displayName: FirstText(column.displayName) ?? column.field }));
     }
     return Object.keys(rows[0] ?? {}).map((field) => ({ name: field }));
-}
-
-/** The title as a file name without the extension: forbidden characters become hyphens. */
-function fileBaseName(title: string): string {
-    const name = title.replace(FILE_NAME_FORBIDDEN_CHARACTERS, '-').replace(/\s+/g, ' ').trim().slice(0, MAX_FILE_NAME_CHARS).trim();
-    return name.replace(/^\.+|\.+$/g, '') || DEFAULT_FILE_NAME;
 }

@@ -20,6 +20,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { LoadReportArtifact as ReadReportArtifact, ReportArtifact } from './report-artifact.js';
 import { LoadArtifactPreview as ReadArtifactPreview } from './artifact-preview.js';
+import type { ArtifactFileType } from './artifact-file-exporter.js';
 import { ReportImageRenderer } from './report-image-renderer.js';
 import { AgentCommandName } from './agent-commands.js';
 import {
@@ -31,6 +32,13 @@ import {
     ArtifactPreview,
     DataPreview,
 } from './types.js';
+
+/** The report, data preview and file types of the artifact a reply names. */
+interface ReplyArtifact {
+    Report: ReportArtifact | null;
+    Preview: ArtifactPreview | null;
+    FileTypes: ArtifactFileType[];
+}
 
 /**
  * Outcome of resolving which agent should handle a message for the calling user.
@@ -1832,11 +1840,13 @@ export abstract class BaseMessagingAdapter {
             ? multiAgentNote + '\n\n' + responseText
             : responseText;
 
-        const report = metadata?.ArtifactId ? await this.LoadReportArtifact(metadata.ArtifactId, contextUser) : null;
-        const preview = metadata?.ArtifactId && !report ? await this.LoadArtifactPreview(metadata.ArtifactId, contextUser) : null;
-        const artifactDetails = report ? { Report: report.Summary } : preview ? { Preview: preview } : null;
+        const { Report: report, Preview: preview, FileTypes: fileTypes } = await this.loadReplyArtifact(message, metadata?.ArtifactId, contextUser);
+        const artifactDetails: AgentResponseMetadata = {
+            ...(report ? { Report: report.Summary } : preview ? { Preview: preview } : {}),
+            ...(fileTypes.length > 0 ? { FileTypes: fileTypes } : {}),
+        };
         const formatted = await this.formatResponse(
-            result, agent, fullResponse, artifactDetails ? { ...metadata, ...artifactDetails } : metadata);
+            result, agent, fullResponse, Object.keys(artifactDetails).length > 0 ? { ...metadata, ...artifactDetails } : metadata);
         if (progressMessageId) {
             await this.updateFinalMessage(message, progressMessageId, formatted);
         } else {
@@ -1879,13 +1889,25 @@ export abstract class BaseMessagingAdapter {
             }
         }
 
-        if (preview?.Kind === 'data' && metadata?.ArtifactId) {
+        if (preview?.Kind === 'data') {
             await this.postDataTable(message, preview);
-            await this.postDataFile(message, metadata.ArtifactId, contextUser);
         }
         if (report) {
             await this.sendReportPicture(message, report, contextUser);
         }
+    }
+
+    /** Loads the report, data preview and file types of the reply's artifact, with the user's permissions. */
+    private async loadReplyArtifact(message: IncomingMessage, artifactId: string | undefined, contextUser: UserInfo): Promise<ReplyArtifact> {
+        if (!artifactId) {
+            return { Report: null, Preview: null, FileTypes: [] };
+        }
+        const [report, fileTypes] = await Promise.all([
+            this.LoadReportArtifact(artifactId, contextUser),
+            this.loadFileTypes(message, artifactId, contextUser),
+        ]);
+        const preview = report ? null : await this.LoadArtifactPreview(artifactId, contextUser);
+        return { Report: report, Preview: preview, FileTypes: fileTypes };
     }
 
     /**
@@ -1925,19 +1947,20 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Offers all rows of a data artifact as a file, after the data table. Read the rows as
-     * `contextUser`, the user who asked. The default offers no file.
+     * The file types the reply offers for the artifact the agent made, read as `contextUser`, the user
+     * who asked. The platform's reply shows them, for example as buttons. The default offers no file.
      */
-    protected async SendDataFile(_message: IncomingMessage, _artifactId: string, _contextUser: UserInfo): Promise<void> {
-        // The platform offers no file.
+    protected async LoadArtifactFileTypes(_message: IncomingMessage, _artifactId: string, _contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        return [];
     }
 
-    /** Offers the data file. Errors are logged, because the text reply has already posted. */
-    private async postDataFile(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void> {
+    /** The file types of the artifact. Errors are logged, and the reply then offers no file. */
+    private async loadFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
         try {
-            await this.SendDataFile(message, artifactId, contextUser);
+            return await this.LoadArtifactFileTypes(message, artifactId, contextUser);
         } catch (error) {
-            LogError('Failed to offer the data file (the text reply already posted):', undefined, error);
+            LogError('Failed to read the file types of the artifact, so the reply offers no file:', undefined, error);
+            return [];
         }
     }
 

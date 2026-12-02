@@ -11,16 +11,17 @@ import type { UserInfo } from '@memberjunction/core';
 import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
 import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
 import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata, DataPreview } from '../base/types.js';
-import type { DataFile } from '../base/artifact-csv.js';
+import type { ArtifactFile, ArtifactFileType } from '../base/artifact-file-exporter.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
 const mocks = vi.hoisted(() => {
     const sendActivity = vi.fn().mockResolvedValue({ id: 'activity-id-1' });
     const updateActivity = vi.fn().mockResolvedValue({});
+    const deleteActivity = vi.fn().mockResolvedValue(undefined);
     const getConversationReference = vi.fn().mockReturnValue({ conversation: { id: 'conv-1' } });
     const getMember = vi.fn().mockResolvedValue({ email: 'bot@company.com', userPrincipalName: 'bot@company.com' });
-    return { sendActivity, updateActivity, getConversationReference, getMember };
+    return { sendActivity, updateActivity, deleteActivity, getConversationReference, getMember };
 });
 
 const aiEngineState = vi.hoisted(() => ({
@@ -143,6 +144,7 @@ function createMockTurnContext(overrides: Record<string, unknown> = {}): Record<
         },
         sendActivity: mocks.sendActivity,
         updateActivity: mocks.updateActivity,
+        deleteActivity: mocks.deleteActivity,
     };
 }
 
@@ -211,6 +213,7 @@ describe('TeamsAdapter', () => {
     beforeEach(() => {
         mocks.sendActivity.mockReset().mockResolvedValue({ id: 'activity-id-1' });
         mocks.updateActivity.mockReset().mockResolvedValue({});
+        mocks.deleteActivity.mockReset().mockResolvedValue(undefined);
         mocks.getConversationReference.mockReset().mockReturnValue({ conversation: { id: 'conv-1' } });
         mocks.getMember.mockReset().mockResolvedValue({ email: 'bot@company.com', userPrincipalName: 'bot@company.com' });
     });
@@ -762,30 +765,46 @@ describe('TeamsAdapter', () => {
         });
     });
 
-    describe('data files', () => {
-        const file: DataFile = {
+    describe('artifact files', () => {
+        const file: ArtifactFile = {
             FileName: 'Actions.csv',
             Data: new TextEncoder().encode('Action,Parameters\r\nA,1\r\nB,2\r\nC,3'),
-            RowCount: 3,
-            Note: null,
+            Description: '3 rows in CSV format.',
         };
+        const dataFileTypes: ArtifactFileType[] = [{ Key: 'excel', Name: 'Excel' }, { Key: 'csv', Name: 'CSV' }, { Key: 'json', Name: 'JSON' }];
         const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
+
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-12-02T05:24:44Z'));
+        });
 
         afterEach(() => {
             vi.unstubAllGlobals();
+            vi.useRealTimers();
         });
 
         /** The parts of the adapter these tests call. */
         type FileAdapter = {
-            SendDataFile(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void>;
-            BuildDataFile(artifactId: string, contextUser: UserInfo): Promise<DataFile | null>;
+            LoadArtifactFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]>;
+            ListArtifactFileTypes(artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]>;
+            BuildArtifactFile(artifactId: string, fileTypeKey: string, contextUser: UserInfo): Promise<ArtifactFile | null>;
+            resolveContextUser(message: IncomingMessage): Promise<UserInfo | null>;
+            formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>;
         };
 
-        async function fileAdapter(options?: TeamsAdapterOptions): Promise<{ adapter: TeamsAdapter; files: FileAdapter; build: ReturnType<typeof vi.fn> }> {
-            const adapter = await createInitializedAdapter({ SendDataFiles: true }, undefined, options);
+        async function fileAdapter(
+            options?: TeamsAdapterOptions,
+            clicker: UserInfo | null = sender,
+        ): Promise<{ adapter: TeamsAdapter; files: FileAdapter; build: ReturnType<typeof vi.fn> }> {
+            const adapter = await createInitializedAdapter({ SendArtifactFiles: true }, undefined, options);
             const files = adapter as unknown as FileAdapter;
+            files.ListArtifactFileTypes = vi.fn(async () => dataFileTypes);
+            files.resolveContextUser = vi.fn(async () => clicker);
             const build = vi.fn(async () => file);
-            files.BuildDataFile = build;
+            files.BuildArtifactFile = build;
+            mocks.sendActivity.mockImplementation(async (activity: { attachments?: Array<{ contentType: string }> }) =>
+                ({ id: activity.attachments?.[0]?.contentType === 'application/vnd.microsoft.teams.card.file.consent' ? 'upload-card-1' : 'activity-id-1' }));
             return { adapter, files, build };
         }
 
@@ -810,16 +829,16 @@ describe('TeamsAdapter', () => {
                 ((activity as { attachments?: Array<Record<string, unknown>> }).attachments ?? []));
         }
 
-        /** The Action.Submit buttons of the question card the adapter sent. */
-        function questionButtons(): Array<{ title: string; data: Record<string, string> }> {
-            const card = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.card.adaptive');
-            return (card?.content as { actions: Array<{ title: string; data: Record<string, string> }> }).actions;
-        }
-
-        /** The message Teams sends when the user clicks a button on the question card. */
-        function questionClick(answer: 'Yes' | 'No', fromId = 'user-teams-1'): TurnContext {
-            const button = questionButtons().find((b) => b.title === answer)!;
-            return createMockTurnContext({ type: 'message', text: undefined, value: button.data, replyToId: 'question-card-1', from: { id: fromId, name: 'Test User' } }) as unknown as TurnContext;
+        /** The message Teams sends when the user clicks a file button on the reply card. */
+        function fileButtonClick(fileTypeKey: string, conversationType = 'personal'): TurnContext {
+            return createMockTurnContext({
+                type: 'message',
+                text: undefined,
+                value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: fileTypeKey },
+                localTimezone: 'America/Chicago',
+                replyToId: 'reply-card-1',
+                conversation: { id: 'conv-1', conversationType, tenantId: 'tenant-1' },
+            }) as unknown as TurnContext;
         }
 
         /** The ID of the pending file that the upload card carries. */
@@ -834,6 +853,7 @@ describe('TeamsAdapter', () => {
                 type: 'invoke',
                 name: 'fileConsent/invoke',
                 from: { id: fromId, name: 'Test User' },
+                replyToId: 'upload-card-1',
                 value: {
                     type: 'fileUpload',
                     action,
@@ -849,45 +869,67 @@ describe('TeamsAdapter', () => {
             }) as unknown as TurnContext;
         }
 
-        /** Asks the question, clicks Yes, and returns the ID of the file on the upload card. */
-        async function answerYes(adapter: TeamsAdapter, files: FileAdapter): Promise<string> {
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
-            await adapter.HandleFileOfferClick(questionClick('Yes'));
+        /** The card that shows the uploaded file in the chat. */
+        const fileInfoCard = {
+            contentType: 'application/vnd.microsoft.teams.card.file.info',
+            contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
+            name: 'Actions.csv',
+            content: { uniqueId: 'unique-1', fileType: 'csv' },
+        };
+
+        /** Clicks the CSV button and returns the ID of the file on the upload card. */
+        async function clickCsv(adapter: TeamsAdapter): Promise<string> {
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
             return uploadCardFileId();
         }
 
-        it('in a 1:1 chat, first asks whether the user wants the CSV file, and builds nothing yet', async () => {
-            const { files, build } = await fileAdapter();
-
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
-
-            expect(build).not.toHaveBeenCalled();
-            const card = sentAttachments()[0].content as { body: Array<{ text: string }> };
-            expect(card.body[0].text).toBe('Do you want the CSV file?');
-            expect(questionButtons().map((b) => b.title)).toEqual(['Yes', 'No']);
-        });
-
-        it('does not ask in a channel', async () => {
+        it('in a 1:1 chat, puts a button for each file type of the artifact on the reply card', async () => {
             const { files } = await fileAdapter();
 
-            await files.SendDataFile(chatMessage(false), 'art-1', sender);
+            const fileTypes = await files.LoadArtifactFileTypes(chatMessage(true), 'art-1', sender);
+            const reply = await files.formatResponse({ success: true }, { Name: 'Sage', LogoURL: null }, 'Here is the data.', { ArtifactId: 'art-1', FileTypes: fileTypes });
 
+            const buttons = (reply.RichPayload.actions as Array<{ type: string; title: string; data?: Record<string, string> }>)
+                .filter((action) => action.type === 'Action.Submit');
+            expect(buttons).toEqual([
+                { type: 'Action.Submit', title: 'Excel file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'excel' } },
+                { type: 'Action.Submit', title: 'CSV file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'csv' } },
+                { type: 'Action.Submit', title: 'JSON file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'json' } },
+            ]);
             expect(mocks.sendActivity).not.toHaveBeenCalled();
         });
 
-        it('on Yes, builds the file as the user who asked, closes the question and asks to upload the file with its exact size', async () => {
-            const { adapter, files, build } = await fileAdapter();
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+        it('offers no file types in a channel', async () => {
+            const { files } = await fileAdapter();
 
-            await adapter.HandleFileOfferClick(questionClick('Yes'));
+            expect(await files.LoadArtifactFileTypes(chatMessage(false), 'art-1', sender)).toEqual([]);
+        });
 
-            expect(build).toHaveBeenCalledWith('art-1', sender);
-            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'question-card-1' }));
-            const uploadCard = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent');
-            expect(uploadCard).toMatchObject({
-                name: 'Actions.csv',
-                content: { sizeInBytes: file.Data.length, description: expect.stringContaining('3 rows') },
-            });
+        it('on a file button, makes the file as the user who clicks and asks to upload it, with no other message', async () => {
+            const { adapter, build } = await fileAdapter();
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            expect(build).toHaveBeenCalledWith('art-1', 'csv', sender);
+            expect(mocks.updateActivity).not.toHaveBeenCalled();
+            expect(mocks.sendActivity.mock.calls.map(([activity]) => (activity as { type: string }).type)).toEqual(['typing', 'message']);
+            expect(sentAttachments()).toEqual([expect.objectContaining({
+                contentType: 'application/vnd.microsoft.teams.card.file.consent',
+                name: 'Actions 2026-12-01.csv',
+                content: expect.objectContaining({ sizeInBytes: file.Data.length, description: '3 rows in CSV format.' }),
+            })]);
+        });
+
+        it('adds a counter to the name of a second file with the same name on the same day', async () => {
+            const { adapter } = await fileAdapter();
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            const names = sentAttachments()
+                .filter((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')
+                .map((a) => a.name);
+            expect(names).toEqual(['Actions 2026-12-01.csv', 'Actions 2026-12-01 (2).csv']);
         });
 
         it('makes the file after the turn of the click has ended', async () => {
@@ -903,41 +945,37 @@ describe('TeamsAdapter', () => {
                 }),
                 createConversationAsync: vi.fn(),
             };
-            const { adapter, files, build } = await fileAdapter({ BotAdapter: botAdapter });
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
-            const { proxy: clickContext, revoke } = Proxy.revocable(questionClick('Yes') as object, {});
+            const { adapter, build } = await fileAdapter({ BotAdapter: botAdapter });
+            const { proxy: clickContext, revoke } = Proxy.revocable(fileButtonClick('csv') as object, {});
 
             await adapter.HandleFileOfferClick(clickContext as TurnContext);
             await newTurn.catch(() => undefined);
 
-            expect(build).toHaveBeenCalledWith('art-1', sender);
+            expect(build).toHaveBeenCalledWith('art-1', 'csv', sender);
             expect(sentAttachments().some((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')).toBe(true);
         });
 
-        it('on No, builds no file and closes the question', async () => {
-            const { adapter, files, build } = await fileAdapter();
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+        it('makes no file for a click in a channel', async () => {
+            const { adapter, build } = await fileAdapter();
 
-            await adapter.HandleFileOfferClick(questionClick('No'));
-
-            expect(build).not.toHaveBeenCalled();
-            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'question-card-1' }));
-        });
-
-        it('builds no file when someone other than the user who asked clicks Yes', async () => {
-            const { adapter, files, build } = await fileAdapter();
-            await files.SendDataFile(chatMessage(true), 'art-1', sender);
-
-            await adapter.HandleFileOfferClick(questionClick('Yes', 'user-teams-other'));
+            await adapter.HandleFileOfferClick(fileButtonClick('csv', 'channel'));
 
             expect(build).not.toHaveBeenCalled();
         });
 
-        it('on Allow, uploads the file to the upload URL and posts it in the chat', async () => {
+        it('makes no file when the user who clicks is not an MJ user', async () => {
+            const { adapter, build } = await fileAdapter(undefined, null);
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            expect(build).not.toHaveBeenCalled();
+        });
+
+        it('on Allow, uploads the file and changes the upload card into the file card', async () => {
             const upload = vi.fn(async () => new Response(null, { status: 201 }));
             vi.stubGlobal('fetch', upload);
-            const { adapter, files } = await fileAdapter();
-            const fileId = await answerYes(adapter, files);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
 
             await adapter.HandleFileConsent(uploadClick('accept', fileId));
 
@@ -946,36 +984,60 @@ describe('TeamsAdapter', () => {
                 headers: expect.objectContaining({ 'Content-Range': `bytes 0-${file.Data.length - 1}/${file.Data.length}` }),
                 body: file.Data,
             }));
-            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
-                attachments: [{
-                    contentType: 'application/vnd.microsoft.teams.card.file.info',
-                    contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
-                    name: 'Actions.csv',
-                    content: { uniqueId: 'unique-1', fileType: 'csv' },
-                }],
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload-card-1', attachments: [fileInfoCard] }));
+            expect(sentAttachments().some((a) => a.contentType === fileInfoCard.contentType)).toBe(false);
+        });
+
+        it('posts the file card and deletes the upload card when Teams does not change the upload card', async () => {
+            vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 201 })));
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+            mocks.updateActivity.mockRejectedValueOnce(new Error('Bad request'));
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({ attachments: [fileInfoCard] }));
+            expect(mocks.deleteActivity).toHaveBeenCalledWith('upload-card-1');
+        });
+
+        it('does not show an older file with the same name that OneDrive kept instead of the new file', async () => {
+            // OneDrive keeps the file it already has with the name, and answers with that file.
+            vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ createdDateTime: '2026-12-02T04:09:14Z' }), { status: 200 })));
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({
+                id: 'upload-card-1',
+                text: expect.stringContaining('Your OneDrive already has a file named Actions.csv'),
             }));
+            const shown = [...mocks.updateActivity.mock.calls, ...mocks.sendActivity.mock.calls].flatMap(([activity]) =>
+                ((activity as { attachments?: Array<{ contentType: string }> }).attachments ?? []));
+            expect(shown.some((a) => a.contentType === fileInfoCard.contentType)).toBe(false);
         });
 
         it('uploads nothing when someone other than the user who asked clicks Allow', async () => {
             const upload = vi.fn(async () => new Response(null, { status: 201 }));
             vi.stubGlobal('fetch', upload);
-            const { adapter, files } = await fileAdapter();
-            const fileId = await answerYes(adapter, files);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
 
             await adapter.HandleFileConsent(uploadClick('accept', fileId, 'user-teams-other'));
 
             expect(upload).not.toHaveBeenCalled();
         });
 
-        it('forgets the file when the user clicks Decline', async () => {
+        it('on Decline, deletes the upload card and forgets the file', async () => {
             const upload = vi.fn(async () => new Response(null, { status: 201 }));
             vi.stubGlobal('fetch', upload);
-            const { adapter, files } = await fileAdapter();
-            const fileId = await answerYes(adapter, files);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
 
             await adapter.HandleFileConsent(uploadClick('decline', fileId));
             await adapter.HandleFileConsent(uploadClick('accept', fileId));
 
+            expect(mocks.deleteActivity).toHaveBeenCalledWith('upload-card-1');
             expect(upload).not.toHaveBeenCalled();
         });
     });

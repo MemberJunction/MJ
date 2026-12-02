@@ -6742,6 +6742,9 @@ importers:
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.2
         version: link:../../../OfficeAddins/Excel
+      '@memberjunction/export-engine':
+        specifier: 6.3.0-edge.2
+        version: link:../../../MJExportEngine
       '@memberjunction/global':
         specifier: 6.3.0-edge.2
         version: link:../../../MJGlobal
@@ -6802,9 +6805,6 @@ importers:
       ag-grid-community:
         specifier: ^35.0.1
         version: 35.0.1
-      docx:
-        specifier: ^9.5.1
-        version: 9.6.1
       dompurify:
         specifier: ^3.3.0
         version: 3.3.1
@@ -13903,6 +13903,18 @@ importers:
 
   packages/MJExportEngine:
     dependencies:
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.2
+        version: link:../AI/CorePlus
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.2
+        version: link:../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.2
+        version: link:../MJGlobal
+      docx:
+        specifier: ^9.5.1
+        version: 9.6.1
       exceljs:
         specifier: ^4.4.0
         version: 4.4.0
@@ -14616,6 +14628,9 @@ importers:
       '@memberjunction/ai-engine-base':
         specifier: 6.3.0-edge.2
         version: link:../AI/BaseAIEngine
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.2
+        version: link:../AI/Engine
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.2
         version: link:../Communication/engine

@@ -16,36 +16,48 @@ import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunc
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
 import { BaseMessagingAdapter, UploadableFile } from '../base/BaseMessagingAdapter.js';
-import { BuildDataArtifactCsv, CSV_FILE_TYPE_NAME, DataFile } from '../base/artifact-csv.js';
+import { ArtifactFile, ArtifactFileType } from '../base/artifact-file-exporter.js';
+import { BuildArtifactFile, ListArtifactFileTypes } from '../base/artifact-files.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, DataPreview } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
 import { BuildDataTableMarkdown } from './teams-data-table.js';
 import {
-    BuildClosedFileOfferCard, BuildFileConsentCard, BuildFileInfoCard, BuildFileOfferCard, PendingTeamsClicks,
-    ReadFileConsentClick, ReadFileOfferClick, TeamsUploadInfo, UploadFileToTeams,
+    BuildFileConsentCard, BuildFileInfoCard, FileOfferClick, PendingTeamsClicks, ReadFileConsentClick, ReadFileOfferClick,
+    TeamsUploadInfo, UploadFileToTeams,
 } from './teams-file-consent.js';
-
-/** Rows a data file holds. MJ Explorer's export of a data artifact uses the same limit. */
-const DATA_FILE_MAX_ROWS = 100_000;
+import { LocalDate, TeamsFileNames } from './teams-file-names.js';
 
 /**
- * Time a question that offers a file waits for the user's answer. An open question holds only an
- * artifact ID and the user, so it can wait a day while the user reads the reply.
- */
-const FILE_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Time a finished file waits for the user to click Allow. The file is made after the user said Yes,
- * so the click comes soon. Short, so files nobody uploads do not stay in server memory for long.
+ * Time a finished file waits for the user to click Allow. The file is made after the user clicked a
+ * file button, so the click comes soon. Short, so files nobody uploads do not stay in server memory.
  */
 const PENDING_FILE_TTL_MS = 15 * 60 * 1000;
 
-/** A data file the bot asked the user about, waiting for the answer. */
-interface DataFileOffer {
-    ArtifactID: string;
-    /** The user who asked for the data. The file is made with this user's permissions. */
+/**
+ * Time the stored file can seem to be created before the upload card was sent, because the clocks of
+ * this server and OneDrive can differ a little. A file created earlier was in OneDrive already.
+ */
+const CLOCK_DIFFERENCE_TOLERANCE_MS = 2 * 60 * 1000;
+
+/** A click on a file button, with what the new turn needs after the click's turn has ended. */
+interface FileRequest {
+    Click: FileOfferClick;
+    /** The user who clicked. The file is made with this user's permissions. */
     ContextUser: UserInfo;
+    /** The Teams ID of the user who clicked. Only this user can allow the upload. */
+    SenderID: string;
+    /** The user's date at the click, as YYYY-MM-DD. */
+    LocalDate: string;
+}
+
+/** A finished file, waiting for the user to click Allow or Decline on its upload card. */
+interface PendingUpload {
+    File: ArtifactFile;
+    /** The ID of the upload card message, known after the card is sent. */
+    UploadCardID: string | null;
+    /** The time the upload card was sent, in milliseconds since 1970. */
+    CardSentAt: number;
 }
 import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
 
@@ -623,82 +635,86 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         } as Partial<Activity>);
     }
 
-    /** Questions that offer a data file in 1:1 chats, waiting for the user's Yes or No. */
-    private readonly fileOffers = new PendingTeamsClicks<DataFileOffer>(FILE_OFFER_TTL_MS);
+    /** Finished files, waiting for the user to click Allow or Decline on the upload card. */
+    private readonly pendingFiles = new PendingTeamsClicks<PendingUpload>(PENDING_FILE_TTL_MS);
 
-    /** Finished data files, waiting for the user to click Allow or Decline on the upload card. */
-    private readonly pendingFiles = new PendingTeamsClicks<DataFile>(PENDING_FILE_TTL_MS);
+    /** Gives each uploaded file a name that the user's OneDrive does not have yet. */
+    private readonly fileNames = new TeamsFileNames();
 
     /**
-     * In a 1:1 chat, asks whether the user wants all rows of the data artifact as a CSV file, when
-     * `SendDataFiles` is set. {@link HandleFileOfferClick} handles the answer.
+     * In a 1:1 chat, the file types of the artifact, when `SendArtifactFiles` is set. The reply card
+     * has a button for each. {@link HandleFileOfferClick} handles a click.
      */
-    protected override async SendDataFile(originalMessage: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void> {
-        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
-        if (!this.settings.SendDataFiles || !originalMessage.IsDirectMessage || !turnContext) {
-            return;
+    protected override async LoadArtifactFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        if (!this.settings.SendArtifactFiles || !message.IsDirectMessage) {
+            return [];
         }
-        const offerId = this.fileOffers.Add({ ArtifactID: artifactId, ContextUser: contextUser }, originalMessage.SenderID);
-        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileOfferCard(offerId, CSV_FILE_TYPE_NAME)] } as Partial<Activity>);
+        return this.ListArtifactFileTypes(artifactId, contextUser);
+    }
+
+    /** The file types of the artifact, read with the user's permissions. */
+    protected async ListArtifactFileTypes(artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        return ListArtifactFileTypes(artifactId, contextUser);
     }
 
     /**
-     * Handles Yes or No on a question card that offers a data file. Both close the question. On Yes,
-     * makes the file in a new turn, so the webhook can answer Teams at once, then sends Teams's card
-     * that asks to upload it. {@link HandleFileConsent} handles that click. Errors are logged and never thrown.
+     * Handles a click on a file button of a reply card in a 1:1 chat. Shows the typing indicator, then
+     * makes the file as the user who clicked, in a new turn so the webhook can answer Teams at once,
+     * and sends Teams's card that asks to upload it. {@link HandleFileConsent} handles that click.
+     * Errors are logged and never thrown.
      */
     public async HandleFileOfferClick(turnContext: TurnContext): Promise<void> {
         try {
             const click = ReadFileOfferClick(turnContext.activity.value);
-            if (!click) {
+            // Read now: Bot Framework revokes this turn's context before the new turn runs.
+            const message = this.MapTeamsActivity(turnContext);
+            if (!click || !this.settings.SendArtifactFiles || !message.IsDirectMessage) {
                 return;
             }
-            // Read now: Bot Framework revokes this turn's context before the new turn runs.
-            const senderId = turnContext.activity.from?.id ?? '';
-            const offer = this.fileOffers.Take(click.OfferID, senderId);
-            if (!offer) {
-                await this.closeFileOffer(turnContext, 'This question is no longer open. Ask again to get a new file.');
-            } else if (!click.Accepted) {
-                await this.closeFileOffer(turnContext, `No ${CSV_FILE_TYPE_NAME} file.`);
-            } else {
-                await this.closeFileOffer(turnContext, `Making the ${CSV_FILE_TYPE_NAME} file…`);
-                await this.runInNewTurn(turnContext, (context) => this.offerDataFileUpload(context, offer, senderId), 'making a data file');
+            const contextUser = await this.resolveContextUser(message);
+            if (!contextUser) {
+                return;
             }
+            const request: FileRequest = {
+                Click: click,
+                ContextUser: contextUser,
+                SenderID: message.SenderID,
+                LocalDate: LocalDate(turnContext.activity.localTimezone, new Date()),
+            };
+            await turnContext.sendActivity({ type: ActivityTypes.Typing });
+            await this.runInNewTurn(turnContext, (context) => this.offerFileUpload(context, request), 'making a file');
         } catch (error) {
-            LogError('Teams: could not handle the answer to a data file question', undefined, error);
+            LogError('Teams: could not handle the click on a file button', undefined, error);
         }
     }
 
-    /** Replaces the question card with `text` and no buttons, or sends `text` when the card is unknown. */
-    private async closeFileOffer(turnContext: TurnContext, text: string): Promise<void> {
-        const cardId = turnContext.activity.replyToId;
-        if (!cardId) {
-            await turnContext.sendActivity(text);
-            return;
-        }
-        await turnContext.updateActivity({ id: cardId, type: ActivityTypes.Message, attachments: [BuildClosedFileOfferCard(text)] } as Partial<Activity>);
-    }
-
-    /** Makes the file and sends Teams's card that asks the user to allow the upload. */
-    private async offerDataFileUpload(turnContext: TurnContext, offer: DataFileOffer, senderId: string): Promise<void> {
-        const file = await this.BuildDataFile(offer.ArtifactID, offer.ContextUser);
+    /**
+     * Makes the file, gives it a name with the user's date, and sends Teams's card that asks the user
+     * to allow the upload.
+     */
+    private async offerFileUpload(turnContext: TurnContext, request: FileRequest): Promise<void> {
+        const file = await this.BuildArtifactFile(request.Click.ArtifactID, request.Click.FileTypeKey, request.ContextUser);
         if (!file) {
-            await turnContext.sendActivity(`Could not make the ${CSV_FILE_TYPE_NAME} file.`);
+            await turnContext.sendActivity('Could not make the file.');
             return;
         }
-        const fileId = this.pendingFiles.Add(file, senderId);
-        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileConsentCard(file, fileId)] } as Partial<Activity>);
+        const named: ArtifactFile = { ...file, FileName: this.fileNames.Next(file.FileName, request.SenderID, request.LocalDate) };
+        const upload: PendingUpload = { File: named, UploadCardID: null, CardSentAt: Date.now() };
+        const fileId = this.pendingFiles.Add(upload, request.SenderID);
+        const sent = await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileConsentCard(named, fileId)] } as Partial<Activity>);
+        upload.UploadCardID = sent?.id ?? null;
     }
 
-    /** Builds the CSV file of the data artifact, with the user's permissions. */
-    protected async BuildDataFile(artifactId: string, contextUser: UserInfo): Promise<DataFile | null> {
-        return BuildDataArtifactCsv(artifactId, contextUser, DATA_FILE_MAX_ROWS);
+    /** Makes the artifact's file of the given type, with the user's permissions. */
+    protected async BuildArtifactFile(artifactId: string, fileTypeKey: string, contextUser: UserInfo): Promise<ArtifactFile | null> {
+        return BuildArtifactFile(artifactId, fileTypeKey, contextUser);
     }
 
     /**
      * Handles a click on Allow or Decline on Teams's upload card (a `fileConsent/invoke` activity). On
-     * Allow, uploads the file to the user's OneDrive and posts it in the chat. The upload runs in a
-     * new turn, so the webhook can answer Teams at once. Errors are logged and never thrown.
+     * Allow, uploads the file to the user's OneDrive and changes the upload card into the file card.
+     * The upload runs in a new turn, so the webhook can answer Teams at once. On Decline, deletes the
+     * upload card. Errors are logged and never thrown.
      */
     public async HandleFileConsent(turnContext: TurnContext): Promise<void> {
         try {
@@ -706,31 +722,71 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             if (!click) {
                 return;
             }
-            const file = this.pendingFiles.Take(click.FileID, turnContext.activity.from?.id ?? '');
-            if (!click.Accepted) {
-                return;
-            }
+            const upload = this.pendingFiles.Take(click.FileID, turnContext.activity.from?.id ?? '');
+            const cardId = upload?.UploadCardID ?? turnContext.activity.replyToId ?? null;
             const uploadInfo = click.UploadInfo;
-            if (!file || !uploadInfo) {
+            if (!click.Accepted) {
+                if (upload && cardId) {
+                    await this.deleteUploadCard(turnContext, cardId);
+                }
+            } else if (!upload || !uploadInfo) {
                 await turnContext.sendActivity('This file is no longer available. Ask again to get a new file.');
-                return;
+            } else {
+                await this.runInNewTurn(turnContext, (context) => this.uploadFile(context, uploadInfo, upload, cardId), 'the upload of a file');
             }
-            await this.runInNewTurn(turnContext, (context) => this.uploadDataFile(context, uploadInfo, file), 'the upload of a data file');
         } catch (error) {
-            LogError('Teams: could not handle the click on a data file card', undefined, error);
+            LogError('Teams: could not handle the click on a file upload card', undefined, error);
         }
     }
 
-    /** Uploads the file, then posts the card that opens it, or a message when the upload fails. */
-    private async uploadDataFile(turnContext: TurnContext, uploadInfo: TeamsUploadInfo, file: DataFile): Promise<void> {
+    /**
+     * Uploads the file, then changes the upload card into the card that opens it. Sends a message
+     * instead when the upload fails, or when OneDrive kept an older file that has the same name.
+     */
+    private async uploadFile(turnContext: TurnContext, uploadInfo: TeamsUploadInfo, upload: PendingUpload, cardId: string | null): Promise<void> {
+        let createdAt: Date | null;
         try {
-            await UploadFileToTeams(uploadInfo, file.Data);
+            createdAt = await UploadFileToTeams(uploadInfo, upload.File.Data);
         } catch (error) {
-            LogError('Teams: could not upload the data file', undefined, error);
+            LogError('Teams: could not upload the file', undefined, error);
             await turnContext.sendActivity('Could not save the file to your OneDrive. Ask again to get a new file.');
             return;
         }
-        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileInfoCard(uploadInfo)] } as Partial<Activity>);
+        if (createdAt && createdAt.getTime() < upload.CardSentAt - CLOCK_DIFFERENCE_TOLERANCE_MS) {
+            const text = `Your OneDrive already has a file named ${uploadInfo.name}, so the bot could not save the new file. `
+                + 'Click the file button again to get the file with a new name.';
+            await this.replaceUploadCard(turnContext, cardId, { type: ActivityTypes.Message, text });
+            return;
+        }
+        await this.replaceUploadCard(turnContext, cardId, { type: ActivityTypes.Message, attachments: [BuildFileInfoCard(uploadInfo)] });
+    }
+
+    /**
+     * Changes the upload card into the given message. When Teams does not accept the change, posts the
+     * message and deletes the upload card.
+     */
+    private async replaceUploadCard(turnContext: TurnContext, cardId: string | null, message: Partial<Activity>): Promise<void> {
+        if (cardId) {
+            try {
+                await turnContext.updateActivity({ ...message, id: cardId });
+                return;
+            } catch (error) {
+                LogStatus(`Teams: could not change the upload card, so the bot posts a new message: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        await turnContext.sendActivity(message);
+        if (cardId) {
+            await this.deleteUploadCard(turnContext, cardId);
+        }
+    }
+
+    /** Deletes the upload card. A failure is logged, because the card does no harm. */
+    private async deleteUploadCard(turnContext: TurnContext, cardId: string): Promise<void> {
+        try {
+            await turnContext.deleteActivity(cardId);
+        } catch (error) {
+            LogError('Teams: could not delete the upload card', undefined, error);
+        }
     }
 
     /**
@@ -785,6 +841,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 conversationId: metadata?.ConversationId,
                 report: metadata?.Report,
                 dataPreview: metadata?.Preview,
+                fileTypes: metadata?.FileTypes,
             })
             : MarkdownToAdaptiveCard(responseText);
 

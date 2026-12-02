@@ -14,10 +14,12 @@
  */
 
 import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenResourceCommand, ComposeEmailCommand, AutomaticCommand, MediaOutput, AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
-import { BuildExplorerDeepLink, IsOpenableURI, SplitMarkdownIntoSections } from '../base/message-formatter.js';
+import { BuildExplorerDeepLink, IsOpenableURI, RemoveLinkedArtifactCommands, SplitMarkdownIntoSections } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
 import { DataPreview, ReportSummary } from '../base/types.js';
 import { DescribeRowCount } from '../base/artifact-preview.js';
+import type { ArtifactFileType } from '../base/artifact-file-exporter.js';
+import { BuildFileButtons } from './teams-file-consent.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -56,6 +58,8 @@ export interface BuildRichCardOptions {
     report?: ReportSummary;
     /** Set when the artifact is data: the card names it and shows its SQL. The rows go in a separate message. */
     dataPreview?: DataPreview;
+    /** The file types of the artifact: the card has a button for each, after "View in MJ Explorer". */
+    fileTypes?: ArtifactFileType[];
 }
 
 /** Button title for an artifact that is a report. */
@@ -139,8 +143,9 @@ export function BuildRichAdaptiveCard(
     }
 
     // Action buttons (go in the card's top-level actions array)
-    const commands = result?.actionableCommands;
-    if (commands && commands.length > 0) {
+    const linkedArtifactId = options?.explorerBaseURL ? options.artifactId : undefined;
+    const commands = RemoveLinkedArtifactCommands(result?.actionableCommands ?? [], linkedArtifactId);
+    if (commands.length > 0) {
         actions.push(...BuildActionButtons(commands, options?.explorerBaseURL));
     }
 
@@ -153,6 +158,9 @@ export function BuildRichAdaptiveCard(
     );
     if (explorerAction) {
         actions.push(explorerAction);
+    }
+    if (options?.artifactId && options.fileTypes) {
+        actions.push(...BuildFileButtons(options.artifactId, options.fileTypes));
     }
 
     // Enforce payload size limit

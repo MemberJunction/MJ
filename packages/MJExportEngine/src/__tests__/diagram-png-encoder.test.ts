@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { DocumentBlockExecutionResult, DocumentBlockSpec } from '@memberjunction/core-entities';
-import { RasterizeBlockDiagramToPng } from './diagram-png-encoder';
+import { RasterizeBlockDiagramToPng } from '../diagram-png-encoder';
 
 function decodePngHeader(pngBytes: Uint8Array): { width: number; height: number } {
   const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);

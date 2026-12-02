@@ -13,7 +13,7 @@ import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenRes
 import { parseBase64DataUrl } from '@memberjunction/ai';
 import { LogStatus } from '@memberjunction/core';
 import { MarkdownToBlocks } from './slack-formatter.js';
-import { BuildExplorerDeepLink, IsOpenableURI } from '../base/message-formatter.js';
+import { BuildExplorerDeepLink, IsOpenableURI, RemoveLinkedArtifactCommands } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
 import { DataPreview, ReportSummary } from '../base/types.js';
 import { DescribeDataPreviewLimits, DescribeRowCount } from '../base/artifact-preview.js';
@@ -176,8 +176,9 @@ export function BuildRichResponse(
   }
 
   // Action buttons (if actionableCommands present)
-  const commands = result?.actionableCommands;
-  if (commands && commands.length > 0) {
+  const linkedArtifactId = options?.explorerBaseURL ? options.artifactId : undefined;
+  const commands = RemoveLinkedArtifactCommands(result?.actionableCommands ?? [], linkedArtifactId);
+  if (commands.length > 0) {
     blocks.push(BuildDivider());
     blocks.push(...BuildActionButtons(commands, options?.explorerBaseURL));
   }

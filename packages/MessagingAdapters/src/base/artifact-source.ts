@@ -11,7 +11,8 @@ import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 export type ArtifactRow = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'>;
 
 /** The artifact version fields a chat reply uses. */
-export type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content'>;
+export type ArtifactVersionRow = Pick<MJArtifactVersionEntity,
+    'ID' | 'VersionNumber' | 'Name' | 'Description' | 'Content' | 'ContentMode' | 'FileID' | 'FileName' | 'MimeType'>;
 
 /** An artifact and its latest version. */
 export interface LatestArtifact {
@@ -38,7 +39,7 @@ export async function LoadLatestArtifact(artifactId: string, contextUser: UserIn
             EntityName: 'MJ: Artifact Versions',
             ExtraFilter: `ArtifactID='${id}'`,
             OrderBy: 'VersionNumber DESC',
-            Fields: ['ID', 'VersionNumber', 'Name', 'Description', 'Content'],
+            Fields: ['ID', 'VersionNumber', 'Name', 'Description', 'Content', 'ContentMode', 'FileID', 'FileName', 'MimeType'],
             ResultType: 'simple',
             MaxRows: 1,
         },

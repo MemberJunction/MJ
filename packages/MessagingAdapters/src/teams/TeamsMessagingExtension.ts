@@ -168,7 +168,7 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                                 } as Partial<import('botbuilder').Activity>);
                             }
                         } else if (IsFileOfferClick(activityValue)) {
-                            // Yes or No on the question card that offers a data file.
+                            // A click on a file button of a reply card.
                             await adapter.HandleFileOfferClick(turnContext);
                             if (turnContext.activity.type === ActivityTypes.Invoke) {
                                 await turnContext.sendActivity({ type: ActivityTypes.InvokeResponse, value: { status: 200 } } as Partial<Activity>);

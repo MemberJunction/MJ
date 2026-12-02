@@ -1511,6 +1511,18 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(freezeFooterBtns[freezeFooterBtns.length - 1].textContent).toContain('Cancel');
   });
 
+  it('leaves block ID lines out of the Markdown export', async () => {
+    const f = await renderDocsViewer('# Title\n\n<!-- mj-block-id: blk-1 -->\nBody text.');
+    const importExport = f.debugElement.injector.get(DocumentImportExportService);
+    const mdDownload = vi.spyOn(importExport, 'DownloadMarkdownFile').mockImplementation(() => undefined);
+
+    f.componentInstance.OnExportMarkdown();
+
+    const exported = mdDownload.mock.calls[0][0];
+    expect(exported).toContain('Body text.');
+    expect(exported).not.toContain('<!--');
+  });
+
   it('P0-20: flushes unblurred contenteditable edits on HasUnsavedChanges, SetViewMode, Export, and Save', async () => {
     const f = await renderDocsViewer('# Title\n\nOriginal body.');
     const comp = f.componentInstance;

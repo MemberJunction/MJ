@@ -16,6 +16,7 @@ import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResp
 import type { ReportArtifact } from '../base/report-artifact.js';
 import type { ArtifactPreview, DataPreview } from '../base/types.js';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import type { ArtifactFileType } from '../base/artifact-file-exporter.js';
 
 // ─── Mock external modules ──────────────────────────────────────────────────
 
@@ -312,10 +313,12 @@ class TestAdapter extends BaseMessagingAdapter {
         this.DataTables.push({ Preview: preview, RepliesBefore: this.FinalMessages.length + this.FinalUpdates.length });
     }
 
-    /** Each data file SendDataFile was asked to send, with the number of data tables sent before it. */
-    public DataFiles: { ArtifactId: string; UserEmail: string; TablesBefore: number }[] = [];
-    protected override async SendDataFile(_message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void> {
-        this.DataFiles.push({ ArtifactId: artifactId, UserEmail: contextUser.Email, TablesBefore: this.DataTables.length });
+    /** The file types LoadArtifactFileTypes returns, and each artifact it was asked about. */
+    public MockFileTypes: ArtifactFileType[] = [];
+    public FileTypeLoads: { ArtifactId: string; UserEmail: string }[] = [];
+    protected override async LoadArtifactFileTypes(_message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        this.FileTypeLoads.push({ ArtifactId: artifactId, UserEmail: contextUser.Email });
+        return this.MockFileTypes;
     }
 
     /** The picture RenderReportImage returns, and each render it was asked for. */
@@ -952,21 +955,23 @@ describe('BaseMessagingAdapter', () => {
             expect(a.DataTables).toEqual([{ Preview: preview, RepliesBefore: 1 }]);
         });
 
-        it('offers all rows as a file, as the sender, after the data table', async () => {
+        it('puts the file types of the artifact, read as the sender, in the reply', async () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             vi.mocked(AgentRunner).mockImplementation(() => ({
                 RunAgentInConversation: vi.fn().mockResolvedValue({
-                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Identified 361 actions.' } }),
-                    artifactInfo: { artifactId: 'data-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is the document.' } }),
+                    artifactInfo: { artifactId: 'document-artifact-1', versionId: 'version-1', versionNumber: 1 },
                 }),
             }) as ReturnType<typeof vi.fn>);
             const a = new TestAdapter(defaultSettings);
             await a.Initialize();
-            a.MockPreview = preview;
+            a.MockPreview = null;
+            a.MockFileTypes = [{ Key: 'docx', Name: 'Word' }, { Key: 'md', Name: 'Markdown' }];
 
             await a.HandleMessage(createMessage({ IsDirectMessage: true, SenderEmail: 'alice@example.com' }));
 
-            expect(a.DataFiles).toEqual([{ ArtifactId: 'data-artifact-1', UserEmail: 'alice@example.com', TablesBefore: 1 }]);
+            expect(a.FileTypeLoads).toEqual([{ ArtifactId: 'document-artifact-1', UserEmail: 'alice@example.com' }]);
+            expect(a.FormatMetadata.at(-1)?.FileTypes).toEqual([{ Key: 'docx', Name: 'Word' }, { Key: 'md', Name: 'Markdown' }]);
         });
     });
 

@@ -478,7 +478,7 @@ describe('TeamsMessagingExtension', () => {
 
             const turnContext = await deliverActivity({
                 type: 'message',
-                value: { action: 'mj:file_offer', mj_offer: 'offer-1', mj_answer: 'yes' },
+                value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'csv' },
                 from: { id: '29:alice', name: 'Alice' },
                 conversation: { id: 'a:dm-alice', conversationType: 'personal' },
             });

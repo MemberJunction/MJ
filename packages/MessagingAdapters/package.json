@@ -22,6 +22,7 @@
     "@memberjunction/ai-agents": "6.3.0-edge.2",
     "@memberjunction/ai-core-plus": "6.3.0-edge.2",
     "@memberjunction/ai-engine-base": "6.3.0-edge.2",
+    "@memberjunction/aiengine": "6.3.0-edge.2",
     "@memberjunction/communication-engine": "6.3.0-edge.2",
     "@memberjunction/communication-types": "6.3.0-edge.2",
     "@memberjunction/component-registry-client-sdk": "6.3.0-edge.2",

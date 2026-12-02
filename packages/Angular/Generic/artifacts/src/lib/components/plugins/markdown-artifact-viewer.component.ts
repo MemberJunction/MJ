@@ -69,21 +69,24 @@ import {
   type DocumentWordDiffResult,
 } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
+import { CleanMarkdownForExport } from '@memberjunction/export-engine';
 import { ArtifactLinkTriggerProvider } from '../../services/artifact-link-trigger.provider';
+import {
+  ExtractDocRecordLinks,
+  HasDocRecordLinks,
+  StripDocRecordLinksToPlainText,
+  type ParsedDocRecordLink,
+} from '@memberjunction/ai-core-plus';
 import {
   CheckDocRecordLinksAccessBatch,
   DOC_LINK_PREVIEW_HREF_READABLE,
   DOC_LINK_PREVIEW_HREF_UNREADABLE,
-  ExtractDocRecordLinks,
   FindActiveDocLinkTrigger,
-  HasDocRecordLinks,
   RenderDocRecordLinkChipHtml,
   ReplaceDocLinkTriggerWithToken,
   ReplaceDocRecordLinksWithPreviewMarkdown,
   ResolveDocRecordLinkCompositeKey,
-  StripDocRecordLinksToPlainText,
   type DocRecordLinkAccessState,
-  type ParsedDocRecordLink,
 } from '../../utils/doc-record-link.util';
 import { ARTIFACT_AI_ASSISTANT_ENABLED, RequestArtifactAiAssistant } from '../../services/artifact-ai-assistant-bridge';
 import { ComputeBoundedSequenceDiff } from '../../utils/line-diff';
@@ -14806,7 +14809,7 @@ export class MarkdownArtifactViewerComponent
   public OnExportMarkdown(): void {
     this.FlushPendingEdits();
     const baseTitle = (this.getDisplayTitle() || 'document').replace(/[^a-zA-Z0-9_-]+/g, '-');
-    const exportableMarkdown = StripDocRecordLinksToPlainText(this.MarkdownContent);
+    const exportableMarkdown = CleanMarkdownForExport(this.MarkdownContent);
     this.importExportService.DownloadMarkdownFile(exportableMarkdown, `${baseTitle}.md`);
     this.StatusBannerMessage = `Exported ${baseTitle}.md`;
   }

@@ -13,6 +13,7 @@ export * from './response-forms';
 export * from './assignment-strategy';
 export * from './ui-commands';
 export * from './conversation-utility';
+export * from './doc-record-links';
 export * from './decision-calibration';
 export * from './conversation-routing-decision';
 export * from './edge-pre-discovery';

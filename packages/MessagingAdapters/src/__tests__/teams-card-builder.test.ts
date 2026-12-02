@@ -797,6 +797,23 @@ describe('BuildUnopenableResourceNotes — compose:email', () => {
     });
 });
 
+describe('artifact buttons', () => {
+    it('has one button that opens the artifact when the agent also asks to open it', () => {
+        const card = BuildRichAdaptiveCard(
+            createMockResult({ actionableCommands: [{ type: 'open:resource' as const, label: 'Open Markdown Document', resourceType: 'Record' as const, entityName: 'MJ: Artifacts', resourceId: '6A6C3995-8B3A-47E8-9C69-6AE98733E544' }] }) as never,
+            createMockAgent() as never,
+            'Created the Markdown document.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: '6a6c3995-8b3a-47e8-9c69-6ae98733e544' }
+        );
+
+        expect(card.actions).toEqual([{
+            type: 'Action.OpenUrl',
+            title: 'View in MJ Explorer',
+            url: 'https://explorer.example.com/resource/artifact/6a6c3995-8b3a-47e8-9c69-6ae98733e544',
+        }]);
+    });
+});
+
 describe('report summary', () => {
     // A report runs as a live component in Explorer, so the card names it and opens it there.
     it('shows the report title and description and an "Open report" button', () => {

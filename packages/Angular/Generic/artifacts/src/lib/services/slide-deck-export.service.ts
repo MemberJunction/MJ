@@ -9,7 +9,7 @@ import {
   type DocumentBlockSpec,
 } from '@memberjunction/core-entities';
 import { EscapeHtml } from '../components/previews/office-preview.logic';
-import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '../utils/diagram-png-encoder';
+import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
 import { PrintHtmlInSandboxedIframe } from '../utils/html-sandbox.util';
 
 /** Optional configuration passed to {@link SlideDeckExportService.ExportToPptxPackage}. */

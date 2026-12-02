@@ -12,3 +12,8 @@ export { JSONExporter } from './json-exporter';
 
 // Main engine
 export { ExportEngine } from './export-engine';
+
+// Word export of Markdown documents. `docx` loads only when a conversion runs.
+export * from './markdown-to-docx';
+export * from './markdown-export';
+export * from './diagram-png-encoder';
