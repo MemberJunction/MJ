@@ -66,7 +66,33 @@ Both databases enforce row-level security natively:
 | What the predicate cannot do | Reference objects that cannot be schema-bound: non-schemabound views, other databases; it cannot sit on a view | Read the protected table itself without a `SECURITY DEFINER` helper (PostgreSQL reports infinite recursion) |
 | Known caveats | Rows can be inferred through error side channels (for example divide-by-zero in a `WHERE`); indexed views over a protected table are not allowed; change data capture is unfiltered | Functions in a query can see rows before the policy filters them unless marked `LEAKPROOF`; owners bypass unless forced |
 
-### 4.2 The design
+### 4.2 Why this works with one shared login
+
+MJ connects to the database with one service login and never impersonates users there, so a native rule cannot ask *which login is connected*: it is always MJAPI's. It does not need to. Both databases let a rule read a per-connection variable the application sets, and both vendors document this for applications where every user shares one login:
+
+- **SQL Server**: the "middle-tier application" pattern for RLS. MJAPI runs `sp_set_session_context @key = N'mj.user_id', @value = @UserID` in the same batch as the statement, and the predicate compares rows against `SESSION_CONTEXT(N'mj.user_id')`.
+- **PostgreSQL**: a custom setting. MJAPI runs `set_config('mj.user_id', $1, true)` inside the statement's transaction on the same client, and the policy compares rows against `current_setting('mj.user_id', true)`. PostgREST and Supabase work this way in production.
+
+What makes it safe, each covered below:
+
+1. **Stamped on every statement, always overwritten.** Pooled connections keep session state between borrowers (neither `mssql` nor `pg-pool` resets it), so the stamp rides in the same batch or transaction as each statement. SQL Server's `@read_only = 1` lock is not used: the next borrower of a pooled connection could not stamp its own user.
+2. **Caller SQL cannot set it.** `set_config`, `SET`, `sp_set_session_context` and similar are refused in every caller-SQL screen. PostgreSQL allows `set_config` there today; Wave 1 closes that.
+3. **The shared login gets no automatic pass.** On PostgreSQL the owner, superusers and `BYPASSRLS` roles skip policies, so protected tables are `FORCE ROW LEVEL SECURITY` and MJAPI's login is neither a superuser nor `BYPASSRLS`. On SQL Server the predicate applies to every login. CodeGen and migrations use a separate bypass login.
+4. **No stamp, no rows.** A code path that forgets to stamp reads nothing, never everything. External tools on the read-only login see nothing unless they stamp.
+
+The trust model is the same as today's app-layer RLS: the database trusts MJAPI to stamp the authenticated user, so it is never stronger than MJAPI's authentication. What it adds is that code paths which skip MJ's read hooks (stored queries over tables, single-record lookups, raw `ExecuteSQL`) cannot skip the database.
+
+**Not yet proven in MJ.** The mechanism is standard; the risks are in MJ's plumbing, and Wave 2 starts with a proof slice that settles them on both databases before the layer is built (section 10):
+
+| Risk | What the proof slice shows |
+|---|---|
+| Statements that reach the provider with no `contextUser` (metadata loads, background work, some engines) | The request-scoped fallback and the system stamp cover every path a standard MJAPI request and a scheduled job use; a missed path fails closed and is logged by name |
+| PostgreSQL cost: a statement outside a transaction needs a wrapping transaction or an extra round trip | Measured latency per statement and per `RunViews` batch, against an unstamped baseline |
+| Saves: the stored procedures read the saved row back through the view | A permitted insert and update return their row with read and write rules on, on both databases |
+| Matching today's rules: exemptions, the OR across roles, magic-link and impersonation roles | The parity harness gives identical rows for every persona on a seeded world |
+| Known native gaps: error side channels on SQL Server, non-`LEAKPROOF` functions on PostgreSQL | Documented in the RLS guide; caller-SQL screens limit both |
+
+### 4.3 The design
 
 **One generic layer, a driver per database.** The generic layer lives in `@memberjunction/sql-parser` (analysis) and CodeGenLib (generation); runtime identity stamping lives in the data providers. Each database provider ships a driver implementing one interface:
 
@@ -236,7 +262,8 @@ The factory executes a spec; it does not make design decisions. Everything it ne
 | Wave | Repo | Content | Done when |
 |---|---|---|---|
 | 1 | MJ | **Phase 1a** on its own branch from `next`, its own pull request into `next` | Every Phase 1a test passes on both databases |
-| 2 | MJ | Section 4: the analysis layer, `EnforcementAnalysis` columns, classifier, drivers, stamping, bypass role, caller-SQL blocks, parity harness, UI badges; switched `off` | Every filter in MJ and the Open Apps classified; tests 2 to 6 pass on both databases with the setting `sensitive` |
+| 2a | MJ | **Proof slice** (section 4.2): one shared login, a real pool, interleaved requests from two users, the stamp on every statement, caller SQL refused when it tries to change identity, a save that reads its row back, the PostgreSQL cost measured, on SQL Server and PostgreSQL. Results recorded in this plan before 2b starts | Every row of the section 4.2 risk table has a measured result |
+| 2b | MJ | Section 4: the analysis layer, `EnforcementAnalysis` columns, classifier, drivers, stamping, bypass role, caller-SQL blocks, parity harness, UI badges; switched `off` | Every filter in MJ and the Open Apps classified; tests 2 to 6 pass on both databases with the setting `sensitive` |
 | 3 | MJ | Phase 1b: `sensitive` set on, with the frozen tests | Test 1 passes for every entity in section 5.2 |
 | 4 | MJ | Workstream A (sections 6.1, 6.2, 6.4, 6.5) and section 7 | The section 6 acceptance minus inbound channels; suggestion actions and groups work |
 | 5 | MJ | Section 6.3, inbound channels: ingress route, subscriptions, normalization, the generic router (with the existing email path moved onto it), sender verification, `SMSChannelMode`, the governed reply action, STOP and HELP | The section 6.3 acceptance |
@@ -254,3 +281,4 @@ Rules:
 ## 11. Change log
 
 - 2026-12-02: plan drafted (Claude Docs); Phase 0 completed; decisions D1 to D9 ruled; plan moved here.
+- 2026-12-02: section 4.2 added, on how native RLS works with MJ's one shared login (raised by Robert Kihm), with the risks still to prove; Wave 2 split into a proof slice (2a) and the build (2b).
