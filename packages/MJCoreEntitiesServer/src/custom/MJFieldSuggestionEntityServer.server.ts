@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     BaseEntityResult,
+    CompositeKey,
     EntityDeleteOptions,
     EntitySaveOptions,
     EntityTransactionScope,
@@ -25,10 +26,13 @@ import {
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BeginSuggestionAcceptInFlight,
+    BeginSuggestionDispositionInFlight,
     CommentTypeDriver,
     EndSuggestionAcceptInFlight,
+    EndSuggestionDispositionInFlight,
     FieldSuggestionCommentDriver,
 } from './ConversationAndCommentDrivers';
+import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 type EntityTransactionCapableProvider = IEntityDataProvider & {
     SupportsEntityTransactions?: boolean;
@@ -62,6 +66,17 @@ const IMMUTABLE_PROPOSAL_FIELDS = [
  */
 @RegisterClass(BaseEntity, 'MJ: Field Suggestions')
 export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
+            return false;
+        }
+        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Field Suggestions');
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const driver = this.resolveCommentTypeDriverSync();
@@ -194,11 +209,14 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
             }
         }
 
+        let dispositionInFlight = false;
         if (prevOutcome !== nextOutcome && nextOutcome !== null && !options?.ReplayOnly) {
             const commentParent =
                 this.ISAParent && this.ISAParent.EntityInfo?.Name === 'MJ: Comments'
                     ? (this.ISAParent as MJCommentEntity)
                     : null;
+            BeginSuggestionDispositionInFlight(this.ID);
+            dispositionInFlight = true;
             try {
                 if (nextOutcome === 'Rejected') {
                     await driver.OnReject({
@@ -216,13 +234,21 @@ export class MJFieldSuggestionEntityServer extends MJFieldSuggestionEntity {
                     });
                 }
             } catch (err) {
+                EndSuggestionDispositionInFlight(this.ID);
                 const message = err instanceof Error ? err.message : String(err);
                 this.recordSaveDenied(message);
                 return false;
             }
         }
 
-        const saved = await super.Save(options);
+        let saved: boolean;
+        try {
+            saved = await super.Save(options);
+        } finally {
+            if (dispositionInFlight) {
+                EndSuggestionDispositionInFlight(this.ID);
+            }
+        }
         if (!saved) {
             return false;
         }
