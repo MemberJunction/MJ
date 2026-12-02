@@ -234,8 +234,9 @@ async function callOpenAI(stageName, messages, maxOutputTokens = 450) {
 
 async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 1800) {
     let lastErr;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 8; attempt++) {
         try {
+            await new Promise((r) => setTimeout(r, 650));
             const resp = await fetch('https://api.mistral.ai/v1/chat/completions', {
                 method: 'POST',
                 headers: {
@@ -255,7 +256,11 @@ async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 1800
             });
             const json = await resp.json();
             if (!resp.ok) {
-                throw new Error(json?.message || `Mistral HTTP ${resp.status}`);
+                const retryAfterMs = Number(resp.headers.get('retry-after') ?? 0) * 1000;
+                const err = new Error(json?.message || `Mistral HTTP ${resp.status}`);
+                err.status = resp.status;
+                err.retryAfterMs = retryAfterMs;
+                throw err;
             }
             const usage = json?.usage;
             const inTok = Number(usage?.prompt_tokens ?? 0);
@@ -280,7 +285,10 @@ async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 1800
         } catch (err) {
             lastErr = err;
             if (String(err?.message || err).includes('HARD SPEND CEILING')) throw err;
-            await new Promise((r) => setTimeout(r, 1200 * attempt));
+            const backoffMs = err?.status === 429
+                ? Math.max(err?.retryAfterMs || 0, Math.min(30000, 2500 * Math.pow(2, attempt - 1)))
+                : 1500 * attempt;
+            await new Promise((r) => setTimeout(r, backoffMs));
         }
     }
     throw lastErr;
@@ -1456,12 +1464,7 @@ async function runEvalV2() {
 }
 
 async function runResumeJudgeV2() {
-    if (existsSync(VERDICTS_CACHE_PATH)) {
-        const prevVerdicts = JSON.parse(readFileSync(VERDICTS_CACHE_PATH, 'utf8'));
-        if (Object.keys(prevVerdicts).length > 0) {
-            throw new Error(`Refusing --resume-judge: ${VERDICTS_CACHE_PATH} already contains verdicts.`);
-        }
-    }
+    const verdictCache = existsSync(VERDICTS_CACHE_PATH) ? JSON.parse(readFileSync(VERDICTS_CACHE_PATH, 'utf8')) : {};
     const drafted = JSON.parse(readFileSync(DRAFTED_QUESTIONS_PATH, 'utf8'));
     const answerCache = JSON.parse(readFileSync(ANSWERS_CACHE_PATH, 'utf8'));
     const loadedSpend = JSON.parse(readFileSync(SPEND_CACHE_PATH, 'utf8'));
@@ -1515,10 +1518,13 @@ async function runResumeJudgeV2() {
         },
     };
 
-    const verdictCache = {};
     const verdicts = [];
     for (let i = 0; i < allQuestions.length; i++) {
         const q = allQuestions[i];
+        if (verdictCache[q.QuestionID]) {
+            verdicts.push(verdictCache[q.QuestionID]);
+            continue;
+        }
         const pair = answerCache[q.QuestionID];
         const canonOnCandidate = {
             QuestionID: q.QuestionID,
