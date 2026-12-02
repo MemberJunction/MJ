@@ -12,7 +12,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 vi.mock('@memberjunction/storage', () => ({ FileStorageEngine: { Instance: {} } }));
-vi.mock('../auth/index.js', () => ({ GetSystemUser: vi.fn() }));
+vi.mock('../auth/index.js', () => ({ getSystemUser: vi.fn() }));
 
 import { ContentDispositionFor } from '../rest/mediaContentDisposition.js';
 import { createMediaStreamRouter } from '../rest/MediaStreamHandler.js';
