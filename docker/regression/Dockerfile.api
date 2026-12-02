@@ -43,6 +43,8 @@ COPY docker/MJAPI/docker.config.cjs ./mj.config.cjs
 COPY docker/regression/open-apps.json ./docker/regression/open-apps.json
 COPY docker/regression/scripts/open-apps.cjs ./docker/regression/scripts/open-apps.cjs
 COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scripts/lib/open-apps-status.cjs
+COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
+COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
 RUN --mount=type=secret,id=github_token node docker/regression/scripts/open-apps.cjs packages
 
 RUN pnpm run build:api

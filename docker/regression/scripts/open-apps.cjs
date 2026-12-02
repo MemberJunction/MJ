@@ -28,6 +28,10 @@
  * Every install runs with `--non-interactive`. An empty list does nothing. An entry can name
  * `disableClientPackages`: app packages that the Explorer build must not import.
  *
+ * The package step also runs the import check: a client package that imports a name MJ does not
+ * export is set off, and the database step records its app as `no-client`. `check-imports` runs
+ * the check alone.
+ *
  * GITHUB_TOKEN comes from the environment or, in an image build, from the BuildKit secret
  * `github_token` (/run/secrets/github_token). An empty token is removed, so public repos install
  * without one.
@@ -39,6 +43,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { DependencyNames, InstallTolerant, InstalledVersion, LastErrorLine } = require('./lib/open-apps-status.cjs');
+const { ClientPackages, ClientImportProblems, MarkNoClient } = require('./lib/client-imports.cjs');
 
 const LIST_PATH = process.env.OPEN_APPS_FILE || path.resolve(__dirname, '..', 'open-apps.json');
 const SECRET_PATH = '/run/secrets/github_token';
@@ -50,6 +55,9 @@ const MANIFEST_FILE = 'mj-app.json';
 const RELEASE = 'release';
 const STATUS_FILE = process.env.APPS_STATUS_FILE || '';
 const STRICT = process.env.OPEN_APPS_STRICT === 'true';
+const LISTED_OFF = 'set off in open-apps.json';
+const CLIENT_OFF_FILE = path.resolve(__dirname, '..', 'client-off.json');
+const GAP_RULES = path.resolve(__dirname, '..', '..', '..', '.github', 'scripts', 'lib', 'open-app-gaps.mjs');
 
 /** Reads and checks the pinned list: an array of { repo, version }. */
 function readAppList() {
@@ -148,7 +156,7 @@ async function installDatabases(list, env) {
         const manifest = await fetchManifest(entry, env);
         apps.push({ Name: manifest.name, Version: entry.version, Repo: entry.repo, Needs: DependencyNames(manifest) });
     }
-    const rows = InstallTolerant(apps, (app) => {
+    const installed = InstallTolerant(apps, (app) => {
         const result = installDatabase(app, env);
         if (!result.Ok && STRICT) {
             console.error(`OPEN_APPS_STRICT is set: stopping at ${app.Name}.`);
@@ -156,6 +164,7 @@ async function installDatabases(list, env) {
         }
         return result;
     });
+    const rows = MarkNoClient(installed, readClientOff());
     writeStatus(rows);
     for (const row of rows.filter((r) => r.Status !== 'installed')) {
         console.log(`  ${row.Name} ${row.Version}: ${row.Status}${row.NeededApp ? ` (needs ${row.NeededApp})` : ''}${row.Error ? ` — ${row.Error}` : ''}`);
@@ -296,11 +305,77 @@ function disableClientPackages(names) {
     fs.writeFileSync(MJ_CONFIG, config.slice(0, clientStart) + clientPart);
 }
 
+/** The client packages that the package step set off: `{ App, Package, Reason }`. */
+function readClientOff() {
+    return fs.existsSync(CLIENT_OFF_FILE) ? JSON.parse(fs.readFileSync(CLIENT_OFF_FILE, 'utf8')) : [];
+}
+
+/** The text of all files under `dir` whose name `accept` takes, joined. */
+function joinedText(dir, accept, parts = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === '__tests__') continue;
+        const child = path.join(dir, entry.name);
+        if (entry.isDirectory()) joinedText(child, accept, parts);
+        else if (accept(entry.name)) parts.push(fs.readFileSync(child, 'utf8'));
+    }
+    return parts.join('\n');
+}
+
+/** The source folder of each workspace @memberjunction package (packages/**, no node_modules). */
+function workspaceSourceDirs(dir = 'packages', depth = 0, dirs = new Map()) {
+    if (depth > 5) return dirs;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === 'node_modules' || entry.name === 'dist') continue;
+        const child = path.join(dir, entry.name);
+        const manifest = path.join(child, 'package.json');
+        if (fs.existsSync(manifest)) {
+            const name = JSON.parse(fs.readFileSync(manifest, 'utf8')).name;
+            if (typeof name === 'string' && name.startsWith('@memberjunction/') && fs.existsSync(path.join(child, 'src'))) dirs.set(name, path.join(child, 'src'));
+        }
+        workspaceSourceDirs(child, depth + 1, dirs);
+    }
+    return dirs;
+}
+
+/** The built code of an installed client package, or null when the package has no dist folder. */
+function clientPackageCode(name) {
+    const home = [path.join('packages/MJExplorer/node_modules', name), path.join('node_modules', name)].find((dir) => fs.existsSync(path.join(dir, 'dist')));
+    return home ? joinedText(path.join(home, 'dist'), (file) => /\.m?js$/.test(file)) : null;
+}
+
+/**
+ * The import check. Sets off each enabled client package that imports a name MJ does not export,
+ * and writes all packages that are off, with the reason, to CLIENT_OFF_FILE.
+ */
+async function checkClientImports(listedOff) {
+    const rules = await import(GAP_RULES);
+    const packages = [];
+    for (const entry of ClientPackages(fs.readFileSync(MJ_CONFIG, 'utf8'))) {
+        const Code = clientPackageCode(entry.Package);
+        if (Code !== null) packages.push({ ...entry, Code });
+    }
+    const dirs = workspaceSourceDirs();
+    const sources = {};
+    for (const { Package } of packages.flatMap((entry) => rules.NamedImports(entry.Code))) {
+        if (dirs.has(Package) && !Object.hasOwn(sources, Package)) sources[Package] = joinedText(dirs.get(Package), (file) => /\.tsx?$/.test(file));
+    }
+    const problems = ClientImportProblems(packages, sources, rules);
+    for (const problem of problems) console.log(`Import check: ${problem.Package} (${problem.App}) imports ${problem.Missing.join(', ')}.`);
+    disableClientPackages(problems.map((problem) => problem.Package));
+    const off = [
+        ...listedOff.map((entry) => ({ ...entry, Reason: LISTED_OFF })),
+        ...problems.map((problem) => ({ App: problem.App, Package: problem.Package, Reason: problem.Missing.join(', ') })),
+    ];
+    fs.writeFileSync(CLIENT_OFF_FILE, `${JSON.stringify(off, null, 2)}\n`);
+    console.log(`Import check: ${packages.length} client packages read, ${problems.length} set off.`);
+}
+
 async function main() {
     const step = process.argv[2];
     if (step === 'check-duplicates') return checkDuplicates();
+    if (step === 'check-imports') return checkClientImports(readClientOff().filter((entry) => entry.Reason === LISTED_OFF));
     if (step !== 'packages' && step !== 'database') {
-        console.error('Usage: node open-apps.cjs packages|database|check-duplicates');
+        console.error('Usage: node open-apps.cjs packages|database|check-duplicates|check-imports');
         process.exit(2);
     }
     const apps = readAppList();
@@ -315,7 +390,10 @@ async function main() {
         const typesBefore = rootTypePackages();
         installAll([...apps].reverse(), '--packages-only', env);
         removeNewRootTypePackages(typesBefore);
-        disableClientPackages(apps.flatMap((app) => app.disableClientPackages ?? []));
+        const listed = apps.flatMap((app) => app.disableClientPackages ?? []);
+        const listedOff = ClientPackages(fs.readFileSync(MJ_CONFIG, 'utf8')).filter((entry) => listed.includes(entry.Package));
+        disableClientPackages(listed);
+        await checkClientImports(listedOff);
         buildWorkspacePackagesUsedByApps(env);
         checkDuplicates();
     } else {
