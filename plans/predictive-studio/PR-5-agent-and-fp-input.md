@@ -3809,6 +3809,20 @@ Record every decision taken in §9 and, when it changes another plan's interface
   lease, its Process Run and the `FP Gate` Record Process behind. With the step: `755BA90F` 8/8, 0 leases and 0 `FP
   Gate` Record Processes left. · Deleting the lease at release (the lease row is the single-flight record, D5-B3-1).
   Integrator ruling, wave-4 integration.
+- D5-65 · 2026-12-01 · PR 5 follows `next`'s `CLAUDE.md` of 2026-12-01, replacing D-057: (A) a PR that adds a migration
+  ships its PostgreSQL migration (`migrations-pg/v6/*.pg.sql`), produced and proven by the `pg-migrate-v2` skill (the
+  deterministic `mj migrate convert --split --bake-codegen`, then a fresh PostgreSQL apply with parity verification;
+  never a freehand translation); (B) local integration testing runs **both** suites headless: the Deterministic tier,
+  and `MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"` with MJAPI up and the
+  `AI_VENDOR_API_KEY__*` keys set up by script without printing their values. · `next`'s new project rules require both
+  for a migration PR. · Keeping D-057 (no PostgreSQL work in PS PRs). Owner ruling, relayed by the controller at the
+  2026-12-01 merge of `next`; (A) is done by a separate worker, (B) runs once in the integration gate step (§11).
+- D5-M1-1 · 2026-12-01 · A fresh database's CodeGen output that only records CodeGen's own `IDX_AUTO_MJ_FKEY_*`
+  indexes on core (non-PS) tables is not appended to the PS migration. · After the merge of `next`, claudefp's
+  `codegen --skipfiles` wrote 40 `EntityIndex` rows for core polymorphic record-ID columns (no PS table) that
+  claudeint's CodeGen generated but never executed; they are next's core-index metadata, not PS DDL. · Appending them
+  (they would ship next's core metadata in a PS migration). Integrator ruling, 2026-12-01 merge; reported to the owner
+  as a CodeGen non-determinism (§11).
 
 **Owner batch (D-091; non-PS items with no PS-side route).** Work proceeds on each item's default; only the milestone
 named waits, and only if the owner rejects it (then that milestone is re-planned and the others continue). An approved
@@ -5290,6 +5304,89 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   `MJ_PS_PR5_claudefp` **666 runs, $0.9971**, 1,925,526 tokens (its two Feature Pipelines suite runs and datasets from
   15:10:14Z: 443 runs $0.2582). Total measured **$7.01**.
 - **Rulings:** D5-W4-1..6 (integrator), D5-60, D5-61 (controller); owner-batch items 13–17. A6 **Status: `done`**.
+
+### 2026-12-01 — merge of `next` (council 30st24, owner's request) — integration
+
+- **Merge** `56ddbe35c6` (parents `d0166042f7` and `origin/next` `06a6104e88`, 613 commits: the BaseAgent S0–S14
+  overhaul, the Canon full-run and wave-2 schema, the agent configuration cascade, extension step types). Conflicts:
+  the 8 `core-entity-forms` generated files (`MJAIAgentRequest`, `MJAIAgentRun`, `MJAIAgentRunStep`, `MJUser` .html/.ts),
+  `MJServer/src/generated/graphql-schemas/__mj.ts` and the four class-registration manifests took next's side and were
+  regenerated (`codegen --skipdb` on claudeint; the build's `mj:manifest`); `check-registry.test.ts` unions both sides'
+  bundles, **319** (292 at the merge base + PS's 9 + next's 18). No other conflict.
+- **Tail overlaps** (merge-next's rule): every overlap was in our CodeGen tail, none in the hand-written sections —
+  `spDeleteAIAgent`, `spDeleteAIAgentRun`, `spDeleteAIAgentRunStep`, `spDeleteAIPrompt`, `spDeleteApplication`,
+  `spDeleteConversation` against next's `V202611271742` / `V202611271804` / `V202611301503` / `V202611301600`. The wave-4
+  tail was stripped and regenerated after next's migrations, so it carries next's newer copies: the regenerated tail
+  (24 objects) re-creates only `spDeleteAIAgentRun`, `spDeleteAIAgentRunStep` (next's `V202611301600` bodies, 0 lines
+  removed, PS's cascades added) and `spDeleteAIPrompt` (next's body with PS's Feature Value cascade); the other three
+  are no longer in it.
+- **Retime** `202611260931` → **`202612011301`** (`retime-migration.mjs --skip-db`: file, 3 plan replacements, changeset
+  unchanged); `--db-only` renamed both `MJ_PS_PR5_claudeint` and `MJ_PS_PR5_claudefp`.
+- **BaseAgent compatibility (no PS code change).** next moved BaseAgent's body into helper seams
+  (`AgentStepExecutionHelper`, `AgentLimitsHelper`, `AgentPromptHelper`, …) and keeps every protected member a PS class
+  overrides as a delegate that the helpers call back through the run context's hook bridge
+  (`BaseAgentContextBase`: `Hooks.ExecuteNextStep` → `self.executeNextStep`, `Hooks.CheckTreeBudgetLimit`,
+  `Hooks.CheckExecutionGuardrails`, `Hooks.InjectContextMemory`, `Hooks.ExecuteAgentInternal`), so the overrides keep
+  their virtual dispatch: `executeNextStep` (D5-26/D5-37; the first turn still goes to the framework's initial step and
+  routing record, `Retry` still reaches the step registry's handler after the tree-budget check), `checkTreeBudgetLimit`
+  (now typed `GuardrailVerdict`, `.exceeded` unchanged), `checkExecutionGuardrails` (D5-W4-5's pre-turn check),
+  `InjectContextMemory` (DD-10, same 11 parameters), and the Pipeline Builder's `executeAgentInternal` (now run with the
+  liveness watchdog suspended for a custom loop). Build **0 TypeScript errors**; behaviour proven by the Agent suite
+  below. **Follow-up for the owner:** these protected members are marked `@deprecated` ("slated for v7.0 removal");
+  the replacement seams (`steps`, `limits`) are code-only and register globally, so there is no per-agent route yet —
+  the orchestrator must move when next ships one.
+- **Unit tests** (each package's `pnpm test`, merged head): PS Engine 157 files · **2,350**; PS Core 46 · **602**;
+  `ai-agents` 327 · **5,788**; `MJServer` 316 (+4 skipped) · **4,511** (67 skipped); integration-test-suite 81 ·
+  **1,194**; `ng-dashboards` 294 · **3,332**; 0 failed. Two reds on the way, both fixed: `vector-sensitive-fields`
+  (73 > 72: next's `ClaimHash` matches `hash` and `ProposalType` matches `salt` — `MJ: AI Agent Learning Cycle
+  Proposals`, no credential; the bracket raised to 73 with that evidence; next alone counts 71, PR 5 alone 71) and
+  `ai-agents` R8-6 (a regex wall-clock budget red only while five packages tested at once; 885 ms alone, the package
+  green alone).
+- **`MJ_PS_PR5_claudeint`** (0 sessions) dropped and rebuilt from the merged head with `pnpm mj` (CLI 6.3.0-edge.2): `mj
+  migrate` **214 applied** (248.9 s); `codegen --skipfiles` 503 entities, its `CodeGen_Run` SQL (10,072 lines) appended
+  as the tail after 55 blank lines; `sync push` 387 created · 138 updated · 5 deleted · 0 errors (write-back
+  reverse-applied); `codegen --skipdb` (the PS forms and the GraphQL resolvers back; `check:codegen-tail` OK); build
+  **exit 0** (358/358, 327/327); D5-46 user; `metadata-optional/integration-test` 879 created. A first rebuild ran a
+  global `mj` (5.51.1, found on the PATH ps-env exports) whose CodeGen regenerated every object (127k lines); it was
+  discarded and the database rebuilt again with `pnpm mj`.
+- **Merge commit** `56ddbe35c6`; **full mirror `20261201-223219-6331` green 16/16** on the first run (build 358/358 +
+  327/327, test **726/726** tasks, guards, manifests, `check:codegen-tail`, entity-field sequence, integration
+  **155/185 passed · 0 failed · 30 skipped**, suite run `C5C8DFF0-7073-450F-9360-6EDB30A02536`, skip gate passed).
+- **Gate suites on claudeint** (MJAPI 4054, sidecar 4154, serially under the suite lock; `truth:provision` 305;
+  datasets `2587896C` 68/68):
+  - **Containment 12/12**, suite run `678001B9-9731-4A2E-84A1-B038CDF5C9AC` (G0.2 W2 → C1.1 1,075,306 ms).
+  - **Agent 6/6** on next's BaseAgent, suite run `3DF5241C-2FE8-48E5-A47E-93FF2E3D9D4E` — G4.1 `BDAED2AD`, G4.2
+    `AF79D47F`, G4.3 `80A30073`, **G4.9** `EA659080`, **G4.8** `35C38F33`, G4.7 `D173B7CC`.
+  - After `truth:load-c1` (2,015 persons, 15,420 order headers) and an MJAPI restart: **C1 → S9.2** `59FCBEE7-ECBB-
+    4B37-AD12-C3C1727D6D02`, **W1 → S9.2** `DE6B787F-2CA3-4CFD-9D88-F92782568816`, **C1 → S3.3** `35596BBA-54C3-4926-
+    BCB0-320E308C79FD` — passed.
+  - **TruthSuite DB tier** (`pnpm run test:db`, MJAPI `MJ_SERVER_ROLE=api`): **15/15 files, 182 passed**.
+  - **Live Model (D5-65 B)** `MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live
+    Model"`, suite run `FD3C9C60-53C6-4692-B3C2-19E4173CD97D`: **16/24 passed, 7 failed, 1 timeout — not green.**
+    Anthropic rejects the configured key (`401 invalid x-api-key`, 405 times; `GET /v1/models` with it → 401; the same
+    key in `.env`, the PR 5 env files and `packages/MJAPI/.env`): IT56 PG1–PG9, IT57 AT2–AT14, IT114 AVE2, IT129
+    NTC1/NTC2, IT131 NTLL1–3. Not the key, all non-PS code on live models: IT129 NTC3 (Groq Qwen 3.6 27B returned
+    `ShowGrid` as the string `"True"`), IT148 AEPL1 (GPT 5.4-mini made no `Pipeline:` tool step), IT152 VSLS1 (the
+    Video Studio Motion Engineer's lint: `data-width` 1080 vs a 720 request), IT202 (`STRONG_GOLD_SET_LIVE` hung past
+    its 300 s budget). Escalated; re-run once a valid Anthropic key is in place.
+- **`MJ_PS_PR5_claudefp`** (D5-55): dropped, rebuilt from the merged head — migrate 214; `codegen --skipfiles` wrote a
+  `CodeGen_Run` of 40 `EntityIndex` rows for CodeGen's `IDX_AUTO_MJ_FKEY_*` indexes on core polymorphic record-ID
+  columns (`Conversation.LinkedRecordID`, `AuditLog.RecordID`, … — no PS table) and created those 40 indexes; claudeint's
+  CodeGen generated the same statements into `SQL Scripts/generated` but did not execute them (running
+  `Conversation.index.generated.sql` by hand creates the index). **Ruling D5-M1-1 (integrator):** that output is not
+  appended to the PS migration — it is next's core-index metadata, not PS DDL, and the merge hash had gone to the
+  PostgreSQL worker (D5-65 A); recorded for the owner as a CodeGen non-determinism on fresh databases. No generated-file
+  diff from `codegen --skipdb`; sync 387/138/5/0; D5-46 user; bizapps-common `ps/pr-1-feature-pipelines` @ `76809d3`
+  database-only (migrate `--schema __mj_BizAppsCommon`, sync 3 created · 15 updated · 0 errors, write-back reversed,
+  clone clean, `JobFunction` 13); `metadata-optional/integration-test` 879 created; `truth:provision` 305;
+  `truth:load-c1`; datasets `F7AA60A4` 68/68; MJAPI 4056, sidecar 4156. **Feature Pipelines 8/8**, suite run
+  `B512093A-C0B7-4E5C-883D-9E2779D4B3B1`: C2.4, **S3.3** `04D5282D`, C2.1, C2.2, C2.3, C2.5, IT125, W1 → C3.2; teardown
+  clean (0 leases, 0 `FP Gate` Record Processes).
+- **LLM spend** (§2.4 query): `MJ_PS_PR5_claudeint` **1,619 prompt runs, $3.4958, 4,241,747 tokens** since the rebuild
+  (22:09Z) — build, syncs and the mirror's integration tier 1,152 runs $1.5579; the gate window from 23:37Z 467 runs
+  $1.9378 (of it the Live Model suite 131 runs $1.2563). `MJ_PS_PR5_claudefp` **474 runs, $0.7926**, 1,499,748 tokens.
+  Total measured **$4.29**.
+- **Rulings:** D5-65 (owner, §9), D5-M1-1 (integrator, above).
 
 ## 12. Refresh log (append-only)
 
