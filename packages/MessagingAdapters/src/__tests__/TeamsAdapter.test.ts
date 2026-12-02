@@ -10,7 +10,7 @@ import type { ConversationParameters, ConversationReference, TurnContext } from 
 import type { UserInfo } from '@memberjunction/core';
 import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
 import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
-import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata } from '../base/types.js';
+import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata, DataPreview } from '../base/types.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
@@ -711,7 +711,12 @@ describe('TeamsAdapter', () => {
     });
 
     describe('data previews', () => {
-        it('shows a data preview as a table in the card', async () => {
+        const preview: DataPreview = {
+            Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
+            Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
+        };
+
+        it('names the data in the card and leaves the rows to a separate message', async () => {
             const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
             const formatResp = (adapter as unknown as {
                 formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
@@ -721,18 +726,38 @@ describe('TeamsAdapter', () => {
                 { success: true },
                 { Name: 'Query Builder', LogoURL: null },
                 'Identified 361 actions.',
-                {
-                    ArtifactId: 'art-1',
-                    Preview: {
-                        Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
-                        Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
-                    },
-                }
+                { ArtifactId: 'art-1', Preview: preview }
             );
 
             const body = JSON.stringify(response.RichPayload.body);
-            expect(body).toContain('"type":"Table"');
-            expect(body).toContain('Action 1');
+            expect(body).toContain('Actions · 361 rows');
+            expect(body).not.toContain('"type":"Table"');
+        });
+
+        it('sends the rows as a Markdown table, which Teams lets the reader scroll sideways', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendTable = (adapter as unknown as {
+                SendDataTable(message: IncomingMessage, preview: DataPreview): Promise<void>
+            }).SendDataTable.bind(adapter);
+
+            await sendTable({
+                MessageID: 'act-1',
+                Text: 'query-builder actions with more than 7 parameters',
+                SenderID: 'user-1',
+                SenderName: 'User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: true,
+                IsBotMention: false,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            }, preview);
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                textFormat: 'extendedmarkdown',
+                text: expect.stringContaining('| Action 1 |'),
+            }));
         });
     });
 

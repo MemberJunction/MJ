@@ -14,7 +14,7 @@ import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 import type { ReportArtifact } from '../base/report-artifact.js';
-import type { ArtifactPreview } from '../base/types.js';
+import type { ArtifactPreview, DataPreview } from '../base/types.js';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 
 // ─── Mock external modules ──────────────────────────────────────────────────
@@ -304,6 +304,12 @@ class TestAdapter extends BaseMessagingAdapter {
     protected override async LoadArtifactPreview(artifactId: string, _contextUser: UserInfo): Promise<ArtifactPreview | null> {
         this.PreviewLoads.push(artifactId);
         return this.MockPreview;
+    }
+
+    /** Each data table SendDataTable was asked to send, with the number of replies sent before it. */
+    public DataTables: { Preview: DataPreview; RepliesBefore: number }[] = [];
+    protected override async SendDataTable(_message: IncomingMessage, preview: DataPreview): Promise<void> {
+        this.DataTables.push({ Preview: preview, RepliesBefore: this.FinalMessages.length + this.FinalUpdates.length });
     }
 
     /** The picture RenderReportImage returns, and each render it was asked for. */
@@ -921,6 +927,23 @@ describe('BaseMessagingAdapter', () => {
 
             expect(a.PreviewLoads).toEqual(['data-artifact-1']);
             expect(a.FormatMetadata.at(-1)?.Preview).toEqual(preview);
+        });
+
+        it('sends the data table after the reply', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Identified 361 actions.' } }),
+                    artifactInfo: { artifactId: 'data-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter(defaultSettings);
+            await a.Initialize();
+            a.MockPreview = preview;
+
+            await a.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(a.DataTables).toEqual([{ Preview: preview, RepliesBefore: 1 }]);
         });
     });
 

@@ -29,6 +29,7 @@ import {
     AgentIdentity,
     AgentResponseMetadata,
     ArtifactPreview,
+    DataPreview,
 } from './types.js';
 
 /**
@@ -1878,6 +1879,9 @@ export abstract class BaseMessagingAdapter {
             }
         }
 
+        if (preview?.Kind === 'data') {
+            await this.postDataTable(message, preview);
+        }
         if (report) {
             await this.sendReportPicture(message, report, contextUser);
         }
@@ -1900,6 +1904,23 @@ export abstract class BaseMessagingAdapter {
      */
     protected async LoadArtifactPreview(artifactId: string, contextUser: UserInfo): Promise<ArtifactPreview | null> {
         return ReadArtifactPreview(artifactId, contextUser);
+    }
+
+    /**
+     * Sends the rows of a data preview in a message after the reply. By default it sends nothing,
+     * for a platform that shows the rows in the reply itself.
+     */
+    protected async SendDataTable(_message: IncomingMessage, _preview: DataPreview): Promise<void> {
+        // The reply holds the rows.
+    }
+
+    /** Sends the data table. Errors are logged, because the text reply has already posted. */
+    private async postDataTable(message: IncomingMessage, preview: DataPreview): Promise<void> {
+        try {
+            await this.SendDataTable(message, preview);
+        } catch (error) {
+            LogError('Failed to post the data table (the text reply already posted):', undefined, error);
+        }
     }
 
     /**

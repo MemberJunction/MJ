@@ -16,9 +16,10 @@ import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunc
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
 import { BaseMessagingAdapter, UploadableFile } from '../base/BaseMessagingAdapter.js';
-import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
+import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, DataPreview } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
+import { BuildDataTableMarkdown } from './teams-data-table.js';
 import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
 
 /** The Bot Framework `CloudAdapter` methods used to send messages the bot starts (proactive messages). */
@@ -576,6 +577,22 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 contentUrl: `data:${mimeType};base64,${image.data}`,
                 name: image.fileName,
             }],
+        } as Partial<Activity>);
+    }
+
+    /**
+     * Sends the data preview's rows as a Markdown table. Teams lets the reader scroll a message
+     * table sideways, which a card table cannot do, so the table holds every column.
+     */
+    protected override async SendDataTable(originalMessage: IncomingMessage, preview: DataPreview): Promise<void> {
+        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
+        if (!turnContext) {
+            return;
+        }
+        await turnContext.sendActivity({
+            type: ActivityTypes.Message,
+            textFormat: 'extendedmarkdown',
+            text: BuildDataTableMarkdown(preview),
         } as Partial<Activity>);
     }
 

@@ -118,6 +118,7 @@ export {
     buildUnopenableResourceNotes as buildTeamsUnopenableResourceNotes,
 } from './teams/teams-card-builder.js';
 export type { BuildRichCardOptions } from './teams/teams-card-builder.js';
+export { BuildDataTableMarkdown as BuildTeamsDataTableMarkdown } from './teams/teams-data-table.js';
 
 // Email utility mailbox adapter
 export {
