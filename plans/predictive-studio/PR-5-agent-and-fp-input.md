@@ -2920,7 +2920,7 @@ attack 2 goes red.
 
 ### MZ — Integration, guides and PR completion
 
-**Status:** `in-progress` (part 1 — the guide and attack 1 — done 2026-11-28; part 2 follows A7b's candidate arm)
+**Status:** `done` (part 1 — the guide and attack 1 — 2026-11-28; part 2 — attack 2, the end-to-end pass, D5-67, the changeset and the PR body — 2026-12-02; the PR is marked ready by the controller after A7b's fixes merge)
 
 **Outcome.** The last wave's sub-branches merged; CodeGen rebuilt once on a fresh database from the merged head; all
 12 gates required-pass; the guide corrected for every changed behaviour (§5.2.6: the budget paragraph, the agent's
@@ -3867,6 +3867,15 @@ Record every decision taken in §9 and, when it changes another plan's interface
   `$TURBO_ROOT$/guides/PREDICTIVE_STUDIO_GUIDE.md` (one additive line) and joins MZ's ownership block. ·
   `check:guards`' `check-turbo-root-inputs.mjs` requires it: without it turbo replays a cached pass after the guide
   changes. · Leaving the input out. Controller ruling.
+- D5-MZ-3 · 2026-12-02 · The MZ Exit's `RUN_MUTATION_TESTS=1` deterministic tier is recorded with its one red check,
+  IT185 `docs-semantic-graph.DSG6`, as a failure of `next`'s code with the evidence of §11 (MZ part 2), and does not
+  hold MZ. · DSG6 (a `RequiresMutation` check, written 2026-11-21) fails because `next`'s Canon gate
+  (`ContentPipeline/engine/src/graph/CanonEmbeddingConfig.ts`, Canon Wave 1b, 2026-11-30/12-01) fails the Graph stage
+  of every ingest on a database without Canon embedding configured, so A's re-index never retracts the old chunks'
+  evidence; the PS diff touches no file on that path, and `next`'s nightly mutation lane configures no Canon key or
+  index either. · Fixing `next`'s Canon gate or IT185's fixture in PR 5 (non-PS code, no owner item). Integrator
+  ruling under "decide, don't ask"; escalated to the controller (the Orca runtime timed out on every send, so it rides
+  the worker report) — the controller may overrule it as an owner-batch item.
 - D5-MZ-2 · 2026-11-28 · The guide states shipped behaviour: attack 1's budget claim is that every attempt, a failed one
   included, counts against the budget (`experiment-orchestrator.ts` `foldOutcome`), only scored attempts rank on the
   leaderboard, the budget halt (session `Paused` with `budget-maxRuns` / `budget-maxComputeCost` /
@@ -4058,7 +4067,7 @@ close of superseded rows, the narrowed `UQ_FeatureValue_ValueKey` and the open-r
 - Environment variables read by new code: <!-- gen:env -->DB_PORT, GRAPHQL_PORT, MJ_API_KEY, PREDICTIVE_STUDIO_SIDECAR_URL, PS_COMPUTE_USD_PER_SECOND<!-- /gen:env -->
 - Gate rows added (tagged `owner:PR5`): <!-- gen:gates -->9<!-- /gen:gates -->
 - Gate checks added (`ps-gate-*.checks.ts`): <!-- gen:checks -->9<!-- /gen:checks -->
-- Head: <!-- gen:head -->093bc9a57a<!-- /gen:head -->
+- Head: <!-- gen:head -->d4c45c439a<!-- /gen:head -->
 
 **Behaviour changes to note:** models trained on `llm-derived` features before this PR have no version pin and are
 refused at scoring until retrained; saved agent sessions with an `Approved` flag but no approval request are asked to
@@ -5489,6 +5498,85 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
 - **Rulings:** D5-65 (owner, §9), D5-M1-1 (integrator, above).
 - 2026-12-01 — controller: merged `ps/pr-5-agent-fp-input--pg` (`6fe42a834a`): the PostgreSQL migration `migrations-pg/v6/V202612011301__v6.3.x__PS_Agent_FP_Input.pg.sql` via pg-migrate-v2 (0 gaps; fresh PG apply 226 migrations, sync push 0 errors) and owner-batch item 18 (three converter fixes, test-first). Owner ruling D5-65 (follow next's CLAUDE.md: PG migration + Live Model suite). Live Model suite blocked on an invalid Anthropic key (401), owner to supply.
 - 2026-12-02 — controller: merged `ps/pr-5-agent-fp-input--MZ` (MZ part 1: the guide corrected to what shipped, guide-claims test 10/10, D5-MZ-1/D5-MZ-2); §11 conflict resolved by keeping both entries in time order.
+
+### 2026-12-02 — the end-to-end pass, D5-67 and PR completion, part 2 (council 30st24) — MZ
+
+- **Branch:** `ps/pr-5-agent-fp-input` (main checkout, the PR branch, per the task), from `ce8d5719d8`. Commits:
+  `d4c45c439a` (D5-67) and this entry with the PR body.
+- **Attack 2 (no gate regressed).** `git diff --stat 805a0bfc02..ce8d5719d8` (before D5-67): 10 files — docs, the guide,
+  the guide-claims test, Engine `turbo.json`, the changeset, the PostgreSQL migration, and owner-batch item 18's converter
+  code (`SQLConverter`, `SQLGlotTS`). The converters are not on any gate suite's path: their tests re-run here,
+  `SQLConverter` **38 files · 1,390 passed · 3 skipped · 0 failed**, `SQLGlotTS` **2 files · 71 passed**. The merge
+  worker's runs on `805a0bfc02` therefore stand (§11, merge of `next`): full mirror `20261201-223219-6331` 16/16,
+  Containment 12/12 `678001B9`, Agent 6/6 `3DF5241C`, the PS gate checks, TruthSuite DB tier 15/15 files · 182, Feature
+  Pipelines 8/8 `B512093A`. D5-67 (below) changes only Angular code, which no gate suite loads.
+- **Servers restarted** through `ps-env.sh` on `MJ_PS_PR5_claudeint`: truth sidecar 4154
+  (`PS_SIDECAR_RUN_DIR=~/.mj-ps/pr5-claudeint/sidecar-run`), MJAPI 4054 (`PREDICTIVE_STUDIO_SIDECAR_URL`,
+  `STORAGE_LOCAL_ROOT`); `pnpm run build` exit 0 (358/358, 327/327). MJ Explorer on 4254 (its gitignored
+  `environment.development.ts` pointed at 4054), magic links on in an uncommitted `mj.config.cjs` (`grantableRoleNames`,
+  `provisioningGuard: 'warn'`, `explorerUrl` 4254), invites minted with `POST /magic-link/create` as the system API key,
+  one per application (a magic-link session is locked to one app). Both local files restored afterwards.
+- **UI walk (playwright-cli, as `admin@memberjunction.org`):**
+  - **Decision log — found broken, fixed as D5-67.** On the default (custom) AI Agent Run view no panel mounted; on
+    `?form=standard` it mounted only after a Predictive Studio page had loaded the PS chunk (0 panels on a deep link or a
+    reload; 1 with all 6 entries after an in-app visit). After the fix, a session locked to the AI app that never opens
+    Predictive Studio: a deep link to run `746cb642` on the custom view → the panel with its **6 entries** (draft-unit,
+    profile, draft-protocol, present-plan, request-build, report), and **6 again after a reload**; a Goal Analyst run
+    `D983E06C` → nothing (0 px); a deep link to ML Model `7912118E` → "Evaluation (protocol results)" with its content.
+  - **Plan card and approval:** Predictive Studio → New prediction → "Predict which records of PS Truth:
+    W1_MembershipYear will have Renewed = 1." The agent presented the plan as a card (features, excluded leakage columns,
+    unit, 3 experiments) with Approve / Reject; **Approve** clicked at 03:11:07Z. Session `47FF8F2F` (AwaitingFeedback) →
+    run `904E2743` (Completed, `LastRunID` = the session, conversation `1278A19C`); request `4105F266` `Approved` by
+    `admin@memberjunction.org`, **1 claim**; the build trained 3 algorithms and kept the simple baseline (`Renewed
+    Prediction` v1, ML Model `1E11EDEC`, Draft).
+  - **Cost line:** the ML Experiment Results report (Report tab, Chat app) shows "**Training cost**: 25.092 s of compute,
+    not priced, no LLM tokens recorded" beside the primary metric — the training run row holds `ComputeSeconds` 25.092,
+    `ComputeCost` NULL (`PS_COMPUTE_USD_PER_SECOND` unset on this MJAPI), `TokensUsed` NULL (the default seeded
+    strategist makes no LLM call). Per D5-A6-4 the line is on the report, not on the ML Model record page (which shows none).
+  - **Observed, outside ownership (for the owner):** at 1280 px the Predictive Studio "New prediction" side panel squeezes
+    the conversation's artifact pane to a one-letter column (the plan card stays usable; the Chat app renders the same
+    artifact normally). MJAPI logs at boot `[WorkQueue] Error: … READ_COMMITTED_SNAPSHOT is OFF` — a database prerequisite
+    the WorkQueue README names; the PR 5 databases are built without it.
+- **§7 `sqlcmd` checks (claudeint):** caps — 5 rows, no NULL cap, `AllowMemoryWrite = 0`; the orchestrator and the three
+  planning sub-agents `Agent`, the **Pipeline Builder `Agent Type`** (its metadata sets no mode; it makes no prompt run —
+  9 runs, **0 prompt runs** — so no mode applies; D5-A2-11 gives its caps as non-binding floors); decision log —
+  35 sessions, 153 rows, every session's steps contiguous from 1, 0 duplicate steps, the walk's session 6 rows across its
+  2 runs with `request-build` carrying its request; approval claims `HAVING COUNT(*) > 1` → **0 rows** (10 claims); notes —
+  **0** `Active`/`Provisional` notes from any PS agent run (none exist); open rows → **0 rows**; effective dating — the
+  database held no Feature Value, so one record was written through the real `FeatureValueCacheService` (an uncommitted
+  script, deleted, rows removed): v1 `Director`, v1 `Manager` (input changed), v2 `Senior Manager` → `EffectiveAsOf /
+  EffectiveTo`: `02:30:16.968 / 02:30:17.120` v1, `02:30:17.120 / NULL` v1, `02:30:17.268 / NULL` v2 — one open row per
+  version, contiguous; the open-rows check over those rows → 0.
+- **Deterministic tier with `MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1`** in CI's environment (full mirror
+  `20261202-034302-12334` with `RUN_MUTATION_TESTS=1` exported: MJAPI flags, run secrets, `MJ_PERF_PROFILE=ci`): suite run
+  `64C24540-417D-41AE-85DC-3F60EDE11A05` **183/185 bundles passed, 1 failed, 1 skipped**; checks **1,494 passed, 1
+  failed**; skip gate **passed**. The failure is IT185 `docs-semantic-graph.DSG6` (`RequiresMutation`), reproduced alone
+  (`mj test run "IT185 - MJ Docs in the Semantic Graph"`): every ingest ends "Graph failed … Failed=1" — without a key
+  `NO_CREDENTIALS` for 'Gemini Embedding 2', with `AI_VENDOR_API_KEY__GeminiEmbedding` supplied
+  `VECTOR_INDEX_UNCONFIGURED` — so A's re-index never retracts its old chunks' evidence (3 inferred edges remain). Ruled
+  D5-MZ-3. A first hand run outside the mirror (no CI flags) also failed TX3, TX16 (the MJAPI's own task-graph
+  dispatcher, which CI disables), PB18 (no `MJ_PERF_PROFILE=ci`) and three skips (REST off, no `MJ_COMMS_HMAC_SECRET`) —
+  all gone under CI's environment; not counted.
+- **Full mirror (mutation off, the push gate):** **`20261202-042539-62906` green 16/16** on `d4c45c439a` (build, test,
+  manifests, guards, ui, esm, standards, changeset, codegen-tail, sequence, browser manifest, guard scripts, integration
+  **155/185 passed · 0 failed · 30 skipped**, suite run `93F1D9C7-9B4A-497C-89AA-B65820180391`, skip gate passed). The
+  run before it (`20261202-031645-59931`) stopped at `mjapi-up`: the mirror's MJAPI takes 4154, which the truth sidecar held.
+- **Live Model (D5-65 B): still blocked on the key.** `GET /v1/models` with the Anthropic key of `.env`, the claudeint env
+  file and `packages/MJAPI/.env` → **401** (2026-12-02); not re-run. The last run stands: `FD3C9C60` 16/24, its Anthropic
+  failures plus the four non-Anthropic ones (IT129 NTC3, IT148 AEPL1, IT152 VSLS1, IT202) of the merge entry.
+- **D5-67** (controller ruling, implemented here; owner-batch items 19 and 20 in §2.7): root cause, fix and tests in §9.
+  Red first — `lazy-module-registry.test.ts` 2 red, `entity-form-host.component.dom.test.ts` 1 red,
+  `ps-protocol-panels.dom.test.ts` 5 red, `ai-agent-run-panel-slot.dom.test.ts` 1 red — then green. The host change first
+  awaited the lazy load before the resolve and broke 5 superseded-load tests (they hold a load at its first await); it
+  now starts the load beside the resolve and awaits it before mounting (43/43). Unit tests: `ng-base-forms` **90 files ·
+  1,649**, `ng-explorer-core` **95 · 1,079**, `ng-core-entity-forms` **97 · 773**, `ng-dashboards` **294 · 3,338**; 0
+  failed; `check:guards`, `check:ui` ok; lazy config regenerated by the build's `mj:manifest`.
+- **Changeset:** `minor`, 26 owning packages (`@memberjunction/ng-base-forms` added for D5-67), every package the branch
+  touches listed; `npm run check:changeset` ✅.
+- **LLM spend** (§2.4 query, claudeint, from 02:00Z): **2,805 prompt runs, $2.6621, 3,766,342 tokens** — the UI walk's
+  agent session 20 runs $0.0799; the rest the integration tiers (the hand run, two mirrors, IT185 twice).
+- **Rulings:** D5-67 (controller), D5-MZ-3 (integrator). **MZ Status: `done`.** Not done here, by the task: marking the PR
+  ready (the controller's, after A7b's fixes merge).
 
 ## 12. Refresh log (append-only)
 
