@@ -45,9 +45,11 @@
 import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, LogWarning, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
+    AGENT_REQUESTS_ENTITY,
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+    GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     IsCanonProposalSettlementRequestTypeID,
     IsCanonReviewerAgentID,
@@ -561,18 +563,11 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         try {
             await RunInEntityTransaction(txProvider, async () => {
                 if (!(await super.Save(options))) throw new InnerAgentRequestSaveFailedError();
-                const runSettlement = () => SettleProposalFromAgentRequest(this, actingUser, md);
+                const saveScope = { operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION, source: 'ServerEngine' as const, allowedEntities: [AGENT_REQUESTS_ENTITY, PROPOSAL_LEDGER_ENTITY], userId: actingUser.ID, targetRecordId: this.ID };
+                const runSettlement = () => ServerOperationScopeManager.Instance.RunWithAuthority(saveScope, () => SettleProposalFromAgentRequest(this, actingUser, md));
+                const providerScope = { operationKey: GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION, source: 'ServerEngine' as const, allowedEntities: [PROPOSAL_LEDGER_ENTITY], userId: actingUser.ID, targetRecordId: this.ID };
                 const settlement = answeredByProvider
-                    ? await ServerOperationScopeManager.Instance.RunWithAuthority(
-                          {
-                              operationKey: GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
-                              source: 'ServerEngine',
-                              allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                              userId: actingUser.ID,
-                              targetRecordId: this.ID,
-                          },
-                          runSettlement,
-                      )
+                    ? await ServerOperationScopeManager.Instance.RunWithAuthority(providerScope, runSettlement)
                     : await runSettlement();
                 if (!settlement.Settled) {
                     throw new Error(settlement.ErrorMessage ?? `Canon proposal settlement did not complete for request '${this.ID}'.`);

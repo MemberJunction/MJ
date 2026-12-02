@@ -12,6 +12,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    AGENT_REQUESTS_ENTITY,
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_AUDIT_REQUEST_TYPE_NAME,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -34,6 +35,7 @@ import {
     FormatNeutralProposalReviewRequestText,
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+    GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
@@ -46,9 +48,11 @@ import {
     RaiseCanonSourceRetractionReview,
     RaiseCanonSourceRetractionReviews,
     RecordCanonProposal,
+    ResolveAuthoritativeProposalTargetGraphIDs,
     WithdrawCanonGovernanceRequest,
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
+import { CanonicalizeUndirectedEdgeEndpoints } from '../../graph/BaseGraphEdgeProvider';
 import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
 import {
     RaiseDeduplicatedConstraintDisputeRequest,
@@ -115,6 +119,40 @@ const USE_ONLY_USER = {
 const asHuman = <T>(fn: () => Promise<T>): Promise<T> =>
     ServerOperationScopeManager.Instance.RunInClientCrudBoundary(fn);
 
+/**
+ * Simulates `MJAIAgentRequestEntityServer.Save()` invoking `SettleProposalFromAgentRequest`
+ * after saving the answered `MJ: AI Agent Requests` row in the same tx (Finding 562).
+ */
+const asAgentRequestSaveSettlement = <T>(
+    requestID: string,
+    user: UserInfo,
+    fn: () => Promise<T>,
+    opts?: {
+        envRequests?: Map<string, MockRecord>;
+        savedStatus?: MJAIAgentRequestEntity['Status'];
+        wrapClientCrud?: boolean;
+    },
+): Promise<T> => {
+    if (opts?.envRequests && opts.savedStatus) {
+        const stored = opts.envRequests.get(requestID);
+        if (stored) {
+            stored.Status = opts.savedStatus;
+        }
+    }
+    const runScoped = () =>
+        ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [AGENT_REQUESTS_ENTITY],
+                userId: user.ID,
+                targetRecordId: requestID,
+            },
+            fn,
+        );
+    return opts?.wrapClientCrud === false ? runScoped() : asHuman(runScoped);
+};
+
 interface MockRecord {
     ID: string;
     [key: string]: string | number | boolean | Date | { CompleteMessage: string } | null | undefined | ((...args: never[]) => unknown);
@@ -141,11 +179,21 @@ function makeInMemoryProvider(opts?: {
     const proposals = new Map<string, MockRecord>();
     const sources = new Map<string, MockRecord>();
     const requests = new Map<string, MockRecord>();
+    const graphs = new Map<string, MockRecord>();
     const concepts = new Map<string, MockRecord>();
     const edges = new Map<string, MockRecord>();
     const chunks = new Map<string, MockRecord>();
     const notes = new Map<string, MockRecord>();
     const skills = new Map<string, MockRecord>();
+    const recordChanges: Array<{
+        ID: string;
+        EntityID: string;
+        RecordID: string;
+        UserID: string;
+        Type: 'Create' | 'Update' | 'Delete' | 'Snapshot';
+        ChangedAt: Date;
+    }> = [];
+    let lastRecordChangesQuery: { filter: string; user: UserInfo | undefined; orderBy: string | undefined; maxRows: number | undefined } | null = null;
     const graphPermissions: GraphPermSeed[] = opts?.graphPermissions ?? [
         { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
         { ID: 'gp-2', GraphID: GRAPH_ID, UserID: USE_ONLY_USER.ID, RoleID: null, PermissionLevel: 'Use' },
@@ -275,6 +323,24 @@ function makeInMemoryProvider(opts?: {
         return rec;
     };
 
+    const seedGraph = (id: string, fields: Record<string, string | number | boolean | Date | null> = {}) => {
+        const rec = createRecord(graphs, 'graph', { ID: id, Name: 'Test Graph', Status: 'Active', ...fields });
+        graphs.set(id, rec);
+        return rec;
+    };
+    seedGraph(GRAPH_ID, { Name: 'Default Test Graph', Status: 'Active' });
+
+    const seedRecordChange = (row: {
+        ID: string;
+        EntityID: string;
+        RecordID: string;
+        UserID: string;
+        Type: 'Create' | 'Update' | 'Delete' | 'Snapshot';
+        ChangedAt: Date;
+    }) => {
+        recordChanges.push(row);
+    };
+
     const seedConcept = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
         const rec = createRecord(concepts, 'concept', { ID: id, ...fields });
         concepts.set(id, rec);
@@ -355,8 +421,46 @@ function makeInMemoryProvider(opts?: {
         Entities: entitiesList,
         EntityByName: (name: string) => entitiesList.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         EntityByID: (id: string) => entitiesList.find((e) => e.ID.toLowerCase() === id.trim().toLowerCase()),
-        RunView: async (params: RunViewParams) => {
+        RunView: async (params: RunViewParams, contextUser?: UserInfo) => {
             const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Record Changes') {
+                const orderByStr = typeof params.OrderBy === 'string' ? params.OrderBy : undefined;
+                lastRecordChangesQuery = {
+                    filter,
+                    user: contextUser,
+                    orderBy: orderByStr,
+                    maxRows: params.MaxRows,
+                };
+                let rows = [...recordChanges];
+                const entMatch = /\[EntityID\] = '([^']+)'/.exec(filter);
+                if (entMatch) {
+                    rows = rows.filter((rc) => rc.EntityID.toLowerCase() === entMatch[1].toLowerCase());
+                }
+                const typeMatch = /\[Type\] = '([^']+)'/.exec(filter);
+                if (typeMatch) {
+                    rows = rows.filter((rc) => rc.Type === typeMatch[1]);
+                }
+                const inMatch = /(?:LOWER\(\[RecordID\]\)|\[RecordID\]) IN \(([^)]+)\)/.exec(filter);
+                if (inMatch) {
+                    const candidates = Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((m) => m[1].toLowerCase());
+                    rows = rows.filter((rc) => candidates.includes(rc.RecordID.trim().toLowerCase()));
+                }
+                if (orderByStr?.toLowerCase().includes('changedat asc')) {
+                    rows.sort((a, b) => a.ChangedAt.getTime() - b.ChangedAt.getTime());
+                }
+                if (typeof params.MaxRows === 'number' && params.MaxRows > 0) {
+                    rows = rows.slice(0, params.MaxRows);
+                }
+                return {
+                    Success: true,
+                    Results: rows,
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
             if (params.EntityName === 'MJ: Graph Permissions') {
                 return { Success: true, Results: graphPermissions, RowCount: graphPermissions.length, TotalRowCount: graphPermissions.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             }
@@ -462,6 +566,7 @@ function makeInMemoryProvider(opts?: {
             if (entityName === PROPOSAL_LEDGER_ENTITY) return createRecord(proposals, 'proposal');
             if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') return createRecord(sources, 'source');
             if (entityName === 'MJ: AI Agent Requests') return createRecord(requests, 'request');
+            if (entityName === 'MJ: Graphs') return createRecord(graphs, 'graph');
             if (entityName === 'MJ: Graph Concepts') return createRecord(concepts, 'concept');
             if (entityName === 'MJ: Graph Edges') return createRecord(edges, 'edge');
             if (entityName === 'MJ: AI Agent Notes') return createRecord(notes, 'note');
@@ -475,11 +580,16 @@ function makeInMemoryProvider(opts?: {
         proposals,
         sources,
         requests,
+        graphs,
         concepts,
         edges,
         chunks,
         notes,
         skills,
+        recordChanges,
+        seedGraph,
+        seedRecordChange,
+        getLastRecordChangesQuery: () => lastRecordChangesQuery,
         seedConcept,
         seedEdge,
         seedChunk,
@@ -804,7 +914,7 @@ describe('LearningCycleProposalMaterializer', () => {
             env.provider,
         );
 
-        const spoofedResult = await asHuman(() =>
+        const spoofedResult = await asAgentRequestSaveSettlement('unlinked-request-id', APPROVE_STEWARD, () =>
             SettleProposalFromAgentRequest(
                 {
                     ID: 'unlinked-request-id',
@@ -913,18 +1023,22 @@ describe('LearningCycleProposalMaterializer', () => {
             env.provider,
         );
 
-        const result = await asHuman(() =>
-            SettleProposalFromAgentRequest(
-                {
-                    ID: recorded.ApprovalRequestID!,
-                    Status: 'Rejected',
-                    Response: 'Outdated policy',
-                    ResponseSchema: null,
-                    ResponseData: null,
-                },
-                APPROVE_STEWARD,
-                env.provider,
-            ),
+        const result = await asAgentRequestSaveSettlement(
+            recorded.ApprovalRequestID!,
+            APPROVE_STEWARD,
+            () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: recorded.ApprovalRequestID!,
+                        Status: 'Rejected',
+                        Response: 'Outdated policy',
+                        ResponseSchema: null,
+                        ResponseData: null,
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            { envRequests: env.requests, savedStatus: 'Rejected' },
         );
 
         expect(result.Settled).toBe(true);
@@ -1026,7 +1140,12 @@ describe('LearningCycleProposalMaterializer', () => {
             ResponseSchema: null,
             ResponseData: JSON.stringify({ description: 'Edited by steward: 30 calendar days' }),
         };
-        const result = await asHuman(() => SettleProposalFromAgentRequest(req, APPROVE_STEWARD, env.provider));
+        const result = await asAgentRequestSaveSettlement(
+            req.ID,
+            APPROVE_STEWARD,
+            () => SettleProposalFromAgentRequest(req, APPROVE_STEWARD, env.provider),
+            { envRequests: env.requests, savedStatus: 'Approved' },
+        );
         expect(result.Settled).toBe(true);
         expect(result.ProposalStatus).toBe('Applied');
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
@@ -1051,18 +1170,22 @@ describe('LearningCycleProposalMaterializer', () => {
 
         // No SourcedFrom edge exists yet -> attach_source MUST be refused!
         await expect(
-            asHuman(() =>
-                SettleProposalFromAgentRequest(
-                    {
-                        ID: raised.ApprovalRequestID,
-                        Status: 'Responded',
-                        Response: 'Claiming I attached a source without doing so',
-                        ResponseSchema: null,
-                        ResponseData: JSON.stringify({ action: 'attach_source' }),
-                    },
-                    APPROVE_STEWARD,
-                    env.provider,
-                ),
+            asAgentRequestSaveSettlement(
+                raised.ApprovalRequestID,
+                APPROVE_STEWARD,
+                () =>
+                    SettleProposalFromAgentRequest(
+                        {
+                            ID: raised.ApprovalRequestID,
+                            Status: 'Responded',
+                            Response: 'Claiming I attached a source without doing so',
+                            ResponseSchema: null,
+                            ResponseData: JSON.stringify({ action: 'attach_source' }),
+                        },
+                        APPROVE_STEWARD,
+                        env.provider,
+                    ),
+                { envRequests: env.requests, savedStatus: 'Responded' },
             ),
         ).rejects.toThrow(/no live SourcedFrom edge/);
 
@@ -1079,18 +1202,22 @@ describe('LearningCycleProposalMaterializer', () => {
             Status: 'Approved',
         });
 
-        const kept = await asHuman(() =>
-            SettleProposalFromAgentRequest(
-                {
-                    ID: raised.ApprovalRequestID,
-                    Status: 'Responded',
-                    Response: 'Attaching board minutes as new source',
-                    ResponseSchema: null,
-                    ResponseData: JSON.stringify({ action: 'attach_source' }),
-                },
-                APPROVE_STEWARD,
-                env.provider,
-            ),
+        const kept = await asAgentRequestSaveSettlement(
+            raised.ApprovalRequestID,
+            APPROVE_STEWARD,
+            () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: raised.ApprovalRequestID,
+                        Status: 'Responded',
+                        Response: 'Attaching board minutes as new source',
+                        ResponseSchema: null,
+                        ResponseData: JSON.stringify({ action: 'attach_source' }),
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            { envRequests: env.requests, savedStatus: 'Responded' },
         );
         expect(kept.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
@@ -1107,18 +1234,22 @@ describe('LearningCycleProposalMaterializer', () => {
             PROPOSER_USER,
             env.provider,
         );
-        const deprecated = await asHuman(() =>
-            SettleProposalFromAgentRequest(
-                {
-                    ID: raised2.ApprovalRequestID,
-                    Status: 'Responded',
-                    Response: 'Policy retired',
-                    ResponseSchema: null,
-                    ResponseData: JSON.stringify({ action: 'deprecate' }),
-                },
-                APPROVE_STEWARD,
-                env.provider,
-            ),
+        const deprecated = await asAgentRequestSaveSettlement(
+            raised2.ApprovalRequestID,
+            APPROVE_STEWARD,
+            () =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: raised2.ApprovalRequestID,
+                        Status: 'Responded',
+                        Response: 'Policy retired',
+                        ResponseSchema: null,
+                        ResponseData: JSON.stringify({ action: 'deprecate' }),
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            { envRequests: env.requests, savedStatus: 'Responded' },
         );
         expect(deprecated.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Deprecated');
@@ -2703,5 +2834,377 @@ describe('LearningCycleProposalMaterializer', () => {
         await WithdrawCanonProposal(pAlreadyWithdrawn.ProposalID, PROPOSER_USER, env554.provider);
         // Finding 562: reason ending in bare "Withdrawn" (not exact "Withdrawn" or "[Withdrawn]") still receives " [Withdrawn]"
         expect(env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason).toBe('Manually Withdrawn [Withdrawn]');
+    });
+
+    it('Finding 556: brand-new concept/edge proposals derive target graph strictly from PrimaryScope (never falling back to ProposedPayload.graphId), verify active graph, and RecordCanonProposal always stamps MJ: Graphs scope', async () => {
+        const OTHER_GRAPH_ID = '11111111-1111-4111-8111-222222222222';
+        const DISABLED_GRAPH_ID = '11111111-1111-4111-8111-333333333333';
+        const MISSING_GRAPH_ID = '11111111-1111-4111-8111-444444444444';
+        const env = makeInMemoryProvider({
+            graphPermissions: [
+                { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+                { ID: 'gp-2', GraphID: GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+                { ID: 'gp-3', GraphID: OTHER_GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+                { ID: 'gp-4', GraphID: DISABLED_GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+                { ID: 'gp-5', GraphID: DISABLED_GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+                { ID: 'gp-6', GraphID: MISSING_GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+                { ID: 'gp-7', GraphID: MISSING_GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+            ],
+        });
+        env.seedGraph(OTHER_GRAPH_ID, { Name: 'Other Active Graph', Status: 'Active' });
+        env.seedGraph(DISABLED_GRAPH_ID, { Name: 'Disabled Graph', Status: 'Disabled' });
+
+        // 1. RecordCanonProposal refuses non-MJ: Graphs PrimaryScopeEntityID for brand-new graph proposals
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    PrimaryScopeEntityID: CONCEPTS_ENTITY_ID,
+                    PrimaryScopeRecordID: CONCEPT_ID,
+                    Title: 'Wrong Primary Scope Entity',
+                    Claim: 'Should be refused',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:556-wrong-scope-entity',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Bad Scope', conceptTypeId: 'ct-1' },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/must target MJ: Graphs/i);
+
+        // 2. RecordCanonProposal stamps PrimaryScopeEntityID=MJ: Graphs & PrimaryScopeRecordID=graphId on brand-new concept proposal
+        const brandNew = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Brand New Concept',
+                Claim: 'New concept without pre-existing concept row',
+                Rationale: 'Test',
+                ProblemKey: 'canon:556-brand-new',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Net Revenue', conceptTypeId: 'ct-1' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(env.proposals.get(brandNew.ProposalID)!.PrimaryScopeEntityID).toBe(GRAPHS_ENTITY_ID);
+        expect(env.proposals.get(brandNew.ProposalID)!.PrimaryScopeRecordID).toBe(GRAPH_ID);
+
+        // 3. Unscoped proposal (PrimaryScopeEntityID/PrimaryScopeRecordID null) with ProposedPayload.graphId set MUST NOT fall back to payload!
+        const payloadOnlyProposal = {
+            ID: 'prop-556-payload-only',
+            ProposalType: 'Create Canon Concept',
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_USER.ID,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            AppliedGraphConceptID: null,
+            AppliedGraphEdgeID: null,
+            ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, name: 'Payload Only', conceptTypeId: 'ct-1' }),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        const payloadOnlyResolved = await ResolveAuthoritativeProposalTargetGraphIDs(
+            payloadOnlyProposal,
+            { graphId: GRAPH_ID, name: 'Payload Only', conceptTypeId: 'ct-1' },
+            OWNER_STEWARD,
+            env.provider,
+        );
+        expect(payloadOnlyResolved.GraphIDs).toEqual([]);
+        await expect(
+            asHuman(() => SettleCanonProposal(payloadOnlyProposal, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/no server-resolvable target graph ID/i);
+
+        // 4. Conflicting PrimaryScopeRecordID vs ProposedPayload.graphId -> REFUSED!
+        const conflictingProposal = {
+            ...payloadOnlyProposal,
+            ID: 'prop-556-conflict',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_ID,
+            ProposedPayload: JSON.stringify({ graphId: OTHER_GRAPH_ID, name: 'Conflicting', conceptTypeId: 'ct-1' }),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        await expect(
+            ResolveAuthoritativeProposalTargetGraphIDs(
+                conflictingProposal,
+                { graphId: OTHER_GRAPH_ID },
+                OWNER_STEWARD,
+                env.provider,
+            ),
+        ).rejects.toThrow(/conflicting graph scope/i);
+
+        // 5. Missing or inactive (Disabled) target graph -> REFUSED (fail closed)!
+        const disabledGraphProposal = {
+            ...payloadOnlyProposal,
+            ID: 'prop-556-disabled',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: DISABLED_GRAPH_ID,
+            ProposedPayload: JSON.stringify({ graphId: DISABLED_GRAPH_ID, name: 'Disabled Target', conceptTypeId: 'ct-1' }),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        await expect(
+            ResolveAuthoritativeProposalTargetGraphIDs(
+                disabledGraphProposal,
+                { graphId: DISABLED_GRAPH_ID },
+                OWNER_STEWARD,
+                env.provider,
+            ),
+        ).rejects.toThrow(/missing or inactive target graph/i);
+
+        const missingGraphProposal = {
+            ...payloadOnlyProposal,
+            ID: 'prop-556-missing',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: MISSING_GRAPH_ID,
+            ProposedPayload: JSON.stringify({ graphId: MISSING_GRAPH_ID, name: 'Missing Target', conceptTypeId: 'ct-1' }),
+        } as unknown as MJAIAgentLearningCycleProposalEntity;
+        await expect(
+            ResolveAuthoritativeProposalTargetGraphIDs(
+                missingGraphProposal,
+                { graphId: MISSING_GRAPH_ID },
+                OWNER_STEWARD,
+                env.provider,
+            ),
+        ).rejects.toThrow(/missing or inactive target graph/i);
+
+        // 6. Valid brand-new proposal with PrimaryScopeEntityID=MJ: Graphs + active PrimaryScopeRecordID settles cleanly!
+        const settledNew = await asHuman(() => SettleCanonProposal(brandNew.Proposal, 'Approved', APPROVE_STEWARD, env.provider));
+        expect(settledNew.Settled).toBe(true);
+        expect(settledNew.ProposalStatus).toBe('Applied');
+        expect(settledNew.TargetRecordID).toBeTruthy();
+        expect(env.concepts.get(settledNew.TargetRecordID!)!.GraphID).toBe(GRAPH_ID);
+        expect(env.concepts.get(settledNew.TargetRecordID!)!.Status).toBe('Approved');
+    });
+
+    it('Finding 562: SettleProposalFromAgentRequest requires active ServerEngine mid-save scope for exact request.ID AND verifies linked request is already saved in an answered status inside tx', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Mid-Save Guarded', Status: 'Proposed', Description: 'Desc' });
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Mid-Save Guarded Proposal',
+                Claim: 'Mid-save guard claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:562-mid-save',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: GRAPH_ID,
+                        ConceptID: CONCEPT_ID,
+                    }),
+                },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const reqID = recorded.ApprovalRequestID!;
+        const answeredReq: Pick<MJAIAgentRequestEntity, 'ID' | 'Status' | 'Response' | 'ResponseSchema' | 'ResponseData'> = {
+            ID: reqID,
+            Status: 'Approved',
+            Response: null,
+            ResponseSchema: null,
+            ResponseData: null,
+        };
+
+        // 1. Direct call WITHOUT GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION (even inside asHuman) -> REFUSED!
+        await expect(
+            asHuman(() => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/MJAIAgentRequestEntityServer\.Save\(\)/);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+
+        // 2. Wrong targetRecordId in scope -> REFUSED!
+        await expect(
+            asAgentRequestSaveSettlement('00000000-0000-4000-8000-000000000099', APPROVE_STEWARD, () =>
+                SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+            ),
+        ).rejects.toThrow(/MJAIAgentRequestEntityServer\.Save\(\)/);
+
+        // 3. Non-ServerEngine source in scope -> REFUSED!
+        await expect(
+            asHuman(() =>
+                ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
+                        source: 'ServerAction',
+                        allowedEntities: [AGENT_REQUESTS_ENTITY],
+                        userId: APPROVE_STEWARD.ID,
+                        targetRecordId: reqID,
+                    },
+                    () => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+                ),
+            ),
+        ).rejects.toThrow(/MJAIAgentRequestEntityServer\.Save\(\)/);
+
+        // 4. ServerEngine mid-save scope WITHOUT ClientCrudBoundary and WITHOUT HumanTaskProvider scope -> REFUSED!
+        await expect(
+            asAgentRequestSaveSettlement(
+                reqID,
+                APPROVE_STEWARD,
+                () => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+                { wrapClientCrud: false },
+            ),
+        ).rejects.toThrow(/direct human client request or a verified human-task provider response/i);
+
+        // 5. ServerEngine mid-save scope inside ClientCrudBoundary -> RunAsServerWork -> REFUSED!
+        await expect(
+            asHuman(() =>
+                ServerOperationScopeManager.Instance.RunAsServerWork(() =>
+                    ServerOperationScopeManager.Instance.RunWithAuthority(
+                        {
+                            operationKey: GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION,
+                            source: 'ServerEngine',
+                            allowedEntities: [AGENT_REQUESTS_ENTITY],
+                            userId: APPROVE_STEWARD.ID,
+                            targetRecordId: reqID,
+                        },
+                        () => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+                    ),
+                ),
+            ),
+        ).rejects.toThrow(/direct human client request or a verified human-task provider response/i);
+
+        // 6. Valid mid-save scope BUT stored approval request is STILL 'Requested' in DB -> REFUSED inside tx via LockAndReadAgentRequestStatusInTx!
+        expect(env.requests.get(reqID)!.Status).toBe('Requested');
+        await expect(
+            asAgentRequestSaveSettlement(
+                reqID,
+                APPROVE_STEWARD,
+                () => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+            ),
+        ).rejects.toThrow(/stored status 'Requested'/);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+
+        // 7. Human-task provider path (GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION + mid-save scope, no ClientCrudBoundary)
+        //    with stored request already saved as 'Approved' -> SUCCEEDS!
+        env.requests.get(reqID)!.Status = 'Approved';
+        const providerSettled = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: APPROVE_STEWARD.ID,
+                targetRecordId: reqID,
+            },
+            () =>
+                asAgentRequestSaveSettlement(
+                    reqID,
+                    APPROVE_STEWARD,
+                    () => SettleProposalFromAgentRequest(answeredReq, APPROVE_STEWARD, env.provider),
+                    { wrapClientCrud: false },
+                ),
+        );
+        expect(providerSettled.Settled).toBe(true);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Applied');
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
+    });
+
+    it('Pre-A42 D69 audit requests: authorizes withdrawal by MJ: Record Changes Create UserID (bare and ID|<id>, SQL Server and PG) while refusing un-stamped ResponseSchema.raisedByUserId and assignee-only callers', async () => {
+        const AGENT_REQUESTS_ENTITY_ID = '44444444-4444-4444-8444-444444444447';
+        const FORGED_RAISER = {
+            ID: '55555555-5555-4555-8555-555555555551',
+            Name: 'Forged Raiser',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        } as unknown as UserInfo;
+
+        for (const scenario of [
+            { platform: 'sqlserver' as const, recordIdFormat: 'bare' as const, reqId: 'AAAA9101-1111-4111-8111-111111111111' },
+            { platform: 'postgresql' as const, recordIdFormat: 'prefixed' as const, reqId: 'AAAA9102-1111-4111-8111-111111111111' },
+        ]) {
+            const env = makeInMemoryProvider();
+            env.seedRequest(scenario.reqId, {
+                AgentID: CANON_REVIEWER_AGENT_ID,
+                RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
+                RequestType: CANON_AUDIT_REQUEST_TYPE_NAME,
+                RequestForUserID: USE_ONLY_USER.ID, // Assignee is USE_ONLY_USER
+                // Pre-A42: lacks serverCreated: true; even carries a forged raisedByUserId pointing to FORGED_RAISER
+                ResponseSchema: JSON.stringify({
+                    raisedByUserId: FORGED_RAISER.ID,
+                    canonAudit: { sampleSize: 10 },
+                }),
+                Status: 'Requested',
+            });
+            // Seed a later Update row (by FORGED_RAISER) and the earliest Create row (by PROPOSER_USER)
+            const storedRecordId =
+                scenario.recordIdFormat === 'prefixed' ? `ID|${scenario.reqId.toLowerCase()}` : scenario.reqId.toLowerCase();
+            env.seedRecordChange({
+                ID: 'rc-update',
+                EntityID: AGENT_REQUESTS_ENTITY_ID,
+                RecordID: storedRecordId,
+                UserID: FORGED_RAISER.ID,
+                Type: 'Update',
+                ChangedAt: new Date('2026-01-02T00:00:00Z'),
+            });
+            env.seedRecordChange({
+                ID: 'rc-create',
+                EntityID: AGENT_REQUESTS_ENTITY_ID,
+                RecordID: storedRecordId,
+                UserID: PROPOSER_USER.ID,
+                Type: 'Create',
+                ChangedAt: new Date('2026-01-01T00:00:00Z'),
+            });
+
+            const platformProvider = Object.assign(Object.create(env.provider), {
+                PlatformKey: scenario.platform,
+            }) as IMetadataProvider;
+
+            // 1. Assignee-only caller (USE_ONLY_USER) -> STRICTLY REFUSED!
+            await expect(
+                WithdrawCanonGovernanceRequest(scenario.reqId, USE_ONLY_USER, platformProvider),
+            ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+            expect(env.requests.get(scenario.reqId)!.Status).toBe('Requested');
+
+            // 2. Caller named only in un-stamped ResponseSchema.raisedByUserId (FORGED_RAISER) -> STRICTLY REFUSED!
+            await expect(
+                WithdrawCanonGovernanceRequest(scenario.reqId, FORGED_RAISER, platformProvider),
+            ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+            expect(env.requests.get(scenario.reqId)!.Status).toBe('Requested');
+
+            // 3. Server-recorded Create UserID from MJ: Record Changes (PROPOSER_USER) -> ALLOWED!
+            expect(await WithdrawCanonGovernanceRequest(scenario.reqId, PROPOSER_USER, platformProvider)).toBe(true);
+            expect(env.requests.get(scenario.reqId)!.Status).toBe('Canceled');
+
+            const query = env.getLastRecordChangesQuery();
+            expect(query).not.toBeNull();
+            expect(query!.orderBy).toBe('ChangedAt ASC');
+            expect(query!.maxRows).toBe(1);
+            expect(query!.filter).toContain("[Type] = 'Create'");
+            if (scenario.platform === 'postgresql') {
+                expect(query!.filter).toContain('LOWER([RecordID]) IN');
+            } else {
+                expect(query!.filter).toContain('[RecordID] IN');
+            }
+        }
+    });
+
+    it('Finding 571: CanonicalizeUndirectedEdgeEndpoints canonically orders endpoints regardless of input direction or UUID case', () => {
+        const lowerEntity = '11111111-1111-4111-8111-111111111111';
+        const higherEntity = '99999999-9999-4999-8999-999999999999';
+        const recA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const recB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+        const swapped = CanonicalizeUndirectedEdgeEndpoints(higherEntity.toUpperCase(), recB.toUpperCase(), lowerEntity, recA);
+        expect(swapped.Swapped).toBe(true);
+        expect(swapped.SourceEntityID).toBe(lowerEntity);
+        expect(swapped.SourceRecordID).toBe(recA);
+        expect(swapped.TargetEntityID).toBe(higherEntity.toUpperCase());
+        expect(swapped.TargetRecordID).toBe(recB.toUpperCase());
+
+        const alreadyOrdered = CanonicalizeUndirectedEdgeEndpoints(lowerEntity, recA, higherEntity, recB);
+        expect(alreadyOrdered.Swapped).toBe(false);
+        expect(alreadyOrdered.SourceEntityID).toBe(lowerEntity);
+        expect(alreadyOrdered.TargetEntityID).toBe(higherEntity);
+
+        // Same entity, reversed record IDs (mixed case UUIDs)
+        const sameEntitySwapped = CanonicalizeUndirectedEdgeEndpoints(lowerEntity, recB.toUpperCase(), lowerEntity.toUpperCase(), recA);
+        expect(sameEntitySwapped.Swapped).toBe(true);
+        expect(sameEntitySwapped.SourceRecordID).toBe(recA);
+        expect(sameEntitySwapped.TargetRecordID).toBe(recB.toUpperCase());
     });
 });

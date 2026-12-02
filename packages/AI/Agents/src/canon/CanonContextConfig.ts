@@ -25,6 +25,27 @@ import type { CanonContextBudgetStats } from './canon-context-resolver.types';
 const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
 
+/** Minimum allowed character window when scanning questions for visible `MJ: Entities` seeds. */
+export const MIN_ENTITY_MATCH_QUESTION_LENGTH = 100; // Ensures short prompts retain enough tokens for entity-name scanning
+/** Upper bound on entity-seed question scan length to prevent unbounded regex work on giant pastes. */
+export const MAX_ENTITY_MATCH_QUESTION_LENGTH_LIMIT = 20_000; // Caps per-request entity-seed regex scan work
+/** Default character window scanned for visible `MJ: Entities` seeds before recording a budget cap hit. */
+export const DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH = 2_000; // Covers typical multi-paragraph questions while capping scan cost
+
+/** Clamps an optional entity-match question length to `[100, 20000]` with fallback `2000`. */
+export function ClampEntityMatchQuestionLength(
+    value: number | undefined,
+    fallback: number = DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH,
+): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return fallback;
+    }
+    return Math.max(
+        MIN_ENTITY_MATCH_QUESTION_LENGTH,
+        Math.min(MAX_ENTITY_MATCH_QUESTION_LENGTH_LIMIT, Math.floor(value)),
+    );
+}
+
 /** Application setting names governing {@link CanonContextResolver} across all routes (Finding 485). */
 export const CANON_CONTEXT_SETTING_KEYS = {
     Enabled: 'canon.contextResolver.enabled',
@@ -37,6 +58,7 @@ export const CANON_CONTEXT_SETTING_KEYS = {
     PipelineDefaultMaxNodes: 'canon.contextResolver.pipelineDefaultMaxNodes',
     MaxTotalItems: 'canon.contextResolver.maxTotalItems',
     MaxTotalChars: 'canon.contextResolver.maxTotalChars',
+    MaxEntityMatchQuestionLength: 'canon.contextResolver.maxEntityMatchQuestionLength',
 } as const;
 
 /** Resolved host configuration for {@link CanonContextResolver} and its callers. */
@@ -51,6 +73,7 @@ export interface CanonContextConfig {
     readonly PipelineDefaultMaxNodes: number;
     readonly MaxTotalItems: number;
     readonly MaxTotalChars: number;
+    readonly MaxEntityMatchQuestionLength: number;
 }
 
 /** Safe defaults when no Knowledge Hub application setting or env override is configured. */
@@ -65,6 +88,7 @@ export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
     PipelineDefaultMaxNodes: 25, // Default node cap for pipeline `graphExpand` stages
     MaxTotalItems: 25, // Single run-level item ceiling across all Canon context sources (D9/D10)
     MaxTotalChars: 24_000, // Single run-level rendered character ceiling (D9/D10)
+    MaxEntityMatchQuestionLength: DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH, // Bounds entity-seed scan length (100..20,000)
 };
 
 function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
@@ -163,6 +187,14 @@ export async function ResolveCanonContextConfig(
             khAppId,
             DEFAULT_CANON_CONTEXT_CONFIG.MaxTotalChars,
             0,
+        ),
+        MaxEntityMatchQuestionLength: ClampEntityMatchQuestionLength(
+            readIntSetting(
+                CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength,
+                khAppId,
+                DEFAULT_CANON_CONTEXT_CONFIG.MaxEntityMatchQuestionLength,
+                1,
+            ),
         ),
     };
 }

@@ -1732,7 +1732,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(citedStructural[0].ItemRecordID).toBe(ordersEntityId);
         });
 
-        it('Finding 575: absent or partial metadata provider never fails Resolve or SanitizeStructuralEdgesForPrincipals and omits edge descriptions fail-closed', async () => {
+        it('Findings 575 & 576: absent metadata provider emits one LogWarning and fails closed cleanly without throwing, and GraphEngine.ProviderToUse fallback is honored', async () => {
             const reader = makeUser('55555555-4444-4555-8555-555555555555', 'Providerless Reader');
             const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
             const entitiesEntityId = '99999999-0000-4000-8000-000000000001';
@@ -1764,56 +1764,168 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(sanitized).toHaveLength(1);
             expect(sanitized[0].Description).toBeNull();
 
-            // 2. End-to-end CanonContextResolver.Resolve when GraphEngine.ProviderToUse and Metadata.Provider are undefined
-            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            // 2. End-to-end CanonContextResolver.Resolve when params.Provider, GraphEngine.ProviderToUse, and Metadata.Provider are all undefined
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            const ensureSpy = vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
             vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
             vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
-            vi.spyOn(GraphEngine.Instance, 'ProviderToUse', 'get').mockReturnValue(undefined as unknown as IMetadataProvider);
+            const providerGetterSpy = vi
+                .spyOn(GraphEngine.Instance, 'ProviderToUse', 'get')
+                .mockReturnValue(undefined as unknown as IMetadataProvider);
+            vi.spyOn(CoreModule.Metadata, 'Provider', 'get').mockReturnValue(undefined as unknown as IMetadataProvider);
             vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
             vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
             vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
-            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({
-                Nodes: [],
-                Edges: [
-                    {
-                        ID: 'e-stored-575-resolve',
-                        GraphName: 'MJ Canon',
-                        TypeName: 'RelatedTo',
-                        IsDirected: false,
-                        Weight: 0.8,
-                        Description: 'SHOULD_BE_OMITTED_WITHOUT_PROVIDER',
-                        Attributes: null,
-                        Origin: 'Declared',
-                        Status: 'Approved',
-                        Confidence: 0.9,
-                        Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId },
-                        Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId },
-                    },
-                ],
-            });
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({ Nodes: [], Edges: [] });
+
             const resolver = new CanonContextResolver();
-            // 2a. Exact GetGraphContextAction path (Question only, no Seeds, undefined provider) -> succeeds cleanly
+            // 2a. Question-only path with absent provider -> emits ONE LogWarning and fails closed with empty context
             const questionOnlyRes = await resolver.Resolve({
                 Question: 'Open AR',
-                AgentRunID: 'run-575-q',
+                AgentRunID: 'run-576-q',
                 EmitGapAlerts: true,
                 ContextUser: reader,
             });
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringMatching(/no metadata provider/i));
+            expect(ensureSpy).not.toHaveBeenCalled();
+            expect(questionOnlyRes.PromptText).toBe('');
+            expect(questionOnlyRes.Concepts).toEqual([]);
+            expect(questionOnlyRes.StructuralNodes).toEqual([]);
+            expect(questionOnlyRes.StructuralEdges).toEqual([]);
+            expect(questionOnlyRes.Answerability.UnavailableReason).toMatch(/metadata provider/i);
             expect(questionOnlyRes.BudgetStats).toBeDefined();
             expect(Array.isArray(questionOnlyRes.BudgetStats.CapsHit)).toBe(true);
 
-            // 2b. Seeded Subgraph path with undefined provider -> succeeds without throwing, fails closed on
-            //     unverified structural nodes/edges (zero leakage of edge Description into PromptText)
+            // 2b. Seeded path with absent provider -> emits ONE LogWarning and returns empty fail-closed context
+            warnSpy.mockClear();
             const seededRes = await resolver.Resolve({
                 Seeds: [{ EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }],
-                AgentRunID: 'run-575-s',
+                AgentRunID: 'run-576-s',
                 EmitGapAlerts: true,
                 ContextUser: reader,
             });
-            expect(seededRes.BudgetStats).toBeDefined();
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            expect(seededRes.PromptText).toBe('');
             expect(seededRes.StructuralNodes).toEqual([]);
             expect(seededRes.StructuralEdges).toEqual([]);
-            expect(seededRes.PromptText).not.toContain('SHOULD_BE_OMITTED_WITHOUT_PROVIDER');
+
+            // 2c. When GraphEngine.Instance.ProviderToUse IS available, Resolve uses it without missing-provider warning
+            warnSpy.mockClear();
+            const fallbackProvider = {
+                Entities: [],
+                Applications: [],
+                AuditLogTypes: [],
+                EntityByName: () => undefined,
+                EntityByID: () => undefined,
+            } as unknown as IMetadataProvider;
+            providerGetterSpy.mockReturnValue(fallbackProvider);
+            const withFallbackRes = await resolver.Resolve({
+                Question: 'Open AR',
+                EmitGapAlerts: false,
+                ContextUser: reader,
+            });
+            expect(warnSpy).not.toHaveBeenCalledWith(expect.stringMatching(/no metadata provider/i));
+            expect(ensureSpy).toHaveBeenCalledWith(reader, fallbackProvider);
+            expect(withFallbackRes.BudgetStats).toBeDefined();
+        });
+
+        it('MaxEntityMatchQuestionLength: configurable & clamped (100..20000), and records entity_match_question_truncated in BudgetStats.CapsHit', async () => {
+            // 1. Config setting & clamping (100..20000) + budget clamping
+            const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+            expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(2000);
+            expect(ResolveCanonContextBudget().MaxEntityMatchQuestionLength).toBe(2000);
+            expect(ResolveCanonContextBudget({ MaxEntityMatchQuestionLength: 25 }).MaxEntityMatchQuestionLength).toBe(100);
+            expect(ResolveCanonContextBudget({ MaxEntityMatchQuestionLength: 99_999 }).MaxEntityMatchQuestionLength).toBe(20_000);
+
+            getSettingSpy.mockImplementation((key) =>
+                key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? '45' : undefined,
+            );
+            expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(100);
+
+            getSettingSpy.mockImplementation((key) =>
+                key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? '50000' : undefined,
+            );
+            expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(20_000);
+
+            getSettingSpy.mockImplementation((key) =>
+                key === CANON_CONTEXT_SETTING_KEYS.MaxEntityMatchQuestionLength ? '350' : undefined,
+            );
+            expect((await ResolveCanonContextConfig()).MaxEntityMatchQuestionLength).toBe(350);
+            getSettingSpy.mockReturnValue(undefined);
+
+            // 2. Resolver entity-seed scan records 'entity_match_question_truncated' when question.length > maxEntityMatchQuestionLength
+            const entitiesEntityId = '77777777-0000-4000-8000-000000000001';
+            const earlyEntityId = '77777777-0000-4000-8000-000000000002';
+            const lateEntityId = '77777777-0000-4000-8000-000000000003';
+            const reader = makeUser('55555555-6666-4555-8555-555555555555', 'Entity Match Reader');
+            const entitiesEntity = {
+                ID: entitiesEntityId, Name: 'MJ: Entities',
+                Fields: [{ Name: 'Name' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const earlyEntity = {
+                ID: earlyEntityId, Name: 'MJ: Graph Decision Classes', BaseTable: 'GraphDecisionClass', BaseView: 'vwGraphDecisionClasses',
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const lateEntity = {
+                ID: lateEntityId, Name: 'MJ: Audit Log Types', BaseTable: 'AuditLogType', BaseView: 'vwAuditLogTypes',
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const allEntities = [entitiesEntity, earlyEntity, lateEntity];
+            const provider = {
+                Entities: allEntities,
+                Applications: [],
+                AuditLogTypes: [],
+                EntityByID: (id: string) => allEntities.find((e) => e.ID === id),
+                EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            } as unknown as IMetadataProvider;
+
+            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([mjCanonGraph]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([
+                { ID: 'ep-trunc', GraphID: GRAPH_ID, DriverClass: 'EntityMetadataEdgeProvider', IsActive: true } as never,
+            ]);
+            CanonGraphEngine.Instance.RegisterSemanticSearchProvider({ SearchConcepts: async () => ({ Ok: true, Hits: [] }) });
+            const seenSeedIds: string[][] = [];
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockImplementation(async (_gid, seeds) => {
+                seenSeedIds.push(seeds.map((s) => s.RecordID));
+                return { Nodes: [], Edges: [] };
+            });
+
+            // Construct a question > 100 chars where earlyEntity appears before index 100 and lateEntity appears after index 100
+            const longQuestion = `Explain 'MJ: Graph Decision Classes' ${'context '.repeat(15)}and also 'MJ: Audit Log Types'.`;
+            expect(longQuestion.length).toBeGreaterThan(100);
+            expect(longQuestion.length).toBeLessThan(250);
+
+            const resolver = new CanonContextResolver();
+            // (a) Cut at 100 chars -> records 'entity_match_question_truncated', matches earlyEntity only
+            const truncatedRes = await resolver.Resolve({
+                Question: longQuestion,
+                GraphNames: ['MJ Canon'],
+                MaxEntityMatchQuestionLength: 100,
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(truncatedRes.BudgetStats.CapsHit).toContain('entity_match_question_truncated');
+            expect(seenSeedIds[0]).toEqual([earlyEntityId]);
+
+            // (b) Cut at 250 chars (>= question.length) -> does NOT record cap, matches BOTH entities
+            const fullRes = await resolver.Resolve({
+                Question: longQuestion,
+                GraphNames: ['MJ Canon'],
+                Budget: { MaxEntityMatchQuestionLength: 250 },
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(fullRes.BudgetStats.CapsHit).not.toContain('entity_match_question_truncated');
+            expect(seenSeedIds[1]).toEqual([earlyEntityId, lateEntityId]);
         });
     });
 });

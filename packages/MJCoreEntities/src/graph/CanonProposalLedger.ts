@@ -48,6 +48,8 @@ import type {
     MJAISkillEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
+    MJGraphEntity,
+    MJRecordChangeEntity,
 } from '../generated/entity_subclasses';
 
 /** Entity name constants used by the Canon proposal ledger. */
@@ -55,6 +57,7 @@ export const PROPOSAL_LEDGER_ENTITY = 'MJ: AI Agent Learning Cycle Proposals';
 export const PROPOSAL_SOURCE_ENTITY = 'MJ: AI Agent Learning Cycle Proposal Sources';
 export const AGENT_REQUESTS_ENTITY = 'MJ: AI Agent Requests';
 export const AGENT_REQUEST_TYPES_ENTITY = 'MJ: AI Agent Request Types';
+const RECORD_CHANGES_ENTITY = 'MJ: Record Changes';
 
 /** Metadata name and seeded ID of the disabled governance agent owning Canon review requests. */
 export const CANON_REVIEWER_AGENT_NAME = 'Canon Reviewer';
@@ -113,6 +116,13 @@ export const GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION = 'Canon.LearningCy
  * human-task provider answers a Canon review request (Finding 463; replaces exported boolean bypass).
  */
 export const GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.HumanTaskProviderAnswer';
+
+/**
+ * Server-only operation key raised ONLY by `MJAIAgentRequestEntityServer.Save()` after the answered
+ * `MJ: AI Agent Requests` row has been persisted inside the active entity transaction, immediately
+ * before invoking `SettleProposalFromAgentRequest` (Finding 562).
+ */
+export const GRAPH_PROPOSAL_AGENT_REQUEST_SAVE_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.SettleFromAgentRequestSave';
 
 /**
  * Server-only operation key authorizing creation of ANY Canon governance `MJ: AI Agent Requests` row
@@ -623,13 +633,21 @@ export async function RecordCanonProposal(
         proposedByUserId: contextUser.ID,
     };
 
-    // Finding 478: whenever a proposal targets a graph concept/edge or graph scope, always stamp
-    // PrimaryScopeEntityID = MJ: Graphs and PrimaryScopeRecordID = graphId so graph Approve holders
-    // never lose visibility if the concept/edge is later deleted or retracted.
+    // Findings 478 & 556: whenever a proposal is a graph proposal type or targets a graph concept/edge,
+    // ALWAYS stamp PrimaryScopeEntityID = MJ: Graphs and PrimaryScopeRecordID = graphId so settlement
+    // and withdrawal derive target graphs strictly from relational scope columns and graph Approve
+    // holders never lose visibility if the concept/edge is later deleted or retracted.
+    const isGraphProposalType = SUPPORTED_GRAPH_PROPOSAL_TYPES.has(input.ProposalType);
     const targetsGraphRow = Boolean(input.AppliedGraphConceptID || input.AppliedGraphEdgeID);
+    if (isGraphProposalType && !targetsGraphRow && resolvedGraphID && !graphsEntityID) {
+        throw new Error(
+            `RecordCanonProposal requires 'MJ: Graphs' entity metadata to stamp PrimaryScopeEntityID for brand-new graph proposal '${title}'.`,
+        );
+    }
     const shouldStampGraphScope =
         Boolean(graphsEntityID && resolvedGraphID) &&
-        (targetsGraphRow ||
+        (isGraphProposalType ||
+            targetsGraphRow ||
             !input.PrimaryScopeEntityID ||
             UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID!));
     const effectivePrimaryScopeEntityID = shouldStampGraphScope
@@ -1045,7 +1063,18 @@ async function resolveProposalTargetGraphID(
     }
 
     // No target concept/edge row yet (e.g. brand-new concept proposal): all caller-supplied graph IDs
-    // must agree, and the proposer MUST hold Use permission on that graph (Finding 500).
+    // must agree, graph proposal types cannot target a non-graph PrimaryScopeEntityID, and the
+    // proposer MUST hold Use permission on that graph (Findings 500 & 556).
+    if (
+        SUPPORTED_GRAPH_PROPOSAL_TYPES.has(input.ProposalType) &&
+        graphsEntityID &&
+        input.PrimaryScopeEntityID &&
+        !UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID)
+    ) {
+        throw new Error(
+            `RecordCanonProposal refused: PrimaryScopeEntityID '${input.PrimaryScopeEntityID}' must target MJ: Graphs for graph proposal type '${input.ProposalType}'.`,
+        );
+    }
     const supplied = [callerGraphID, scopeGraphID, payloadGraphID].filter((g): g is string => Boolean(g));
     for (let i = 1; i < supplied.length; i++) {
         if (!UUIDsEqual(supplied[0], supplied[i])) {
@@ -1313,17 +1342,47 @@ export interface ResolvedProposalTargetGraphs {
 }
 
 /**
+ * Verifies that `graphID` resolves to an existing active `MJ: Graphs` row via `GraphEngine.Instance.GetGraph`
+ * or direct `InnerLoad` (Finding 556). Fails closed when the graph does not exist or is not `'Active'`.
+ */
+async function verifyActiveGraphExists(
+    graphID: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const cached = GraphEngine.Instance.GetGraph(graphID);
+    if (cached && UUIDsEqual(cached.ID, graphID) && cached.Status === 'Active') {
+        return true;
+    }
+    if (typeof provider.GetEntityObject !== 'function') {
+        return false;
+    }
+    try {
+        const graph = await provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', readUser);
+        if (!(await graph.InnerLoad(CompositeKey.FromID(graphID)))) { // first-pk-ok: MJ: Graphs single PK ID
+            return false;
+        }
+        return graph.Status === 'Active';
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Single authoritative server-derived target graph resolver shared by proposal settlement
  * (`LearningCycleProposalMaterializer`) and proposal withdrawal (`WithdrawCanonProposal`)
- * (Findings 416/A34, 463, 539).
+ * (Findings 416/A34, 463, 539, 556).
  *
  * - For `Create Note` / `Promote To Canon`: loads the stored note; returns its graph ID only when
  *   the note itself is scoped to `MJ: Graphs` (never trusting proposer-written payload/scope values).
  * - For `Draft Skill`: loads the stored skill and marks `RequiresGlobalApproverIfNoGraph = true`.
  * - For graph proposals: loads every referenced concept/edge row first and fails closed if any
  *   referenced row is missing or unscoped — NEVER falling back to proposer-written values.
- *   Only brand-new concept/edge creations (no pre-existing concept/edge IDs) derive their graph from
- *   `PrimaryScopeRecordID` / `ProposedPayload.graphId` (and fail closed if both exist and disagree).
+ *   Brand-new concept/edge creations (no pre-existing concept/edge IDs) derive their target graph
+ *   strictly from the relational `PrimaryScopeEntityID = MJ: Graphs` + `PrimaryScopeRecordID`
+ *   columns (never falling back to unvalidated `ProposedPayload.graphId`), reject if
+ *   `ProposedPayload.graphId` is present and disagrees, and verify `PrimaryScopeRecordID` resolves
+ *   to an active `MJ: Graphs` row.
  */
 export async function ResolveAuthoritativeProposalTargetGraphIDs(
     proposal: MJAIAgentLearningCycleProposalEntity,
@@ -1407,19 +1466,28 @@ export async function ResolveAuthoritativeProposalTargetGraphIDs(
             graphsEntityID &&
             proposal.PrimaryScopeEntityID &&
             proposal.PrimaryScopeRecordID &&
-            UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID)
+            UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID) &&
+            proposal.PrimaryScopeRecordID.trim().length > 0
                 ? proposal.PrimaryScopeRecordID.trim()
                 : null;
-        const payloadGraphId = typeof rawPayload.graphId === 'string' && rawPayload.graphId.trim().length > 0 ? rawPayload.graphId.trim() : null;
+        const payloadGraphId =
+            (typeof rawPayload.graphId === 'string' && rawPayload.graphId.trim().length > 0 ? rawPayload.graphId.trim() : null) ??
+            (typeof rawPayload.graphID === 'string' && rawPayload.graphID.trim().length > 0 ? rawPayload.graphID.trim() : null);
         if (scopeGraphId && payloadGraphId && !UUIDsEqual(scopeGraphId, payloadGraphId)) {
             throw new Error(
                 `Proposal '${proposal.ID}' has conflicting graph scope ('${scopeGraphId}' vs '${payloadGraphId}'); refusing operation.`,
             );
         }
+        // Finding 556: brand-new proposals derive target graph strictly from relational
+        // PrimaryScopeEntityID = MJ: Graphs + PrimaryScopeRecordID (never falling back to
+        // unvalidated ProposedPayload.graphId) and must resolve to an active MJ: Graphs row.
         if (scopeGraphId) {
+            if (!(await verifyActiveGraphExists(scopeGraphId, readUser, provider))) {
+                throw new Error(
+                    `Proposal '${proposal.ID}' references missing or inactive target graph '${scopeGraphId}'; refusing operation (fail closed).`,
+                );
+            }
             graphIDs.Add(scopeGraphId);
-        } else if (payloadGraphId) {
-            graphIDs.Add(payloadGraphId);
         }
     }
 
@@ -1481,6 +1549,61 @@ function isInstanceConstraintConflictRequest(request: Pick<MJAIAgentRequestEntit
         typeof request.RequestType === 'string' &&
         request.RequestType.trim().toLowerCase() === CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME.toLowerCase()
     );
+}
+
+function isAuditRequest(request: Pick<MJAIAgentRequestEntity, 'RequestType' | 'RequestTypeID'>): boolean {
+    if (request.RequestTypeID && UUIDsEqual(request.RequestTypeID, CANON_AUDIT_REQUEST_TYPE_ID)) {
+        return true;
+    }
+    return (
+        typeof request.RequestType === 'string' &&
+        request.RequestType.trim().toLowerCase() === CANON_AUDIT_REQUEST_TYPE_NAME.toLowerCase()
+    );
+}
+
+/**
+ * Resolves the server-recorded creator `UserID` for a pre-A42 `Canon Judged Precision Audit`
+ * request lacking `serverCreated: true` in `ResponseSchema` by querying the earliest `'Create'`
+ * row in `MJ: Record Changes` as `adminUser` (never trusting un-stamped `ResponseSchema`).
+ */
+async function resolveAuditRequestCreatorFromRecordChanges(
+    request: Pick<MJAIAgentRequestEntity, 'ID'>,
+    adminUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    const agentRequestsEntityID = provider.EntityByName?.(AGENT_REQUESTS_ENTITY)?.ID;
+    const trimmedId = request.ID?.trim();
+    if (!agentRequestsEntityID || !trimmedId) {
+        return null;
+    }
+    const isPostgres =
+        'PlatformKey' in provider &&
+        (provider as { PlatformKey?: DatabasePlatform }).PlatformKey === 'postgresql';
+    const candidateBare = isPostgres ? trimmedId.toLowerCase() : trimmedId;
+    const candidatePrefixed = isPostgres ? `id|${candidateBare}` : `ID|${candidateBare}`;
+    const recordIdExpr = isPostgres ? 'LOWER([RecordID])' : '[RecordID]';
+    const extraFilter =
+        `[EntityID] = '${EscapeSQLString(agentRequestsEntityID)}'` +
+        ` AND [Type] = 'Create'` +
+        ` AND ${recordIdExpr} IN ('${EscapeSQLString(candidateBare)}', '${EscapeSQLString(candidatePrefixed)}')`;
+
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJRecordChangeEntity, 'UserID'>>(
+        {
+            EntityName: RECORD_CHANGES_ENTITY,
+            Fields: ['UserID'],
+            ExtraFilter: extraFilter,
+            OrderBy: 'ChangedAt ASC',
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        adminUser,
+    );
+    if (!res.Success) {
+        return null;
+    }
+    const creatorUserID = res.Results?.[0]?.UserID;
+    return typeof creatorUserID === 'string' && creatorUserID.trim().length > 0 ? creatorUserID.trim() : null;
 }
 
 function readSchemaStringField(obj: ProposalJsonValue | undefined, keys: readonly string[]): string | null {
@@ -1586,6 +1709,7 @@ async function authorizeProposalWithdrawal(
 async function authorizeStandaloneGovernanceRequestWithdrawal(
     request: MJAIAgentRequestEntity,
     contextUser: UserInfo,
+    adminUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
     if (isOwnerOrSystemUser(contextUser)) {
@@ -1597,6 +1721,15 @@ async function authorizeStandaloneGovernanceRequestWithdrawal(
     }
     if (GraphID && (await GraphEngine.Instance.CanUserApproveGraph(contextUser, GraphID, provider))) {
         return;
+    }
+    // Pre-A42 D69 audit requests lack `serverCreated: true` in ResponseSchema: resolve the
+    // server-recorded creator from `MJ: Record Changes` as `adminUser` (never trusting un-stamped
+    // `ResponseSchema.raisedByUserId`; assignee-only callers remain strictly refused).
+    if (isAuditRequest(request) && !IsServerCreatedCanonGovernanceSchema(request.ResponseSchema)) {
+        const recordChangeCreatorID = await resolveAuditRequestCreatorFromRecordChanges(request, adminUser, provider);
+        if (recordChangeCreatorID && UUIDsEqual(recordChangeCreatorID, contextUser.ID)) {
+            return;
+        }
     }
     throw new Error(
         `User '${contextUser.Name || contextUser.ID}' is not authorized to withdraw Canon governance request '${request.ID}' (requires raiser, Approve permission on the request's graph, Owner, or system user; assignee status alone never authorizes withdrawal).`,
@@ -1743,7 +1876,7 @@ export async function WithdrawCanonGovernanceRequest(
         if (!(await request.InnerLoad(CompositeKey.FromID(trimmedRequestId)))) { // first-pk-ok: single PK ID
             throw new Error(`WithdrawCanonGovernanceRequest: request '${trimmedRequestId}' was not found.`);
         }
-        await authorizeStandaloneGovernanceRequestWithdrawal(request, contextUser, provider);
+        await authorizeStandaloneGovernanceRequestWithdrawal(request, contextUser, adminUser, provider);
         await assertStandaloneGovernanceRequestWithdrawable(request, storedStatus, adminUser, provider);
         await cancelStandaloneGovernanceRequestInTx(request, adminUser);
         return true;

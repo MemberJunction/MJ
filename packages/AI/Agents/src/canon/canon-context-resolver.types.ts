@@ -74,6 +74,8 @@ export interface CanonContextBudget {
     MaxExamples?: number;
     /** Maximum non-concept RAG evidence chunks included in the prompt block (default 8). */
     MaxSearchResults?: number;
+    /** Maximum question length scanned for visible `MJ: Entities` seeds (default 2,000, clamped to 100..20,000). */
+    MaxEntityMatchQuestionLength?: number;
 }
 
 /** Resolved effective budget with all numeric caps populated. */
@@ -84,6 +86,7 @@ export interface ResolvedCanonContextBudget {
     readonly MaxNotes: number;
     readonly MaxExamples: number;
     readonly MaxSearchResults: number;
+    readonly MaxEntityMatchQuestionLength: number;
 }
 
 /** One resolved visible concept ready for prompt assembly and citation tracking. */
@@ -255,6 +258,8 @@ export interface CanonContextResolverParams {
     MaxDepth?: number;
     /** Maximum graph expansion nodes before budgeting (default 50). */
     MaxNodes?: number;
+    /** Maximum question length scanned for visible `MJ: Entities` seeds (default 2,000, clamped to 100..20,000). */
+    MaxEntityMatchQuestionLength?: number;
     /** Include `Proposed` concepts alongside `Approved` (default `false`). */
     IncludeProposed?: boolean;
     /** Point-in-time date for D16 effective-date filtering (default today). */

@@ -20,7 +20,12 @@ import {
     ValidationErrorType,
     ValidationResult,
 } from '@memberjunction/core';
-import { GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION, GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION, type MJGraphEdgeTypeEntity } from '@memberjunction/core-entities';
+import {
+    CanonicalizeUndirectedEdgeEndpoints,
+    GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+    GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    type MJGraphEdgeTypeEntity,
+} from '@memberjunction/core-entities';
 
 interface EngineStub {
     EdgeTypes: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>>;
@@ -106,7 +111,6 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 });
 
 import {
-    CanonicalizeUndirectedEdgeEndpoints,
     CheckGraphEdgeEndpointsExist,
     EvaluateGraphEdgeApproval,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,

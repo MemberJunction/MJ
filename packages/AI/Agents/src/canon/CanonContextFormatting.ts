@@ -23,6 +23,7 @@ import type { SearchResultItem } from '@memberjunction/search-engine';
 import { AgentContextInjector } from '../agent-context-injector';
 import { BuildAgentPersonaAndInstructionsBlock } from '../agent-persona-prompt';
 import { IsCanonicalApprovedNote, SortTier5EstablishedNotes, type NoteInjectionView } from '../memory-note-sources';
+import { ClampEntityMatchQuestionLength, DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH } from './CanonContextConfig';
 import type {
     CanonContextBudget, CanonContextBudgetStats, CanonContextResolverParams,
     CanonOpenContradiction, CanonResolvedConceptItem, CanonStructuralEdgeItem,
@@ -60,6 +61,10 @@ export function ResolveCanonContextBudget(budget?: CanonContextBudget): Resolved
         MaxNotes: clamp(budget?.MaxNotes, DEFAULT_CANON_MAX_NOTES),
         MaxExamples: clamp(budget?.MaxExamples, DEFAULT_CANON_MAX_EXAMPLES),
         MaxSearchResults: clamp(budget?.MaxSearchResults, DEFAULT_CANON_MAX_SEARCH_RESULTS),
+        MaxEntityMatchQuestionLength: ClampEntityMatchQuestionLength(
+            budget?.MaxEntityMatchQuestionLength,
+            DEFAULT_MAX_ENTITY_MATCH_QUESTION_LENGTH,
+        ),
     };
 }
 
@@ -252,6 +257,140 @@ function lookupStructuralRef(ref: GraphNodeRef, byKey: ReadonlyMap<string, Canon
     return byKey.get(`${ref.EntityName.trim().toLowerCase()}|${rec}`);
 }
 
+interface PromptBudgetTracker {
+    remainingTotal: number;
+    remainingConcepts: number;
+    remainingNotes: number;
+    remainingChunks: number;
+    remainingExamples: number;
+    charsLimitHit: boolean;
+    readonly maxTotalChars: number;
+    readonly capsHit: Set<string>;
+    readonly renderCurrent: () => string;
+}
+
+function fitsBudgetChars(tracker: PromptBudgetTracker): boolean {
+    return tracker.maxTotalChars <= 0 || tracker.renderCurrent().length <= tracker.maxTotalChars;
+}
+
+function admitNotesPool(pool: readonly MJAIAgentNoteEntity[], target: MJAIAgentNoteEntity[], tracker: PromptBudgetTracker): void {
+    for (const note of pool) {
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        if (tracker.remainingNotes <= 0) { tracker.capsHit.add('maxNotes'); break; }
+        target.push(note);
+        if (!fitsBudgetChars(tracker)) { target.pop(); tracker.charsLimitHit = true; tracker.capsHit.add('maxTotalChars'); continue; }
+        tracker.remainingTotal--;
+        tracker.remainingNotes--;
+    }
+}
+
+function admitConceptsPool(
+    pool: readonly CanonResolvedConceptItem[],
+    keptConcepts: CanonResolvedConceptItem[],
+    keptConceptIds: UUIDSet,
+    keptConceptById: UUIDMap<CanonResolvedConceptItem>,
+    tracker: PromptBudgetTracker,
+): void {
+    for (const c of pool) {
+        if (keptConceptIds.Has(c.ConceptID)) continue;
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        if (tracker.remainingConcepts <= 0) { tracker.capsHit.add('maxConcepts'); break; }
+        keptConceptIds.Add(c.ConceptID);
+        keptConceptById.Set(c.ConceptID, c);
+        keptConcepts.push(c);
+        if (!fitsBudgetChars(tracker)) {
+            keptConcepts.pop();
+            keptConceptIds.Delete(c.ConceptID);
+            keptConceptById.Delete(c.ConceptID);
+            tracker.charsLimitHit = true;
+            tracker.capsHit.add('maxTotalChars');
+            continue;
+        }
+        tracker.remainingTotal--;
+        tracker.remainingConcepts--;
+    }
+}
+
+function admitChunksAndExamples(
+    chunks: readonly SearchResultItem[],
+    examples: readonly MJAIAgentExampleEntity[],
+    keptChunks: SearchResultItem[],
+    keptExamples: MJAIAgentExampleEntity[],
+    tracker: PromptBudgetTracker,
+): void {
+    for (const chunk of chunks) {
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        if (tracker.remainingChunks <= 0) { tracker.capsHit.add('maxSearchResults'); break; }
+        keptChunks.push(chunk);
+        if (!fitsBudgetChars(tracker)) { keptChunks.pop(); tracker.charsLimitHit = true; tracker.capsHit.add('maxTotalChars'); continue; }
+        tracker.remainingTotal--;
+        tracker.remainingChunks--;
+    }
+    for (const example of examples) {
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        if (tracker.remainingExamples <= 0) { tracker.capsHit.add('maxExamples'); break; }
+        keptExamples.push(example);
+        if (!fitsBudgetChars(tracker)) { keptExamples.pop(); tracker.charsLimitHit = true; tracker.capsHit.add('maxTotalChars'); continue; }
+        tracker.remainingTotal--;
+        tracker.remainingExamples--;
+    }
+}
+
+/** Finding 542: filters non-concept structural nodes/edges and admits whole items under budget. */
+function admitStructuralSubgraphUnderBudget(
+    inputNodes: readonly CanonStructuralNodeItem[] | undefined,
+    inputEdges: readonly CanonStructuralEdgeItem[] | undefined,
+    keptConceptIds: UUIDSet,
+    keptStructuralNodes: CanonStructuralNodeItem[],
+    keptStructuralEdges: CanonStructuralEdgeItem[],
+    tracker: PromptBudgetTracker,
+): { readonly EligibleNodes: number; readonly EligibleEdges: number } {
+    const eligibleNodes: CanonStructuralNodeItem[] = [];
+    const seenStructKeys = new Set<string>();
+    for (const n of inputNodes ?? []) {
+        if (n.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) continue;
+        const dedup = `${n.EntityID ? NormalizeUUID(n.EntityID) : n.EntityName.trim().toLowerCase()}|${NormalizeUUID(n.RecordID)}`;
+        if (seenStructKeys.has(dedup)) continue;
+        seenStructKeys.add(dedup);
+        eligibleNodes.push(n);
+    }
+    for (const node of eligibleNodes) {
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        keptStructuralNodes.push(node);
+        if (!fitsBudgetChars(tracker)) { keptStructuralNodes.pop(); tracker.charsLimitHit = true; tracker.capsHit.add('maxTotalChars'); continue; }
+        tracker.remainingTotal--;
+    }
+
+    const eligibleByKey = buildStructuralLookup(eligibleNodes);
+    const keptByKey = buildStructuralLookup(keptStructuralNodes);
+    const endpointStatus = (ref: GraphNodeRef, structMap: ReadonlyMap<string, CanonStructuralNodeItem>): { ok: boolean; isStructural: boolean } =>
+        ref.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER
+            ? { ok: keptConceptIds.Has(ref.RecordID), isStructural: false }
+            : { ok: Boolean(lookupStructuralRef(ref, structMap)), isStructural: true };
+
+    const eligibleEdges: CanonStructuralEdgeItem[] = [];
+    const seenEdgeIds = new Set<string>();
+    for (const edge of inputEdges ?? []) {
+        const edgeKey = edge.ID?.trim() || `${edge.TypeName}|${edge.Source.EntityName}|${NormalizeUUID(edge.Source.RecordID)}|${edge.Target.EntityName}|${NormalizeUUID(edge.Target.RecordID)}`;
+        if (seenEdgeIds.has(edgeKey)) continue;
+        const src = endpointStatus(edge.Source, eligibleByKey);
+        const tgt = endpointStatus(edge.Target, eligibleByKey);
+        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
+        seenEdgeIds.add(edgeKey);
+        eligibleEdges.push(edge);
+    }
+    for (const edge of eligibleEdges) {
+        const src = endpointStatus(edge.Source, keptByKey);
+        const tgt = endpointStatus(edge.Target, keptByKey);
+        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
+        if (tracker.remainingTotal <= 0) { tracker.capsHit.add('maxTotalItems'); break; }
+        keptStructuralEdges.push(edge);
+        if (!fitsBudgetChars(tracker)) { keptStructuralEdges.pop(); tracker.charsLimitHit = true; tracker.capsHit.add('maxTotalChars'); continue; }
+        tracker.remainingTotal--;
+    }
+    return { EligibleNodes: eligibleNodes.length, EligibleEdges: eligibleEdges.length };
+}
+
 /**
  * Applies the single run-level budget (D9 / D10 / D38) strictly in precedence order by admitting or
  * dropping **whole items** before rendering `<canon_context>` — NEVER slicing mid-character or
@@ -264,8 +403,6 @@ export function AssembleCanonContextPrompt(input: AssembleCanonContextPromptInpu
     const budget = input.Budget;
     const sortedConcepts = SortCanonConceptsByPrecedence(input.Concepts);
     const partitioned = PartitionNotesByPrecedence(input.Notes);
-    const capsHit = new Set<string>();
-    let charsLimitHit = false;
 
     const keptConcepts: CanonResolvedConceptItem[] = [];
     const keptConceptIds = new UUIDSet();
@@ -279,8 +416,6 @@ export function AssembleCanonContextPrompt(input: AssembleCanonContextPromptInpu
     const keptStructuralNodes: CanonStructuralNodeItem[] = [];
     const keptStructuralEdges: CanonStructuralEdgeItem[] = [];
 
-    const hasInstanceBlock = Boolean(input.InstanceInstructionsBlock?.trim());
-    const hasConflictNotices = (input.InstanceConstraintConflictNotices?.length ?? 0) > 0;
     const renderCurrent = (): string =>
         renderCanonContextDocument({
             keptConcepts, keptConceptIds, keptConceptById,
@@ -293,178 +428,53 @@ export function AssembleCanonContextPrompt(input: AssembleCanonContextPromptInpu
             contextUser: input.ContextUser,
         });
 
-    let remainingTotal = budget.MaxTotalItems;
-    let remainingConcepts = budget.MaxConcepts;
-    let remainingNotes = budget.MaxNotes;
-    let remainingChunks = budget.MaxSearchResults;
-    let remainingExamples = budget.MaxExamples;
-
-    const fitsCharBudget = (): boolean => budget.MaxTotalChars <= 0 || renderCurrent().length <= budget.MaxTotalChars;
-
-    const tryAddNotes = (pool: readonly MJAIAgentNoteEntity[], target: MJAIAgentNoteEntity[]): void => {
-        for (const note of pool) {
-            if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-            if (remainingNotes <= 0) { capsHit.add('maxNotes'); break; }
-            target.push(note);
-            if (!fitsCharBudget()) {
-                target.pop();
-                charsLimitHit = true;
-                capsHit.add('maxTotalChars');
-                continue;
-            }
-            remainingTotal--;
-            remainingNotes--;
-        }
+    const tracker: PromptBudgetTracker = {
+        remainingTotal: budget.MaxTotalItems, remainingConcepts: budget.MaxConcepts,
+        remainingNotes: budget.MaxNotes, remainingChunks: budget.MaxSearchResults,
+        remainingExamples: budget.MaxExamples, charsLimitHit: false,
+        maxTotalChars: budget.MaxTotalChars, capsHit: new Set<string>(), renderCurrent,
     };
 
-    const tryAddConcepts = (pool: readonly CanonResolvedConceptItem[]): void => {
-        for (const c of pool) {
-            if (keptConceptIds.Has(c.ConceptID)) continue;
-            if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-            if (remainingConcepts <= 0) { capsHit.add('maxConcepts'); break; }
-            keptConceptIds.Add(c.ConceptID);
-            keptConceptById.Set(c.ConceptID, c);
-            keptConcepts.push(c);
-            if (!fitsCharBudget()) {
-                keptConcepts.pop();
-                keptConceptIds.Delete(c.ConceptID);
-                keptConceptById.Delete(c.ConceptID);
-                charsLimitHit = true;
-                capsHit.add('maxTotalChars');
-                continue;
-            }
-            remainingTotal--;
-            remainingConcepts--;
-        }
-    };
-
-    const approvedConstraintConcepts = sortedConcepts.filter((c) => IsPersonApprovedConstraintConcept(c));
-    const approvedOtherConcepts = sortedConcepts.filter((c) => c.Status === 'Approved' && !IsPersonApprovedConstraintConcept(c));
-    const nonApprovedConcepts = sortedConcepts.filter((c) => c.Status !== 'Approved');
-
-    // Tier 1: Approved Constraints (canonical Constraint notes + person-approved Policy/Constraint concepts)
-    tryAddNotes(partitioned.ConstraintNotes, keptConstraintNotes);
-    tryAddConcepts(approvedConstraintConcepts);
-    // Tier 4: Approved Canon concepts & approved behavior rules
-    tryAddConcepts(approvedOtherConcepts);
-    tryAddNotes(partitioned.CanonicalBehaviorNotes, keptCanonicalBehaviorNotes);
-    // Tier 5: Provisional concepts & provisional notes
-    tryAddConcepts(nonApprovedConcepts);
-    tryAddNotes(partitioned.ProvisionalNotes, keptProvisionalNotes);
-    // Tier 6: Established notes, evidence chunks, few-shot examples
-    tryAddNotes(partitioned.EstablishedNotes, keptEstablishedNotes);
-
-    for (const chunk of input.EvidenceChunks) {
-        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-        if (remainingChunks <= 0) { capsHit.add('maxSearchResults'); break; }
-        keptChunks.push(chunk);
-        if (!fitsCharBudget()) { keptChunks.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
-        remainingTotal--;
-        remainingChunks--;
-    }
-
-    for (const example of input.Examples) {
-        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-        if (remainingExamples <= 0) { capsHit.add('maxExamples'); break; }
-        keptExamples.push(example);
-        if (!fitsCharBudget()) { keptExamples.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
-        remainingTotal--;
-        remainingExamples--;
-    }
-
-    // Finding 542: filter structural nodes (strictly non-concept, deduped) and admit whole nodes & edges under budget
-    const eligibleStructuralNodes: CanonStructuralNodeItem[] = [];
-    const seenStructKeys = new Set<string>();
-    for (const n of input.StructuralNodes ?? []) {
-        if (n.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) continue;
-        const dedup = `${n.EntityID ? NormalizeUUID(n.EntityID) : n.EntityName.trim().toLowerCase()}|${NormalizeUUID(n.RecordID)}`;
-        if (seenStructKeys.has(dedup)) continue;
-        seenStructKeys.add(dedup);
-        eligibleStructuralNodes.push(n);
-    }
-    for (const node of eligibleStructuralNodes) {
-        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-        keptStructuralNodes.push(node);
-        if (!fitsCharBudget()) { keptStructuralNodes.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
-        remainingTotal--;
-    }
-
-    const eligibleStructuralByKey = buildStructuralLookup(eligibleStructuralNodes);
-    const keptStructuralByKey = buildStructuralLookup(keptStructuralNodes);
-    const endpointStatus = (ref: GraphNodeRef, structMap: ReadonlyMap<string, CanonStructuralNodeItem>): { ok: boolean; isStructural: boolean } => {
-        if (ref.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) {
-            return { ok: keptConceptIds.Has(ref.RecordID), isStructural: false };
-        }
-        return { ok: Boolean(lookupStructuralRef(ref, structMap)), isStructural: true };
-    };
-
-    const eligibleStructuralEdges: CanonStructuralEdgeItem[] = [];
-    const seenEdgeIds = new Set<string>();
-    for (const edge of input.StructuralEdges ?? []) {
-        const edgeKey = edge.ID?.trim() || `${edge.TypeName}|${edge.Source.EntityName}|${NormalizeUUID(edge.Source.RecordID)}|${edge.Target.EntityName}|${NormalizeUUID(edge.Target.RecordID)}`;
-        if (seenEdgeIds.has(edgeKey)) continue;
-        const src = endpointStatus(edge.Source, eligibleStructuralByKey);
-        const tgt = endpointStatus(edge.Target, eligibleStructuralByKey);
-        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
-        seenEdgeIds.add(edgeKey);
-        eligibleStructuralEdges.push(edge);
-    }
-    for (const edge of eligibleStructuralEdges) {
-        const src = endpointStatus(edge.Source, keptStructuralByKey);
-        const tgt = endpointStatus(edge.Target, keptStructuralByKey);
-        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
-        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
-        keptStructuralEdges.push(edge);
-        if (!fitsCharBudget()) { keptStructuralEdges.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
-        remainingTotal--;
-    }
+    // Tier 1 (Constraints) -> Tier 4 (Approved) -> Tier 5 (Provisional) -> Tier 6 (Established, RAG, Examples, Structure)
+    admitNotesPool(partitioned.ConstraintNotes, keptConstraintNotes, tracker);
+    admitConceptsPool(sortedConcepts.filter((c) => IsPersonApprovedConstraintConcept(c)), keptConcepts, keptConceptIds, keptConceptById, tracker);
+    admitConceptsPool(sortedConcepts.filter((c) => c.Status === 'Approved' && !IsPersonApprovedConstraintConcept(c)), keptConcepts, keptConceptIds, keptConceptById, tracker);
+    admitNotesPool(partitioned.CanonicalBehaviorNotes, keptCanonicalBehaviorNotes, tracker);
+    admitConceptsPool(sortedConcepts.filter((c) => c.Status !== 'Approved'), keptConcepts, keptConceptIds, keptConceptById, tracker);
+    admitNotesPool(partitioned.ProvisionalNotes, keptProvisionalNotes, tracker);
+    admitNotesPool(partitioned.EstablishedNotes, keptEstablishedNotes, tracker);
+    admitChunksAndExamples(input.EvidenceChunks, input.Examples, keptChunks, keptExamples, tracker);
+    const structuralCounts = admitStructuralSubgraphUnderBudget(
+        input.StructuralNodes, input.StructuralEdges, keptConceptIds, keptStructuralNodes, keptStructuralEdges, tracker,
+    );
 
     const uniqueInputConceptIds = new UUIDSet(sortedConcepts.map((c) => c.ConceptID));
     const droppedConcepts = Math.max(0, uniqueInputConceptIds.Size - keptConcepts.length);
-    const totalNotesInput =
-        partitioned.ConstraintNotes.length + partitioned.CanonicalBehaviorNotes.length +
-        partitioned.ProvisionalNotes.length + partitioned.EstablishedNotes.length;
-    const totalNotesKept =
-        keptConstraintNotes.length + keptCanonicalBehaviorNotes.length +
-        keptProvisionalNotes.length + keptEstablishedNotes.length;
+    const totalNotesInput = partitioned.ConstraintNotes.length + partitioned.CanonicalBehaviorNotes.length + partitioned.ProvisionalNotes.length + partitioned.EstablishedNotes.length;
+    const totalNotesKept = keptConstraintNotes.length + keptCanonicalBehaviorNotes.length + keptProvisionalNotes.length + keptEstablishedNotes.length;
     const droppedNotes = Math.max(0, totalNotesInput - totalNotesKept);
     const droppedChunks = Math.max(0, input.EvidenceChunks.length - keptChunks.length);
     const droppedExamples = Math.max(0, input.Examples.length - keptExamples.length);
-    const droppedStructuralItems =
-        Math.max(0, eligibleStructuralNodes.length - keptStructuralNodes.length) +
-        Math.max(0, eligibleStructuralEdges.length - keptStructuralEdges.length);
-    const itemsDroppedForBudget = droppedConcepts + droppedNotes + droppedChunks + droppedExamples + droppedStructuralItems;
-
+    const droppedStructuralItems = Math.max(0, structuralCounts.EligibleNodes - keptStructuralNodes.length) + Math.max(0, structuralCounts.EligibleEdges - keptStructuralEdges.length);
     const hasAnything =
         keptConcepts.length > 0 || totalNotesKept > 0 || keptChunks.length > 0 || keptExamples.length > 0 ||
-        keptStructuralNodes.length > 0 || keptStructuralEdges.length > 0 || hasInstanceBlock || hasConflictNotices;
+        keptStructuralNodes.length > 0 || keptStructuralEdges.length > 0 ||
+        Boolean(input.InstanceInstructionsBlock?.trim()) || (input.InstanceConstraintConflictNotices?.length ?? 0) > 0;
     const promptText = hasAnything ? renderCurrent() : '';
 
     return {
-        PromptText: promptText,
-        Concepts: keptConcepts,
-        ConstraintNotes: keptConstraintNotes,
-        CanonicalBehaviorNotes: keptCanonicalBehaviorNotes,
-        ProvisionalNotes: keptProvisionalNotes,
-        EstablishedNotes: keptEstablishedNotes,
-        Examples: keptExamples,
-        EvidenceChunks: keptChunks,
-        StructuralNodes: keptStructuralNodes,
-        StructuralEdges: keptStructuralEdges,
+        PromptText: promptText, Concepts: keptConcepts,
+        ConstraintNotes: keptConstraintNotes, CanonicalBehaviorNotes: keptCanonicalBehaviorNotes,
+        ProvisionalNotes: keptProvisionalNotes, EstablishedNotes: keptEstablishedNotes,
+        Examples: keptExamples, EvidenceChunks: keptChunks,
+        StructuralNodes: keptStructuralNodes, StructuralEdges: keptStructuralEdges,
         BudgetStats: {
-            TotalItems:
-                keptConcepts.length + totalNotesKept + keptChunks.length + keptExamples.length +
-                keptStructuralNodes.length + keptStructuralEdges.length,
-            TotalChars: promptText.length,
-            DroppedConcepts: droppedConcepts,
-            DroppedNotes: droppedNotes,
-            DroppedExamples: droppedExamples,
-            DroppedChunks: droppedChunks,
-            DroppedStructuralItems: droppedStructuralItems,
+            TotalItems: keptConcepts.length + totalNotesKept + keptChunks.length + keptExamples.length + keptStructuralNodes.length + keptStructuralEdges.length,
+            TotalChars: promptText.length, DroppedConcepts: droppedConcepts, DroppedNotes: droppedNotes,
+            DroppedExamples: droppedExamples, DroppedChunks: droppedChunks, DroppedStructuralItems: droppedStructuralItems,
             DuplicateConceptsCollapsed: input.DuplicateConceptsCollapsed,
-            ItemsDroppedForBudget: itemsDroppedForBudget,
-            CharsLimitHit: charsLimitHit,
-            CapsHit: Array.from(capsHit),
+            ItemsDroppedForBudget: droppedConcepts + droppedNotes + droppedChunks + droppedExamples + droppedStructuralItems,
+            CharsLimitHit: tracker.charsLimitHit, CapsHit: Array.from(tracker.capsHit),
         },
     };
 }

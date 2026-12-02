@@ -297,6 +297,9 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
+                if (params.EntityName === 'MJ: AI Agent Requests') {
+                    return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             GetEntityObject: async (entityName: string) => {
@@ -640,6 +643,9 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             RunView: async (params: RunViewParams) => {
                 if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                     return { Success: true, Results: [proposalState], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: AI Agent Requests') {
+                    return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
@@ -1028,6 +1034,9 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 RunView: async (params: RunViewParams) => {
                     if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                         return { Success: true, Results: [activeProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Requests') {
+                        return { Success: true, Results: [{ ID: REQUEST_ID, Status: 'Rejected' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                     }
                     if (params.EntityName === 'MJ: Users' && String(params.ExtraFilter).includes(APPROVER_ID)) {
                         return { Success: true, Results: [{ ID: APPROVER_ID, Name: 'Graph Steward', Email: 'steward@test.local', Type: 'User', IsActive: true }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };

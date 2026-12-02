@@ -17,9 +17,9 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    CanonicalizeUndirectedEdgeEndpoints,
     DetachProposalReferencesForGraphTarget,
     EvaluateAuthorizationChecks,
-    FormatGraphNodeKey,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     GraphEngine,
@@ -83,47 +83,6 @@ export interface GraphEdgeValidationInput {
     readonly SourceRecordID: string | null | undefined;
     readonly TargetEntityID: string | null | undefined;
     readonly TargetRecordID: string | null | undefined;
-}
-
-/**
- * Normalized endpoints for an undirected edge (lower `<entityID>|<recordID>` node key first).
- */
-export interface CanonicalGraphEdgeEndpoints {
-    readonly SourceEntityID: string;
-    readonly SourceRecordID: string;
-    readonly TargetEntityID: string;
-    readonly TargetRecordID: string;
-    readonly Swapped: boolean;
-}
-
-/**
- * Canonicalize endpoints for an undirected edge (`IsDirected === false`) so the lower
- * `<entityID>|<recordID>` key always occupies the `Source*` columns.
- */
-export function CanonicalizeUndirectedEdgeEndpoints(
-    sourceEntityID: string,
-    sourceRecordID: string,
-    targetEntityID: string,
-    targetRecordID: string,
-): CanonicalGraphEdgeEndpoints {
-    const sourceKey = FormatGraphNodeKey(sourceEntityID, sourceRecordID);
-    const targetKey = FormatGraphNodeKey(targetEntityID, targetRecordID);
-    if (sourceKey > targetKey) {
-        return {
-            SourceEntityID: targetEntityID,
-            SourceRecordID: targetRecordID,
-            TargetEntityID: sourceEntityID,
-            TargetRecordID: sourceRecordID,
-            Swapped: true,
-        };
-    }
-    return {
-        SourceEntityID: sourceEntityID,
-        SourceRecordID: sourceRecordID,
-        TargetEntityID: targetEntityID,
-        TargetRecordID: targetRecordID,
-        Swapped: false,
-    };
 }
 
 /**
