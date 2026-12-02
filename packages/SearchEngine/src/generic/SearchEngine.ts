@@ -26,6 +26,7 @@ import {
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
+    SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY,
     GraphEngine,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -370,6 +371,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     /** Resolve the metadata provider via SearchEngineBase (which extends BaseEngine and tracks ProviderToUse). */
     protected get ProviderToUse(): IMetadataProvider {
         return this.Base.ProviderToUse;
+    }
+
+    /**
+     * Checks whether `MJ: Search Scope Graphs` failed to load for this engine's provider (Findings 406 & 436).
+     * Prefers the per-provider method `IsScopeGraphsLoadFailed(provider)` and falls back to the boolean getter
+     * only for minimal test stubs of `SearchEngineBase`.
+     */
+    private isScopeGraphsLoadFailed(): boolean {
+        return typeof this.Base.IsScopeGraphsLoadFailed === 'function'
+            ? this.Base.IsScopeGraphsLoadFailed(this.ProviderToUse)
+            : Boolean(this.Base.ScopeGraphsLoadFailed);
     }
 
     /**
@@ -1473,7 +1485,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // lane makes the scope unreachable rather than "reachable through the others".
         const bound = this.judgeScopeBound(bundle, lanes, false);
         diagnostics.push(...bound.Diagnostics);
-        if (this.Base.ScopeGraphsLoadFailed) {
+        if (this.isScopeGraphsLoadFailed()) {
             diagnostics.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
         } else if (this.usesLegacyGraphNamesFallback(bundle)) {
             diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
@@ -1509,15 +1521,20 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (bundle.Scope.IsGlobal) return this.judgeGlobalScopeBound(lanes, isPreview);
         const runnable = this.runnableScopeProviders(bundle, isPreview);
         const serving = this.providersWithAnActiveLane(runnable, lanes);
-        const skipped = lanes.filter((l) => l.Status === 'Skipped');
+        // Finding 433: a readable-but-inactive/unavailable graph lane is informational on ExplainScope
+        // and does NOT cause the real search to refuse the scope's healthy vector/entity lanes.
+        // Only genuinely unusable/misconfigured skipped lanes refuse the scope.
+        const refused = lanes.filter(
+            (l) => l.Status === 'Skipped' && !(l.Kind === 'Graph' && l.Reason === UNAVAILABLE_GRAPH_LANE_REASON),
+        );
         const diagnostics: string[] = [];
         if (bundle.Providers.length === 0) diagnostics.push(NO_PROVIDER_ROWS_DIAGNOSTIC);
         else if (runnable.length === 0) diagnostics.push(noRunnableProviderDiagnostic(isPreview));
         if (lanes.length === 0) diagnostics.push(NO_LANES_DIAGNOSTIC);
-        if (skipped.length > 0) diagnostics.push(refusedLanesDiagnostic(skipped));
+        if (refused.length > 0) diagnostics.push(refusedLanesDiagnostic(refused));
         const hasActiveLane = lanes.some((l) => l.Status === 'Active');
         if (runnable.length > 0 && hasActiveLane && serving.length === 0) diagnostics.push(noProviderReadsALaneDiagnostic(runnable, lanes));
-        const canRetrieve = serving.length > 0 && skipped.length === 0;
+        const canRetrieve = serving.length > 0 && refused.length === 0;
         return { CanRetrieve: canRetrieve, Unbounded: false, Diagnostics: diagnostics, Providers: canRetrieve ? serving : [] };
     }
 
@@ -1687,6 +1704,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         problems: LaneProblemCollector,
         contextUser: UserInfo,
         audienceReaders?: readonly UserInfo[],
+        mode: 'explain' | 'search' = 'explain',
     ): Promise<LaneExplanation[]> {
         const lanes: LaneExplanation[] = [];
 
@@ -1736,6 +1754,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             problems,
             contextUser,
             audienceReaders,
+            undefined,
+            mode,
         );
         lanes.push(...graphLanes);
 
@@ -1743,11 +1763,30 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     }
 
     /**
+     * Ensures `GraphEngine.Instance` is configured before synchronous `GetGraph` / `Graphs`
+     * lookups (Finding 433). Never throws: a configuration error is logged and the caller
+     * proceeds fail-closed against whatever graph state is available.
+     */
+    private async ensureGraphEngineLoaded(contextUser: UserInfo): Promise<void> {
+        if (GraphEngine.Instance.Loaded) {
+            return;
+        }
+        try {
+            await GraphEngine.Instance.Config(false, contextUser, this.ProviderToUse);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine: failed configuring GraphEngine before resolving scope graphs: ${msg}`);
+        }
+    }
+
+    /**
      * Builds `Graph` lane explanations filtered by `CanUserReadGraph` across `[contextUser, ...audienceReaders]`
-     * (Findings 403 & 409):
+     * (Findings 403, 409, & 433):
      * - Unreadable graphs are OMITTED completely (no name, no ID, no count — identical to missing).
-     * - Readable graphs that are inactive or deleted are marked `Status: 'Skipped'` with a neutral
-     *   reason (`'graph is unavailable for search'`) that does not disclose whether the graph exists.
+     * - On `explain`: readable graphs that are inactive or deleted are marked `Status: 'Skipped'` with
+     *   a neutral reason (`'graph is unavailable for search'`) that does not disclose whether the graph exists.
+     * - On `search`: unavailable/inactive graphs are DROPPED instead of emitted as `Status: 'Skipped'`
+     *   so an archived/inactive graph does not stop the scope's healthy vector/entity lanes (Finding 433).
      */
     private async buildAuthorizedGraphLaneExplanations(
         bundle: ScopeBundle,
@@ -1756,13 +1795,19 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         contextUser: UserInfo,
         audienceReaders?: readonly UserInfo[],
         forcedSkipReason?: string,
+        mode: 'explain' | 'search' = 'explain',
     ): Promise<LaneExplanation[]> {
-        if (this.Base.ScopeGraphsLoadFailed) {
+        if (this.isScopeGraphsLoadFailed()) {
             return [];
         }
+        const graphRows = bundle.Graphs ?? [];
+        const hasGraphCandidates = graphRows.length > 0 || (constraints.Graphs != null && constraints.Graphs.length > 0);
+        if (!hasGraphCandidates) {
+            return [];
+        }
+        await this.ensureGraphEngineLoaded(contextUser);
         const principals = this.collectPrincipals(contextUser, audienceReaders);
         const lanes: LaneExplanation[] = [];
-        const graphRows = bundle.Graphs ?? [];
         if (graphRows.length > 0) {
             for (const row of graphRows) {
                 const readable = await this.canAllPrincipalsReadGraph(principals, row.GraphID);
@@ -1771,8 +1816,13 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 }
                 const graphRecord = GraphEngine.Instance.GetGraph(row.GraphID);
                 const isActive = graphRecord != null && graphRecord.Status === 'Active';
-                const graphLabel = this.lookupGraphName(row.GraphID, row.Graph);
                 const problemReason = forcedSkipReason ?? problems.get(row.ID);
+                if (!isActive && !problemReason && mode === 'search') {
+                    // Finding 433: drop unavailable/inactive graph lanes on the search path so they
+                    // do not stop healthy vector/entity lanes in the same scope.
+                    continue;
+                }
+                const graphLabel = this.lookupGraphName(row.GraphID, row.Graph);
                 const status: 'Active' | 'Skipped' = problemReason || !isActive ? 'Skipped' : 'Active';
                 const reason = problemReason ?? (!isActive ? UNAVAILABLE_GRAPH_LANE_REASON : undefined);
                 lanes.push({
@@ -1801,6 +1851,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     continue; // Finding 403: omit unreadable graph completely
                 }
                 const isActive = graphRecord.Status === 'Active';
+                if (!isActive && !forcedSkipReason && mode === 'search') {
+                    continue;
+                }
                 const status: 'Active' | 'Skipped' = forcedSkipReason || !isActive ? 'Skipped' : 'Active';
                 const reason = forcedSkipReason ?? (!isActive ? UNAVAILABLE_GRAPH_LANE_REASON : undefined);
                 lanes.push({
@@ -1858,8 +1911,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     ): Promise<LaneExplanation[]> {
         const problems: LaneProblemCollector = new Map();
         try {
+            if (!this.isScopeGraphsLoadFailed() && ((bundle.Graphs ?? []).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+                await this.ensureGraphEngineLoaded(contextUser);
+            }
             const constraints = this.buildScopeConstraints(bundle, effectiveContext, problems);
-            return await this.buildLaneExplanations(bundle, constraints, problems, contextUser, audienceReaders);
+            return await this.buildLaneExplanations(bundle, constraints, problems, contextUser, audienceReaders, 'explain');
         } catch (e) {
             // buildScopeConstraints should not throw with a collector present, but a template
             // renderer can still fail for reasons the guards do not model.
@@ -2082,21 +2138,25 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);
         }
         const effectiveContext = dimensionResult.Context;
+        if (!this.isScopeGraphsLoadFailed() && ((bundle.Graphs ?? []).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+            await this.ensureGraphEngineLoaded(contextUser);
+        }
         const constraints = this.buildScopeConstraints(bundle, effectiveContext);
         const perProviderQueryTransforms = constraints.QueryTransforms ?? {};
 
         // Capture the decision for the audit log, REUSING the constraints just built rather
         // than re-rendering every template a second time. Finding 403: Graph lanes are filtered
         // by CanUserReadGraph across caller + audience so ScopeDecisionJSON never discloses
-        // unreadable graphs.
-        const lanes = await this.buildLaneExplanations(bundle, constraints, new Map(), contextUser, audienceReaders);
+        // unreadable graphs. Finding 433: pass mode='search' so unavailable/inactive graph lanes
+        // are dropped rather than causing judgeScopeBound to stop healthy vector/entity lanes.
+        const lanes = await this.buildLaneExplanations(bundle, constraints, new Map(), contextUser, audienceReaders, 'search');
         // The same judgement the dry run makes, so both produce the same verdict and the same prose —
         // an auditor reading a log row should not have to know which path wrote it. Its `Providers` are the ones
         // this search calls: listed by an enabled row, configured, available (preview-capable for a preview), and
         // reading a lane kind this scope configures.
         const bound = this.judgeScopeBound(bundle, lanes, isPreview);
         const extraDiagnostics: string[] = [];
-        if (this.Base.ScopeGraphsLoadFailed) {
+        if (this.isScopeGraphsLoadFailed()) {
             extraDiagnostics.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
             scopeNotices.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
         }
@@ -2527,15 +2587,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
     /**
      * Build `ScopeGraphConstraint[]` from governed `MJ: Search Scope Graphs` rows (D8 / U4).
-     * Finding 406: if `MJ: Search Scope Graphs` failed to load (`ScopeGraphsLoadFailed`), fail
+     * Finding 406 / 436: if `MJ: Search Scope Graphs` failed to load (`IsScopeGraphsLoadFailed`), fail
      * closed by returning `[]` and NEVER falling back to legacy `ScopeConfig.graphNames`.
+     * Finding 432: if `ScopeConfig.hasGovernedGraphRows === true`, NEVER fall back to legacy
+     * `ScopeConfig.graphNames` even if `bundle.Graphs` is empty (e.g. after deleting the last governed row).
      * Otherwise fall back to legacy `ScopeConfig.graphNames` ONLY when no governed rows exist.
      */
     private buildGraphConstraints(
         bundle: ScopeBundle,
         scopeConfig: Record<string, unknown> | null,
     ): ScopeGraphConstraint[] {
-        if (this.Base.ScopeGraphsLoadFailed) {
+        if (this.isScopeGraphsLoadFailed()) {
             return [];
         }
         const governedRows = bundle.Graphs ?? [];
@@ -2549,6 +2611,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     Priority: row.Priority,
                     MaxResults: typeof row.MaxResults === 'number' && row.MaxResults > 0 ? row.MaxResults : undefined,
                 }));
+        }
+        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            return [];
         }
         const legacyNames = scopeConfig?.['graphNames'];
         if (Array.isArray(legacyNames)) {
@@ -2565,16 +2630,23 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     }
 
     private usesLegacyGraphNamesFallback(bundle: ScopeBundle): boolean {
-        if (this.Base.ScopeGraphsLoadFailed || (bundle.Graphs ?? []).length > 0) {
+        if (this.isScopeGraphsLoadFailed() || (bundle.Graphs ?? []).length > 0) {
             return false;
         }
         const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
+        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            return false;
+        }
         const legacyNames = scopeConfig?.['graphNames'];
         return Array.isArray(legacyNames) && legacyNames.some((g): g is string => typeof g === 'string' && g.trim().length > 0);
     }
 
     private lookupGraphName(graphID: string, rowGraphName?: string | null): string {
         if (graphID) {
+            const active = GraphEngine.Instance.GetGraph(graphID);
+            if (active?.Name) {
+                return active.Name;
+            }
             const cached = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
             if (cached?.Name) {
                 return cached.Name;
@@ -2664,6 +2736,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             if (sourceGraphPairs.length === 0) {
                 return [];
             }
+            await this.ensureGraphEngineLoaded(contextUser);
             const graphNamesById = new Map<string, string>();
             const readableGraphIds = new UUIDSet();
             const principals = this.collectPrincipals(contextUser, audienceReaders);

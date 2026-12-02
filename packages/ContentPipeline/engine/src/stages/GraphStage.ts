@@ -197,8 +197,10 @@ export interface IGraphOverlayStore {
     IsGraphReadableByEveryContentReader?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional cached check of whether every content reader AND every target graph reader may read `sourceGraphID` (Finding 124, D60). */
     IsGraphReadableByAllTargetGraphReaders?(sourceGraphID: string, targetGraphIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
-    /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131). */
+    /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131/420). */
     CanUserWriteGraph?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
+    /** Optional per-run tracking reset called at the start and end of each `GraphStage.Run` (Finding 418). */
+    ResetRunTracking?(): void;
     /** Optional loader for `GraphStage`'s isolated per-item state (`MJ: Content Item Attributes`, finding 116). */
     LoadGraphItemState?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<GraphItemState>;
     /** Optional writer marking `GraphOverlay:State = 'Complete'` and clearing Graph retry attributes (finding 116). */
@@ -340,6 +342,24 @@ export class GraphStage extends BasePipelineStage {
         const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const { explicitGraphID, typeConfig, sourceConfig } = await LoadGraphSourceConfiguration(sourceID, context);
         const store = this.resolveStore(context);
+        // Finding 418: per-run tracking sets on provider-cached EntityGraphOverlayStore must never persist across runs.
+        store?.ResetRunTracking?.();
+        try {
+            return await this.runWithStore(record, context, sourceID, explicitGraphID, typeConfig, sourceConfig, store);
+        } finally {
+            store?.ResetRunTracking?.();
+        }
+    }
+
+    private async runWithStore(
+        record: WorkingRecord,
+        context: StageContext,
+        sourceID: string | null,
+        explicitGraphID: string | null,
+        typeConfig: StageContext['Configuration'] | undefined,
+        sourceConfig: StageContext['Configuration'] | undefined,
+        store: IGraphOverlayStore | null,
+    ): Promise<StageOutcome> {
 
         // Finding 141, 155 & 174: validate persisted ContentSource.Configuration (including raw malformed JSON)
         // via context.Provider rather than global KnowledgeHubMetadataEngine.Instance, logging at one level only.

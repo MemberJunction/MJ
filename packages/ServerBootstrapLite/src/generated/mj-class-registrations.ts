@@ -1302,7 +1302,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (114 classes)
+// @memberjunction/core-entities-server (117 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1312,8 +1312,11 @@ import {
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
@@ -2746,15 +2749,18 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
+    MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
-    MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJAIAgentModalityEntityServer,
+    MJAIAgentNoteEntityServer,
+    MJAIAgentPersonaEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
@@ -2952,13 +2958,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GetRecordsAction,
     GetRoutineRunResultsAction,
     GetSignatureStatusAction,
-    GetSkillDetailsAction,
-    GetStockPriceAction,
-    GetUploadUrlAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GetSkillDetailsAction,
+    GetStockPriceAction,
+    GetUploadUrlAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
     GitHubAddCommentAction,
@@ -3151,7 +3157,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1375;
+export const CLASS_REGISTRATIONS_COUNT = 1378;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

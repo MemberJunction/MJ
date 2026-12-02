@@ -16,10 +16,12 @@ import {
     ComputeGraphRRFScore,
     FormatGraphNodeBreadcrumb,
     GetRegisteredGraphExpansionService,
+    GraphEngine,
+    SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY,
     type GraphExpandedNode,
     type IGraphExpansionService,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
 import { ScopeConstraints, ScopeGraphConstraint, SearchFilters, SearchResultItem, SearchSource } from './search.types';
 import type { LaneKind } from './ScopeExplanation';
@@ -119,6 +121,16 @@ export class GraphSearchProvider extends BaseSearchProvider {
         if (graphRefs !== undefined && graphRefs.length === 0) {
             return [];
         }
+        // Finding 433: ensure GraphEngine is configured before GetGraph / ResolveReadableActiveGraphs
+        // so live graph names and active-graph status are available on the very first search.
+        if (this.Provider && !GraphEngine.Instance.Loaded) {
+            try {
+                await GraphEngine.Instance.Config(false, contextUser, this.Provider);
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphSearchProvider.Search: failed configuring GraphEngine: ${msg}`);
+            }
+        }
         const minWeight = Math.min(1, this.resolveNumericOption(scopeConstraints, 'minWeight', this.minWeight));
         const effectiveTopK = this.resolveEffectiveTopK(topK, scopeConstraints);
         try {
@@ -180,6 +192,10 @@ export class GraphSearchProvider extends BaseSearchProvider {
                 .map((g) => (g.GraphID && g.GraphID.trim().length > 0 ? g.GraphID.trim() : (g.GraphName ?? '').trim()))
                 .filter((idOrName) => idOrName.length > 0);
         }
+        // Finding 432: once a scope has ever had governed rows, NEVER fall back to legacy graphNames.
+        if (scopeConstraints?.ScopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            return [];
+        }
         // Legacy fallback when a caller supplies `ScopeConfig.graphNames` directly without `Graphs`.
         const scopedGraphs = scopeConstraints?.ScopeConfig?.['graphNames'];
         if (Array.isArray(scopedGraphs)) {
@@ -233,8 +249,8 @@ export class GraphSearchProvider extends BaseSearchProvider {
         }
         ranked.sort((a, b) => b.Item.Score - a.Item.Score || (a.NodeID < b.NodeID ? -1 : a.NodeID > b.NodeID ? 1 : 0));
 
-        // Finding 407: enforce each bound graph's MaxResults PER GRAPH in ranking, and record a
-        // notice whenever a per-graph cap removes hits.
+        // Finding 407 & 434: enforce each bound graph's MaxResults PER GRAPH in ranking, and record a
+        // notice using the LIVE graph name whenever a per-graph cap removes hits.
         const capByGraphId = new Map<string, { Cap: number; Label: string; Key: string }>();
         const capByGraphName = new Map<string, { Cap: number; Label: string; Key: string }>();
         for (const g of scopeConstraints?.Graphs ?? []) {
@@ -243,19 +259,26 @@ export class GraphSearchProvider extends BaseSearchProvider {
             }
             const cap = Math.floor(g.MaxResults);
             const idKey = g.GraphID?.trim() ? NormalizeUUID(g.GraphID.trim()) : '';
-            const nameKey = g.GraphName?.trim().toLowerCase() ?? '';
-            const label = g.GraphName?.trim() || g.GraphID.trim();
-            const entry = { Cap: cap, Label: label, Key: idKey || nameKey };
+            const label = this.resolveLiveGraphName(g.GraphID ?? '', g.GraphName);
+            const liveNameKey = label.trim().toLowerCase();
+            const constraintNameKey = g.GraphName?.trim().toLowerCase() ?? '';
+            const entry = { Cap: cap, Label: label, Key: idKey || liveNameKey };
             if (idKey) {
                 const prev = capByGraphId.get(idKey);
                 if (!prev || cap < prev.Cap) {
                     capByGraphId.set(idKey, entry);
                 }
             }
-            if (nameKey) {
-                const prev = capByGraphName.get(nameKey);
+            if (liveNameKey) {
+                const prev = capByGraphName.get(liveNameKey);
                 if (!prev || cap < prev.Cap) {
-                    capByGraphName.set(nameKey, entry);
+                    capByGraphName.set(liveNameKey, entry);
+                }
+            }
+            if (constraintNameKey && constraintNameKey !== liveNameKey) {
+                const prev = capByGraphName.get(constraintNameKey);
+                if (!prev || cap < prev.Cap) {
+                    capByGraphName.set(constraintNameKey, entry);
                 }
             }
         }
@@ -306,6 +329,26 @@ export class GraphSearchProvider extends BaseSearchProvider {
         }
 
         return selected;
+    }
+
+    /**
+     * Resolves the live display name for a graph ID from `GraphEngine.Instance` (Finding 434),
+     * checking active graphs via `GetGraph(graphID)` first, then all cached `Graphs` by ID,
+     * falling back to `fallbackName` and finally `graphID`.
+     */
+    private resolveLiveGraphName(graphID: string, fallbackName?: string): string {
+        const trimmedId = graphID.trim();
+        if (trimmedId) {
+            const active = GraphEngine.Instance.GetGraph(trimmedId);
+            if (active?.Name?.trim()) {
+                return active.Name.trim();
+            }
+            const cached = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, trimmedId));
+            if (cached?.Name?.trim()) {
+                return cached.Name.trim();
+            }
+        }
+        return fallbackName?.trim() || trimmedId;
     }
 
     private toResultItem(node: GraphExpandedNode): SearchResultItem {

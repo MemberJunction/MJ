@@ -666,7 +666,7 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (errors.length === 0 && this.endpointsDirty()) {
             const initialProv = { IsSaved: this.IsSaved, GraphID: this.GraphID, EdgeTypeName: edgeType?.Name, Origin: this.Origin, Status: this.Status, SourceEntityID: this.SourceEntityID, SourceRecordID: this.SourceRecordID };
             const useInitialProv = IsInitialPipelineProvenanceEdge(initialProv, provider, this.ContextCurrentUser);
-            if (useInitialProv) { errors.push(...(await CheckInitialPipelineProvenanceSource(initialProv, provider))); }
+            if (useInitialProv) { errors.push(...(await CheckInitialPipelineProvenanceSource(initialProv, provider, this.ContextCurrentUser))); }
             errors.push(...(await CheckGraphEdgeEndpointsExist({ SourceEntityID: useInitialProv ? null : this.SourceEntityID, SourceRecordID: useInitialProv ? null : this.SourceRecordID, TargetEntityID: this.TargetEntityID, TargetRecordID: this.TargetRecordID }, provider, this.ContextCurrentUser)));
         }
 

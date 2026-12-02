@@ -34,6 +34,7 @@ import {
 } from '@memberjunction/core-entities';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
+import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
 import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 
@@ -619,9 +620,13 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             !isDeprecating &&
             this.Status !== 'Deprecated' &&
             this.hasVectorSyncRelevantChanges();
+        const wasNewRecord = !this.IsSaved;
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
+            if (wasNewRecord && !options?.ReplayOnly && this.Origin === 'Inferred' && this.Status === 'Proposed') {
+                RecordInitialProvenanceConceptCreation(this.ID, this.ContextCurrentUser);
+            }
             if (isDeprecating) {
                 await this.invokeVectorDeleteHook(this.ID, this.GraphID);
             } else if (shouldSyncVector) {

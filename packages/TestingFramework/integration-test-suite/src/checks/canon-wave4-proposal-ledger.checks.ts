@@ -1,36 +1,40 @@
 /**
  * @fileoverview Integration check bundle `'canon-wave4-proposal-ledger'` (`IT213`) — Real-database
- * deterministic verification for Canon Factory Run Wave 4 Slice 4.2, D43, D68, and Frozen Test #8:
+ * deterministic verification for Canon Factory Run Wave 4 Slice 4.2, D43, D68, Frozen Test #8,
+ * and Review 2 Findings 412–426:
  *
  * - `W4L1`: Every proposer writes `Proposed` rows through `MJ: AI Agent Learning Cycle Proposals`
- *   with exclusive-arc `Proposal Sources` linked back from the graph concept/edge (`AppliedGraphConceptID`
- *   / `AppliedGraphEdgeID`), and obeys Frozen Test #8 (no proposer writes `Approved` rows, and no
- *   proposer writes at all unless asked to).
+ *   with exclusive-arc `Proposal Sources` and unassigned neutral review requests (`RequestForUserID = null`,
+ *   no hidden concept names in request text) in the same transaction; obeys Frozen Test #8 (no
+ *   `Approved` writes, unconditional `Propose Canon Domains` dry-run writes 0 concepts/edges/ledger rows);
+ *   and enforces A36 (`Use` required with plain refusal for `Read`-only user, while `Use` user ingests
+ *   a section with concept-to-concept edges and `SourcedFrom` written first).
  * - `W4L2`: `MJAIAgentRequestEntityServer` + `LearningCycleProposalMaterializer` settle answered
- *   `Learning Cycle Proposal Approval` requests synchronously — `Rejected` leaves the linked graph
- *   concept `Rejected` (D68), `Approved` promotes with D42 server stamps + steward edits, and
- *   settling NEVER wakes or re-runs any agent (`ResumingAgentRunID == null`, zero `AgentWake` routines).
- * - `W4L3`: D43 — when an `Approved` concept in a Canon graph loses its last `SourcedFrom` chunk
- *   via `GraphEvidenceRetractor.RetractChunks`, the evidence edge is removed, the concept is KEPT
- *   (`Approved`), and in the same transaction a `'Source Retraction'` proposal + non-waking
- *   `Canon Source Retraction Review` request is raised; answering `attach_source` keeps it `Approved`.
+ *   `Learning Cycle Proposal Approval` requests synchronously as a restricted steward holding per-graph
+ *   `Approve` (NOT the proposer, wrapped in `RunInClientCrudBoundary`): refuses proposer self-settlement,
+ *   refuses non-client/agent settlement, `Rejected` marks linked concept `Rejected` (D68), `Approved`
+ *   promotes concept + its `Proposed` `SourcedFrom` edges (A35) with D42 server stamps + steward edits,
+ *   and NEVER wakes or re-runs any agent.
+ * - `W4L3`: D43 end-to-end — `EntityGraphOverlayStore` -> restricted steward approves -> retract
+ *   replaces zero-source deletion with keeping the `Approved` Canon concept + raising 1 neutral
+ *   `Source Retraction` review request -> re-retract as restricted user keeps 1 review request total ->
+ *   `attach_source` refused without a live `SourcedFrom` edge and succeeds once replacement source is attached.
  *
  * @module @memberjunction/integration-test-suite
  */
 
-import { BaseEntity, CompositeKey, RunView, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
-    CreateProposalReviewRequest,
     FindProposalsForGraphConcept,
     FindProposalsForGraphEdge,
     GraphEngine,
-    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     LoadGraphEdgeProviders,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
+    RaiseCanonSourceRetractionReview,
     SaveDomainProposals,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
@@ -57,73 +61,83 @@ interface LookupIDs {
     CanonGraphTypeID: string;
     TermConceptTypeID: string;
     SourcedFromEdgeTypeID: string;
+    RelatedToEdgeTypeName: string;
     ConceptsEntityID: string;
     ChunksEntityID: string;
     ContentTypeID: string;
     ContentSourceTypeID: string;
     ContentFileTypeID: string;
     DeveloperRoleID: string;
+    UIRoleID: string;
 }
 
 async function resolveLookups(ctx: Parameters<NamedCheck['Fn']>[0]): Promise<LookupIDs> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const [graphTypes, conceptTypes, edgeTypes, contentTypes, sourceTypes, fileTypes, roles] = await rv.RunViews(
+    const [graphTypes, conceptTypes, sourcedFromTypes, conceptEdgeTypes, contentTypes, sourceTypes, fileTypes, roles] = await rv.RunViews(
         [
             { EntityName: 'MJ: Graph Types', Fields: ['ID', 'Name', 'IsCanon'], ExtraFilter: '[IsCanon] = 1', MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Graph Concept Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] = 'Term'", MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] = 'SourcedFrom'", MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Related To', 'RelatedTo', 'Broader Than', 'BroaderThan')", MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Content Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Content Source Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
             { EntityName: 'MJ: Content File Types', Fields: ['ID'], MaxRows: 1, ResultType: 'simple' },
-            { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: "[Name] = 'Developer'", MaxRows: 1, ResultType: 'simple' },
+            { EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ExtraFilter: "[Name] IN ('Developer', 'UI')", ResultType: 'simple' },
         ],
         ctx.User,
     );
     const canonGraphTypeID = (graphTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
     const termConceptTypeID = (conceptTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
-    const sourcedFromEdgeTypeID = (edgeTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
+    const sourcedFromEdgeTypeID = (sourcedFromTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
+    const relatedToEdgeTypeName = (conceptEdgeTypes.Results?.[0] as { Name?: string } | undefined)?.Name ?? 'Broader Than';
     const contentTypeID = (contentTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
     const contentSourceTypeID = (sourceTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
     const contentFileTypeID = (fileTypes.Results?.[0] as { ID?: string } | undefined)?.ID;
-    const developerRoleID = (roles.Results?.[0] as { ID?: string } | undefined)?.ID;
+    const roleRows = (roles.Results ?? []) as Array<{ ID: string; Name: string }>;
+    const developerRoleID = roleRows.find((r) => r.Name === 'Developer')?.ID;
+    const uiRoleID = roleRows.find((r) => r.Name === 'UI')?.ID ?? developerRoleID;
     const conceptsEntityID = ctx.Provider.EntityByName('MJ: Graph Concepts')?.ID;
     const chunksEntityID = ctx.Provider.EntityByName('MJ: Content Item Chunks')?.ID;
-    Assert(Boolean(canonGraphTypeID && termConceptTypeID && sourcedFromEdgeTypeID && contentTypeID && contentSourceTypeID && contentFileTypeID && developerRoleID && conceptsEntityID && chunksEntityID), 'Required Canon/Content metadata rows must exist');
+    Assert(Boolean(canonGraphTypeID && termConceptTypeID && sourcedFromEdgeTypeID && contentTypeID && contentSourceTypeID && contentFileTypeID && developerRoleID && uiRoleID && conceptsEntityID && chunksEntityID), 'Required Canon/Content metadata rows must exist');
     return {
         CanonGraphTypeID: canonGraphTypeID!,
         TermConceptTypeID: termConceptTypeID!,
         SourcedFromEdgeTypeID: sourcedFromEdgeTypeID!,
+        RelatedToEdgeTypeName: relatedToEdgeTypeName,
         ConceptsEntityID: conceptsEntityID!,
         ChunksEntityID: chunksEntityID!,
         ContentTypeID: contentTypeID!,
         ContentSourceTypeID: contentSourceTypeID!,
         ContentFileTypeID: contentFileTypeID!,
         DeveloperRoleID: developerRoleID!,
+        UIRoleID: uiRoleID!,
     };
 }
 
-async function createRestrictedDeveloperUser(
+async function createRestrictedUser(
     ctx: Parameters<NamedCheck['Fn']>[0],
     roleID: string,
+    roleName: string,
+    label: string,
     suffix: string,
     created: BaseEntity[],
 ): Promise<UserInfo> {
     const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
     userEntity.NewRecord();
-    userEntity.Name = `W4L2 Proposer ${suffix}`;
-    userEntity.FirstName = 'W4L2';
+    userEntity.Name = `${label} ${suffix}`;
+    userEntity.FirstName = label;
     userEntity.LastName = suffix;
-    userEntity.Email = `w4l2-proposer-${suffix}@example.test`;
+    userEntity.Email = `${label.toLowerCase().replace(/[^a-z0-9]/g, '-')}-${suffix}@example.test`;
     userEntity.Type = 'User';
     userEntity.IsActive = true;
-    Assert(await userEntity.Save(), `Failed creating test user: ${userEntity.LatestResult?.CompleteMessage ?? ''}`);
+    Assert(await userEntity.Save(), `Failed creating test user ${label}: ${userEntity.LatestResult?.CompleteMessage ?? ''}`);
     created.push(userEntity);
 
     const ur = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
     ur.NewRecord();
     ur.UserID = userEntity.ID;
     ur.RoleID = roleID;
-    Assert(await ur.Save(), `Failed assigning Developer role: ${ur.LatestResult?.CompleteMessage ?? ''}`);
+    Assert(await ur.Save(), `Failed assigning ${roleName} role: ${ur.LatestResult?.CompleteMessage ?? ''}`);
     created.push(ur);
 
     return {
@@ -132,7 +146,7 @@ async function createRestrictedDeveloperUser(
         Email: userEntity.Email,
         Type: 'User',
         IsActive: true,
-        UserRoles: [{ RoleID: roleID, Role: 'Developer', UserID: userEntity.ID }],
+        UserRoles: [{ RoleID: roleID, Role: roleName, UserID: userEntity.ID }],
     } as unknown as UserInfo;
 }
 
@@ -152,21 +166,19 @@ async function grantGraphPermission(
     created.push(perm);
 }
 
-async function deleteProposalsAndRequestsForConceptsAndEdges(
+async function deleteProposalsAndRequestsForGraph(
     ctx: Parameters<NamedCheck['Fn']>[0],
+    graphID: string,
     conceptIDs: readonly string[],
     edgeIDs: readonly string[],
 ): Promise<void> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const filters: string[] = [];
+    const filters: string[] = [`[PrimaryScopeRecordID] = '${EscapeSQLString(graphID)}'`];
     if (conceptIDs.length > 0) {
         filters.push(`[AppliedGraphConceptID] IN (${conceptIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
     if (edgeIDs.length > 0) {
         filters.push(`[AppliedGraphEdgeID] IN (${edgeIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
-    }
-    if (filters.length === 0) {
-        return;
     }
     const propRes = await rv.RunView<MJAIAgentLearningCycleProposalEntity>(
         { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: filters.join(' OR '), ResultType: 'entity_object', BypassCache: true },
@@ -227,11 +239,11 @@ async function cleanupEntities(created: readonly BaseEntity[]): Promise<void> {
 
 export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
     // =========================================================================
-    // W4L1: Every proposer writes through ledger + Frozen Test #8
+    // W4L1: Every proposer writes through ledger + Frozen Test #8 + A36
     // =========================================================================
     {
         Id: `${CANON_WAVE4_PROPOSAL_LEDGER_BUNDLE}.W4L1`,
-        Name: 'W4L1: Slice 4.2 + Frozen Test #8 — proposers write Proposed rows through ledger, never Approved, and write nothing on dry run',
+        Name: 'W4L1: Slice 4.2 + Frozen Test #8 + A36 — proposers write Proposed rows + neutral review requests atomically, refuse Read-only users, support Use users with concept-to-concept edges, and dry-run writes 0 rows',
         Fn: async (ctx) => {
             LoadGraphEdgeProviders();
             await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -241,6 +253,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
             const conceptIDs: string[] = [];
             const edgeIDs: string[] = [];
             let proposerUserID: string | null = null;
+            let graphID = '';
 
             try {
                 const graph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
@@ -249,12 +262,16 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 graph.GraphTypeID = lookups.CanonGraphTypeID;
                 graph.Status = 'Active';
                 Assert(await graph.Save(), `Failed creating test graph: ${graph.LatestResult?.CompleteMessage ?? ''}`);
+                graphID = graph.ID;
                 created.push(graph);
 
-                // Restricted non-Owner user with Use (not Approve) permission on the test graph
-                const proposerUser = await createRestrictedDeveloperUser(ctx, lookups.DeveloperRoleID, suffix, created);
+                // Restricted non-Owner user with Use (not Approve) + a Read-only user (lacking Use, A36)
+                const proposerUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L1 Proposer', suffix, created);
                 proposerUserID = proposerUser.ID;
                 await grantGraphPermission(ctx, graph.ID, proposerUser.ID, 'Use', created);
+
+                const readOnlyUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L1 Reader', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, readOnlyUser.ID, 'Read', created);
 
                 // Create a Content Source -> Item -> Chunk for realistic citation/SourcedFrom provenance
                 const source = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
@@ -275,7 +292,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 item.ContentFileTypeID = lookups.ContentFileTypeID;
                 item.Name = `W4L1 Item ${suffix}`;
                 item.URL = `https://example.test/w4l1/${suffix}/doc`;
-                item.Text = 'Renewal Window is 30 days.';
+                item.Text = 'Renewal Window is 30 days. Late Fee applies after Renewal Window.';
                 item.Checksum = `chk-${suffix}`;
                 Assert(await item.Save(), `Failed creating content item: ${item.LatestResult?.CompleteMessage ?? ''}`);
                 created.push(item);
@@ -284,12 +301,37 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 chunk.NewRecord();
                 chunk.ContentItemID = item.ID;
                 chunk.Sequence = 0;
-                chunk.Text = 'Renewal Window is 30 days.';
+                chunk.Text = 'Renewal Window is 30 days. Late Fee applies after Renewal Window.';
                 Assert(await chunk.Save(), `Failed creating content chunk: ${chunk.LatestResult?.CompleteMessage ?? ''}`);
                 created.push(chunk);
 
-                // 1. Frozen Test #8: EntityGraphOverlayStore refuses Approved writes
                 const overlayStore = new EntityGraphOverlayStore();
+
+                // 0. Finding 420 (A36): run user without Use permission gets a plain refusal
+                let readOnlyRefused = false;
+                try {
+                    await overlayStore.UpsertConcept(
+                        graph.ID,
+                        {
+                            Name: `Unauthorized Term ${suffix}`,
+                            ConceptType: 'Term',
+                            AuthorityTier: null,
+                            Confidence: 0.9,
+                            Description: 'Must be refused for Read-only user.',
+                            Specification: '',
+                            Synonyms: [],
+                            Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Renewal Window' }],
+                        },
+                        'Proposed',
+                        readOnlyUser,
+                        ctx.Provider,
+                    );
+                } catch (err) {
+                    readOnlyRefused = String(err).includes('do not have permission to write');
+                }
+                Assert(readOnlyRefused, 'Finding 420 (A36): run user without Use permission must get a plain refusal');
+
+                // 1. Frozen Test #8: EntityGraphOverlayStore refuses Approved writes
                 let approvedRefused = false;
                 try {
                     await overlayStore.UpsertConcept(
@@ -313,11 +355,12 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 }
                 Assert(approvedRefused, 'Frozen Test #8: EntityGraphOverlayStore.UpsertConcept must refuse Approved status');
 
-                // 2. Pipeline proposer writes Proposed concept + Proposed SourcedFrom edge through ledger
+                // 2. Pipeline proposer with Use writes Proposed concept + initial SourcedFrom edge + ledger + review request atomically (414/417/418)
+                const conceptName = `Renewal Window ${suffix}`;
                 const extractedConceptID = await overlayStore.UpsertConcept(
                     graph.ID,
                     {
-                        Name: `Renewal Window ${suffix}`,
+                        Name: conceptName,
                         ConceptType: 'Term',
                         AuthorityTier: null,
                         Confidence: 0.9,
@@ -343,28 +386,12 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(conceptProposals[0].ProposalType, 'Create Canon Concept', 'ProposalType must be Create Canon Concept');
                 AssertEqual(conceptProposals[0].SamplerStrategy, 'Document Extraction', 'SamplerStrategy must be Document Extraction');
                 AssertEqual(conceptProposals[0].Status, 'Awaiting Approval', 'Proposal status must be Awaiting Approval');
+                Assert(Boolean(conceptProposals[0].ApprovalRequestID), 'Finding 414: concept proposal must have ApprovalRequestID stamped in the same tx');
 
-                const edgesWritten = await overlayStore.UpsertEdges(
-                    graph.ID,
-                    extractedConceptID,
-                    [
-                        {
-                            EdgeTypeName: 'SourcedFrom',
-                            SourceEntityName: 'MJ: Graph Concepts',
-                            SourceRecordID: extractedConceptID,
-                            TargetEntityName: 'MJ: Content Item Chunks',
-                            TargetRecordID: chunk.ID,
-                            Weight: 0.9,
-                            Confidence: 0.85,
-                            Origin: 'Inferred',
-                            Description: 'Sourced from test chunk',
-                        },
-                    ],
-                    'Proposed',
-                    proposerUser,
-                    ctx.Provider,
-                );
-                AssertEqual(edgesWritten, 1, 'Expected 1 SourcedFrom edge written');
+                const conceptReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(await conceptReq.InnerLoad(CompositeKey.FromID(conceptProposals[0].ApprovalRequestID!)), 'Concept review request must load');
+                AssertEqual(conceptReq.RequestForUserID, null, 'Finding 416: Canon review request must be unassigned (RequestForUserID = null)');
+                Assert(!String(conceptReq.Request ?? '').includes(conceptName), 'Finding 417: review request text must NOT contain hidden concept name');
 
                 const rv = RunView.FromMetadataProvider(ctx.Provider);
                 const edgeRowsRes = await rv.RunView<MJGraphEdgeEntity>(
@@ -376,45 +403,115 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     },
                     ctx.User,
                 );
-                Assert(edgeRowsRes.Success && edgeRowsRes.Results.length === 1, 'Expected 1 persisted SourcedFrom edge');
+                Assert(edgeRowsRes.Success && edgeRowsRes.Results.length === 1, 'Finding 418: UpsertConcept with citation must atomically persist 1 initial SourcedFrom edge');
                 const persistedEdge = edgeRowsRes.Results[0];
                 edgeIDs.push(persistedEdge.ID);
                 created.push(persistedEdge);
-                AssertEqual(persistedEdge.Status, 'Proposed', 'Pipeline edge must be Proposed');
+                AssertEqual(persistedEdge.Status, 'Proposed', 'Pipeline SourcedFrom edge must be Proposed');
 
                 const edgeProposals = await FindProposalsForGraphEdge(persistedEdge.ID, ctx.User, ctx.Provider);
                 AssertEqual(edgeProposals.length, 1, 'Pipeline edge must appear in proposal ledger linked via AppliedGraphEdgeID');
                 AssertEqual(edgeProposals[0].ProposalType, 'Create Graph Edge', 'Edge ProposalType must be Create Graph Edge');
+                Assert(Boolean(edgeProposals[0].ApprovalRequestID), 'Finding 414: edge proposal must have ApprovalRequestID stamped in the same tx');
 
-                // 3. Frozen Test #8: Propose Canon Domains dry-run by default writes ZERO rows
-                await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
-                const proposeAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Propose Canon Domains');
-                if (proposeAction) {
-                    const beforeCountRes = await rv.RunView<{ ID: string }>(
-                        { EntityName: 'MJ: Graph Concepts', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
-                        ctx.User,
-                    );
-                    const dryRunResult = await ActionEngineServer.Instance.RunAction({
-                        Action: proposeAction,
-                        ContextUser: proposerUser,
-                        Filters: [],
-                        Params: [{ Name: 'GraphName', Type: 'Input', Value: graph.Name }],
-                    });
-                    Assert(dryRunResult.Success, `Propose Canon Domains dry run must succeed: ${dryRunResult.Message}`);
-                    const afterCountRes = await rv.RunView<{ ID: string }>(
-                        { EntityName: 'MJ: Graph Concepts', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
-                        ctx.User,
-                    );
-                    AssertEqual(afterCountRes.Results.length, beforeCountRes.Results.length, 'Frozen Test #8: default dry run must write zero concepts');
+                // Finding 420 (A36): run user with Use ingests a second concept AND writes a concept-to-concept edge!
+                const secondConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Late Fee ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.88,
+                        Description: 'Fee charged after the renewal window closes.',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Late Fee applies after Renewal Window.' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(secondConceptID);
+                const secondConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await secondConcept.InnerLoad(CompositeKey.FromID(secondConceptID)), 'Second concept must load');
+                created.push(secondConcept);
+
+                const c2cWritten = await overlayStore.UpsertEdges(
+                    graph.ID,
+                    secondConceptID,
+                    [
+                        {
+                            EdgeTypeName: lookups.RelatedToEdgeTypeName,
+                            SourceEntityName: 'MJ: Graph Concepts',
+                            SourceRecordID: secondConceptID,
+                            TargetEntityName: 'MJ: Graph Concepts',
+                            TargetRecordID: extractedConceptID,
+                            Weight: 0.8,
+                            Confidence: 0.85,
+                            Origin: 'Inferred',
+                            Description: 'Late Fee follows Renewal Window',
+                        },
+                    ],
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                AssertEqual(c2cWritten, 1, 'Finding 420 (A36): run user with Use must successfully write concept-to-concept edges');
+
+                const secondEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
+                    {
+                        EntityName: 'MJ: Graph Edges',
+                        ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [SourceRecordID] = '${EscapeSQLString(secondConceptID)}'`,
+                        ResultType: 'entity_object',
+                        BypassCache: true,
+                    },
+                    ctx.User,
+                );
+                for (const se of secondEdgesRes.Results ?? []) {
+                    edgeIDs.push(se.ID);
+                    created.push(se);
                 }
 
-                // 4. DomainProposalWriter (SaveDomainProposals) writes Proposed concept + edge through ledger
+                // 3. Finding 421 / Frozen Test #8: Propose Canon Domains MUST exist unconditionally & dry run writes 0 concepts, 0 edges, 0 ledger rows
+                await ActionEngineServer.Instance.Config(false, ctx.User, ctx.Provider);
+                const proposeAction = ActionEngineServer.Instance.Actions.find((a) => a.Name === 'Propose Canon Domains');
+                Assert(Boolean(proposeAction), 'Finding 421: Propose Canon Domains action must exist in ActionEngineServer');
+
+                const [conceptsBefore, edgesBefore, ledgerBefore] = await rv.RunViews(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Graph Edges', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                        { EntityName: PROPOSAL_LEDGER_ENTITY, Fields: ['ID'], ExtraFilter: `[PrimaryScopeRecordID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                    ],
+                    ctx.User,
+                );
+                const dryRunResult = await ActionEngineServer.Instance.RunAction({
+                    Action: proposeAction!,
+                    ContextUser: proposerUser,
+                    Filters: [],
+                    Params: [{ Name: 'GraphName', Type: 'Input', Value: graph.Name }],
+                });
+                Assert(dryRunResult.Success, `Propose Canon Domains dry run must succeed: ${dryRunResult.Message}`);
+                const [conceptsAfter, edgesAfter, ledgerAfter] = await rv.RunViews(
+                    [
+                        { EntityName: 'MJ: Graph Concepts', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                        { EntityName: 'MJ: Graph Edges', Fields: ['ID'], ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                        { EntityName: PROPOSAL_LEDGER_ENTITY, Fields: ['ID'], ExtraFilter: `[PrimaryScopeRecordID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'simple', BypassCache: true },
+                    ],
+                    ctx.User,
+                );
+                AssertEqual(conceptsAfter.Results.length, conceptsBefore.Results.length, 'Frozen Test #8 / 421: dry run must write 0 concepts');
+                AssertEqual(edgesAfter.Results.length, edgesBefore.Results.length, 'Frozen Test #8 / 421: dry run must write 0 edges');
+                AssertEqual(ledgerAfter.Results.length, ledgerBefore.Results.length, 'Frozen Test #8 / 421: dry run must write 0 ledger rows');
+
+                // 4. DomainProposalWriter (SaveDomainProposals) writes Proposed concept + edge + ledger + review requests atomically
                 const targetEntity = ctx.Provider.EntityByName('MJ: Graphs')!;
+                const domainName = `Billing Domain ${suffix}`;
                 const savedDomains = await SaveDomainProposals(
                     graph,
                     [
                         {
-                            Name: `Billing Domain ${suffix}`,
+                            Name: domainName,
                             Description: 'Clustered billing entities',
                             Cohesion: 0.9,
                             Members: [{ EntityID: targetEntity.ID, EntityName: targetEntity.Name, Confidence: 0.88 }],
@@ -427,6 +524,8 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(savedDomains.EdgeCount, 1, 'Expected 1 proposed Describes edge');
                 AssertEqual(savedDomains.ConceptProposalIDs?.length ?? 0, 1, 'Expected 1 Domain concept ledger proposal');
                 AssertEqual(savedDomains.EdgeProposalIDs?.length ?? 0, 1, 'Expected 1 Describes edge ledger proposal');
+                AssertEqual(savedDomains.ConceptApprovalRequestIDs?.length ?? 0, 1, 'Finding 414: Domain concept proposal must raise 1 review request');
+                AssertEqual(savedDomains.EdgeApprovalRequestIDs?.length ?? 0, 1, 'Finding 414: Describes edge proposal must raise 1 review request');
 
                 const domainConceptID = savedDomains.ConceptIDs[0];
                 conceptIDs.push(domainConceptID);
@@ -438,6 +537,12 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const domainProposals = await FindProposalsForGraphConcept(domainConceptID, ctx.User, ctx.Provider);
                 AssertEqual(domainProposals.length, 1, 'Domain concept must link back to its ledger proposal');
                 AssertEqual(domainProposals[0].SamplerStrategy, 'DBAutoDoc', 'Domain proposer SamplerStrategy must be DBAutoDoc');
+                Assert(Boolean(domainProposals[0].ApprovalRequestID), 'Domain concept proposal must link ApprovalRequestID');
+
+                const domainReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                Assert(await domainReq.InnerLoad(CompositeKey.FromID(domainProposals[0].ApprovalRequestID!)), 'Domain review request must load');
+                AssertEqual(domainReq.RequestForUserID, null, 'Domain review request must be unassigned');
+                Assert(!String(domainReq.Request ?? '').includes(domainName), 'Finding 417: Domain review request text must omit concept name');
 
                 const domainEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [TargetRecordID] = '${EscapeSQLString(domainConceptID)}'`, ResultType: 'entity_object', BypassCache: true },
@@ -449,7 +554,9 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     AssertEqual(de.Status, 'Proposed', 'Domain edge must be Proposed');
                 }
             } finally {
-                await deleteProposalsAndRequestsForConceptsAndEdges(ctx, conceptIDs, edgeIDs);
+                if (graphID) {
+                    await deleteProposalsAndRequestsForGraph(ctx, graphID, conceptIDs, edgeIDs);
+                }
                 if (proposerUserID) {
                     await deleteActionLogsForUser(ctx, proposerUserID);
                 }
@@ -463,7 +570,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
     // =========================================================================
     {
         Id: `${CANON_WAVE4_PROPOSAL_LEDGER_BUNDLE}.W4L2`,
-        Name: 'W4L2: Slice 4.2 + D68 + §5.3 — answering proposal request settles linked concept (Reject -> Rejected, Approve -> Approved) without waking/re-running any agent',
+        Name: 'W4L2: Slice 4.2 + D68 + §5.3 + 415/416/419/424 — restricted steward settles proposal via client boundary (refusing self-settlement & non-client settlement), approves SourcedFrom edge in same tx, never wakes any agent',
         Fn: async (ctx) => {
             LoadGraphEdgeProviders();
             await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -471,7 +578,9 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
             const suffix = Math.random().toString(36).slice(2, 10);
             const created: BaseEntity[] = [];
             const conceptIDs: string[] = [];
+            const edgeIDs: string[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
+            let graphID = '';
 
             try {
                 const graph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
@@ -480,14 +589,62 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 graph.GraphTypeID = lookups.CanonGraphTypeID;
                 graph.Status = 'Active';
                 Assert(await graph.Save(), `Failed creating graph: ${graph.LatestResult?.CompleteMessage ?? ''}`);
+                graphID = graph.ID;
                 created.push(graph);
+
+                // Separate proposer (Use) and restricted steward (Approve, UI/Developer role, NOT Owner, NOT proposer!)
+                const proposerUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L2 Proposer', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, proposerUser.ID, 'Use', created);
+
+                const stewardUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L2 Steward', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, stewardUser.ID, 'Approve', created);
+
+                const source = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
+                source.NewRecord();
+                source.Name = `W4L2 Source ${suffix}`;
+                source.URL = `https://example.test/w4l2/${suffix}`;
+                source.ContentTypeID = lookups.ContentTypeID;
+                source.ContentSourceTypeID = lookups.ContentSourceTypeID;
+                source.ContentFileTypeID = lookups.ContentFileTypeID;
+                Assert(await source.Save(), `Failed creating content source: ${source.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(source);
+
+                const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                item.NewRecord();
+                item.ContentSourceID = source.ID;
+                item.ContentTypeID = lookups.ContentTypeID;
+                item.ContentSourceTypeID = lookups.ContentSourceTypeID;
+                item.ContentFileTypeID = lookups.ContentFileTypeID;
+                item.Name = `W4L2 Item ${suffix}`;
+                item.URL = `https://example.test/w4l2/${suffix}/doc`;
+                item.Text = 'Approve Me and Reject Me concepts.';
+                item.Checksum = `chk-w4l2-${suffix}`;
+                Assert(await item.Save(), `Failed creating content item: ${item.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(item);
+
+                const chunk = await ctx.Provider.GetEntityObject<MJContentItemChunkEntity>('MJ: Content Item Chunks', ctx.User);
+                chunk.NewRecord();
+                chunk.ContentItemID = item.ID;
+                chunk.Sequence = 0;
+                chunk.Text = 'Approve Me and Reject Me concepts.';
+                Assert(await chunk.Save(), `Failed creating content chunk: ${chunk.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(chunk);
 
                 const overlayStore = new EntityGraphOverlayStore();
                 const rejectConceptID = await overlayStore.UpsertConcept(
                     graph.ID,
-                    { Name: `Reject Me ${suffix}`, ConceptType: 'Term', AuthorityTier: null, Confidence: 0.9, Description: 'Should become Rejected', Specification: '', Synonyms: [], Citations: [] },
+                    {
+                        Name: `Reject Me ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Should become Rejected',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Reject Me' }],
+                    },
                     'Proposed',
-                    ctx.User,
+                    proposerUser,
                     ctx.Provider,
                 );
                 conceptIDs.push(rejectConceptID);
@@ -497,9 +654,18 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
 
                 const approveConceptID = await overlayStore.UpsertConcept(
                     graph.ID,
-                    { Name: `Approve Me ${suffix}`, ConceptType: 'Term', AuthorityTier: null, Confidence: 0.9, Description: 'Initial description', Specification: '', Synonyms: [], Citations: [] },
+                    {
+                        Name: `Approve Me ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Initial description',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Approve Me' }],
+                    },
                     'Proposed',
-                    ctx.User,
+                    proposerUser,
                     ctx.Provider,
                 );
                 conceptIDs.push(approveConceptID);
@@ -507,26 +673,34 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await approveConceptRef.InnerLoad(CompositeKey.FromID(approveConceptID)), 'Approve concept must load');
                 created.push(approveConceptRef);
 
+                const allEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
+                    { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
+                    ctx.User,
+                );
+                for (const e of allEdgesRes.Results ?? []) {
+                    edgeIDs.push(e.ID);
+                    created.push(e);
+                }
+
                 const [rejectProp] = await FindProposalsForGraphConcept(rejectConceptID, ctx.User, ctx.Provider);
                 const [approveProp] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
-                Assert(Boolean(rejectProp && approveProp), 'Both concepts must have linked ledger proposals');
+                Assert(Boolean(rejectProp?.ApprovalRequestID && approveProp?.ApprovalRequestID), 'Both concepts must have linked proposals and review requests from proposer');
 
-                const rejectReq = await CreateProposalReviewRequest(
-                    rejectProp,
-                    graph.ID,
-                    { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: `Review Reject Me ${suffix}` },
-                    ctx.User,
-                    ctx.Provider,
-                );
-                const approveReq = await CreateProposalReviewRequest(
-                    approveProp,
-                    graph.ID,
-                    { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: `Review Approve Me ${suffix}` },
-                    ctx.User,
-                    ctx.Provider,
-                );
+                // Finding 424: attempting to settle OUTSIDE RunInClientCrudBoundary must be refused and return false
+                const nonClientReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await nonClientReq.InnerLoad(CompositeKey.FromID(rejectProp.ApprovalRequestID!)), 'Reject request must load for steward');
+                nonClientReq.Status = 'Rejected';
+                nonClientReq.Response = 'Automated attempt';
+                AssertEqual(await nonClientReq.Save(), false, 'Finding 424: settling outside client CRUD boundary must be refused');
 
-                // Snapshot agent runs & AgentWake routines before settling
+                // Finding 416: proposer attempting to settle their own proposal must be refused
+                const selfReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', proposerUser);
+                Assert(await selfReq.InnerLoad(CompositeKey.FromID(approveProp.ApprovalRequestID!)), 'Approve request must load for proposer');
+                selfReq.Status = 'Approved';
+                const selfSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => selfReq.Save());
+                AssertEqual(selfSaved, false, 'Finding 416: proposer must NEVER be allowed to settle their own proposal');
+
+                // Snapshot agent runs & AgentWake routines before steward settlement
                 const runsBefore = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Runs', Fields: ['ID'], ExtraFilter: `[AgentID] = '${CANON_REVIEWER_AGENT_ID}'`, ResultType: 'simple', BypassCache: true },
                     ctx.User,
@@ -536,10 +710,13 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     ctx.User,
                 );
 
-                // 1. Reject via MJAIAgentRequestEntityServer.Save()
+                // 1. Restricted steward rejects via MJAIAgentRequestEntityServer.Save() inside RunInClientCrudBoundary
+                const rejectReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await rejectReq.InnerLoad(CompositeKey.FromID(rejectProp.ApprovalRequestID!)), 'Reject request must load for steward');
                 rejectReq.Status = 'Rejected';
                 rejectReq.Response = 'Duplicate of existing concept';
-                Assert(await rejectReq.Save(), `Failed rejecting request: ${rejectReq.LatestResult?.CompleteMessage ?? ''}`);
+                const rejectedSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => rejectReq.Save());
+                Assert(rejectedSaved, `Failed rejecting request as steward: ${rejectReq.LatestResult?.CompleteMessage ?? ''}`);
                 AssertEqual(rejectReq.ResumingAgentRunID, null, 'Settling proposal request must NEVER populate ResumingAgentRunID');
 
                 const rejectedConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
@@ -549,10 +726,13 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const [reloadedRejectProp] = await FindProposalsForGraphConcept(rejectConceptID, ctx.User, ctx.Provider);
                 AssertEqual(reloadedRejectProp.Status, 'Rejected', 'Proposal status must transition to Rejected');
 
-                // 2. Approve with wording edit via MJAIAgentRequestEntityServer.Save()
+                // 2. Restricted steward approves with wording edit via MJAIAgentRequestEntityServer.Save() inside RunInClientCrudBoundary
+                const approveReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await approveReq.InnerLoad(CompositeKey.FromID(approveProp.ApprovalRequestID!)), 'Approve request must load for steward');
                 approveReq.Status = 'Approved';
                 approveReq.ResponseData = JSON.stringify({ description: `Steward refined description ${suffix}` });
-                Assert(await approveReq.Save(), `Failed approving request: ${approveReq.LatestResult?.CompleteMessage ?? ''}`);
+                const approvedSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => approveReq.Save());
+                Assert(approvedSaved, `Failed approving request as steward: ${approveReq.LatestResult?.CompleteMessage ?? ''}`);
                 AssertEqual(approveReq.ResumingAgentRunID, null, 'Approving proposal request must NEVER populate ResumingAgentRunID');
 
                 const approvedConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
@@ -560,7 +740,20 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(approvedConcept.Status, 'Approved', 'Approving proposal via request must transition graph concept to Approved');
                 AssertEqual(approvedConcept.Description, `Steward refined description ${suffix}`, 'Human wording edit must apply on approval');
                 AssertEqual(approvedConcept.ApprovalMode, 'Person', 'D42: ApprovalMode must be stamped Person');
-                Assert(UUIDsEqual(approvedConcept.ApprovedByUserID, ctx.User.ID), 'D42: ApprovedByUserID must match steward');
+                Assert(UUIDsEqual(approvedConcept.ApprovedByUserID, stewardUser.ID), 'D42: ApprovedByUserID must match restricted steward');
+
+                // Finding 419 (A35): approving the concept must ALSO approve its Inferred+Proposed SourcedFrom edge in the same tx
+                const approvedSourcedRes = await rv.RunView<MJGraphEdgeEntity>(
+                    {
+                        EntityName: 'MJ: Graph Edges',
+                        ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [SourceRecordID] = '${EscapeSQLString(approveConceptID)}' AND [EdgeType] = 'SourcedFrom'`,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    ctx.User,
+                );
+                Assert(approvedSourcedRes.Success && approvedSourcedRes.Results.length === 1, 'Expected 1 SourcedFrom edge on approved concept');
+                AssertEqual(approvedSourcedRes.Results[0].Status, 'Approved', 'Finding 419 (A35): approving concept must approve its Proposed SourcedFrom edge');
 
                 const [reloadedApproveProp] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
                 AssertEqual(reloadedApproveProp.Status, 'Applied', 'Proposal status must transition to Applied');
@@ -578,18 +771,20 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(runsAfter.Results.length, runsBefore.Results.length, 'Settling Canon proposal requests must spawn ZERO Canon Reviewer agent runs');
                 AssertEqual(wakesAfter.Results.length, wakesBefore.Results.length, 'Settling Canon proposal requests must schedule ZERO AgentWake routines');
             } finally {
-                await deleteProposalsAndRequestsForConceptsAndEdges(ctx, conceptIDs, []);
+                if (graphID) {
+                    await deleteProposalsAndRequestsForGraph(ctx, graphID, conceptIDs, edgeIDs);
+                }
                 await cleanupEntities(created);
             }
         },
     },
 
     // =========================================================================
-    // W4L3: D43 Source Retraction keeps Approved Canon concept & raises review request
+    // W4L3: D43 Source Retraction end-to-end through EntityGraphOverlayStore
     // =========================================================================
     {
         Id: `${CANON_WAVE4_PROPOSAL_LEDGER_BUNDLE}.W4L3`,
-        Name: 'W4L3: D43 — retracting last SourcedFrom chunk of an Approved Canon concept keeps it Approved and raises a non-waking Source Retraction review request in the same transaction',
+        Name: 'W4L3: D43 + A34/A35 end-to-end — overlay store -> steward approve -> retract -> re-retract as restricted user keeps Approved Canon concept with 1 neutral review request, and attach_source requires a live SourcedFrom edge',
         Fn: async (ctx) => {
             LoadGraphEdgeProviders();
             await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -597,6 +792,8 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
             const suffix = Math.random().toString(36).slice(2, 10);
             const created: BaseEntity[] = [];
             const conceptIDs: string[] = [];
+            const edgeIDs: string[] = [];
+            let graphID = '';
 
             try {
                 const graph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
@@ -605,7 +802,18 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 graph.GraphTypeID = lookups.CanonGraphTypeID;
                 graph.Status = 'Active';
                 Assert(await graph.Save(), `Failed creating Canon graph: ${graph.LatestResult?.CompleteMessage ?? ''}`);
+                graphID = graph.ID;
                 created.push(graph);
+
+                // Separate proposer (Use), steward (Approve), and restricted user (Use) for re-retraction
+                const proposerUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L3 Proposer', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, proposerUser.ID, 'Use', created);
+
+                const stewardUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L3 Steward', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, stewardUser.ID, 'Approve', created);
+
+                const restrictedUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L3 Restricted', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, restrictedUser.ID, 'Use', created);
 
                 const source = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
                 source.NewRecord();
@@ -638,75 +846,132 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await chunk.Save(), `Failed creating content chunk: ${chunk.LatestResult?.CompleteMessage ?? ''}`);
                 created.push(chunk);
 
-                const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                concept.NewRecord();
-                concept.GraphID = graph.ID;
-                concept.Name = `Board Quorum ${suffix}`;
-                concept.ConceptTypeID = lookups.TermConceptTypeID;
-                concept.Description = 'Simple majority of seated directors.';
-                concept.Origin = 'Inferred';
-                concept.Status = 'Approved';
-                Assert(await concept.Save(), `Failed creating Approved Canon concept: ${concept.LatestResult?.CompleteMessage ?? ''}`);
-                conceptIDs.push(concept.ID);
-                created.push(concept);
+                const replacementChunk = await ctx.Provider.GetEntityObject<MJContentItemChunkEntity>('MJ: Content Item Chunks', ctx.User);
+                replacementChunk.NewRecord();
+                replacementChunk.ContentItemID = item.ID;
+                replacementChunk.Sequence = 1;
+                replacementChunk.Text = '2026 Bylaws §4.2 confirms Board Quorum is a simple majority.';
+                Assert(await replacementChunk.Save(), `Failed creating replacement chunk: ${replacementChunk.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(replacementChunk);
 
-                const edge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
-                edge.NewRecord();
-                edge.GraphID = graph.ID;
-                edge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
-                edge.SourceEntityID = lookups.ConceptsEntityID;
-                edge.SourceRecordID = concept.ID;
-                edge.TargetEntityID = lookups.ChunksEntityID;
-                edge.TargetRecordID = chunk.ID;
-                edge.Origin = 'Inferred';
-                edge.Status = 'Approved';
-                edge.Weight = 1.0;
-                Assert(await edge.Save(), `Failed creating SourcedFrom edge: ${edge.LatestResult?.CompleteMessage ?? ''}`);
-                let edgeRetracted = false;
+                // 1. End-to-end creation through EntityGraphOverlayStore as proposerUser
+                const conceptName = `Board Quorum ${suffix}`;
+                const overlayStore = new EntityGraphOverlayStore();
+                const conceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: conceptName,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.92,
+                        Description: 'Simple majority of seated directors.',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Board Quorum is 50 percent plus one.' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(conceptID);
+                const conceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await conceptRef.InnerLoad(CompositeKey.FromID(conceptID)), 'Proposed concept must load');
+                created.push(conceptRef);
 
-                // Retract the sole chunk — D43 requires edge deleted, concept KEPT Approved, and 1 review request raised
-                try {
-                    const retractor = new GraphEvidenceRetractor(ctx.Provider, ctx.User);
-                    const result = await retractor.RetractChunks([chunk.ID]);
-                    edgeRetracted = result.EdgesRemoved >= 1;
-                    AssertEqual(result.EdgesRemoved, 1, 'D43: SourcedFrom evidence edge must be removed');
-                    AssertEqual(result.ConceptsRemoved, 0, 'D43: Approved Canon concept must NEVER be auto-deleted');
-                    AssertEqual(result.ReviewRequestsRaised, 1, 'D43: exactly 1 Source Retraction review request must be raised');
-                } finally {
-                    if (!edgeRetracted) {
-                        created.push(edge);
-                    }
-                }
+                // 2. Restricted steward with Approve (NOT proposer!) approves via client CRUD boundary -> approves concept + SourcedFrom edge
+                const [creationProposal] = await FindProposalsForGraphConcept(conceptID, ctx.User, ctx.Provider);
+                Assert(Boolean(creationProposal?.ApprovalRequestID), 'Creation proposal must have ApprovalRequestID');
+                const approveReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await approveReq.InnerLoad(CompositeKey.FromID(creationProposal.ApprovalRequestID!)), 'Creation review request must load for steward');
+                approveReq.Status = 'Approved';
+                const approvedOk = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => approveReq.Save());
+                Assert(approvedOk, `Steward approval must succeed: ${approveReq.LatestResult?.CompleteMessage ?? ''}`);
+
+                // 3. Retract the sole chunk as proposerUser -> edge deleted, concept KEPT Approved, 1 D43 review request raised
+                const retractor = new GraphEvidenceRetractor(ctx.Provider, proposerUser);
+                const result = await retractor.RetractChunks([chunk.ID]);
+                AssertEqual(result.EdgesRemoved, 1, 'D43: SourcedFrom evidence edge must be removed');
+                AssertEqual(result.ConceptsRemoved, 0, 'D43: Approved Canon concept must NEVER be auto-deleted');
+                AssertEqual(result.ReviewRequestsRaised, 1, 'D43: exactly 1 Source Retraction review request must be raised');
+
+                // 4. Re-retract / re-invoke as restrictedUser -> idempotent, STILL 1 review request total!
+                const secondRetract = await new GraphEvidenceRetractor(ctx.Provider, restrictedUser).RetractChunks([chunk.ID]);
+                AssertEqual(secondRetract.ReviewRequestsRaised, 0, 'Re-retracting as restricted user must raise 0 additional review requests');
+                const dupCheck = await RaiseCanonSourceRetractionReview(
+                    {
+                        GraphID: graph.ID,
+                        ConceptID: conceptID,
+                        ConceptName: conceptName,
+                        RetractedEntityName: 'MJ: Content Item Chunks',
+                        RetractedRecordIDs: [chunk.ID],
+                    },
+                    restrictedUser,
+                    ctx.Provider,
+                );
+                AssertEqual(dupCheck.AlreadyExisted, true, 'Duplicate D43 check as restricted user must deduplicate against existing open review');
 
                 // Reload concept: must still be Approved (never auto-deprecated)
                 const reloadedConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                Assert(await reloadedConcept.InnerLoad(CompositeKey.FromID(concept.ID)), 'Approved Canon concept must still exist');
+                Assert(await reloadedConcept.InnerLoad(CompositeKey.FromID(conceptID)), 'Approved Canon concept must still exist');
                 AssertEqual(reloadedConcept.Status, 'Approved', 'D43: Approved Canon concept must remain Approved after retraction');
 
-                // Verify ledger proposal & non-waking Canon Source Retraction Review request
-                const proposals = await FindProposalsForGraphConcept(concept.ID, ctx.User, ctx.Provider);
-                AssertEqual(proposals.length, 1, 'D43 must create 1 Source Retraction proposal');
-                AssertEqual(proposals[0].SamplerStrategy, 'Source Retraction', 'D43 SamplerStrategy must be Source Retraction');
+                // Verify exactly 1 Source Retraction proposal & neutral non-waking review request (417)
+                const proposals = (await FindProposalsForGraphConcept(conceptID, ctx.User, ctx.Provider)).filter(
+                    (p) => p.SamplerStrategy === 'Source Retraction',
+                );
+                AssertEqual(proposals.length, 1, 'D43 must have exactly 1 Source Retraction proposal total');
                 AssertEqual(proposals[0].ProposalType, 'Deprecate Concept', 'D43 ProposalType must be Deprecate Concept');
                 Assert(Boolean(proposals[0].ApprovalRequestID), 'D43 proposal must link an ApprovalRequestID');
 
-                const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
-                Assert(await req.InnerLoad(CompositeKey.FromID(proposals[0].ApprovalRequestID!)), 'D43 review request must load');
+                const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await req.InnerLoad(CompositeKey.FromID(proposals[0].ApprovalRequestID!)), 'D43 review request must load for steward');
                 Assert(UUIDsEqual(req.AgentID, CANON_REVIEWER_AGENT_ID), 'D43 request must be owned by Canon Reviewer');
                 Assert(UUIDsEqual(req.RequestTypeID, CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID), 'D43 request must use Canon Source Retraction Review type');
                 AssertEqual(req.OriginatingAgentRunID, null, 'D43 request must have OriginatingAgentRunID = null');
+                AssertEqual(req.RequestForUserID, null, 'Finding 416: D43 request must be unassigned');
+                Assert(!String(req.Request ?? '').includes(conceptName), 'Finding 417: D43 request text must omit concept name');
+                Assert(!String(req.ResponseSchema ?? '').includes(conceptName), 'Finding 417: D43 response schema title must omit concept name');
 
-                // Steward chooses attach_source -> keeps concept Approved and settles proposal cleanly
+                // 5. Finding 416 (A34): attach_source without a live SourcedFrom edge MUST be refused
                 req.Status = 'Responded';
-                req.ResponseData = JSON.stringify({ action: 'attach_source', replacementSourceNote: 'Replaced by 2026 Bylaws §4.2' });
-                Assert(await req.Save(), `Failed answering D43 review request: ${req.LatestResult?.CompleteMessage ?? ''}`);
-                AssertEqual(req.ResumingAgentRunID, null, 'Settling D43 request must never resume an agent');
+                req.ResponseData = JSON.stringify({ action: 'attach_source', replacementSourceNote: 'No edge attached yet' });
+                const prematureAttach = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => req.Save());
+                AssertEqual(prematureAttach, false, 'Finding 416 (A34): attach_source must be refused when concept has no live SourcedFrom edge');
+
+                // Attach a live replacement SourcedFrom edge pointing to replacementChunk
+                const replacementEdge = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', stewardUser);
+                replacementEdge.NewRecord();
+                replacementEdge.GraphID = graph.ID;
+                replacementEdge.EdgeTypeID = lookups.SourcedFromEdgeTypeID;
+                replacementEdge.SourceEntityID = lookups.ConceptsEntityID;
+                replacementEdge.SourceRecordID = conceptID;
+                replacementEdge.TargetEntityID = lookups.ChunksEntityID;
+                replacementEdge.TargetRecordID = replacementChunk.ID;
+                replacementEdge.Origin = 'Declared';
+                replacementEdge.Status = 'Approved';
+                replacementEdge.Weight = 1.0;
+                const savedReplacementEdge = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => replacementEdge.Save());
+                Assert(savedReplacementEdge, `Failed saving replacement SourcedFrom edge: ${replacementEdge.LatestResult?.CompleteMessage ?? ''}`);
+                edgeIDs.push(replacementEdge.ID);
+                created.push(replacementEdge);
+
+                // Reload request and answer attach_source now that a live replacement SourcedFrom edge exists
+                const req2 = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await req2.InnerLoad(CompositeKey.FromID(proposals[0].ApprovalRequestID!)), 'D43 review request must still be Requested after rollback');
+                AssertEqual(req2.Status, 'Requested', 'Finding 415: failed attach_source must roll back request Status to Requested');
+                req2.Status = 'Responded';
+                req2.ResponseData = JSON.stringify({ action: 'attach_source', replacementSourceNote: 'Replaced by 2026 Bylaws §4.2' });
+                const attachOk = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => req2.Save());
+                Assert(attachOk, `Failed answering D43 review request after attaching replacement source: ${req2.LatestResult?.CompleteMessage ?? ''}`);
+                AssertEqual(req2.ResumingAgentRunID, null, 'Settling D43 request must never resume an agent');
 
                 const afterDecisionConcept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                Assert(await afterDecisionConcept.InnerLoad(CompositeKey.FromID(concept.ID)), 'Concept must still exist after attach_source');
+                Assert(await afterDecisionConcept.InnerLoad(CompositeKey.FromID(conceptID)), 'Concept must still exist after attach_source');
                 AssertEqual(afterDecisionConcept.Status, 'Approved', 'attach_source disposition must keep concept Approved');
             } finally {
-                await deleteProposalsAndRequestsForConceptsAndEdges(ctx, conceptIDs, []);
+                if (graphID) {
+                    await deleteProposalsAndRequestsForGraph(ctx, graphID, conceptIDs, edgeIDs);
+                }
                 await cleanupEntities(created);
             }
         },

@@ -42,20 +42,17 @@
  * ask that has already been answered.
  */
 
-import { BaseEntity, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntitySaveOptions, LogError, LogStatus, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
-    CANON_AUDIT_REQUEST_TYPE_NAME,
-    IsCanonProposalSettlementRequestType,
-    IsCanonReviewerAgent,
+    IsCanonProposalSettlementRequestTypeID,
+    IsCanonReviewerAgentID,
     IsNonWakingCanonRequestTypeID,
-    IsNonWakingCanonRequestTypeName,
     MJAIAgentRequestEntity,
     MJAIAgentRunEntity,
     MJAIAgentRunStepEntity,
     MJConversationDetailEntity,
-    ParseProposalSettlementMetadata,
     SettleProposalFromAgentRequest,
 } from '@memberjunction/core-entities';
 import { AgentResponseForm, ConversationUtility, MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
@@ -74,6 +71,13 @@ const ANSWER_DATA_FIELDS = ['Response', 'ResponseData'];
 
 /** A provider's answer to this request, set for the one save that records it. */
 type ProviderAnswerMark = { ProviderKey: string; RespondingUserID: string | null };
+
+/** Sentinel thrown inside `RunInEntityTransaction` when `super.Save()` already recorded its own failure. */
+class InnerAgentRequestSaveFailedError extends Error {
+    constructor() {
+        super('Inner agent request save failed');
+    }
+}
 
 @RegisterClass(BaseEntity, 'MJ: AI Agent Requests')
 export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
@@ -167,28 +171,30 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
     }
 
-    /** True when this request belongs to a non-waking Canon governance workflow (Slice 4.2, §5.3). */
+    /**
+     * True when this request belongs to a non-waking Canon governance workflow (Slice 4.2, §5.3,
+     * Finding 413): decided ONLY by seeded Canon governance `RequestTypeID`s and the fixed
+     * `CANON_REVIEWER_AGENT_ID` UUID — never by request-type name, agent name, or `ResponseSchema`.
+     */
     private isNonWakingCanonGovernanceRequest(): boolean {
         return (
-            IsNonWakingCanonRequestTypeName(this.RequestType) ||
             IsNonWakingCanonRequestTypeID(this.RequestTypeID) ||
-            IsCanonReviewerAgent(this.AgentID, this.Agent) ||
-            ParseProposalSettlementMetadata(this.ResponseSchema) != null
+            IsCanonReviewerAgentID(this.AgentID)
         );
     }
 
-    /** True when answering this request should synchronously settle a linked ledger proposal. */
+    /**
+     * True when answering this request should synchronously settle a linked ledger proposal
+     * (Finding 413): decided ONLY by seeded proposal-settlement `RequestTypeID`s and
+     * `CANON_REVIEWER_AGENT_ID` (excluding D69 `CANON_AUDIT_REQUEST_TYPE_ID`).
+     */
     private isCanonProposalSettlementRequest(): boolean {
-        const isD69Audit =
-            (typeof this.RequestType === 'string' && this.RequestType.trim().toLowerCase() === CANON_AUDIT_REQUEST_TYPE_NAME.toLowerCase()) ||
-            (this.RequestTypeID != null && UUIDsEqual(this.RequestTypeID, CANON_AUDIT_REQUEST_TYPE_ID));
-        if (isD69Audit) {
+        if (this.RequestTypeID != null && UUIDsEqual(this.RequestTypeID, CANON_AUDIT_REQUEST_TYPE_ID)) {
             return false;
         }
         return (
-            IsCanonProposalSettlementRequestType(this.RequestType, this.RequestTypeID) ||
-            ParseProposalSettlementMetadata(this.ResponseSchema) != null ||
-            IsCanonReviewerAgent(this.AgentID, this.Agent)
+            IsCanonProposalSettlementRequestTypeID(this.RequestTypeID) ||
+            IsCanonReviewerAgentID(this.AgentID)
         );
     }
 
@@ -204,14 +210,34 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
      * A non-Owner-type user may only save a request that is for them: on create, the one they
      * are creating; on update, the one it was for before this save (so reassigning
      * RequestForUserID cannot bypass the gate).
+     *
+     * Finding 416: Canon governance review requests are addressed to no single user
+     * (`RequestForUserID = null`). Non-Owner users may create them unassigned and stewards may
+     * answer them while pre-save `RequestForUserID` is `null`; synchronous settlement enforces
+     * explicit per-graph `Approve` permission and refuses proposer self-settlement.
      */
     private validateOwnership(result: ValidationResult): void {
         const user = this.ContextCurrentUser;
         if (!user || user.Type?.trim().toLowerCase() === 'owner') {
             return;
         }
-        const preSaveOwner = (this.GetFieldByName('RequestForUserID')?.OldValue as string | null | undefined) ?? this.RequestForUserID;
-        if (preSaveOwner && !UUIDsEqual(preSaveOwner, user.ID)) {
+        const reqForField = this.GetFieldByName('RequestForUserID');
+        const preSaveOwner = this.IsSaved
+            ? (reqForField?.OldValue as string | null | undefined)
+            : this.RequestForUserID;
+        if (this.isNonWakingCanonGovernanceRequest() && preSaveOwner == null) {
+            if (this.RequestForUserID != null && !UUIDsEqual(this.RequestForUserID, user.ID)) {
+                result.Errors.push(new ValidationErrorInfo(
+                    'RequestForUserID',
+                    'An agent request is private to the user it is for — you can only create or modify your own requests.',
+                    this.RequestForUserID,
+                    ValidationErrorType.Failure
+                ));
+            }
+            return;
+        }
+        const effectiveOwner = preSaveOwner ?? this.RequestForUserID;
+        if (effectiveOwner && !UUIDsEqual(effectiveOwner, user.ID)) {
             result.Errors.push(new ValidationErrorInfo(
                 'RequestForUserID',
                 'An agent request is private to the user it is for — you can only create or modify your own requests.',
@@ -221,53 +247,88 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
     }
 
+    /**
+     * Saves this `MJ: AI Agent Requests` record, synchronously settling linked Canon learning-cycle
+     * proposals inside the same entity transaction when transitioning from `'Requested'` to a
+     * responded status (Slice 4.2, Findings 413, 415, 424).
+     *
+     * Shared-provider transaction note (Finding 389.2): synchronous settlement executes inside
+     * `RunInEntityTransaction` on `this.ProviderToUse`. Callers sharing a single database provider
+     * instance must serialize concurrent saves on that provider so active transactions do not interleave.
+     */
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         // Capture pre-save state to detect status transitions
         const statusField = this.GetFieldByName('Status');
         const wasNewRecord = !this.IsSaved;
         const wasRequested = statusField?.OldValue === 'Requested' || (!this.IsSaved && statusField?.Value === 'Requested');
         const isNowResponded = RESPONDED_STATUSES.includes(this.Status);
+        const isDirectClientCrud = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
+        const isNonWakingCanon = this.isNonWakingCanonGovernanceRequest();
+        const isProposalSettlement = isNonWakingCanon && this.isCanonProposalSettlementRequest();
+        const answeredByProvider = this.providerAnswer != null && SameHumanTaskProvider(this.providerAnswer.ProviderKey, this.HumanTaskProvider);
+
         if (this.answersRequest()) {
-            // The responder is the user this save runs as, whatever the caller wrote. On a workflow step's request it
-            // is recorded only when the save is that user's own client request, and nobody when server code answers:
-            // a task-graph Human step clears taint only when its assignee answered (`HumanReviewClearsTaint` in
-            // @memberjunction/task-graph), the assignee is the graph's submitter, and that user's agent runs answer as
-            // the same user, so only where the save came from tells a person from code. Any other request (an agent
-            // answering an inter-agent request, say) keeps its responder: its OriginatingTaskID can never be set later.
-            const person = ServerOperationScopeManager.Instance.IsInDirectClientCrud();
-            this.ResponseByUserID = person || this.OriginatingTaskID == null ? (this.ContextCurrentUser?.ID ?? null) : null;
+            // The responder is the user this save runs as, whatever the caller wrote. On a workflow step's request
+            // OR a Canon proposal review request (Finding 424) it is recorded only when the save is that user's own
+            // client request (or a verified human-task provider response), and nobody when server/agent code answers.
+            const requiresHumanBoundary = this.OriginatingTaskID != null || isProposalSettlement;
+            this.ResponseByUserID = isDirectClientCrud || !requiresHumanBoundary ? (this.ContextCurrentUser?.ID ?? null) : null;
             // A provider's answer names who decided in the provider's system, when it knows.
             if (this.providerAnswer?.RespondingUserID && this.OriginatingTaskID == null) {
                 this.ResponseByUserID = this.providerAnswer.RespondingUserID;
             }
         }
-        const answeredByProvider = this.providerAnswer != null && SameHumanTaskProvider(this.providerAnswer.ProviderKey, this.HumanTaskProvider);
         this.providerAnswer = null;
 
-        const isNonWakingCanon = this.isNonWakingCanonGovernanceRequest();
-        const isProposalSettlement = isNonWakingCanon && this.isCanonProposalSettlementRequest();
         const md = this.ProviderToUse as unknown as IMetadataProvider;
 
-        // Slice 4.2 / §5.3 Auto-Resume Trap guard:
-        // Canon governance requests (Learning Cycle Proposal Approval, Canon Source Retraction Review,
-        // Canon Judged Precision Audit, or any request owned by Canon Reviewer / carrying
-        // canonProposalSettlement metadata) NEVER resume or wake an agent. When a proposal review
-        // request transitions from 'Requested' to a responded status, settle the linked proposal
-        // synchronously in the same transaction so target-record permission failures roll back cleanly.
-        if (isProposalSettlement && wasRequested && isNowResponded && this.ContextCurrentUser) {
+        // Slice 4.2 / §5.3 / Findings 415 & 424:
+        // Canon governance requests (identified ONLY by seeded RequestTypeID or CANON_REVIEWER_AGENT_ID)
+        // NEVER resume or wake an agent. When a proposal review request transitions from 'Requested' to
+        // a responded status, settle the linked proposal synchronously in the same transaction. Any
+        // missing ContextCurrentUser, non-human boundary, non-Settled outcome, or thrown error rolls
+        // back the transaction, records the error on LatestResult, and returns false (never throws).
+        if (isProposalSettlement && wasRequested && isNowResponded) {
+            if (!this.ContextCurrentUser) {
+                this.recordSettlementSaveFailure('Answering a Canon proposal review request requires an authenticated ContextCurrentUser.');
+                return false;
+            }
+            if (!isDirectClientCrud && !answeredByProvider) {
+                this.recordSettlementSaveFailure(
+                    'Canon proposal review requests can only be settled by a direct human client request or a verified human-task provider response.',
+                );
+                return false;
+            }
             const txProvider =
                 md && 'SupportsEntityTransactions' in md && 'BeginEntityTransaction' in md
                     ? (md as Parameters<typeof RunInEntityTransaction>[0])
                     : undefined;
-            const settledOk = await RunInEntityTransaction(txProvider, async () => {
-                const innerSaved = await super.Save(options);
-                if (!innerSaved) {
+            try {
+                await RunInEntityTransaction(txProvider, async () => {
+                    const innerSaved = await super.Save(options);
+                    if (!innerSaved) {
+                        throw new InnerAgentRequestSaveFailedError();
+                    }
+                    const settlement = await SettleProposalFromAgentRequest(
+                        this,
+                        this.ContextCurrentUser!,
+                        md,
+                        { AnsweredByHumanTaskProvider: answeredByProvider },
+                    );
+                    if (!settlement.Settled) {
+                        throw new Error(
+                            settlement.ErrorMessage ??
+                                `Canon proposal settlement did not complete for request '${this.ID}'.`,
+                        );
+                    }
+                });
+            } catch (error: unknown) {
+                if (error instanceof InnerAgentRequestSaveFailedError) {
                     return false;
                 }
-                await SettleProposalFromAgentRequest(this, this.ContextCurrentUser!, md);
-                return true;
-            });
-            if (!settledOk) {
+                const message = error instanceof Error ? error.message : String(error);
+                LogError(`Canon proposal settlement rolled back for request ${this.ID}: ${message}`);
+                this.recordSettlementSaveFailure(message);
                 return false;
             }
             if (this.HumanTaskProvider && !answeredByProvider) {
@@ -339,6 +400,21 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
 
         return true;
+    }
+
+    /** Records a save-time failure on `this.LatestResult` so `Save()` returns `false` cleanly without throwing. */
+    private recordSettlementSaveFailure(message: string): void {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = this.IsSaved ? 'update' : 'create';
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        if (typeof this.RegisterResultHistoryEntry === 'function') {
+            this.RegisterResultHistoryEntry(result);
+        } else if (Array.isArray(this.ResultHistory)) {
+            this.ResultHistory.push(result);
+        }
     }
 
     /**

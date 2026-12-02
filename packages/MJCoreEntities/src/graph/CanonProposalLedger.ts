@@ -20,8 +20,10 @@
 import {
     type IMetadataProvider,
     LogError,
+    RunInEntityTransaction,
     RunView,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     ComputeContentHashAsync,
@@ -30,11 +32,9 @@ import {
     UUIDsEqual,
 } from '@memberjunction/global';
 import type {
-    MJAIAgentEntity,
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentRequestEntity,
-    MJAIAgentRequestTypeEntity,
 } from '../generated/entity_subclasses';
 
 /** Entity name constants used by the Canon proposal ledger. */
@@ -210,6 +210,14 @@ export interface RaisedCanonSourceRetractionReview {
     readonly AlreadyExisted: boolean;
 }
 
+/** True when `requestTypeID` matches a seeded proposal-settlement request type ID (Finding 413). */
+export function IsCanonProposalSettlementRequestTypeID(requestTypeID: string | null | undefined): boolean {
+    if (!requestTypeID) {
+        return false;
+    }
+    return PROPOSAL_SETTLEMENT_REQUEST_TYPE_IDS.some((id) => UUIDsEqual(id, requestTypeID));
+}
+
 /** True when `requestTypeName` is a non-waking Canon governance request type. */
 export function IsNonWakingCanonRequestTypeName(requestTypeName: string | null | undefined): boolean {
     return typeof requestTypeName === 'string' && NON_WAKING_REQUEST_TYPE_NAMES_LOWER.has(requestTypeName.trim().toLowerCase());
@@ -231,34 +239,67 @@ export function IsCanonProposalSettlementRequestType(
     if (typeof requestTypeName === 'string' && PROPOSAL_SETTLEMENT_REQUEST_TYPE_NAMES_LOWER.has(requestTypeName.trim().toLowerCase())) {
         return true;
     }
-    if (requestTypeID && PROPOSAL_SETTLEMENT_REQUEST_TYPE_IDS.some((id) => UUIDsEqual(id, requestTypeID))) {
-        return true;
-    }
-    return false;
+    return IsCanonProposalSettlementRequestTypeID(requestTypeID);
+}
+
+/** True when `agentID` matches the fixed seeded `Canon Reviewer` governance agent UUID (Finding 413). */
+export function IsCanonReviewerAgentID(agentID: string | null | undefined): boolean {
+    return Boolean(agentID && UUIDsEqual(agentID, CANON_REVIEWER_AGENT_ID));
 }
 
 /** True when `agentID` or `agentName` identifies the disabled `Canon Reviewer` governance agent. */
 export function IsCanonReviewerAgent(agentID: string | null | undefined, agentName?: string | null): boolean {
-    if (agentID && UUIDsEqual(agentID, CANON_REVIEWER_AGENT_ID)) {
+    if (IsCanonReviewerAgentID(agentID)) {
         return true;
     }
     return typeof agentName === 'string' && agentName.trim().toLowerCase() === CANON_REVIEWER_AGENT_NAME.toLowerCase();
 }
 
+/** Parameters for constructing neutral Canon review request text without leaking hidden concept names (Finding 417). */
+export interface NeutralProposalReviewRequestTextParams {
+    readonly ProposalType: CanonProposalType;
+    readonly GraphID?: string | null;
+    readonly ConceptID?: string | null;
+    readonly EdgeID?: string | null;
+    readonly ProposalID?: string | null;
+}
+
+/**
+ * Formats neutral `MJ: AI Agent Requests.Request` text referencing only IDs and `ProposalType`
+ * (never concept names, descriptions, claims, or synonyms) so non-approvers reading agent requests
+ * never learn a hidden concept's name or wording (Finding 417).
+ */
+export function FormatNeutralProposalReviewRequestText(params: NeutralProposalReviewRequestTextParams): string {
+    const parts: string[] = [`type='${params.ProposalType}'`];
+    if (params.GraphID) {
+        parts.push(`graph='${params.GraphID}'`);
+    }
+    if (params.ConceptID) {
+        parts.push(`concept='${params.ConceptID}'`);
+    }
+    if (params.EdgeID) {
+        parts.push(`edge='${params.EdgeID}'`);
+    }
+    if (params.ProposalID) {
+        parts.push(`proposal='${params.ProposalID}'`);
+    }
+    return `Canon proposal review required (${parts.join(', ')}). Open the linked proposal record to review details and approve or reject.`;
+}
+
 /**
  * Computes the monotonic minimum trust tier across all sources and an optional declared ceiling.
- * Fails closed to `'Untrusted External'` when no tier is supplied.
+ * Fails closed to `'Untrusted External'` whenever `tiers` (the sources array) is empty (Finding 423).
  */
 export function ComputeMonotonicSourceTrustCeiling(
     tiers: readonly CanonProposalSourceTrustTier[],
     declaredCeiling?: CanonProposalTrustCeiling,
 ): CanonProposalTrustCeiling {
+    if (tiers.length === 0) {
+        return 'Untrusted External';
+    }
     const all: CanonProposalTrustCeiling[] = [...tiers];
     if (declaredCeiling) {
         all.push(declaredCeiling);
-    }
-    if (all.length === 0) {
-        return 'Untrusted External';
     }
     let lowest: CanonProposalTrustCeiling = 'Approved Canon';
     for (const tier of all) {
@@ -287,6 +328,53 @@ export function HasProposalLedgerEntity(provider: IMetadataProvider): boolean {
     return typeof provider.EntityByName === 'function' && provider.EntityByName(PROPOSAL_LEDGER_ENTITY) != null;
 }
 
+type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
+
+function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
+    return 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+        ? (provider as TransactableProvider)
+        : undefined;
+}
+
+async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+    try {
+        return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Checks whether a previously `Rejected` proposal already exists in `MJ: AI Agent Learning Cycle Proposals`
+ * for `claimHash` (D68 / Finding 423) so rejected content is never proposed again.
+ */
+export async function HasRejectedProposalWithClaimHash(
+    claimHash: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    if (!claimHash || claimHash.trim().length === 0) {
+        return false;
+    }
+    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>>(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID'],
+            ExtraFilter: `[ClaimHash] = '${EscapeSQLString(claimHash.trim())}' AND [Status] = 'Rejected'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success) {
+        throw new Error(`HasRejectedProposalWithClaimHash failed for claimHash '${claimHash}': ${res.ErrorMessage}`);
+    }
+    return (res.Results?.length ?? 0) > 0;
+}
+
 function clampString(value: string, maxLen: number): string {
     const trimmed = value.trim();
     return trimmed.length <= maxLen ? trimmed : trimmed.slice(0, maxLen);
@@ -301,20 +389,22 @@ function assertProposerInitialStatus(status: string): ProposerInitialStatus {
     return status as ProposerInitialStatus;
 }
 
-function isOwnerUser(user: UserInfo): boolean {
-    return user.Type?.trim().toLowerCase() === 'owner';
-}
-
 /**
  * Writes a proposal row to `MJ: AI Agent Learning Cycle Proposals`, its exclusive-arc source rows
  * to `MJ: AI Agent Learning Cycle Proposal Sources`, and optionally a linked non-waking
- * `MJ: AI Agent Requests` review request.
+ * `MJ: AI Agent Requests` review request — all atomically in one database transaction (Findings 412,
+ * 414, 416, 423, 426).
  */
 export async function RecordCanonProposal(
     input: RecordCanonProposalInput,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<RecordedCanonProposal> {
+    if (!HasProposalLedgerEntity(provider)) {
+        throw new Error(
+            `RecordCanonProposal requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to write unlinked rows.`,
+        );
+    }
     const initialStatus = assertProposerInitialStatus(input.InitialStatus ?? 'Awaiting Approval');
     const title = clampString(input.Title, MAX_TITLE_LENGTH);
     const claim = input.Claim.trim();
@@ -325,71 +415,98 @@ export async function RecordCanonProposal(
     }
 
     const claimHash = input.ClaimHash ?? (await ComputeCanonProposalClaimHash(input.ProposalType, input.GraphID, `${problemKey}|${claim}`));
+
+    // D68 / Finding 423: refuse re-proposing claims matching a previously Rejected proposal.
+    if (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider)) {
+        throw new Error(
+            `D68 duplicate rejection: a proposal with ClaimHash '${claimHash}' was previously Rejected and cannot be proposed again.`,
+        );
+    }
+
     const sources = input.Sources ?? [];
     const trustCeiling = ComputeMonotonicSourceTrustCeiling(
         sources.map((s) => s.TrustTier),
         input.SourceTrustCeiling,
     );
 
-    const proposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
-    proposal.NewRecord();
-    proposal.LearningCycleID = input.LearningCycleID ?? null;
-    proposal.TargetAgentID = input.TargetAgentID ?? null;
-    proposal.CompanyID = input.CompanyID ?? null;
-    proposal.UserID = input.UserID ?? null;
-    proposal.PrimaryScopeEntityID = input.PrimaryScopeEntityID ?? null;
-    proposal.PrimaryScopeRecordID = input.PrimaryScopeRecordID ?? null;
-    proposal.ProposalType = input.ProposalType;
-    proposal.SamplerStrategy = input.SamplerStrategy;
-    proposal.Title = title;
-    proposal.Claim = claim;
-    proposal.TestablePrediction = input.TestablePrediction ?? null;
-    proposal.ProposedPayload = JSON.stringify(input.ProposedPayload);
-    proposal.ClaimHash = claimHash;
-    proposal.SourceTrustCeiling = trustCeiling;
-    proposal.ProblemKey = problemKey;
-    proposal.ProblemSummary = input.ProblemSummary ?? null;
-    proposal.Rationale = rationale;
-    proposal.ProposingModelID = input.ProposingModelID ?? null;
-    proposal.Status = initialStatus;
-    proposal.AppliedGraphConceptID = input.AppliedGraphConceptID ?? null;
-    proposal.AppliedGraphEdgeID = input.AppliedGraphEdgeID ?? null;
-    proposal.AppliedNoteID = input.AppliedNoteID ?? null;
-    proposal.AppliedSkillID = input.AppliedSkillID ?? null;
-    proposal.AppliedEntityID = input.AppliedEntityID ?? null;
-    proposal.AppliedRecordID = input.AppliedRecordID ?? null;
+    // Record the proposing user immutably inside ProposedPayload (frozen while Awaiting Approval)
+    // as well as proposal.UserID so settlement can unconditionally refuse proposer self-approval (Finding 416).
+    const payloadWithProposer: ProposalJsonObject = {
+        ...input.ProposedPayload,
+        ...(input.GraphID ? { graphId: input.GraphID } : {}),
+        proposedByUserId: contextUser.ID,
+    };
 
-    if (!(await proposal.Save())) {
-        const msg = `RecordCanonProposal failed saving '${title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-        LogError(msg);
-        throw new Error(msg);
-    }
+    const graphsEntityID = input.GraphID ? (provider.EntityByName?.('MJ: Graphs')?.ID ?? null) : null;
+    const effectivePrimaryScopeEntityID =
+        input.PrimaryScopeEntityID !== undefined
+            ? input.PrimaryScopeEntityID
+            : graphsEntityID;
+    const effectivePrimaryScopeRecordID =
+        input.PrimaryScopeRecordID !== undefined
+            ? input.PrimaryScopeRecordID
+            : (graphsEntityID && input.GraphID ? input.GraphID : null);
 
-    const sourceIDs: string[] = [];
-    for (const src of sources) {
-        const sourceRow = await saveProposalSource(proposal.ID, src, contextUser, provider);
-        sourceIDs.push(sourceRow.ID);
-    }
+    return RunInEntityTransaction(toTransactableProvider(provider), async () => {
+        let approvalRequestID: string | null = null;
+        if (input.ReviewRequest) {
+            const request = await createNonWakingProposalReviewRequest(
+                input.ReviewRequest,
+                contextUser,
+                provider,
+            );
+            approvalRequestID = request.ID;
+        }
 
-    let approvalRequestID: string | null = null;
-    if (input.ReviewRequest) {
-        const request = await createNonWakingProposalReviewRequest(proposal, input.GraphID ?? null, input.ReviewRequest, contextUser, provider);
-        approvalRequestID = request.ID;
+        const proposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
+        proposal.NewRecord();
+        proposal.LearningCycleID = input.LearningCycleID ?? null;
+        proposal.TargetAgentID = input.TargetAgentID ?? null;
+        proposal.CompanyID = input.CompanyID ?? null;
+        proposal.UserID = input.UserID ?? contextUser.ID;
+        proposal.PrimaryScopeEntityID = effectivePrimaryScopeEntityID ?? null;
+        proposal.PrimaryScopeRecordID = effectivePrimaryScopeRecordID ?? null;
+        proposal.ProposalType = input.ProposalType;
+        proposal.SamplerStrategy = input.SamplerStrategy;
+        proposal.Title = title;
+        proposal.Claim = claim;
+        proposal.TestablePrediction = input.TestablePrediction ?? null;
+        proposal.ProposedPayload = JSON.stringify(payloadWithProposer);
+        proposal.ClaimHash = claimHash;
+        proposal.SourceTrustCeiling = trustCeiling;
+        proposal.ProblemKey = problemKey;
+        proposal.ProblemSummary = input.ProblemSummary ?? null;
+        proposal.Rationale = rationale;
+        proposal.ProposingModelID = input.ProposingModelID ?? null;
+        proposal.Status = initialStatus;
         proposal.ApprovalRequestID = approvalRequestID;
+        proposal.AppliedGraphConceptID = input.AppliedGraphConceptID ?? null;
+        proposal.AppliedGraphEdgeID = input.AppliedGraphEdgeID ?? null;
+        proposal.AppliedNoteID = input.AppliedNoteID ?? null;
+        proposal.AppliedSkillID = input.AppliedSkillID ?? null;
+        proposal.AppliedEntityID = input.AppliedEntityID ?? null;
+        proposal.AppliedRecordID = input.AppliedRecordID ?? null;
+
         if (!(await proposal.Save())) {
-            const msg = `RecordCanonProposal failed linking ApprovalRequestID '${approvalRequestID}' to proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            const msg = `RecordCanonProposal failed saving '${title}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
             LogError(msg);
             throw new Error(msg);
         }
-    }
 
-    return {
-        Proposal: proposal,
-        ProposalID: proposal.ID,
-        SourceIDs: sourceIDs,
-        ApprovalRequestID: approvalRequestID,
-        ClaimHash: claimHash,
-    };
+        const sourceIDs: string[] = [];
+        for (const src of sources) {
+            const sourceRow = await saveProposalSource(proposal.ID, src, contextUser, provider);
+            sourceIDs.push(sourceRow.ID);
+        }
+
+        return {
+            Proposal: proposal,
+            ProposalID: proposal.ID,
+            SourceIDs: sourceIDs,
+            ApprovalRequestID: approvalRequestID,
+            ClaimHash: claimHash,
+        };
+    });
 }
 
 async function saveProposalSource(
@@ -436,115 +553,67 @@ async function saveProposalSource(
 
 /**
  * Raises a non-waking `MJ: AI Agent Requests` review request linked to `proposal`, owned by the
- * disabled `Canon Reviewer` agent with `OriginatingAgentRunID = null` and `OriginatingTaskID = null`.
+ * disabled `Canon Reviewer` agent with `OriginatingAgentRunID = null`, `OriginatingTaskID = null`,
+ * and `RequestForUserID = null` (addressed to no single user per Finding 416), stamping
+ * `proposal.ApprovalRequestID` in the same transaction (Findings 412 & 414).
  */
 export async function CreateProposalReviewRequest(
     proposal: MJAIAgentLearningCycleProposalEntity,
-    graphID: string | null,
+    _graphID: string | null,
     options: CreateProposalReviewRequestOptions,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJAIAgentRequestEntity> {
-    const request = await createNonWakingProposalReviewRequest(proposal, graphID, options, contextUser, provider);
-    proposal.ApprovalRequestID = request.ID;
-    if (!(await proposal.Save())) {
-        const msg = `CreateProposalReviewRequest failed linking request '${request.ID}' to proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
-        LogError(msg);
-        throw new Error(msg);
+    return RunInEntityTransaction(toTransactableProvider(provider), async () => {
+        const request = await createNonWakingProposalReviewRequest(options, contextUser, provider);
+        proposal.ApprovalRequestID = request.ID;
+        if (!(await proposal.Save())) {
+            const msg = `CreateProposalReviewRequest failed linking request '${request.ID}' to proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        return request;
+    });
+}
+
+function resolveSeededRequestTypeID(
+    requestTypeName: CreateProposalReviewRequestOptions['RequestTypeName'],
+): string {
+    if (requestTypeName === CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME) {
+        return CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID;
     }
-    return request;
+    return LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID;
 }
 
 async function createNonWakingProposalReviewRequest(
-    proposal: MJAIAgentLearningCycleProposalEntity,
-    graphID: string | null,
     options: CreateProposalReviewRequestOptions,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<MJAIAgentRequestEntity> {
-    // Sequential lookups avoid dangling sibling queries if called inside an active entity transaction.
-    const agentID = await resolveCanonReviewerAgentID(contextUser, provider);
-    const requestTypeID = await resolveRequestTypeID(options.RequestTypeName, contextUser, provider);
-
-    const settlementMeta: CanonProposalSettlementMetadata = {
-        proposalId: proposal.ID,
-        proposalType: proposal.ProposalType,
-        graphId: graphID,
-        conceptId: proposal.AppliedGraphConceptID ?? null,
-        edgeId: proposal.AppliedGraphEdgeID ?? null,
-    };
-    const responseSchema = {
-        ...(options.ResponseSchemaObject ?? {}),
-        [CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY]: settlementMeta,
-    };
+    const requestTypeID = resolveSeededRequestTypeID(options.RequestTypeName);
 
     const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, contextUser);
     request.NewRecord();
-    request.AgentID = agentID;
+    request.AgentID = CANON_REVIEWER_AGENT_ID;
     request.RequestTypeID = requestTypeID;
     request.RequestedAt = new Date();
-    // Respect MJAIAgentRequestEntityServer ownership: non-Owner users may only create requests for themselves.
-    request.RequestForUserID = options.RequestForUserID !== undefined
-        ? options.RequestForUserID
-        : (isOwnerUser(contextUser) ? null : contextUser.ID);
+    // Finding 416: Canon review requests are addressed to no single user (RequestForUserID = null);
+    // settlement enforces per-graph Approve permission and refuses proposer self-settlement.
+    request.RequestForUserID = options.RequestForUserID !== undefined ? options.RequestForUserID : null;
     request.Status = 'Requested';
     request.Priority = options.Priority ?? DEFAULT_REVIEW_REQUEST_PRIORITY;
     request.Request = options.RequestText;
-    request.ResponseSchema = JSON.stringify(responseSchema);
+    request.ResponseSchema = options.ResponseSchemaObject ? JSON.stringify(options.ResponseSchemaObject) : null;
     request.OriginatingAgentRunID = null;
     request.OriginatingAgentRunStepID = null;
     request.OriginatingTaskID = null;
 
     if (!(await request.Save())) {
-        const msg = `Failed to create Canon proposal review request (${options.RequestTypeName}) for proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+        const msg = `Failed to create Canon proposal review request (${options.RequestTypeName}): ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);
     }
     return request;
-}
-
-async function resolveCanonReviewerAgentID(contextUser: UserInfo, provider: IMetadataProvider): Promise<string> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJAIAgentEntity, 'ID' | 'Name'>>(
-        {
-            EntityName: 'MJ: AI Agents',
-            Fields: ['ID', 'Name'],
-            ExtraFilter: `[Name] = '${EscapeSQLString(CANON_REVIEWER_AGENT_NAME)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!res.Success) {
-        throw new Error(`CanonProposalLedger: failed resolving agent '${CANON_REVIEWER_AGENT_NAME}': ${res.ErrorMessage}`);
-    }
-    const id = res.Results?.[0]?.ID;
-    if (!id) {
-        throw new Error(`CanonProposalLedger: required agent '${CANON_REVIEWER_AGENT_NAME}' was not found in MJ: AI Agents.`);
-    }
-    return id;
-}
-
-async function resolveRequestTypeID(requestTypeName: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<Pick<MJAIAgentRequestTypeEntity, 'ID' | 'Name'>>(
-        {
-            EntityName: AGENT_REQUEST_TYPES_ENTITY,
-            Fields: ['ID', 'Name'],
-            ExtraFilter: `[Name] = '${EscapeSQLString(requestTypeName)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!res.Success) {
-        throw new Error(`CanonProposalLedger: failed resolving request type '${requestTypeName}': ${res.ErrorMessage}`);
-    }
-    const id = res.Results?.[0]?.ID;
-    if (!id) {
-        throw new Error(`CanonProposalLedger: required request type '${requestTypeName}' was not found in ${AGENT_REQUEST_TYPES_ENTITY}.`);
-    }
-    return id;
 }
 
 /**
@@ -623,6 +692,179 @@ export async function FindProposalForApprovalRequest(
 }
 
 /**
+ * Batched D43 helper (Finding 426): checks all `inputs` for existing open `'Source Retraction'`
+ * proposals in ONE `RunView` query (as system user when available so restricted callers never
+ * duplicate open reviews) and creates proposals + non-waking review requests (neutral request text,
+ * Finding 417; `RequestForUserID = null`, Finding 416) only for concepts lacking an open review.
+ */
+export async function RaiseCanonSourceRetractionReviews(
+    inputs: readonly RaiseCanonSourceRetractionInput[],
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RaisedCanonSourceRetractionReview[]> {
+    if (inputs.length === 0) {
+        return [];
+    }
+    if (!HasProposalLedgerEntity(provider)) {
+        throw new Error(
+            `RaiseCanonSourceRetractionReviews requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to skip retraction reviews.`,
+        );
+    }
+
+    const dedupedInputs: RaiseCanonSourceRetractionInput[] = [];
+    const seenInputConcepts = new Set<string>();
+    for (const input of inputs) {
+        const key = NormalizeUUID(input.ConceptID);
+        if (!seenInputConcepts.has(key)) {
+            seenInputConcepts.add(key);
+            dedupedInputs.push(input);
+        }
+    }
+
+    const conceptIDList = dedupedInputs
+        .map((i) => `'${EscapeSQLString(i.ConceptID)}'`)
+        .join(', ');
+    const lookupUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const rv = RunView.FromMetadataProvider(provider);
+    const existingRes = await rv.RunView<
+        Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ApprovalRequestID' | 'AppliedGraphConceptID'>
+    >(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'ApprovalRequestID', 'AppliedGraphConceptID'],
+            ExtraFilter:
+                `[AppliedGraphConceptID] IN (${conceptIDList}) ` +
+                `AND [SamplerStrategy] = 'Source Retraction' ` +
+                `AND [Status] IN ('Draft', 'Awaiting Approval')`,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        lookupUser,
+    );
+    if (!existingRes.Success) {
+        throw new Error(`RaiseCanonSourceRetractionReviews failed checking open retraction proposals: ${existingRes.ErrorMessage}`);
+    }
+
+    const openByConcept = new Map<string, { ID: string; ApprovalRequestID: string }>();
+    for (const row of existingRes.Results ?? []) {
+        if (row.AppliedGraphConceptID && row.ApprovalRequestID) {
+            const key = NormalizeUUID(row.AppliedGraphConceptID);
+            if (!openByConcept.has(key)) {
+                openByConcept.set(key, { ID: row.ID, ApprovalRequestID: row.ApprovalRequestID });
+            }
+        }
+    }
+
+    const results: RaisedCanonSourceRetractionReview[] = [];
+    for (const input of dedupedInputs) {
+        const existing = openByConcept.get(NormalizeUUID(input.ConceptID));
+        if (existing) {
+            results.push({
+                ProposalID: existing.ID,
+                ApprovalRequestID: existing.ApprovalRequestID,
+                AlreadyExisted: true,
+            });
+            continue;
+        }
+
+        const problemKey = clampString(`canon:source-retraction:${NormalizeUUID(input.GraphID)}:${NormalizeUUID(input.ConceptID)}`, MAX_PROBLEM_KEY_LENGTH);
+        const retractedSorted = [...input.RetractedRecordIDs].map((id) => id.trim()).filter((id) => id.length > 0).sort();
+        const retractedList = retractedSorted.slice(0, 10).join(', ');
+        // Finding 417: keep concept names and descriptions OUT of MJ: AI Agent Requests.Request and ResponseSchema title.
+        const requestText =
+            `Approved Canon concept (${input.ConceptID}) in graph (${input.GraphID}) lost its last SourcedFrom source document ` +
+            `during retraction of ${input.RetractedEntityName} (${retractedList}). ` +
+            `Per D43, the concept was kept and never auto-deprecated. ` +
+            `Open the linked proposal record to attach a replacement source (keeps the concept Approved) or deprecate the concept.`;
+        const claimHash = await ComputeCanonProposalClaimHash(
+            'Deprecate Concept',
+            input.GraphID,
+            `${problemKey}|${input.RetractedEntityName}|${retractedSorted.join(',')}`,
+        );
+
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Deprecate Concept',
+                SamplerStrategy: 'Source Retraction',
+                GraphID: input.GraphID,
+                ClaimHash: claimHash,
+                Title: `Source retracted for Approved Canon concept (${input.ConceptID})`,
+                Claim: `Approved Canon concept (${input.ConceptID}) has no remaining SourcedFrom evidence after ${input.RetractedEntityName} retraction (${retractedList}).`,
+                Rationale:
+                    'D43 source retraction review: an Approved concept in a Canon graph is kept when its last source document is deleted; a person must decide whether to provide a new source or deprecate it.',
+                ProblemKey: problemKey,
+                SourceTrustCeiling: 'Approved Canon',
+                AppliedGraphConceptID: input.ConceptID,
+                ProposedPayload: {
+                    proposalKind: 'SourceRetraction',
+                    graphId: input.GraphID,
+                    conceptId: input.ConceptID,
+                    retractedEntityName: input.RetractedEntityName,
+                    retractedRecordIds: retractedSorted,
+                },
+                Sources: [
+                    {
+                        Kind: 'GraphConcept',
+                        GraphConceptID: input.ConceptID,
+                        Role: 'Bridge Node',
+                        TrustTier: 'Approved Canon',
+                    },
+                ],
+                ReviewRequest: {
+                    RequestTypeName: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
+                    RequestText: requestText,
+                    RequestForUserID: input.RequestForUserID !== undefined ? input.RequestForUserID : null,
+                    Priority: 75, // High priority: Approved Canon concept is now sourceless
+                    ResponseSchemaObject: {
+                        title: `Source Retraction Review (${input.ConceptID})`,
+                        description: 'Select whether to attach a replacement source or deprecate this Approved Canon concept.',
+                        questions: [
+                            {
+                                id: 'action',
+                                label: 'Disposition for this Approved Canon concept',
+                                required: true,
+                                type: {
+                                    type: 'radio',
+                                    options: [
+                                        { value: 'attach_source', label: 'Attach a new source (keep Approved)' },
+                                        { value: 'deprecate', label: 'Deprecate concept' },
+                                    ],
+                                },
+                            },
+                            {
+                                id: 'replacementSourceNote',
+                                label: 'Replacement source reference or steward rationale',
+                                required: false,
+                                type: { type: 'textarea' },
+                            },
+                        ],
+                    },
+                },
+            },
+            contextUser,
+            provider,
+        );
+
+        if (!recorded.ApprovalRequestID) {
+            throw new Error(`RaiseCanonSourceRetractionReviews: expected ApprovalRequestID for proposal '${recorded.ProposalID}'.`);
+        }
+
+        openByConcept.set(NormalizeUUID(input.ConceptID), {
+            ID: recorded.ProposalID,
+            ApprovalRequestID: recorded.ApprovalRequestID,
+        });
+        results.push({
+            ProposalID: recorded.ProposalID,
+            ApprovalRequestID: recorded.ApprovalRequestID,
+            AlreadyExisted: false,
+        });
+    }
+
+    return results;
+}
+
+/**
  * D43: Raises a `'Source Retraction'` ledger proposal and a non-waking `Canon Source Retraction Review`
  * request when an `Approved` concept in a Canon graph loses its last `SourcedFrom` document.
  *
@@ -635,111 +877,6 @@ export async function RaiseCanonSourceRetractionReview(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<RaisedCanonSourceRetractionReview> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const existingRes = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ApprovalRequestID'>>(
-        {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'ApprovalRequestID'],
-            ExtraFilter:
-                `[AppliedGraphConceptID] = '${EscapeSQLString(input.ConceptID)}' ` +
-                `AND [SamplerStrategy] = 'Source Retraction' ` +
-                `AND [Status] IN ('Draft', 'Awaiting Approval')`,
-            MaxRows: 1,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        contextUser,
-    );
-    if (!existingRes.Success) {
-        throw new Error(`RaiseCanonSourceRetractionReview failed checking open retraction proposals: ${existingRes.ErrorMessage}`);
-    }
-    const open = existingRes.Results?.[0];
-    if (open && open.ApprovalRequestID) {
-        return {
-            ProposalID: open.ID,
-            ApprovalRequestID: open.ApprovalRequestID,
-            AlreadyExisted: true,
-        };
-    }
-
-    const problemKey = clampString(`canon:source-retraction:${NormalizeUUID(input.GraphID)}:${NormalizeUUID(input.ConceptID)}`, MAX_PROBLEM_KEY_LENGTH);
-    const retractedList = input.RetractedRecordIDs.slice(0, 10).join(', ');
-    const requestText =
-        `Approved Canon concept "${input.ConceptName}" (${input.ConceptID}) lost its last SourcedFrom source document ` +
-        `during retraction of ${input.RetractedEntityName} (${retractedList}). ` +
-        `Per D43, the concept was kept and never auto-deprecated. ` +
-        `Choose whether to attach a replacement source (keeps the concept Approved) or deprecate the concept.`;
-
-    const recorded = await RecordCanonProposal(
-        {
-            ProposalType: 'Deprecate Concept',
-            SamplerStrategy: 'Source Retraction',
-            GraphID: input.GraphID,
-            Title: `Source retracted for Approved Canon concept "${input.ConceptName}"`,
-            Claim: `Approved Canon concept "${input.ConceptName}" has no remaining SourcedFrom evidence after ${input.RetractedEntityName} retraction.`,
-            Rationale:
-                'D43 source retraction review: an Approved concept in a Canon graph is kept when its last source document is deleted; a person must decide whether to provide a new source or deprecate it.',
-            ProblemKey: problemKey,
-            SourceTrustCeiling: 'Approved Canon',
-            AppliedGraphConceptID: input.ConceptID,
-            ProposedPayload: {
-                proposalKind: 'SourceRetraction',
-                graphId: input.GraphID,
-                conceptId: input.ConceptID,
-                conceptName: input.ConceptName,
-                retractedEntityName: input.RetractedEntityName,
-                retractedRecordIds: [...input.RetractedRecordIDs],
-            },
-            Sources: [
-                {
-                    Kind: 'GraphConcept',
-                    GraphConceptID: input.ConceptID,
-                    Role: 'Bridge Node',
-                    TrustTier: 'Approved Canon',
-                },
-            ],
-            ReviewRequest: {
-                RequestTypeName: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
-                RequestText: requestText,
-                RequestForUserID: input.RequestForUserID,
-                Priority: 75, // High priority: Approved Canon concept is now sourceless
-                ResponseSchemaObject: {
-                    title: `Source Retracted: ${input.ConceptName}`,
-                    description: 'Select whether to attach a replacement source or deprecate this Approved Canon concept.',
-                    questions: [
-                        {
-                            id: 'action',
-                            label: 'Disposition for this Approved Canon concept',
-                            required: true,
-                            type: {
-                                type: 'radio',
-                                options: [
-                                    { value: 'attach_source', label: 'Attach a new source (keep Approved)' },
-                                    { value: 'deprecate', label: 'Deprecate concept' },
-                                ],
-                            },
-                        },
-                        {
-                            id: 'replacementSourceNote',
-                            label: 'Replacement source reference or steward rationale',
-                            required: false,
-                            type: { type: 'textarea' },
-                        },
-                    ],
-                },
-            },
-        },
-        contextUser,
-        provider,
-    );
-
-    if (!recorded.ApprovalRequestID) {
-        throw new Error(`RaiseCanonSourceRetractionReview: expected ApprovalRequestID for proposal '${recorded.ProposalID}'.`);
-    }
-
-    return {
-        ProposalID: recorded.ProposalID,
-        ApprovalRequestID: recorded.ApprovalRequestID,
-        AlreadyExisted: false,
-    };
+    const [result] = await RaiseCanonSourceRetractionReviews([input], contextUser, provider);
+    return result;
 }

@@ -371,6 +371,20 @@ describe('GraphEvidenceRetractor', () => {
         expect(rolledBack).toBe(1);
     });
 
+    it('Finding 419 / W1B_M4: removes Proposed Inferred SourcedFrom edges and deletes the orphaned Proposed Inferred concept', async () => {
+        const w = world();
+        // Add a Proposed Inferred concept whose ONLY SourcedFrom edge is also Proposed
+        w.concepts.push({ ID: 'k-prop', GraphID: CANON_GRAPH, Name: 'Proposed Orphan', Origin: 'Inferred', Status: 'Proposed', ParentID: null });
+        w.edges.push(edge('e-kprop-c1', 'SourcedFrom', [CONCEPTS, 'k-prop'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'));
+
+        const result = await new GraphEvidenceRetractor(makeProvider(w), user).RetractChunks(['c1']);
+        // Load query must NOT filter out Proposed status
+        expect(w.edgeQueries.some((q) => q.includes("[Status] <> 'Proposed'"))).toBe(false);
+        expect(w.deletedEdges.map((d) => d.ID)).toContain('e-kprop-c1');
+        expect(w.deletedConcepts).toContain('k-prop');
+        expect(result.ConceptsRemoved).toBe(3); // k1, k8, k-prop
+    });
+
     it('D43: raises a Source Retraction proposal and non-waking review request in the same transaction when an Approved Canon concept loses its last SourcedFrom source', async () => {
         const w = world();
         const savedProposals: Array<Record<string, string | number | boolean | null>> = [];
@@ -383,19 +397,28 @@ describe('GraphEvidenceRetractor', () => {
         const baseProvider = makeProvider(w);
         const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
         const origRunView = baseProvider.RunView.bind(baseProvider);
+        let txDepth = 0;
         const d43Provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
                 inTransaction = true;
                 return {
-                    IsNested: false,
+                    IsNested: isNested,
                     Commit: async () => {
-                        inTransaction = false;
-                        committed++;
+                        txDepth--;
+                        if (!isNested) {
+                            inTransaction = false;
+                            committed++;
+                        }
                     },
                     Rollback: async () => {
-                        inTransaction = false;
-                        rolledBack++;
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTransaction = false;
+                            rolledBack++;
+                        }
                     },
                 };
             },

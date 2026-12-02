@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     BaseEntityResult,
     EntityInfo,
@@ -442,25 +443,29 @@ export function BuildUuidInScopeClause(
     if (quotedIds.length === 0) {
         return '1 = 0';
     }
+    // Finding 440: quote bare column identifiers using the active platform helper so PostgreSQL
+    // preserves mixed-case column names (e.g. "CollectionID") when spliced directly into WHERE.
+    const { isPg, q } = sqlPlatformHelpers(provider);
+    const trimmedCol = columnName.trim();
+    const colExpr = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedCol) ? q(trimmedCol) : columnName;
     if (quotedIds.length <= MAX_SQL_SCOPED_IN_IDS) {
         const chunks = ChunkUuidList(quotedIds, SQL_IN_CHUNK_SIZE);
         if (chunks.length === 1) {
-            return `${columnName} IN (${chunks[0].join(',')})`;
+            return `${colExpr} IN (${chunks[0].join(',')})`;
         }
-        return `(${chunks.map((c) => `${columnName} IN (${c.join(',')})`).join(' OR ')})`;
+        return `(${chunks.map((c) => `${colExpr} IN (${c.join(',')})`).join(' OR ')})`;
     }
     if (quotedIds.length > MAX_SQL_SET_BASED_IDS) {
         return null;
     }
     // Set-based predicate for large workspaces (5,001..50,000 IDs) avoiding SQL Server 8623 literal-list overflow (`R7-4`)
-    const { isPg } = sqlPlatformHelpers(provider);
     if (isPg) {
         const normalizedLower = validRawIds.map((id) => id.toLowerCase());
         const jsonPayload = EscapeSQLString(JSON.stringify(normalizedLower));
-        return `LOWER(CAST(${columnName} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
+        return `LOWER(CAST(${colExpr} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
     }
     const csvPayload = EscapeSQLString(validRawIds.join(','));
-    return `${columnName} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
+    return `${colExpr} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
 }
 
 export type CollectionIdSetCache = Map<'readable' | 'shareOrDelete', Promise<Set<string> | null>>;
@@ -1248,10 +1253,7 @@ export async function PrepareScopedPreRunView(
     );
 
     if (!contextUser) {
-        updatedParams = {
-            ...updatedParams,
-            ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, '1 = 0')
-        };
+        updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
         if (updatedParams !== params && config.OriginalFieldsMap.has(params)) {
             config.OriginalFieldsMap.set(updatedParams, config.OriginalFieldsMap.get(params)!);
         }
@@ -1358,10 +1360,11 @@ export async function PrepareScopedPreRunView(
         if (clauses.length > 0) {
             const combinedClause = clauses.length === 1 ? clauses[0] : clauses.map((c) => `(${c})`).join(' AND ');
             const priorOrigFields = config.OriginalFieldsMap.get(updatedParams);
-            updatedParams = {
-                ...updatedParams,
-                ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, combinedClause)
-            };
+            // Finding 427: attach server-authored security predicates through the unforgeable
+            // AttachServerSecurityPredicate Symbol channel instead of mutating caller ExtraFilter.
+            // GenericDatabaseProvider keeps ValidateUserProvidedSQLClause strictly enforced on
+            // caller ExtraFilter and ANDs server security predicates beside Row-Level Security.
+            updatedParams = AttachServerSecurityPredicate(updatedParams, combinedClause);
             if (priorOrigFields) {
                 config.OriginalFieldsMap.set(updatedParams, priorOrigFields);
             }

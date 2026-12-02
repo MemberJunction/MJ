@@ -1,37 +1,89 @@
 /**
- * Unit tests for CanonProposalLedger & LearningCycleProposalMaterializer (Slice 4.2, D43, D68, Frozen Test #8).
+ * Unit tests for CanonProposalLedger, LearningCycleProposalMaterializer & DomainProposalWriter
+ * (Slice 4.2, D43, D68, Frozen Test #8, Findings 412–426).
  */
 import { describe, expect, it } from 'vitest';
-import { CompositeKey, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import {
+    CompositeKey,
+    ServerOperationScopeManager,
+    type IMetadataProvider,
+    type RunViewParams,
+    type UserInfo,
+} from '@memberjunction/core';
+import {
+    CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
-    CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME,
     ComputeCanonProposalClaimHash,
     ComputeMonotonicSourceTrustCeiling,
+    FormatNeutralProposalReviewRequestText,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RaiseCanonSourceRetractionReview,
+    RaiseCanonSourceRetractionReviews,
     RecordCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import {
-    ParseProposalSettlementMetadata,
     SettleCanonProposal,
     SettleProposalFromAgentRequest,
 } from '../../graph/LearningCycleProposalMaterializer';
+import { SaveDomainProposals } from '../../graph/DomainProposalWriter';
+import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from '../../graph/GraphEngine';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentRequestEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
+    MJGraphEntity,
 } from '../../generated/entity_subclasses';
 
 const GRAPH_ID = '11111111-1111-4111-8111-111111111111';
 const CONCEPT_ID = '22222222-2222-4222-8222-222222222222';
+const CONCEPT_ID_2 = '22222222-2222-4222-8222-222222222223';
 const EDGE_ID = '33333333-3333-4333-8333-333333333333';
-const ENTITY_ID = '44444444-4444-4444-8444-444444444444';
-const OWNER_USER = { ID: '99999999-9999-4999-8999-999999999999', Name: 'Steward', Type: 'Owner', UserRoles: [] } as unknown as UserInfo;
+const CHUNK_ID = '55555555-5555-4555-8555-555555555555';
+const GRAPHS_ENTITY_ID = '44444444-4444-4444-8444-444444444441';
+const CONCEPTS_ENTITY_ID = '44444444-4444-4444-8444-444444444442';
+const CHUNKS_ENTITY_ID = '44444444-4444-4444-8444-444444444443';
+const ENTITIES_ENTITY_ID = '44444444-4444-4444-8444-444444444444';
+const PROPOSALS_ENTITY_ID = '44444444-4444-4444-8444-444444444445';
+const PERMISSIONS_ENTITY_ID = '44444444-4444-4444-8444-444444444446';
+
+const PROPOSER_USER = {
+    ID: '88888888-8888-4888-8888-888888888888',
+    Name: 'Proposer',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const OWNER_STEWARD = {
+    ID: '99999999-9999-4999-8999-999999999999',
+    Name: 'Owner Steward',
+    Type: 'Owner',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const APPROVE_STEWARD = {
+    ID: '77777777-7777-4777-8777-777777777777',
+    Name: 'Approve Steward',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const USE_ONLY_USER = {
+    ID: '66666666-6666-4666-8666-666666666666',
+    Name: 'Use Only User',
+    Type: 'User',
+    IsActive: true,
+    UserRoles: [],
+} as unknown as UserInfo;
+
+const asHuman = <T>(fn: () => Promise<T>): Promise<T> =>
+    ServerOperationScopeManager.Instance.RunInClientCrudBoundary(fn);
 
 interface MockRecord {
     ID: string;
@@ -42,14 +94,43 @@ interface MockRecord {
     LatestResult: { CompleteMessage: string } | null;
 }
 
-function makeInMemoryProvider() {
+interface GraphPermSeed {
+    ID: string;
+    GraphID: string;
+    UserID: string | null;
+    RoleID: string | null;
+    PermissionLevel: 'None' | 'Read' | 'Use' | 'Approve';
+}
+
+function makeInMemoryProvider(opts?: {
+    includeLedgerEntity?: boolean;
+    graphPermissions?: GraphPermSeed[];
+}) {
     const proposals = new Map<string, MockRecord>();
     const sources = new Map<string, MockRecord>();
     const requests = new Map<string, MockRecord>();
     const concepts = new Map<string, MockRecord>();
     const edges = new Map<string, MockRecord>();
+    const chunks = new Map<string, MockRecord>();
+    const graphPermissions: GraphPermSeed[] = opts?.graphPermissions ?? [
+        { ID: 'gp-1', GraphID: GRAPH_ID, UserID: APPROVE_STEWARD.ID, RoleID: null, PermissionLevel: 'Approve' },
+        { ID: 'gp-2', GraphID: GRAPH_ID, UserID: USE_ONLY_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+        { ID: 'gp-3', GraphID: GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+    ];
     let seq = 1;
     let failNextConceptSave = false;
+    let ledgerRunViewCount = 0;
+    let lastSettlementFrameTargetId: string | undefined;
+
+    const pk = [{ Name: 'ID' }];
+    const entitiesList = [
+        { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
+        { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
+        { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
+        { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
+        { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
+        ...(opts?.includeLedgerEntity === false ? [] : [{ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: pk }]),
+    ];
 
     const copyDataFields = (source: MockRecord): Record<string, string | number | boolean | Date | null> => {
         const out: Record<string, string | number | boolean | Date | null> = {};
@@ -84,6 +165,13 @@ function makeInMemoryProvider() {
                     rec.LatestResult = { CompleteMessage: 'Approve permission denied' };
                     return false;
                 }
+                if (prefix === 'proposal' && rec.ID) {
+                    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                        [GRAPH_PROPOSAL_SETTLEMENT_OPERATION],
+                        PROPOSAL_LEDGER_ENTITY,
+                    );
+                    lastSettlementFrameTargetId = frame?.targetRecordId;
+                }
                 if (!rec.ID) {
                     rec.ID = `${prefix}-${seq++}`;
                 }
@@ -106,35 +194,85 @@ function makeInMemoryProvider() {
         return rec;
     };
 
+    const seedChunk = (id: string) => {
+        const rec = createRecord(chunks, 'chunk', { ID: id });
+        chunks.set(id, rec);
+        return rec;
+    };
+
     const provider = {
-        EntityByName: (name: string) => ({ ID: ENTITY_ID, Name: name }),
+        Entities: entitiesList,
+        EntityByName: (name: string) => entitiesList.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+        EntityByID: (id: string) => entitiesList.find((e) => e.ID.toLowerCase() === id.trim().toLowerCase()),
         RunView: async (params: RunViewParams) => {
-            if (params.EntityName === 'MJ: AI Agents') {
-                return { Success: true, Results: [{ ID: CANON_REVIEWER_AGENT_ID, Name: 'Canon Reviewer' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Graph Permissions') {
+                return { Success: true, Results: graphPermissions, RowCount: graphPermissions.length, TotalRowCount: graphPermissions.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             }
-            if (params.EntityName === 'MJ: AI Agent Request Types') {
-                const filter = String(params.ExtraFilter ?? '');
-                const results = filter.includes(CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME)
-                    ? [{ ID: CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID, Name: CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME }]
-                    : [{ ID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, Name: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME }];
-                return { Success: true, Results: results, RowCount: results.length, TotalRowCount: results.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            if (params.EntityName === 'MJ: Content Item Chunks') {
+                const m = /\[ID\] = '([^']+)'/.exec(filter);
+                const rows = Array.from(chunks.values()).filter((c) => !m || c.ID === m[1]);
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Graph Edges') {
+                let rows = Array.from(edges.values());
+                if (filter.includes("[EdgeType] = 'SourcedFrom'")) {
+                    rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+                }
+                if (filter.includes("[Origin] = 'Inferred'")) {
+                    rows = rows.filter((e) => e.Origin === 'Inferred');
+                }
+                if (filter.includes("[Status] = 'Proposed'")) {
+                    rows = rows.filter((e) => e.Status === 'Proposed');
+                }
+                if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) {
+                    rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
+                }
+                const srcMatch = /\[SourceRecordID\] = '([^']+)'/.exec(filter);
+                if (srcMatch) {
+                    rows = rows.filter((e) => String(e.SourceRecordID).toLowerCase() === srcMatch[1].toLowerCase());
+                }
+                return {
+                    Success: true,
+                    Results: rows.map((r) => createRecord(edges, 'edge', copyDataFields(r))),
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
             }
             if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
-                const filter = String(params.ExtraFilter ?? '');
+                ledgerRunViewCount++;
                 let rows = Array.from(proposals.values());
-                if (filter.includes('[ApprovalRequestID]')) {
+                if (filter.includes('[ClaimHash]')) {
+                    const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
+                    rows = rows.filter((p) => p.ClaimHash === m?.[1]);
+                    if (filter.includes("[Status] = 'Rejected'")) {
+                        rows = rows.filter((p) => p.Status === 'Rejected');
+                    }
+                } else if (filter.includes('[ApprovalRequestID]')) {
                     const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
                     rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
+                } else if (filter.includes('[AppliedGraphConceptID] IN')) {
+                    const inMatch = /\[AppliedGraphConceptID\] IN \(([^)]+)\)/.exec(filter);
+                    const wanted = inMatch
+                        ? Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase())
+                        : [];
+                    rows = rows.filter((p) => wanted.includes(String(p.AppliedGraphConceptID ?? '').toLowerCase()));
+                    if (filter.includes('Source Retraction')) {
+                        rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
+                    }
                 } else if (filter.includes('[AppliedGraphConceptID]')) {
                     const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
                     rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
-                    if (filter.includes("Source Retraction")) {
+                    if (filter.includes('Source Retraction')) {
                         rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
                     }
                 }
                 return {
                     Success: true,
-                    Results: rows.map((r) => createRecord(proposals, 'proposal', r as Record<string, string | number | boolean | Date | null>)),
+                    Results: rows.map((r) => createRecord(proposals, 'proposal', copyDataFields(r))),
                     RowCount: rows.length,
                     TotalRowCount: rows.length,
                     ExecutionTime: 0,
@@ -161,8 +299,15 @@ function makeInMemoryProvider() {
         requests,
         concepts,
         edges,
+        chunks,
         seedConcept,
         seedEdge,
+        seedChunk,
+        getLedgerRunViewCount: () => ledgerRunViewCount,
+        resetLedgerRunViewCount: () => {
+            ledgerRunViewCount = 0;
+        },
+        getLastSettlementFrameTargetId: () => lastSettlementFrameTargetId,
         setFailNextConceptSave: (v: boolean) => {
             failNextConceptSave = v;
         },
@@ -170,8 +315,9 @@ function makeInMemoryProvider() {
 }
 
 describe('CanonProposalLedger', () => {
-    it('computes monotonic minimum SourceTrustCeiling and deterministic 64-char ClaimHash', async () => {
+    it('computes monotonic minimum SourceTrustCeiling (lowest tier when sources array is empty, Finding 423) and deterministic 64-char ClaimHash', async () => {
         expect(ComputeMonotonicSourceTrustCeiling([])).toBe('Untrusted External');
+        expect(ComputeMonotonicSourceTrustCeiling([], 'Approved Canon')).toBe('Untrusted External');
         expect(ComputeMonotonicSourceTrustCeiling(['Approved Canon', 'Verified Active'])).toBe('Verified Active');
         expect(ComputeMonotonicSourceTrustCeiling(['Approved Canon', 'Untrusted External'], 'Approved Canon')).toBe('Untrusted External');
 
@@ -196,21 +342,48 @@ describe('CanonProposalLedger', () => {
                     ProposedPayload: { graphId: GRAPH_ID },
                     InitialStatus: 'Approved' as 'Draft',
                 },
-                OWNER_USER,
+                PROPOSER_USER,
                 env.provider,
             ),
         ).rejects.toThrow(/Frozen Test #8/);
         expect(env.proposals.size).toBe(0);
     });
 
-    it('records a proposal, exclusive-arc sources, and non-waking review request linked by ApprovalRequestID', async () => {
+    it('throws explicitly when proposal ledger entity metadata is missing (Finding 426)', async () => {
+        const env = makeInMemoryProvider({ includeLedgerEntity: false });
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    Title: 'Unlinked',
+                    Claim: 'Must fail',
+                    Rationale: 'Test',
+                    ProblemKey: 'test:missing-ledger',
+                    ProposedPayload: { graphId: GRAPH_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/MJ: AI Agent Learning Cycle Proposals/);
+    });
+
+    it('records proposal, exclusive-arc sources, and unassigned neutral review request in one transaction (Findings 414, 416, 417)', async () => {
         const env = makeInMemoryProvider();
+        const requestText = FormatNeutralProposalReviewRequestText({
+            ProposalType: 'Create Canon Concept',
+            GraphID: GRAPH_ID,
+            ConceptID: CONCEPT_ID,
+        });
+        expect(requestText).not.toContain('Secret Concept Name');
+
         const recorded = await RecordCanonProposal(
             {
                 ProposalType: 'Create Canon Concept',
                 SamplerStrategy: 'Document Extraction',
                 GraphID: GRAPH_ID,
-                Title: 'Propose concept "Annual Dues"',
+                Title: 'Propose concept "Secret Concept Name"',
                 Claim: 'Annual Dues are billed on January 1.',
                 Rationale: 'Extracted from bylaws',
                 ProblemKey: 'canon:extract:annual-dues',
@@ -218,14 +391,14 @@ describe('CanonProposalLedger', () => {
                 AppliedGraphConceptID: CONCEPT_ID,
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
                 Sources: [
-                    { Kind: 'Record', EntityID: ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Untrusted External' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-1', Role: 'Other', TrustTier: 'Untrusted External' },
                 ],
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: 'Review Annual Dues concept proposal',
+                    RequestText: requestText,
                 },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
 
@@ -234,55 +407,290 @@ describe('CanonProposalLedger', () => {
         expect(recorded.SourceIDs).toHaveLength(1);
         const savedProp = env.proposals.get(recorded.ProposalID)!;
         expect(savedProp.Status).toBe('Awaiting Approval');
-        // Monotonic trust ceiling dropped to Untrusted External because of the chunk source
         expect(savedProp.SourceTrustCeiling).toBe('Untrusted External');
         expect(savedProp.AppliedGraphConceptID).toBe(CONCEPT_ID);
         expect(savedProp.ApprovalRequestID).toBe(recorded.ApprovalRequestID);
+        expect(savedProp.UserID).toBe(PROPOSER_USER.ID);
 
         const savedReq = env.requests.get(recorded.ApprovalRequestID!)!;
         expect(savedReq.AgentID).toBe(CANON_REVIEWER_AGENT_ID);
+        expect(savedReq.RequestTypeID).toBe(LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID);
+        expect(savedReq.RequestForUserID).toBeNull();
         expect(savedReq.OriginatingAgentRunID).toBeNull();
         expect(savedReq.OriginatingTaskID).toBeNull();
-        const meta = ParseProposalSettlementMetadata(String(savedReq.ResponseSchema));
-        expect(meta?.proposalId).toBe(recorded.ProposalID);
+        expect(String(savedReq.Request)).not.toContain('Secret Concept Name');
     });
 
-    it('D43 RaiseCanonSourceRetractionReview creates a Source Retraction proposal + review request and deduplicates open requests', async () => {
+    it('D68 Finding 423: refuses re-proposing a claim whose ClaimHash matches a previously Rejected proposal', async () => {
         const env = makeInMemoryProvider();
-        const first = await RaiseCanonSourceRetractionReview(
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Rejected Term', Status: 'Proposed', Description: 'Test' });
+        const recorded = await RecordCanonProposal(
             {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
                 GraphID: GRAPH_ID,
-                ConceptID: CONCEPT_ID,
-                ConceptName: 'Grace Period',
-                RetractedEntityName: 'MJ: Content Item Chunks',
-                RetractedRecordIDs: ['chunk-1'],
+                Title: 'Propose Rejected Term',
+                Claim: 'Duplicate claim body',
+                Rationale: 'Extracted',
+                ProblemKey: 'canon:rejected-term',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
-        expect(first.AlreadyExisted).toBe(false);
-        expect(env.proposals.size).toBe(1);
-        expect(env.requests.size).toBe(1);
+        await asHuman(() => SettleCanonProposal(recorded.Proposal, 'Rejected', APPROVE_STEWARD, env.provider));
 
-        const second = await RaiseCanonSourceRetractionReview(
-            {
-                GraphID: GRAPH_ID,
-                ConceptID: CONCEPT_ID,
-                ConceptName: 'Grace Period',
-                RetractedEntityName: 'MJ: Content Item Chunks',
-                RetractedRecordIDs: ['chunk-2'],
-            },
-            OWNER_USER,
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    Title: 'Propose Rejected Term Again',
+                    Claim: 'Duplicate claim body',
+                    Rationale: 'Re-extracted',
+                    ProblemKey: 'canon:rejected-term',
+                    ProposedPayload: { graphId: GRAPH_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/D68 duplicate rejection/);
+    });
+
+    it('D43 batched RaiseCanonSourceRetractionReviews uses 1 open-proposal query, omits concept name from request text/title (417), and deduplicates (426)', async () => {
+        const env = makeInMemoryProvider();
+        env.resetLedgerRunViewCount();
+        const firstBatch = await RaiseCanonSourceRetractionReviews(
+            [
+                {
+                    GraphID: GRAPH_ID,
+                    ConceptID: CONCEPT_ID,
+                    ConceptName: 'Classified Secret Policy',
+                    RetractedEntityName: 'MJ: Content Item Chunks',
+                    RetractedRecordIDs: ['chunk-1'],
+                },
+                {
+                    GraphID: GRAPH_ID,
+                    ConceptID: CONCEPT_ID_2,
+                    ConceptName: 'Another Hidden Term',
+                    RetractedEntityName: 'MJ: Content Item Chunks',
+                    RetractedRecordIDs: ['chunk-1'],
+                },
+            ],
+            PROPOSER_USER,
             env.provider,
         );
-        expect(second.AlreadyExisted).toBe(true);
-        expect(second.ProposalID).toBe(first.ProposalID);
-        expect(env.proposals.size).toBe(1);
+        expect(firstBatch).toHaveLength(2);
+        expect(firstBatch.every((r) => !r.AlreadyExisted)).toBe(true);
+        expect(env.proposals.size).toBe(2);
+        expect(env.requests.size).toBe(2);
+
+        for (const req of env.requests.values()) {
+            expect(req.RequestForUserID).toBeNull();
+            expect(req.RequestTypeID).toBe(CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID);
+            expect(String(req.Request)).not.toContain('Classified Secret Policy');
+            expect(String(req.Request)).not.toContain('Another Hidden Term');
+            expect(String(req.ResponseSchema)).not.toContain('Classified Secret Policy');
+            expect(String(req.ResponseSchema)).not.toContain('Another Hidden Term');
+        }
+
+        // Second call deduplicates in ONE batched RunView query
+        env.resetLedgerRunViewCount();
+        const secondBatch = await RaiseCanonSourceRetractionReviews(
+            [
+                {
+                    GraphID: GRAPH_ID,
+                    ConceptID: CONCEPT_ID,
+                    ConceptName: 'Classified Secret Policy',
+                    RetractedEntityName: 'MJ: Content Item Chunks',
+                    RetractedRecordIDs: ['chunk-2'],
+                },
+                {
+                    GraphID: GRAPH_ID,
+                    ConceptID: CONCEPT_ID_2,
+                    ConceptName: 'Another Hidden Term',
+                    RetractedEntityName: 'MJ: Content Item Chunks',
+                    RetractedRecordIDs: ['chunk-2'],
+                },
+            ],
+            USE_ONLY_USER,
+            env.provider,
+        );
+        expect(secondBatch.every((r) => r.AlreadyExisted)).toBe(true);
+        expect(env.getLedgerRunViewCount()).toBe(1);
+        expect(env.proposals.size).toBe(2);
+    });
+
+    it('DomainProposalWriter creates neutral unassigned review requests in the same tx (414/416/417) and throws if ledger entity missing (426)', async () => {
+        const env = makeInMemoryProvider();
+        const engine = GraphEngine.Instance as unknown as {
+            _conceptTypes: Array<{ ID: string; Name: string }>;
+            _edgeTypes: Array<{ ID: string; Name: string; GraphID: string | null; DefaultWeight: number }>;
+            _authorityTiers: Array<{ ID: string; Name: string }>;
+        };
+        const origConceptTypes = engine._conceptTypes;
+        const origEdgeTypes = engine._edgeTypes;
+        const origAuthorityTiers = engine._authorityTiers;
+        engine._conceptTypes = [{ ID: 'ct-domain', Name: 'Domain' }];
+        engine._edgeTypes = [{ ID: 'et-describes', Name: 'Describes', GraphID: null, DefaultWeight: 0.8 }];
+        engine._authorityTiers = [{ ID: 'at-inferred', Name: 'Inferred' }];
+        try {
+            const fakeGraph = { ID: GRAPH_ID, Name: 'Test Canon' } as unknown as MJGraphEntity;
+            const saved = await SaveDomainProposals(
+                fakeGraph,
+                [
+                    {
+                        Name: 'Secret Billing Domain',
+                        Description: 'Confidential billing cluster',
+                        Cohesion: 0.9,
+                        Members: [{ EntityID: ENTITIES_ENTITY_ID, EntityName: 'Billing: Invoices', Confidence: 0.85 }],
+                    },
+                ],
+                PROPOSER_USER,
+                env.provider,
+            );
+            expect(saved.ConceptIDs).toHaveLength(1);
+            expect(saved.ConceptProposalIDs).toHaveLength(1);
+            expect(saved.EdgeProposalIDs).toHaveLength(1);
+            expect(saved.ConceptApprovalRequestIDs).toHaveLength(1);
+            expect(saved.EdgeApprovalRequestIDs).toHaveLength(1);
+            expect(env.requests.size).toBe(2);
+            for (const req of env.requests.values()) {
+                expect(req.RequestForUserID).toBeNull();
+                expect(String(req.Request)).not.toContain('Secret Billing Domain');
+                expect(String(req.Request)).not.toContain('Confidential billing cluster');
+            }
+
+            // Missing ledger entity throws explicitly (Finding 426)
+            const noLedgerEnv = makeInMemoryProvider({ includeLedgerEntity: false });
+            await expect(
+                SaveDomainProposals(
+                    fakeGraph,
+                    [
+                        {
+                            Name: 'Unlinked Domain',
+                            Description: 'Must fail',
+                            Cohesion: 0.8,
+                            Members: [{ EntityID: ENTITIES_ENTITY_ID, EntityName: 'Billing: Invoices', Confidence: 0.85 }],
+                        },
+                    ],
+                    PROPOSER_USER,
+                    noLedgerEnv.provider,
+                ),
+            ).rejects.toThrow(/MJ: AI Agent Learning Cycle Proposals/);
+        } finally {
+            engine._conceptTypes = origConceptTypes;
+            engine._edgeTypes = origEdgeTypes;
+            engine._authorityTiers = origAuthorityTiers;
+        }
     });
 });
 
 describe('LearningCycleProposalMaterializer', () => {
-    it('rejecting a Create Canon Concept proposal sets the linked graph concept Status to Rejected (D68)', async () => {
+    it('Finding 412: binds ONLY by ApprovalRequestID and ignores ResponseSchema.canonProposalSettlement.proposalId fallback', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Unbound Concept', Status: 'Proposed', Description: 'Desc' });
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Propose Unbound Concept',
+                Claim: 'Desc',
+                Rationale: 'Extracted',
+                ProblemKey: 'canon:unbound',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+
+        const spoofedResult = await asHuman(() =>
+            SettleProposalFromAgentRequest(
+                {
+                    ID: 'unlinked-request-id',
+                    Status: 'Approved',
+                    Response: null,
+                    ResponseSchema: JSON.stringify({
+                        [CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY]: {
+                            proposalId: recorded.ProposalID,
+                            proposalType: 'Create Canon Concept',
+                            graphId: GRAPH_ID,
+                        },
+                    }),
+                    ResponseData: null,
+                },
+                APPROVE_STEWARD,
+                env.provider,
+            ),
+        );
+        expect(spoofedResult.Found).toBe(false);
+        expect(spoofedResult.Settled).toBe(false);
+        expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+    });
+
+    it('Finding 416 + 424: refuses non-client settlement, refuses proposer self-settlement (even Owner), and requires explicit per-graph Approve', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Guarded Term', Status: 'Proposed', Description: 'Desc' });
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Propose Guarded Term',
+                Claim: 'Desc',
+                Rationale: 'Extracted',
+                ProblemKey: 'canon:guarded-term',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+
+        // 424: Outside client CRUD boundary without human-task provider flag -> refused
+        await expect(
+            SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, env.provider),
+        ).rejects.toThrow(/direct human client request/);
+
+        // 416: Proposer self-settlement -> refused
+        await expect(
+            asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', PROPOSER_USER, env.provider)),
+        ).rejects.toThrow(/cannot be settled by the user who proposed it/);
+
+        // 416: Non-proposer with only Use (not Approve) -> refused on BOTH Approve and Reject!
+        await expect(
+            asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', USE_ONLY_USER, env.provider)),
+        ).rejects.toThrow(/lacks Approve permission/);
+        await expect(
+            asHuman(() => SettleCanonProposal(recorded.Proposal, 'Rejected', USE_ONLY_USER, env.provider)),
+        ).rejects.toThrow(/lacks Approve permission/);
+
+        // 416: Even an Owner proposer cannot settle their own proposal
+        const ownerProposal = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Owner Proposed Term',
+                Claim: 'Owner claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:owner-proposed',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            OWNER_STEWARD,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(ownerProposal.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/cannot be settled by the user who proposed it/);
+    });
+
+    it('rejecting a Create Canon Concept proposal sets Proposed concept to Rejected (D68) and refuses already-Approved concept (Finding 422)', async () => {
         const env = makeInMemoryProvider();
         env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Grace Period', Status: 'Proposed', Description: '30 days' });
         const recorded = await RecordCanonProposal(
@@ -298,23 +706,29 @@ describe('LearningCycleProposalMaterializer', () => {
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: 'Approve or reject Grace Period',
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: GRAPH_ID,
+                        ConceptID: CONCEPT_ID,
+                    }),
                 },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
 
-        const result = await SettleProposalFromAgentRequest(
-            {
-                ID: recorded.ApprovalRequestID!,
-                Status: 'Rejected',
-                Response: 'Outdated policy',
-                ResponseSchema: String(env.requests.get(recorded.ApprovalRequestID!)!.ResponseSchema),
-                ResponseData: null,
-            },
-            OWNER_USER,
-            env.provider,
+        const result = await asHuman(() =>
+            SettleProposalFromAgentRequest(
+                {
+                    ID: recorded.ApprovalRequestID!,
+                    Status: 'Rejected',
+                    Response: 'Outdated policy',
+                    ResponseSchema: null,
+                    ResponseData: null,
+                },
+                APPROVE_STEWARD,
+                env.provider,
+            ),
         );
 
         expect(result.Settled).toBe(true);
@@ -322,9 +736,32 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(result.TargetStatus).toBe('Rejected');
         expect((env.concepts.get(CONCEPT_ID) as unknown as MJGraphConceptEntity).Status).toBe('Rejected');
         expect((env.proposals.get(recorded.ProposalID) as unknown as MJAIAgentLearningCycleProposalEntity).Status).toBe('Rejected');
+        expect(env.getLastSettlementFrameTargetId()).toBe(recorded.ProposalID);
+
+        // 422: rejecting a proposal pointing to an already-Approved concept MUST refuse
+        env.seedConcept(CONCEPT_ID_2, { GraphID: GRAPH_ID, Name: 'Live Approved', Status: 'Approved', Description: 'Live' });
+        const approvedTargetProposal = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Cannot reject approved',
+                Claim: 'Live approved',
+                Rationale: 'Test',
+                ProblemKey: 'canon:already-approved',
+                AppliedGraphConceptID: CONCEPT_ID_2,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID_2 },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(approvedTargetProposal.Proposal, 'Rejected', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/only 'Proposed' or 'Draft' concepts may be rejected/);
+        expect(env.concepts.get(CONCEPT_ID_2)!.Status).toBe('Approved');
     });
 
-    it('rejecting a Create Graph Edge proposal sets the linked edge Status to Rejected', async () => {
+    it('rejecting a Create Graph Edge proposal sets the linked Proposed edge Status to Rejected', async () => {
         const env = makeInMemoryProvider();
         env.seedEdge(EDGE_ID, { GraphID: GRAPH_ID, Status: 'Proposed' });
         const recorded = await RecordCanonProposal(
@@ -339,19 +776,29 @@ describe('LearningCycleProposalMaterializer', () => {
                 AppliedGraphEdgeID: EDGE_ID,
                 ProposedPayload: { graphId: GRAPH_ID, edgeId: EDGE_ID },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
 
-        const result = await SettleCanonProposal(recorded.Proposal, 'Rejected', OWNER_USER, env.provider);
+        const result = await asHuman(() => SettleCanonProposal(recorded.Proposal, 'Rejected', APPROVE_STEWARD, env.provider));
         expect(result.Settled).toBe(true);
         expect((env.edges.get(EDGE_ID) as unknown as MJGraphEdgeEntity).Status).toBe('Rejected');
         expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Rejected');
     });
 
-    it('approving a Create Canon Concept proposal applies steward edits and marks concept Approved and proposal Applied', async () => {
+    it('Finding 419 (A35): approving a Create Canon Concept proposal applies steward edits AND approves its Inferred Proposed SourcedFrom edges in the same transaction', async () => {
         const env = makeInMemoryProvider();
         env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Grace Period', Status: 'Proposed', Description: 'Original' });
+        env.seedEdge(EDGE_ID, {
+            GraphID: GRAPH_ID,
+            EdgeType: 'SourcedFrom',
+            SourceEntityID: CONCEPTS_ENTITY_ID,
+            SourceRecordID: CONCEPT_ID,
+            TargetEntityID: CHUNKS_ENTITY_ID,
+            TargetRecordID: CHUNK_ID,
+            Origin: 'Inferred',
+            Status: 'Proposed',
+        });
         const recorded = await RecordCanonProposal(
             {
                 ProposalType: 'Create Canon Concept',
@@ -365,10 +812,14 @@ describe('LearningCycleProposalMaterializer', () => {
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                    RequestText: 'Approve Grace Period',
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Create Canon Concept',
+                        GraphID: GRAPH_ID,
+                        ConceptID: CONCEPT_ID,
+                    }),
                 },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
 
@@ -376,17 +827,18 @@ describe('LearningCycleProposalMaterializer', () => {
             ID: recorded.ApprovalRequestID!,
             Status: 'Approved',
             Response: null,
-            ResponseSchema: String(env.requests.get(recorded.ApprovalRequestID!)!.ResponseSchema),
+            ResponseSchema: null,
             ResponseData: JSON.stringify({ description: 'Edited by steward: 30 calendar days' }),
         };
-        const result = await SettleProposalFromAgentRequest(req, OWNER_USER, env.provider);
+        const result = await asHuman(() => SettleProposalFromAgentRequest(req, APPROVE_STEWARD, env.provider));
         expect(result.Settled).toBe(true);
         expect(result.ProposalStatus).toBe('Applied');
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
         expect(env.concepts.get(CONCEPT_ID)!.Description).toBe('Edited by steward: 30 calendar days');
+        expect(env.edges.get(EDGE_ID)!.Status).toBe('Approved');
     });
 
-    it('D43 Source Retraction settlement keeps Approved on attach_source and deprecates only on explicit deprecate', async () => {
+    it('D43 + Finding 416 (A34): attach_source refuses without a live SourcedFrom edge to an existing source, succeeds once attached, and deprecate transitions to Deprecated', async () => {
         const env = makeInMemoryProvider();
         env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Grace Period', Status: 'Approved', Description: '30 days' });
         const raised = await RaiseCanonSourceRetractionReview(
@@ -397,20 +849,52 @@ describe('LearningCycleProposalMaterializer', () => {
                 RetractedEntityName: 'MJ: Content Item Chunks',
                 RetractedRecordIDs: ['chunk-1'],
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
 
-        const kept = await SettleProposalFromAgentRequest(
-            {
-                ID: raised.ApprovalRequestID,
-                Status: 'Responded',
-                Response: 'Attaching board minutes as new source',
-                ResponseSchema: String(env.requests.get(raised.ApprovalRequestID)!.ResponseSchema),
-                ResponseData: JSON.stringify({ action: 'attach_source' }),
-            },
-            OWNER_USER,
-            env.provider,
+        // No SourcedFrom edge exists yet -> attach_source MUST be refused!
+        await expect(
+            asHuman(() =>
+                SettleProposalFromAgentRequest(
+                    {
+                        ID: raised.ApprovalRequestID,
+                        Status: 'Responded',
+                        Response: 'Claiming I attached a source without doing so',
+                        ResponseSchema: null,
+                        ResponseData: JSON.stringify({ action: 'attach_source' }),
+                    },
+                    APPROVE_STEWARD,
+                    env.provider,
+                ),
+            ),
+        ).rejects.toThrow(/no live SourcedFrom edge/);
+
+        // Attach a live SourcedFrom edge pointing to an existing chunk -> attach_source now succeeds
+        env.seedChunk(CHUNK_ID);
+        env.seedEdge(EDGE_ID, {
+            GraphID: GRAPH_ID,
+            EdgeType: 'SourcedFrom',
+            SourceEntityID: CONCEPTS_ENTITY_ID,
+            SourceRecordID: CONCEPT_ID,
+            TargetEntityID: CHUNKS_ENTITY_ID,
+            TargetRecordID: CHUNK_ID,
+            Origin: 'Declared',
+            Status: 'Approved',
+        });
+
+        const kept = await asHuman(() =>
+            SettleProposalFromAgentRequest(
+                {
+                    ID: raised.ApprovalRequestID,
+                    Status: 'Responded',
+                    Response: 'Attaching board minutes as new source',
+                    ResponseSchema: null,
+                    ResponseData: JSON.stringify({ action: 'attach_source' }),
+                },
+                APPROVE_STEWARD,
+                env.provider,
+            ),
         );
         expect(kept.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
@@ -424,22 +908,46 @@ describe('LearningCycleProposalMaterializer', () => {
                 RetractedEntityName: 'MJ: Content Item Chunks',
                 RetractedRecordIDs: ['chunk-2'],
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
-        const deprecated = await SettleProposalFromAgentRequest(
-            {
-                ID: raised2.ApprovalRequestID,
-                Status: 'Responded',
-                Response: 'Policy retired',
-                ResponseSchema: String(env.requests.get(raised2.ApprovalRequestID)!.ResponseSchema),
-                ResponseData: JSON.stringify({ action: 'deprecate' }),
-            },
-            OWNER_USER,
-            env.provider,
+        const deprecated = await asHuman(() =>
+            SettleProposalFromAgentRequest(
+                {
+                    ID: raised2.ApprovalRequestID,
+                    Status: 'Responded',
+                    Response: 'Policy retired',
+                    ResponseSchema: null,
+                    ResponseData: JSON.stringify({ action: 'deprecate' }),
+                },
+                APPROVE_STEWARD,
+                env.provider,
+            ),
         );
         expect(deprecated.Settled).toBe(true);
         expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Deprecated');
+    });
+
+    it('Finding 425: refuses unsupported/unknown ProposalType values instead of silently marking Applied', async () => {
+        const env = makeInMemoryProvider();
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Prompt Revision',
+                SamplerStrategy: 'Usage Retrospective',
+                GraphID: GRAPH_ID,
+                Title: 'Unsupported in Wave 4',
+                Claim: 'Adjust prompt wording',
+                Rationale: 'Test',
+                ProblemKey: 'canon:unsupported-type',
+                ProposedPayload: { graphId: GRAPH_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, env.provider)),
+        ).rejects.toThrow(/Unsupported ProposalType/);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
     });
 
     it('fails closed and leaves proposal unsettled when target concept save is refused', async () => {
@@ -457,13 +965,13 @@ describe('LearningCycleProposalMaterializer', () => {
                 AppliedGraphConceptID: CONCEPT_ID,
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
             },
-            OWNER_USER,
+            PROPOSER_USER,
             env.provider,
         );
         env.setFailNextConceptSave(true);
-        await expect(SettleCanonProposal(recorded.Proposal, 'Approved', OWNER_USER, env.provider)).rejects.toThrow(
-            /Approve permission denied/,
-        );
+        await expect(
+            asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/Approve permission denied/);
         expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
     });
 });

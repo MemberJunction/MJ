@@ -121,6 +121,31 @@ describe('MJAIAgentRequestEntityServer.Validate — ownership', () => {
         r.ContextCurrentUser = null;
         expect(r.Validate().Success).toBe(true);
     });
+
+    it('Finding 416: allows a non-Owner user to create and answer an unassigned Canon review request (pre-save RequestForUserID = null) without reassigning it to someone else', () => {
+        const created = makeRequest();
+        created.IsSaved = false;
+        created.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        created.RequestForUserID = null;
+        created.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(created.Validate().Success).toBe(true);
+
+        const answered = makeRequest();
+        answered.IsSaved = true;
+        answered.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        answered.RequestForUserID = null;
+        answered.SetFieldState('RequestForUserID', { Dirty: false, OldValue: null });
+        answered.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(answered.Validate().Success).toBe(true);
+
+        const reassigned = makeRequest();
+        reassigned.IsSaved = true;
+        reassigned.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        reassigned.RequestForUserID = THEM;
+        reassigned.SetFieldState('RequestForUserID', { Dirty: true, OldValue: null });
+        reassigned.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(reassigned.Validate().Success).toBe(false);
+    });
 });
 
 describe('MJAIAgentRequestEntityServer — who answered', () => {

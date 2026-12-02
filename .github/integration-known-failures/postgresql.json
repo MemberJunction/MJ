@@ -68,7 +68,6 @@
         "work-bus-core.fixtures": "PG metadata gap: the v5.46 PG baseline has no EntityField row for MJ: Entities.ExternalDataSourceID (the T-SQL baseline does), so the fixture fails with \"Field ExternalDataSourceID does not exist on MJ: Entities\"."
     },
     "Flaky": {
-        "docs-slides-sheets-library-client.DSLC14": "A grantee's count_only read of MJ: Artifact Versions runs close to PostgreSQL's statement timeout: it failed on one CI run and passed on the next. The row-level filter's count query needs a PostgreSQL index or plan fix.",
         "performance-benchmark.PB18": "A speed ratio measured on the runner; it fails on slow runners in the SQL Server lane too, and the baselines are SQL Server measurements."
     }
 }

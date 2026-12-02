@@ -148,6 +148,17 @@ export const GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION = 'ContentPipeline.Del
  */
 export const GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION = 'ContentPipeline.GraphStage.AttachInitialSourcedFrom';
 /**
+ * Server operation key under which a steward's synchronous proposal settlement updates the
+ * ledger row (`Status = 'Applied' | 'Rejected'`, `ReviewedByUserID`, `ReviewedAt`,
+ * `HumanOverruleReason`) inside `LearningCycleProposalMaterializer` (Findings 415 & 421).
+ *
+ * Scoped via `ServerOperationScopeFrame.targetRecordId` to the exact proposal being settled after
+ * explicit per-graph `Approve` authorization, allowing plain UI-role stewards (who do not hold
+ * general Update permission on `MJ: AI Agent Learning Cycle Proposals`) to settle proposals while
+ * blocking direct client writes to `Applied`/`Rejected` or frozen fields.
+ */
+export const GRAPH_PROPOSAL_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.Settle';
+/**
  * How deeply access policies may nest (a concept's visibility following its chunks', a chunk's
  * following its document's). Past this depth every node is hidden, so a cycle cannot recurse forever.
  */
@@ -971,10 +982,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!trimmed) {
             return undefined;
         }
+        // Finding 434: always match ID before Name so a graph named with another graph's UUID
+        // can never capture an ID-based binding.
+        const byId = this.Graphs.find((g) => g.Status === 'Active' && UUIDsEqual(g.ID, trimmed));
+        if (byId) {
+            return byId;
+        }
         const lower = trimmed.toLowerCase();
-        return this.Graphs.find(
-            (g) => g.Status === 'Active' && (g.Name.trim().toLowerCase() === lower || UUIDsEqual(g.ID, trimmed)),
-        );
+        return this.Graphs.find((g) => g.Status === 'Active' && g.Name.trim().toLowerCase() === lower);
     }
 
     /**

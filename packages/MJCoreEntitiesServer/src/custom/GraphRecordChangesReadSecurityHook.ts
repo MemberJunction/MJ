@@ -9,12 +9,14 @@ import {
     PreRunViewHook,
     RegisterDataHook,
     RegisterPostRunViewProtectedEntity,
+    RegisterRecordChangeQueryRowFilter,
     ResolveVisibility,
     RunView,
     RunViewParams,
     RunViewResult,
     UserInfo,
     WellKnownUserSource,
+    type RecordChangeQueryRowFilterResult,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -29,7 +31,7 @@ import {
     ResolveTargetEntityNameAsync,
     StripSyntheticFieldsFromRow,
 } from './ArtifactSecurityHookHelpers';
-import { IsGraphOwnerUser } from './graphPermissionGuard';
+import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
 import {
     ExtractConceptEndpointsFromEdgeChangePayloads,
     ExtractGraphIdsFromRecordChangePayloads,
@@ -105,10 +107,7 @@ function resolveProvider(hookProvider: IMetadataProvider | undefined, contextUse
 }
 
 function isExemptUser(user: UserInfo | undefined): boolean {
-    if (!user) {
-        return false;
-    }
-    return WellKnownUserSource.Instance.IsSystemUser(user) || IsGraphOwnerUser(user);
+    return IsProtectedHookExemptUser(user, true);
 }
 
 interface GraphScopedEntityIndex {
@@ -162,8 +161,8 @@ async function lookupLiveEdgeConceptEndpoints(
     conceptsEntityId: string,
     provider: IMetadataProvider,
     contextUser: UserInfo,
-): Promise<UUIDMap<{ Found: boolean; ConceptIds: string[] }>> {
-    const out = new UUIDMap<{ Found: boolean; ConceptIds: string[] }>();
+): Promise<UUIDMap<{ Found: boolean; ConceptIds: string[]; UpdatedAtMs: number | null }>> {
+    const out = new UUIDMap<{ Found: boolean; ConceptIds: string[]; UpdatedAtMs: number | null }>();
     const unique = Array.from(new Set(edgeRecordIds.filter((id) => id.trim().length > 0)));
     if (unique.length === 0) {
         return out;
@@ -172,13 +171,18 @@ async function lookupLiveEdgeConceptEndpoints(
     const params: RunViewParams = {
         EntityName: 'MJ: Graph Edges',
         ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-        Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+        Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', '__mj_UpdatedAt'],
         ResultType: 'simple',
     };
     getInternalParamsSet().add(params);
     try {
-        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(params, systemUser);
-        if (res.Success && Array.isArray(res.Results)) {
+        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(params, systemUser);
+        if (!res.Success) {
+            // Finding 437: always log failed live edge lookup (never silently return empty).
+            LogError(`GraphRecordChangesReadSecurityHook: live edge endpoint lookup failed; failing closed: ${res.ErrorMessage ?? 'unknown error'}`);
+            return out;
+        }
+        if (Array.isArray(res.Results)) {
             for (const row of res.Results) {
                 const edgeId = typeof row['ID'] === 'string' ? row['ID'].trim() : '';
                 if (!edgeId) {
@@ -195,7 +199,17 @@ async function lookupLiveEdgeConceptEndpoints(
                 if (typeof tgtEntity === 'string' && UUIDsEqual(tgtEntity, conceptsEntityId) && typeof tgtRec === 'string' && tgtRec.trim().length > 0) {
                     cids.push(tgtRec.trim());
                 }
-                out.Set(edgeId, { Found: true, ConceptIds: cids });
+                const rawUpdated = row['__mj_UpdatedAt'];
+                const updatedAtMs = rawUpdated instanceof Date
+                    ? rawUpdated.getTime()
+                    : typeof rawUpdated === 'string' && rawUpdated.trim().length > 0
+                        ? Date.parse(rawUpdated)
+                        : Number.NaN;
+                out.Set(edgeId, {
+                    Found: true,
+                    ConceptIds: cids,
+                    UpdatedAtMs: Number.isNaN(updatedAtMs) ? null : updatedAtMs,
+                });
             }
         }
     } catch (err: unknown) {
@@ -436,6 +450,27 @@ async function evaluateGraphRecordChangeRows(
             const live = liveEdgeEndpoints.Get(pending.RecordId);
             if (!live || !live.Found) {
                 // Fail closed: change payload omitted endpoints and live edge could not be resolved.
+                denied.add(pending.RowIndex);
+                continue;
+            }
+            // Finding 437: if the edge has been modified/re-pointed AFTER this change row's ChangedAt,
+            // its current endpoints may no longer match the historical endpoints this change row describes -> deny!
+            const rawRowObj = rows[pending.RowIndex];
+            const rawChangedAt =
+                rawRowObj && typeof rawRowObj === 'object'
+                    ? (rawRowObj as Record<string, unknown>)['ChangedAt']
+                    : undefined;
+            const changedAtMs = rawChangedAt instanceof Date
+                ? rawChangedAt.getTime()
+                : typeof rawChangedAt === 'string' && rawChangedAt.trim().length > 0
+                    ? Date.parse(rawChangedAt)
+                    : Number.NaN;
+            if (
+                pending.ExistingConceptIds.length === 0 &&
+                live.UpdatedAtMs != null &&
+                !Number.isNaN(changedAtMs) &&
+                live.UpdatedAtMs > changedAtMs + 1000
+            ) {
                 denied.add(pending.RowIndex);
                 continue;
             }
@@ -742,10 +777,120 @@ async function adjustCountOnlyResult(
     };
 }
 
+function sqlReferencesAnyGraphEntity(sql: string, index: GraphScopedEntityIndex): boolean {
+    if (!sql || sql.trim().length === 0) {
+        return true; // fail closed when SQL is absent/uninspectable
+    }
+    const sqlLower = sql.toLowerCase();
+    for (const [entityId, ent] of index.ByEntityId) {
+        if (sqlLower.includes(entityId.toLowerCase())) {
+            return true;
+        }
+        const names: string[] = [];
+        if (ent.BaseView) names.push(ent.BaseView);
+        if (ent.BaseTable) names.push(ent.BaseTable);
+        if (ent.Name) names.push(ent.Name);
+        for (const abv of ent.AlternateBaseViews ?? []) {
+            if (abv.ViewName) names.push(abv.ViewName);
+        }
+        for (const rawName of names) {
+            const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
+            if (!clean) continue;
+            const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
+            if (re.test(sqlLower)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function rowHasEntityIdAndRecordId(row: Record<string, unknown>): boolean {
+    let hasEntityId = false;
+    let hasRecordId = false;
+    for (const key of Object.keys(row)) {
+        const lower = key.trim().toLowerCase();
+        if (lower === 'entityid') hasEntityId = true;
+        if (lower === 'recordid') hasRecordId = true;
+        if (hasEntityId && hasRecordId) return true;
+    }
+    return false;
+}
+
+/**
+ * Saved-query row filter for `MJ: Record Changes` (Finding 428):
+ * - When result rows carry `EntityID` and `RecordID`, passes them through the exact same
+ *   {@link evaluateGraphRecordChangeRows} visibility/redaction logic as `RunView`, letting
+ *   non-graph audit queries (`ExternalChangeDetection_*`, `recent-entity-changes`,
+ *   `user-activity-summary`, host audit queries) return their rows cleanly while dropping/redacting
+ *   inaccessible graph rows.
+ * - When rows cannot be evaluated (missing `EntityID` or `RecordID`), refuses ONLY if the SQL
+ *   also references a graph entity (view, table, alternate view, name, or entity UUID).
+ */
+export async function EvaluateGraphRecordChangeQueryRows(
+    rows: readonly Record<string, unknown>[],
+    sql: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<RecordChangeQueryRowFilterResult> {
+    if (isExemptUser(contextUser)) {
+        return { Allowed: true, Rows: [...rows] };
+    }
+    const index = buildGraphScopedEntityIndex(provider);
+    if (index.ByEntityId.Size === 0) {
+        return { Allowed: true, Rows: [...rows] };
+    }
+    if (rows.length === 0) {
+        return { Allowed: true, Rows: [] };
+    }
+
+    const canEvaluateAllRows = rows.every((r) => r != null && typeof r === 'object' && rowHasEntityIdAndRecordId(r));
+    if (!canEvaluateAllRows) {
+        if (sqlReferencesAnyGraphEntity(sql, index)) {
+            return {
+                Allowed: false,
+                Rows: [],
+                RefusalReason: 'Saved query over MJ: Record Changes references a graph entity without returning EntityID and RecordID for visibility filtering.',
+            };
+        }
+        return { Allowed: true, Rows: [...rows] };
+    }
+
+    try {
+        const {
+            Denied: denied,
+            Redacted: redacted,
+            StripParentFromPayload: stripParent,
+        } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
+        if (denied.size === 0 && redacted.size === 0 && stripParent.size === 0) {
+            return { Allowed: true, Rows: [...rows] };
+        }
+        const filtered: Record<string, unknown>[] = [];
+        for (let idx = 0; idx < rows.length; idx++) {
+            if (denied.has(idx)) {
+                continue;
+            }
+            let row: unknown = rows[idx];
+            if (redacted.has(idx)) {
+                row = RedactRecordChangeRowByAllowList(row);
+            } else if (stripParent.has(idx)) {
+                row = StripParentNameFromRecordChangePayload(row);
+            }
+            filtered.push(row as Record<string, unknown>);
+        }
+        return { Allowed: true, Rows: filtered };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`EvaluateGraphRecordChangeQueryRows failed; failing closed: ${msg}`);
+        return { Allowed: false, Rows: [], RefusalReason: msg };
+    }
+}
+
 /**
  * Ensures {@link GraphRecordChangesPreRunViewHook} and {@link GraphRecordChangesPostRunViewHook}
- * are registered and `MJ: Record Changes` is protected from differential-cache / raw-view bypasses.
- * Idempotent.
+ * are registered, registers the saved-query row filter (Finding 428), and marks `MJ: Record Changes`
+ * as protected from differential-cache / raw-view bypasses. Idempotent.
  */
 export function EnsureGraphRecordChangesReadHookRegistered(): void {
     const existingPre = GetDataHooks<PreRunViewHook>('PreRunView');
@@ -756,6 +901,7 @@ export function EnsureGraphRecordChangesReadHookRegistered(): void {
     if (!existingPost.includes(GraphRecordChangesPostRunViewHook)) {
         RegisterDataHook('PostRunView', GraphRecordChangesPostRunViewHook);
     }
+    RegisterRecordChangeQueryRowFilter(EvaluateGraphRecordChangeQueryRows);
     RegisterPostRunViewProtectedEntity(RECORD_CHANGES_ENTITY_NAME);
 }
 

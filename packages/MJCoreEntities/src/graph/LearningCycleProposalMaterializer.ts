@@ -25,9 +25,12 @@ import {
     type IMetadataProvider,
     LogError,
     RunInEntityTransaction,
+    RunView,
+    ServerOperationScopeManager,
     type UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -44,6 +47,7 @@ import {
     type ProposalJsonObject,
     type ProposalJsonValue,
 } from './CanonProposalLedger';
+import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
 
 const CONCEPT_ENTITY = 'MJ: Graph Concepts';
 const EDGE_ENTITY = 'MJ: Graph Edges';
@@ -69,6 +73,14 @@ export interface ProposalSettlementResponseData {
 export interface SettleCanonProposalOptions {
     readonly ResponseData?: ProposalSettlementResponseData | null;
     readonly HumanOverruleReason?: string | null;
+    /** True ONLY when `MJAIAgentRequestEntityServer` verified the answer arrived from a registered human-task provider (Finding 424). */
+    readonly AnsweredByHumanTaskProvider?: boolean;
+}
+
+/** Optional settlement inputs passed to {@link SettleProposalFromAgentRequest}. */
+export interface SettleProposalFromAgentRequestOptions {
+    /** True ONLY when `MJAIAgentRequestEntityServer` verified the answer arrived from a registered human-task provider (Finding 424). */
+    readonly AnsweredByHumanTaskProvider?: boolean;
 }
 
 /** Outcome returned by {@link SettleCanonProposal} and {@link SettleProposalFromAgentRequest}. */
@@ -150,10 +162,149 @@ export function ParseProposalSettlementMetadata(
     };
 }
 
+async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+    try {
+        return (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+function endpointRecordMatchExpr(
+    provider: IMetadataProvider,
+    columnName: 'SourceRecordID' | 'TargetRecordID',
+    recordID: string,
+): string {
+    const platform = (provider as { PlatformKey?: string }).PlatformKey;
+    return platform === 'postgresql'
+        ? `LOWER([${columnName}]) = '${EscapeSQLString(recordID.trim().toLowerCase())}'`
+        : `[${columnName}] = '${EscapeSQLString(recordID.trim())}'`;
+}
+
+/**
+ * Resolves the authoritative target graph ID(s) for `proposal` so explicit per-graph `Approve`
+ * permission can be verified before ANY settlement branch runs (Finding 416 / A34).
+ */
+async function resolveProposalTargetGraphIDs(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    rawPayload: ProposalJsonObject,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string[]> {
+    const graphIDs = new UUIDSet();
+    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+
+    if (proposal.AppliedGraphConceptID) {
+        const concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, readUser);
+        if (await concept.InnerLoad(CompositeKey.FromID(proposal.AppliedGraphConceptID))) { // first-pk-ok: MJ: Graph Concepts single PK ID
+            if (concept.GraphID) {
+                graphIDs.Add(concept.GraphID);
+            }
+        }
+    }
+    if (proposal.AppliedGraphEdgeID) {
+        const edge = await provider.GetEntityObject<MJGraphEdgeEntity>(EDGE_ENTITY, readUser);
+        if (await edge.InnerLoad(CompositeKey.FromID(proposal.AppliedGraphEdgeID))) { // first-pk-ok: MJ: Graph Edges single PK ID
+            if (edge.GraphID) {
+                graphIDs.Add(edge.GraphID);
+            }
+        }
+    }
+    if (proposal.PrimaryScopeEntityID && proposal.PrimaryScopeRecordID) {
+        const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID;
+        if (graphsEntityID && UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID)) {
+            graphIDs.Add(proposal.PrimaryScopeRecordID);
+        }
+    }
+    if (graphIDs.Size === 0 && typeof rawPayload.graphId === 'string' && rawPayload.graphId.trim().length > 0) {
+        graphIDs.Add(rawPayload.graphId.trim());
+    }
+    return Array.from(graphIDs);
+}
+
+interface LedgerSettlementPatch {
+    readonly Status: MJAIAgentLearningCycleProposalEntity['Status'];
+    readonly AppliedAt?: Date | null;
+    readonly HumanOverruleReason?: string | null;
+    readonly AppliedGraphConceptID?: string | null;
+    readonly AppliedGraphEdgeID?: string | null;
+}
+
+/**
+ * Persists the terminal ledger update inside the narrow, proposal-scoped
+ * {@link GRAPH_PROPOSAL_SETTLEMENT_OPERATION} server authority frame using the MJ system user when
+ * available so a plain UI-role steward holding per-graph `Approve` succeeds without broader Update
+ * grants on `MJ: AI Agent Learning Cycle Proposals` (Findings 415 & 421).
+ */
+async function persistLedgerSettlement(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    patch: LedgerSettlementPatch,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const systemUser = await resolveSystemUser(provider);
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+            userId: contextUser.ID,
+            targetRecordId: proposal.ID,
+        },
+        async () => {
+            let target = proposal;
+            if (systemUser) {
+                const loaded = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, systemUser);
+                if (!(await loaded.InnerLoad(CompositeKey.FromID(proposal.ID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+                    throw new Error(`Proposal '${proposal.ID}' could not be reloaded for settlement update.`);
+                }
+                target = loaded;
+            }
+
+            target.Status = patch.Status;
+            if (patch.AppliedAt !== undefined) {
+                target.AppliedAt = patch.AppliedAt;
+            }
+            if (patch.HumanOverruleReason !== undefined) {
+                target.HumanOverruleReason = patch.HumanOverruleReason;
+            }
+            if (patch.AppliedGraphConceptID !== undefined) {
+                target.AppliedGraphConceptID = patch.AppliedGraphConceptID;
+            }
+            if (patch.AppliedGraphEdgeID !== undefined) {
+                target.AppliedGraphEdgeID = patch.AppliedGraphEdgeID;
+            }
+
+            if (!(await target.Save())) {
+                throw new Error(
+                    `Failed saving '${patch.Status}' status on proposal '${proposal.ID}': ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+
+            if (target !== proposal) {
+                proposal.Status = target.Status;
+                proposal.AppliedAt = target.AppliedAt;
+                proposal.HumanOverruleReason = target.HumanOverruleReason;
+                proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
+                proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
+            }
+        },
+    );
+}
+
 /**
  * Deterministically settles `proposal` with `decision` (`'Approved'`, `'Provisional'`, or `'Rejected'`),
  * updating both the linked target record (concept, edge, note, or skill) and the proposal ledger row
  * atomically when the provider supports entity transactions.
+ *
+ * Security invariants enforced on EVERY settlement branch (Findings 415, 416/A34, 419/A35, 422, 424, 425):
+ * 1. Human boundary (424): requires `ServerOperationScopeManager.Instance.IsInDirectClientCrud()`
+ *    or `options.AnsweredByHumanTaskProvider === true` so automated server/agent code cannot stamp
+ *    a person's approval.
+ * 2. Proposer separation (416): the user who proposed the row can NEVER settle their own proposal.
+ * 3. Per-graph Approve (416): `GraphEngine.Instance.CanUserApproveGraph(contextUser, graphId, provider)`
+ *    must allow EVERY target graph of the proposal — failing closed if the target graph cannot be
+ *    resolved — even on branches that do not write a graph row (`keep`, `attach_source`, `Reject`).
  */
 export async function SettleCanonProposal(
     proposal: MJAIAgentLearningCycleProposalEntity,
@@ -162,6 +313,46 @@ export async function SettleCanonProposal(
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
 ): Promise<ProposalSettlementResult> {
+    // Finding 424: require a direct human client CRUD boundary or a verified human-task provider response.
+    const isHumanBoundary =
+        ServerOperationScopeManager.Instance.IsInDirectClientCrud() ||
+        options?.AnsweredByHumanTaskProvider === true;
+    if (!isHumanBoundary) {
+        throw new Error(
+            `Proposal '${proposal.ID}' can only be settled from a direct human client request or a verified human-task provider response.`,
+        );
+    }
+
+    const rawPayload = SafeJSONParse<ProposalJsonObject>(proposal.ProposedPayload) ?? {};
+
+    // Finding 416: proposer can NEVER settle their own proposal (no Owner exemption).
+    const payloadProposerID = typeof rawPayload.proposedByUserId === 'string' ? rawPayload.proposedByUserId : null;
+    if (
+        (proposal.UserID && UUIDsEqual(proposal.UserID, contextUser.ID)) ||
+        (payloadProposerID && UUIDsEqual(payloadProposerID, contextUser.ID))
+    ) {
+        throw new Error(
+            `Proposal '${proposal.ID}' cannot be settled by the user who proposed it.`,
+        );
+    }
+
+    // Finding 416 (A34): verify explicit per-graph Approve (or Owner) on EVERY settlement branch
+    // before mutating or inspecting outcomes, failing closed when target graph ID is missing.
+    const targetGraphIDs = await resolveProposalTargetGraphIDs(proposal, rawPayload, contextUser, provider);
+    if (targetGraphIDs.length === 0) {
+        throw new Error(
+            `Proposal '${proposal.ID}' has no target graph ID; refusing settlement (fail closed).`,
+        );
+    }
+    for (const graphId of targetGraphIDs) {
+        const canApprove = await GraphEngine.Instance.CanUserApproveGraph(contextUser, graphId, provider);
+        if (!canApprove) {
+            throw new Error(
+                `User '${contextUser.Name || contextUser.ID}' lacks Approve permission on graph '${graphId}' to settle proposal '${proposal.ID}'.`,
+            );
+        }
+    }
+
     if (proposal.Status === 'Rejected' && decision === 'Rejected') {
         return {
             Found: true,
@@ -198,7 +389,7 @@ export async function SettleCanonProposal(
         if (decision === 'Rejected') {
             return settleRejected(proposal, contextUser, provider, options);
         }
-        return settleApprovedOrProvisional(proposal, decision, contextUser, provider, options);
+        return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
     });
 }
 
@@ -214,15 +405,19 @@ async function settleRejected(
 
     if (proposal.AppliedGraphConceptID && proposal.ProposalType === 'Create Canon Concept') {
         const concept = await loadConceptOrThrow(proposal.AppliedGraphConceptID, contextUser, provider);
+        // Finding 422: only reject a concept whose current status is 'Proposed' or 'Draft'; refuse otherwise.
+        if (concept.Status !== 'Proposed' && concept.Status !== 'Draft') {
+            throw new Error(
+                `Cannot reject concept '${concept.ID}' for proposal '${proposal.ID}': current status is '${concept.Status}' (only 'Proposed' or 'Draft' concepts may be rejected).`,
+            );
+        }
         targetEntityName = CONCEPT_ENTITY;
         targetRecordID = concept.ID;
-        if (concept.Status !== 'Rejected') {
-            concept.Status = 'Rejected';
-            if (!(await concept.Save())) {
-                throw new Error(
-                    `Failed to mark linked concept '${concept.ID}' as Rejected for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
+        concept.Status = 'Rejected';
+        if (!(await concept.Save())) {
+            throw new Error(
+                `Failed to mark linked concept '${concept.ID}' as Rejected for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
         }
         targetStatus = concept.Status;
     } else if (
@@ -230,15 +425,18 @@ async function settleRejected(
         (proposal.ProposalType === 'Create Graph Edge' || proposal.ProposalType === 'Resolve Graph Contradiction')
     ) {
         const edge = await loadEdgeOrThrow(proposal.AppliedGraphEdgeID, contextUser, provider);
+        if (edge.Status !== 'Proposed') {
+            throw new Error(
+                `Cannot reject edge '${edge.ID}' for proposal '${proposal.ID}': current status is '${edge.Status}' (only 'Proposed' edges may be rejected).`,
+            );
+        }
         targetEntityName = EDGE_ENTITY;
         targetRecordID = edge.ID;
-        if (edge.Status !== 'Rejected') {
-            edge.Status = 'Rejected';
-            if (!(await edge.Save())) {
-                throw new Error(
-                    `Failed to mark linked edge '${edge.ID}' as Rejected for proposal '${proposal.ID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
+        edge.Status = 'Rejected';
+        if (!(await edge.Save())) {
+            throw new Error(
+                `Failed to mark linked edge '${edge.ID}' as Rejected for proposal '${proposal.ID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
         }
         targetStatus = edge.Status;
     } else if (proposal.AppliedGraphConceptID && proposal.ProposalType === 'Deprecate Concept') {
@@ -248,16 +446,16 @@ async function settleRejected(
         targetStatus = 'Approved';
     }
 
-    proposal.Status = 'Rejected';
     const overruleReason = options?.HumanOverruleReason ?? options?.ResponseData?.humanOverruleReason ?? null;
-    if (overruleReason && overruleReason.trim().length > 0) {
-        proposal.HumanOverruleReason = overruleReason.trim();
-    }
-    if (!(await proposal.Save())) {
-        throw new Error(
-            `Failed saving Rejected status on proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
-    }
+    await persistLedgerSettlement(
+        proposal,
+        {
+            Status: 'Rejected',
+            ...(overruleReason && overruleReason.trim().length > 0 ? { HumanOverruleReason: overruleReason.trim() } : {}),
+        },
+        contextUser,
+        provider,
+    );
 
     return {
         Found: true,
@@ -275,16 +473,18 @@ async function settleRejected(
 async function settleApprovedOrProvisional(
     proposal: MJAIAgentLearningCycleProposalEntity,
     decision: 'Approved' | 'Provisional',
+    rawPayload: ProposalJsonObject,
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
 ): Promise<ProposalSettlementResult> {
     const responseData = options?.ResponseData ?? null;
-    const rawPayload = SafeJSONParse<ProposalJsonObject>(proposal.ProposedPayload) ?? {};
 
     let targetEntityName: string | null = null;
     let targetRecordID: string | null = null;
     let targetStatus: string | null = null;
+    let appliedConceptID = proposal.AppliedGraphConceptID;
+    let appliedEdgeID = proposal.AppliedGraphEdgeID;
 
     switch (proposal.ProposalType) {
         case 'Create Canon Concept': {
@@ -292,7 +492,7 @@ async function settleApprovedOrProvisional(
             targetEntityName = CONCEPT_ENTITY;
             targetRecordID = target.ID;
             targetStatus = target.Status;
-            proposal.AppliedGraphConceptID = target.ID;
+            appliedConceptID = target.ID;
             break;
         }
         case 'Create Graph Edge':
@@ -301,7 +501,7 @@ async function settleApprovedOrProvisional(
             targetEntityName = EDGE_ENTITY;
             targetRecordID = target.ID;
             targetStatus = target.Status;
-            proposal.AppliedGraphEdgeID = target.ID;
+            appliedEdgeID = target.ID;
             break;
         }
         case 'Add Synonym': {
@@ -309,7 +509,7 @@ async function settleApprovedOrProvisional(
             targetEntityName = CONCEPT_ENTITY;
             targetRecordID = target.ID;
             targetStatus = target.Status;
-            proposal.AppliedGraphConceptID = target.ID;
+            appliedConceptID = target.ID;
             break;
         }
         case 'Revise Concept':
@@ -318,7 +518,7 @@ async function settleApprovedOrProvisional(
             targetEntityName = CONCEPT_ENTITY;
             targetRecordID = target.ID;
             targetStatus = target.Status;
-            proposal.AppliedGraphConceptID = target.ID;
+            appliedConceptID = target.ID;
             break;
         }
         case 'Deprecate Concept': {
@@ -330,8 +530,13 @@ async function settleApprovedOrProvisional(
             const concept = await loadConceptOrThrow(conceptID, contextUser, provider);
             targetEntityName = CONCEPT_ENTITY;
             targetRecordID = concept.ID;
-            if (action === 'attach_source' || action === 'keep') {
-                // D43: steward chose to keep the Approved concept and attach a replacement source.
+            if (action === 'attach_source') {
+                // Finding 416 (A34): verify via RunView that at least one live SourcedFrom edge exists
+                // on this concept pointing to an existing readable source record; refuse if none exists.
+                await verifyLiveSourcedFromEdgeExists(proposal.ID, concept, contextUser, provider);
+                targetStatus = concept.Status;
+            } else if (action === 'keep') {
+                // Already authorized by explicit per-graph Approve check at entry to SettleCanonProposal.
                 targetStatus = concept.Status;
             } else {
                 concept.Status = 'Deprecated';
@@ -342,68 +547,79 @@ async function settleApprovedOrProvisional(
                 }
                 targetStatus = concept.Status;
             }
-            proposal.AppliedGraphConceptID = concept.ID;
+            appliedConceptID = concept.ID;
             break;
         }
         case 'Create Note':
         case 'Promote To Canon': {
-            if (proposal.AppliedNoteID) {
-                const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
-                if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
-                    throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
-                }
-                note.OriginProposalID = proposal.ID;
-                if (proposal.ProposalType === 'Promote To Canon' && decision === 'Approved') {
-                    note.IsCanonical = true;
-                    note.Status = 'Active';
-                }
-                if (!(await note.Save())) {
-                    throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
-                targetEntityName = NOTE_ENTITY;
-                targetRecordID = note.ID;
-                targetStatus = note.Status;
+            // Finding 425: guarded by the explicit per-graph Approve (or Owner) authorization verified on
+            // the proposal's target graph at entry to SettleCanonProposal, plus entity Save() permissions
+            // on `MJ: AI Agent Notes` under `contextUser`.
+            if (!proposal.AppliedNoteID) {
+                throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no AppliedNoteID.`);
             }
+            const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, contextUser);
+            if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: MJ: AI Agent Notes single PK ID
+                throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
+            }
+            note.OriginProposalID = proposal.ID;
+            if (proposal.ProposalType === 'Promote To Canon' && decision === 'Approved') {
+                note.IsCanonical = true;
+                note.Status = 'Active';
+            }
+            if (!(await note.Save())) {
+                throw new Error(`Failed updating note '${note.ID}': ${note.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            targetEntityName = NOTE_ENTITY;
+            targetRecordID = note.ID;
+            targetStatus = note.Status;
             break;
         }
         case 'Draft Skill': {
-            if (proposal.AppliedSkillID) {
-                const skill = await provider.GetEntityObject<MJAISkillEntity>(SKILL_ENTITY, contextUser);
-                if (!(await skill.InnerLoad(CompositeKey.FromID(proposal.AppliedSkillID)))) { // first-pk-ok: MJ: AI Skills single PK ID
-                    throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
-                }
-                skill.OriginProposalID = proposal.ID;
-                if (decision === 'Approved') {
-                    skill.IsCanonical = true;
-                    skill.Status = 'Active';
-                }
-                if (!(await skill.Save())) {
-                    throw new Error(`Failed updating skill '${skill.ID}': ${skill.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                }
-                targetEntityName = SKILL_ENTITY;
-                targetRecordID = skill.ID;
-                targetStatus = skill.Status;
+            // Finding 425: guarded by the explicit per-graph Approve (or Owner) authorization verified on
+            // the proposal's target graph at entry to SettleCanonProposal, plus entity Save() permissions
+            // on `MJ: AI Skills` under `contextUser`.
+            if (!proposal.AppliedSkillID) {
+                throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no AppliedSkillID.`);
             }
+            const skill = await provider.GetEntityObject<MJAISkillEntity>(SKILL_ENTITY, contextUser);
+            if (!(await skill.InnerLoad(CompositeKey.FromID(proposal.AppliedSkillID)))) { // first-pk-ok: MJ: AI Skills single PK ID
+                throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
+            }
+            skill.OriginProposalID = proposal.ID;
+            if (decision === 'Approved') {
+                skill.IsCanonical = true;
+                skill.Status = 'Active';
+            }
+            if (!(await skill.Save())) {
+                throw new Error(`Failed updating skill '${skill.ID}': ${skill.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+            targetEntityName = SKILL_ENTITY;
+            targetRecordID = skill.ID;
+            targetStatus = skill.Status;
             break;
         }
         default: {
-            // Other proposal types (Supersede Notes, Prompt Revision, Promote Workflow, Evolve Workflow)
-            // are settled in Waves 5–6; mark Approved/Applied cleanly without mutating unlinked targets.
-            break;
+            // Finding 425: refuse unsupported/unknown ProposalType values — never silently mark Applied.
+            throw new Error(
+                `Unsupported ProposalType '${String(proposal.ProposalType)}' on proposal '${proposal.ID}': refusing settlement rather than silently marking Applied.`,
+            );
         }
     }
 
     const overruleReason = options?.HumanOverruleReason ?? responseData?.humanOverruleReason ?? null;
-    if (overruleReason && overruleReason.trim().length > 0) {
-        proposal.HumanOverruleReason = overruleReason.trim();
-    }
-    proposal.Status = 'Applied';
-    proposal.AppliedAt = new Date();
-    if (!(await proposal.Save())) {
-        throw new Error(
-            `Failed saving Applied status on proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
-    }
+    await persistLedgerSettlement(
+        proposal,
+        {
+            Status: 'Applied',
+            AppliedAt: new Date(),
+            AppliedGraphConceptID: appliedConceptID,
+            AppliedGraphEdgeID: appliedEdgeID,
+            ...(overruleReason && overruleReason.trim().length > 0 ? { HumanOverruleReason: overruleReason.trim() } : {}),
+        },
+        contextUser,
+        provider,
+    );
 
     return {
         Found: true,
@@ -416,6 +632,138 @@ async function settleApprovedOrProvisional(
         TargetRecordID: targetRecordID,
         TargetStatus: targetStatus,
     };
+}
+
+/**
+ * Verifies via `RunView` that `concept` has at least one live (`Status NOT IN ('Rejected', 'Deprecated')`)
+ * `SourcedFrom` edge pointing to an existing readable source record before permitting D43 `attach_source`
+ * settlement (Finding 416 / A34).
+ */
+async function verifyLiveSourcedFromEdgeExists(
+    proposalID: string,
+    concept: MJGraphConceptEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const conceptEntityID = provider.EntityByName?.(CONCEPT_ENTITY)?.ID;
+    const sourceEntityClause = conceptEntityID ? ` AND [SourceEntityID] = '${EscapeSQLString(conceptEntityID)}'` : '';
+    const edgeRes = await rv.RunView<Pick<MJGraphEdgeEntity, 'ID' | 'TargetEntityID' | 'TargetRecordID' | 'Status'>>(
+        {
+            EntityName: EDGE_ENTITY,
+            Fields: ['ID', 'TargetEntityID', 'TargetRecordID', 'Status'],
+            ExtraFilter:
+                `[GraphID] = '${EscapeSQLString(concept.GraphID)}'` +
+                `${sourceEntityClause}` +
+                ` AND ${endpointRecordMatchExpr(provider, 'SourceRecordID', concept.ID)}` +
+                ` AND [EdgeType] = 'SourcedFrom'` +
+                ` AND [Status] NOT IN ('Rejected', 'Deprecated')`,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!edgeRes.Success) {
+        throw new Error(
+            `Cannot settle proposal '${proposalID}' as 'attach_source': failed checking SourcedFrom edges on concept '${concept.ID}': ${edgeRes.ErrorMessage}`,
+        );
+    }
+    const candidates = edgeRes.Results ?? [];
+    if (candidates.length === 0) {
+        throw new Error(
+            `Cannot settle proposal '${proposalID}' as 'attach_source': concept '${concept.ID}' has no live SourcedFrom edge.`,
+        );
+    }
+
+    const entitiesById = IndexByUUID(provider.Entities ?? []);
+    for (const edge of candidates) {
+        if (!edge.TargetEntityID || !edge.TargetRecordID?.trim()) {
+            continue;
+        }
+        const targetEntity =
+            provider.EntityByID?.(edge.TargetEntityID) ??
+            entitiesById.Get(edge.TargetEntityID);
+        if (!targetEntity) {
+            continue;
+        }
+        const pkFields = targetEntity.PrimaryKeys ?? [];
+        const pkFieldNames = pkFields.map((pk) => pk.Name);
+        if (pkFieldNames.length === 0) {
+            continue;
+        }
+        let targetFilter: string;
+        if (pkFieldNames.length === 1) {
+            targetFilter = `[${pkFieldNames[0]}] = '${EscapeSQLString(edge.TargetRecordID.trim())}'`;
+        } else {
+            const compositeKey = new CompositeKey();
+            compositeKey.LoadFromURLSegment(targetEntity, edge.TargetRecordID.trim());
+            targetFilter = compositeKey.ToWhereClause();
+        }
+        const targetRes = await rv.RunView<Record<string, unknown>>(
+            {
+                EntityName: targetEntity.Name,
+                Fields: pkFieldNames,
+                ExtraFilter: targetFilter,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            contextUser,
+        );
+        if (targetRes.Success && (targetRes.Results?.length ?? 0) > 0) {
+            return;
+        }
+    }
+
+    throw new Error(
+        `Cannot settle proposal '${proposalID}' as 'attach_source': no live SourcedFrom edge on concept '${concept.ID}' points to an existing readable source record.`,
+    );
+}
+
+/**
+ * Finding 419 (A35): when approving a `Create Canon Concept` proposal, also approve its
+ * `Inferred` + `Proposed` `SourcedFrom` edges in the SAME settlement transaction so subsequent
+ * evidence retraction treats them as approved provenance.
+ */
+async function approveConceptProposedSourcedFromEdges(
+    proposalID: string,
+    concept: MJGraphConceptEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const conceptEntityID = provider.EntityByName?.(CONCEPT_ENTITY)?.ID;
+    const sourceEntityClause = conceptEntityID ? ` AND [SourceEntityID] = '${EscapeSQLString(conceptEntityID)}'` : '';
+    const res = await rv.RunView<MJGraphEdgeEntity>(
+        {
+            EntityName: EDGE_ENTITY,
+            ExtraFilter:
+                `[GraphID] = '${EscapeSQLString(concept.GraphID)}'` +
+                `${sourceEntityClause}` +
+                ` AND ${endpointRecordMatchExpr(provider, 'SourceRecordID', concept.ID)}` +
+                ` AND [EdgeType] = 'SourcedFrom'` +
+                ` AND [Origin] = 'Inferred'` +
+                ` AND [Status] = 'Proposed'`,
+            ResultType: 'entity_object',
+            IgnoreMaxRows: true,
+            BypassCache: true,
+        },
+        contextUser,
+    );
+    if (!res.Success) {
+        throw new Error(
+            `Failed loading Proposed SourcedFrom edges for concept '${concept.ID}' during proposal '${proposalID}' approval: ${res.ErrorMessage}`,
+        );
+    }
+    for (const edge of res.Results ?? []) {
+        edge.Status = 'Approved';
+        if (!(await edge.Save())) {
+            throw new Error(
+                `Failed approving SourcedFrom edge '${edge.ID}' for concept '${concept.ID}' in proposal '${proposalID}': ${edge.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
 }
 
 async function applyCreateConceptProposal(
@@ -466,6 +814,11 @@ async function applyCreateConceptProposal(
             `Failed saving concept '${concept.Name}' (${concept.ID}) as '${decision}' for proposal '${proposal.ID}': ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
     }
+
+    if (decision === 'Approved') {
+        await approveConceptProposedSourcedFromEdges(proposal.ID, concept, contextUser, provider);
+    }
+
     return concept;
 }
 
@@ -589,25 +942,17 @@ async function applyReviseConceptProposal(
 /**
  * Synchronously settles the ledger proposal linked to an answered `MJ: AI Agent Requests` row
  * (`Status` = `'Approved' | 'Rejected' | 'Responded'`), without ever waking or re-running any agent.
+ *
+ * Finding 412: binds strictly by `proposal.ApprovalRequestID = request.ID` via
+ * {@link FindProposalForApprovalRequest} — never falls back to `ResponseSchema` JSON metadata.
  */
 export async function SettleProposalFromAgentRequest(
     request: Pick<MJAIAgentRequestEntity, 'ID' | 'Status' | 'Response' | 'ResponseSchema' | 'ResponseData'>,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    options?: SettleProposalFromAgentRequestOptions,
 ): Promise<ProposalSettlementResult> {
-    let proposal = await FindProposalForApprovalRequest(request.ID, contextUser, provider);
-    if (!proposal) {
-        const meta = ParseProposalSettlementMetadata(request.ResponseSchema);
-        if (meta?.proposalId) {
-            const candidate = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
-            if (await candidate.InnerLoad(CompositeKey.FromID(meta.proposalId))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-                // Only settle if ApprovalRequestID matches this request (or was not yet stamped).
-                if (!candidate.ApprovalRequestID || UUIDsEqual(candidate.ApprovalRequestID, request.ID)) {
-                    proposal = candidate;
-                }
-            }
-        }
-    }
+    const proposal = await FindProposalForApprovalRequest(request.ID, contextUser, provider);
 
     if (!proposal) {
         return {
@@ -620,6 +965,7 @@ export async function SettleProposalFromAgentRequest(
             TargetEntityName: null,
             TargetRecordID: null,
             TargetStatus: null,
+            ErrorMessage: `No proposal ledger row is linked via ApprovalRequestID to request '${request.ID}'.`,
         };
     }
 
@@ -644,6 +990,7 @@ export async function SettleProposalFromAgentRequest(
         return await SettleCanonProposal(proposal, decision, contextUser, provider, {
             ResponseData: parsedData,
             HumanOverruleReason: parsedData?.humanOverruleReason ?? request.Response ?? null,
+            AnsweredByHumanTaskProvider: options?.AnsweredByHumanTaskProvider,
         });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);

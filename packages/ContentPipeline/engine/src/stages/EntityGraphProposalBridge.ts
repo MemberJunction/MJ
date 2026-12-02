@@ -11,8 +11,11 @@
 
 import { type IMetadataProvider, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
 import {
+    FormatNeutralProposalReviewRequestText,
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
     HasProposalLedgerEntity,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    PROPOSAL_LEDGER_ENTITY,
     RecordCanonProposal,
     type CanonProposalSamplerStrategy,
     type CanonProposalSourceInput,
@@ -31,22 +34,24 @@ const ITEMS_ENTITY = 'MJ: Content Items';
 
 /**
  * Saves a newly proposed `MJ: Graph Edges` row, entering {@link GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION}
- * ONLY when attaching the very first `SourcedFrom` edge to a newly created `Inferred` `Proposed` concept.
+ * ONLY when `initialProvenanceToken` is supplied for the very first `SourcedFrom` edge attached to
+ * a brand-new `Inferred` `Proposed` concept created with that exact server token (Finding 418).
  */
 export async function SaveProposedPipelineEdge(
     edgeEntity: MJGraphEdgeEntity,
-    isInitialSourcedFrom: boolean,
+    initialProvenanceToken: string | null,
     contextUser: UserInfo,
 ): Promise<boolean> {
-    if (!isInitialSourcedFrom) {
+    if (!initialProvenanceToken) {
         return edgeEntity.Save();
     }
     return ServerOperationScopeManager.Instance.RunWithAuthority(
         {
             operationKey: GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
             source: 'ServerEngine',
-            allowedEntities: ['MJ: Graph Edges'],
+            allowedEntities: ['MJ: Graph Concepts', 'MJ: Graph Edges'],
             userId: contextUser.ID,
+            operationToken: initialProvenanceToken,
         },
         () => edgeEntity.Save(),
     );
@@ -66,7 +71,8 @@ export function AssertPipelineProposerStatus(status: string, operation: string):
 
 /**
  * Records a newly written `Proposed` `MJ: Graph Concepts` row in `MJ: AI Agent Learning Cycle Proposals`
- * linked via `AppliedGraphConceptID` along with its chunk/item citation sources.
+ * linked via `AppliedGraphConceptID` along with its chunk/item citation sources and a neutral,
+ * unassigned review request (`RequestForUserID = null`, Findings 414, 416, 417, 426) in the same tx.
  */
 export async function RecordPipelineConceptProposal(
     graphID: string,
@@ -74,9 +80,12 @@ export async function RecordPipelineConceptProposal(
     entity: MJGraphConceptEntity,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<string | null> {
+): Promise<string> {
+    // Finding 426: fail explicitly when proposal ledger metadata is missing — never write unlinked rows.
     if (!HasProposalLedgerEntity(provider)) {
-        return null;
+        throw new Error(
+            `RecordPipelineConceptProposal requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to write unlinked concept '${entity.ID}'.`,
+        );
     }
 
     const sources = buildConceptSources(concept, provider);
@@ -104,6 +113,15 @@ export async function RecordPipelineConceptProposal(
                 synonyms: [...concept.Synonyms],
             },
             Sources: sources,
+            ReviewRequest: {
+                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                RequestText: FormatNeutralProposalReviewRequestText({
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: graphID,
+                    ConceptID: entity.ID,
+                }),
+                RequestForUserID: null,
+            },
         },
         contextUser,
         provider,
@@ -113,8 +131,9 @@ export async function RecordPipelineConceptProposal(
 
 /**
  * Records a newly written `Proposed` `MJ: Graph Edges` row in `MJ: AI Agent Learning Cycle Proposals`
- * linked via `AppliedGraphEdgeID` (and, when `proposedSynonym` is present from semantic `same`
- * matching, also records an `Add Synonym` proposal linked to the target concept).
+ * linked via `AppliedGraphEdgeID` with a neutral, unassigned review request in the same transaction
+ * (Findings 414, 416, 417, 426). When `proposedSynonym` is present from semantic `same` matching,
+ * also records an `Add Synonym` proposal linked to the exact target concept.
  */
 export async function RecordPipelineEdgeProposal(
     graphID: string,
@@ -123,9 +142,12 @@ export async function RecordPipelineEdgeProposal(
     edgeEntity: MJGraphEdgeEntity,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<string | null> {
+): Promise<string> {
+    // Finding 426: fail explicitly when proposal ledger metadata is missing — never write unlinked rows.
     if (!HasProposalLedgerEntity(provider)) {
-        return null;
+        throw new Error(
+            `RecordPipelineEdgeProposal requires '${PROPOSAL_LEDGER_ENTITY}' metadata to be loaded; refusing to write unlinked edge '${edgeEntity.ID}'.`,
+        );
     }
 
     const proposalType: CanonProposalType =
@@ -161,6 +183,15 @@ export async function RecordPipelineEdgeProposal(
                 attributes: payloadAttributes,
             },
             Sources: sources,
+            ReviewRequest: {
+                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                RequestText: FormatNeutralProposalReviewRequestText({
+                    ProposalType: proposalType,
+                    GraphID: graphID,
+                    EdgeID: edgeEntity.ID,
+                }),
+                RequestForUserID: null,
+            },
         },
         contextUser,
         provider,
@@ -170,12 +201,20 @@ export async function RecordPipelineEdgeProposal(
     if (typeof proposedSynonymRaw === 'string' && proposedSynonymRaw.trim().length > 0) {
         const synonym = proposedSynonymRaw.trim();
         const conceptEntityID = provider.EntityByName(CONCEPTS_ENTITY)?.ID;
+        const srcIsConcept = Boolean(conceptEntityID && UUIDsEqual(edgeEntity.SourceEntityID, conceptEntityID));
+        const tgtIsConcept = Boolean(conceptEntityID && UUIDsEqual(edgeEntity.TargetEntityID, conceptEntityID));
+        // Finding 426: when both endpoints are concepts, resolve the matched anchor concept rather than
+        // blindly picking SourceRecordID; for single-concept provenance edges pick that concept endpoint.
         const targetConceptID =
-            conceptEntityID && UUIDsEqual(edgeEntity.SourceEntityID, conceptEntityID)
-                ? edgeEntity.SourceRecordID
-                : conceptEntityID && UUIDsEqual(edgeEntity.TargetEntityID, conceptEntityID)
-                  ? edgeEntity.TargetRecordID
-                  : anchorConceptID;
+            srcIsConcept && tgtIsConcept
+                ? (UUIDsEqual(anchorConceptID, edgeEntity.SourceRecordID) || UUIDsEqual(anchorConceptID, edgeEntity.TargetRecordID)
+                    ? anchorConceptID
+                    : edgeEntity.TargetRecordID)
+                : srcIsConcept
+                  ? edgeEntity.SourceRecordID
+                  : tgtIsConcept
+                    ? edgeEntity.TargetRecordID
+                    : anchorConceptID;
         await RecordCanonProposal(
             {
                 ProposalType: 'Add Synonym',
@@ -202,6 +241,16 @@ export async function RecordPipelineEdgeProposal(
                         TrustTier: 'Untrusted External',
                     },
                 ],
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({
+                        ProposalType: 'Add Synonym',
+                        GraphID: graphID,
+                        ConceptID: targetConceptID,
+                        EdgeID: edgeEntity.ID,
+                    }),
+                    RequestForUserID: null,
+                },
             },
             contextUser,
             provider,

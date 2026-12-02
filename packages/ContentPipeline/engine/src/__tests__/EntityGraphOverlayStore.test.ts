@@ -6,7 +6,15 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
-import { GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION, type MJGraphConceptEntity, type MJGraphEdgeEntity } from '@memberjunction/core-entities';
+import {
+    CANON_REVIEWER_AGENT_ID,
+    GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
+    GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
+    PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
+    type MJGraphConceptEntity,
+    type MJGraphEdgeEntity,
+} from '@memberjunction/core-entities';
 import type { SynthesizedGraphConcept, SynthesizedGraphEdge } from '@memberjunction/content-pipeline-base';
 import { EntityGraphOverlayStore } from '../stages/EntityGraphOverlayStore.js';
 import {
@@ -32,10 +40,13 @@ interface SaveRecord {
     Origin: string;
     Status: string;
     InScope: boolean;
+    EdgeTypeID?: string;
+    InitialProvToken?: string | null;
 }
 
 /** Stand-in for the `MJ: Graph Edges` entity object `UpsertEdges` fills and saves. */
 class RecordingEdge {
+    public ID = '';
     public GraphID = '';
     public EdgeTypeID = '';
     public SourceEntityID = '';
@@ -50,18 +61,26 @@ class RecordingEdge {
     public Attributes: string | null = null;
     public LatestResult = { CompleteMessage: '' };
 
-    public constructor(private readonly user: UserInfo, private readonly saves: SaveRecord[]) {}
+    public constructor(private readonly user: UserInfo, private readonly saves: SaveRecord[], private readonly idSeq: { n: number }) {}
 
     public NewRecord(): boolean {
+        this.ID = `9C1E2F00-0000-4000-8000-${String(++this.idSeq.n).padStart(12, '0')}`;
         return true;
     }
 
     public async Save(): Promise<boolean> {
         await Promise.resolve(); // the scope must survive an await inside the save
+        const initFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+            [GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION],
+            'MJ: Graph Edges',
+            this.user,
+        );
         this.saves.push({
             Origin: this.Origin,
             Status: this.Status,
             InScope: ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Edges', this.user),
+            EdgeTypeID: this.EdgeTypeID,
+            InitialProvToken: initFrame?.operationToken ?? null,
         });
         return true;
     }
@@ -71,10 +90,14 @@ const ENTITY_IDS = {
     Concepts: '9C1E2F00-0000-4000-8000-0000000000E1',
     Items: '9C1E2F00-0000-4000-8000-0000000000E2',
     Queries: '9C1E2F00-0000-4000-8000-0000000000E3',
+    Chunks: '9C1E2F00-0000-4000-8000-0000000000E4',
+    Proposals: '9C1E2F00-0000-4000-8000-0000000000E5',
+    Graphs: '9C1E2F00-0000-4000-8000-0000000000E6',
 } as const;
 const EDGE_TYPE_IDS = {
     SourcedFrom: '9C1E2F00-0000-4000-8000-0000000000F1',
     Measures: '9C1E2F00-0000-4000-8000-0000000000F2',
+    RelatedTo: '9C1E2F00-0000-4000-8000-0000000000F3',
 } as const;
 const QUERY_ID = '9C1E2F00-0000-4000-8000-000000000004';
 
@@ -88,17 +111,57 @@ function viewResult(rows: unknown[]): RunViewResult {
     return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
 }
 
-function makeProvider(saves: SaveRecord[], endpoints: unknown[] = MEASURES_ENDPOINTS, existingEdgeRows: unknown[] = []): IMetadataProvider {
+interface LedgerCaptures {
+    proposals: Array<Record<string, unknown>>;
+    requests: Array<Record<string, unknown>>;
+}
+
+function makeLedgerRecord(entityName: string, idSeq: { n: number }, captures?: LedgerCaptures) {
+    const rec: Record<string, unknown> = {
+        ID: '',
+        LatestResult: { CompleteMessage: '' },
+        NewRecord: () => {
+            rec.ID = `9C1E2F00-0000-4000-9000-${String(++idSeq.n).padStart(12, '0')}`;
+            return true;
+        },
+        Save: async () => {
+            if (!rec.ID) {
+                rec.ID = `9C1E2F00-0000-4000-9000-${String(++idSeq.n).padStart(12, '0')}`;
+            }
+            if (captures) {
+                if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                    captures.proposals.push({ ...rec });
+                } else if (entityName === 'MJ: AI Agent Requests') {
+                    captures.requests.push({ ...rec });
+                }
+            }
+            return true;
+        },
+    };
+    return rec;
+}
+
+function makeProvider(
+    saves: SaveRecord[],
+    endpoints: unknown[] = MEASURES_ENDPOINTS,
+    existingEdgeRows: unknown[] = [],
+    options?: { includeLedgerEntity?: boolean; captures?: LedgerCaptures },
+): IMetadataProvider {
+    const idSeq = { n: 100 };
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
+        { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
         { ID: ENTITY_IDS.Queries, Name: 'MJ: Queries' },
+        { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },
+        ...(options?.includeLedgerEntity === false ? [] : [{ ID: ENTITY_IDS.Proposals, Name: PROPOSAL_LEDGER_ENTITY }]),
     ];
     const rowsFor = (params: RunViewParams): unknown[] => {
         if (params.EntityName === 'MJ: Graph Edge Types') {
             return [
                 { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null },
                 { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null },
+                { ID: EDGE_TYPE_IDS.RelatedTo, Name: 'Related To', GraphID: null },
             ];
         }
         if (params.EntityName === 'MJ: Graph Edges') {
@@ -111,8 +174,12 @@ function makeProvider(saves: SaveRecord[], endpoints: unknown[] = MEASURES_ENDPO
         EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         RunView: async (params: RunViewParams): Promise<RunViewResult> => viewResult(rowsFor(params)),
         RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => params.map((p) => viewResult(rowsFor(p))),
-        GetEntityObject: async (_entityName: string, user: UserInfo): Promise<MJGraphEdgeEntity> =>
-            new RecordingEdge(user, saves) as unknown as MJGraphEdgeEntity,
+        GetEntityObject: async (entityName: string, user: UserInfo): Promise<MJGraphEdgeEntity> => {
+            if (entityName === PROPOSAL_LEDGER_ENTITY || entityName === PROPOSAL_SOURCE_ENTITY || entityName === 'MJ: AI Agent Requests') {
+                return makeLedgerRecord(entityName, idSeq, options?.captures) as unknown as MJGraphEdgeEntity;
+            }
+            return new RecordingEdge(user, saves, idSeq) as unknown as MJGraphEdgeEntity;
+        },
     };
     return provider as unknown as IMetadataProvider;
 }
@@ -147,12 +214,83 @@ function sourcedFrom(): SynthesizedGraphEdge {
 }
 
 describe('EntityGraphOverlayStore.UpsertEdges', () => {
-    it('writes Proposed edges without entering the pipeline approval scope (Frozen Test #8)', async () => {
+    it('writes Proposed edges without entering the pipeline approval scope (Frozen Test #8) and raises unassigned neutral review request (414/416/417)', async () => {
         const saves: SaveRecord[] = [];
-        const saved = await new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, CONCEPT_ID, [sourcedFrom()], 'Proposed', runUser, makeProvider(saves));
+        const captures: LedgerCaptures = { proposals: [], requests: [] };
+        const saved = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_ID,
+            [sourcedFrom()],
+            'Proposed',
+            runUser,
+            makeProvider(saves, MEASURES_ENDPOINTS, [], { captures }),
+        );
         expect(saved).toBe(1);
-        expect(saves).toEqual([{ Origin: 'Inferred', Status: 'Proposed', InScope: false }]);
+        expect(saves).toEqual([
+            { Origin: 'Inferred', Status: 'Proposed', InScope: false, EdgeTypeID: EDGE_TYPE_IDS.SourcedFrom, InitialProvToken: null },
+        ]);
         expect(ServerOperationScopeManager.Instance.IsOperationActive([GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION], 'MJ: Graph Edges', runUser)).toBe(false);
+        expect(captures.proposals).toHaveLength(1);
+        expect(captures.requests).toHaveLength(1);
+        expect(captures.requests[0].AgentID).toBe(CANON_REVIEWER_AGENT_ID);
+        expect(captures.requests[0].RequestForUserID).toBeNull();
+    });
+
+    it('Finding 420 (A36): writes ALL SourcedFrom edges FIRST before concept-to-concept or concept-to-entity edges', async () => {
+        const saves: SaveRecord[] = [];
+        const written = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_ID,
+            [measures(false), sourcedFrom()],
+            'Proposed',
+            runUser,
+            makeProvider(saves),
+        );
+        expect(written).toBe(2);
+        expect(saves.map((s) => s.EdgeTypeID)).toEqual([EDGE_TYPE_IDS.SourcedFrom, EDGE_TYPE_IDS.Measures]);
+    });
+
+    it('Finding 426: throws explicitly when proposal ledger entity metadata is missing', async () => {
+        const saves: SaveRecord[] = [];
+        await expect(
+            new EntityGraphOverlayStore().UpsertEdges(
+                GRAPH_ID,
+                CONCEPT_ID,
+                [sourcedFrom()],
+                'Proposed',
+                runUser,
+                makeProvider(saves, MEASURES_ENDPOINTS, [], { includeLedgerEntity: false }),
+            ),
+        ).rejects.toThrow(/MJ: AI Agent Learning Cycle Proposals/);
+    });
+
+    it('Finding 426: Add Synonym proposal on concept-to-concept edge targets the matched anchor concept ID', async () => {
+        const saves: SaveRecord[] = [];
+        const captures: LedgerCaptures = { proposals: [], requests: [] };
+        const OTHER_CONCEPT = '9C1E2F00-0000-4000-8000-000000000099';
+        const edge: SynthesizedGraphEdge = {
+            EdgeTypeName: 'Related To',
+            SourceEntityName: 'MJ: Graph Concepts',
+            SourceRecordID: OTHER_CONCEPT,
+            TargetEntityName: 'MJ: Graph Concepts',
+            TargetRecordID: CONCEPT_ID,
+            Weight: 0.8,
+            Confidence: 0.9,
+            Description: 'Related concept with synonym',
+            Attributes: { proposedSynonym: 'Grace Window Alias' },
+        };
+        const written = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_ID,
+            [edge],
+            'Proposed',
+            runUser,
+            makeProvider(saves, [], [], { captures }),
+        );
+        expect(written).toBe(1);
+        const synProposal = captures.proposals.find((p) => p.ProposalType === 'Add Synonym');
+        expect(synProposal).toBeDefined();
+        expect(synProposal?.AppliedGraphConceptID).toBe(CONCEPT_ID);
     });
 
     it('refuses Approved or Provisional status on proposer writes (Frozen Test #8)', async () => {
@@ -301,10 +439,31 @@ class RecordingConcept {
 function makeConceptProvider(
     saves: ConceptSaveRecord[],
     existingById: ReadonlyMap<string, ExistingConceptRow> = new Map(),
+    options?: {
+        includeLedgerEntity?: boolean;
+        captures?: LedgerCaptures;
+        edgeSaves?: SaveRecord[];
+        failSourcedFromEdge?: boolean;
+        txEvents?: { commits: number; rollbacks: number };
+        graphPermissions?: Array<{ GraphID: string; UserID: string | null; RoleID: string | null; PermissionLevel: 'None' | 'Read' | 'Use' | 'Approve' }>;
+    },
 ): IMetadataProvider {
-    const provider = {
-        Entities: [],
+    const idSeq = { n: 200 };
+    const entities = [
+        { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
+        { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
+        { ID: ENTITY_IDS.Chunks, Name: 'MJ: Content Item Chunks' },
+        { ID: ENTITY_IDS.Graphs, Name: 'MJ: Graphs' },
+        ...(options?.includeLedgerEntity === false ? [] : [{ ID: ENTITY_IDS.Proposals, Name: PROPOSAL_LEDGER_ENTITY }]),
+        ...(options?.graphPermissions ? [{ ID: '9C1E2F00-0000-4000-8000-0000000000E7', Name: 'MJ: Graph Permissions' }] : []),
+    ];
+    const provider: Record<string, unknown> = {
+        Entities: entities,
+        EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+            if (params.EntityName === 'MJ: Graph Permissions') {
+                return viewResult(options?.graphPermissions ?? []);
+            }
             if (params.EntityName === 'MJ: Graph Concept Types') {
                 return {
                     Success: true,
@@ -327,11 +486,54 @@ function makeConceptProvider(
                     UserViewRunID: '',
                 };
             }
+            if (params.EntityName === 'MJ: Graph Edge Types') {
+                return viewResult([{ ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'SourcedFrom', GraphID: null, IsDirected: true }]);
+            }
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
         },
-        GetEntityObject: async (_entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> =>
-            new RecordingConcept(user, saves, existingById) as unknown as MJGraphConceptEntity,
+        RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+            Promise.all(params.map((p) => (provider.RunView as (q: RunViewParams) => Promise<RunViewResult>)(p))),
+        GetEntityObject: async (entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> => {
+            if (entityName === PROPOSAL_LEDGER_ENTITY || entityName === PROPOSAL_SOURCE_ENTITY || entityName === 'MJ: AI Agent Requests') {
+                return makeLedgerRecord(entityName, idSeq, options?.captures) as unknown as MJGraphConceptEntity;
+            }
+            if (entityName === 'MJ: Graph Edges') {
+                const edgeRec = new RecordingEdge(user, options?.edgeSaves ?? [], idSeq);
+                if (options?.failSourcedFromEdge) {
+                    edgeRec.Save = async () => {
+                        edgeRec.LatestResult = { CompleteMessage: 'Source chunk unreadable' };
+                        return false;
+                    };
+                }
+                return edgeRec as unknown as MJGraphConceptEntity;
+            }
+            return new RecordingConcept(user, saves, existingById) as unknown as MJGraphConceptEntity;
+        },
     };
+    if (options?.txEvents) {
+        const txEvents = options.txEvents;
+        let txDepth = 0;
+        provider.SupportsEntityTransactions = true;
+        provider.BeginEntityTransaction = async () => {
+            const isNested = txDepth > 0;
+            txDepth++;
+            return {
+                IsNested: isNested,
+                Commit: async () => {
+                    txDepth--;
+                    if (!isNested) {
+                        txEvents.commits++;
+                    }
+                },
+                Rollback: async () => {
+                    txDepth = Math.max(0, txDepth - 1);
+                    if (!isNested) {
+                        txEvents.rollbacks++;
+                    }
+                },
+            };
+        };
+    }
     return provider as unknown as IMetadataProvider;
 }
 
@@ -397,15 +599,19 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         const parentID = '9C1E2F00-0000-4000-8000-0000000000B2';
         const provider = makeConceptProvider(saves);
         const baseRunView = provider.RunView.bind(provider);
+        const baseGetEntityObject = provider.GetEntityObject.bind(provider);
         Object.assign(provider, {
             RunView: async (params: RunViewParams): Promise<RunViewResult> =>
                 params.EntityName === 'MJ: Graph Concepts'
                     ? viewResult([{ ID: hiddenID, Name: 'Secret Merger Plan', ConceptType: 'Policy', ConceptTypeID: null, Synonyms: null, AuthorityTier: null, AuthorityTierID: null, Status: 'Approved' }])
                     : baseRunView(params),
-            GetEntityObject: async (_entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> => {
-                const concept = new RecordingConcept(user, saves, new Map());
-                created.push(concept);
-                return concept as unknown as MJGraphConceptEntity;
+            GetEntityObject: async (entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> => {
+                if (entityName === 'MJ: Graph Concepts') {
+                    const concept = new RecordingConcept(user, saves, new Map());
+                    created.push(concept);
+                    return concept as unknown as MJGraphConceptEntity;
+                }
+                return baseGetEntityObject(entityName, user);
             },
         });
         const store = new EntityGraphOverlayStore();
@@ -440,6 +646,58 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         await expect(
             new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(CONCEPT_ID), 'Approved', runUser, makeConceptProvider(saves, new Map())),
         ).rejects.toThrow(`Could not load existing MJ: Graph Concepts record '${CONCEPT_ID}'`);
+        expect(saves).toEqual([]);
+    });
+
+    it('Finding 418: creates concept + initial SourcedFrom edge atomically in ONE tx with shared operationToken, rolls back on SourcedFrom failure, and clears per-run tracking on ResetRunTracking()', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        const edgeSaves: SaveRecord[] = [];
+        const captures: LedgerCaptures = { proposals: [], requests: [] };
+        const txEvents = { commits: 0, rollbacks: 0 };
+        const conceptWithCitation: SynthesizedGraphConcept = {
+            ...synthesizedConcept(),
+            Citations: [{ ContentItemID: CONTENT_ITEM_ID, ChunkID: '9C1E2F00-0000-4000-8000-0000000000C9', AuthorityTier: null, Excerpt: '60 days.' }],
+        };
+        const store = new EntityGraphOverlayStore();
+        await store.UpsertConcept(
+            GRAPH_ID,
+            conceptWithCitation,
+            'Proposed',
+            runUser,
+            makeConceptProvider(saves, new Map(), { edgeSaves, captures, txEvents }),
+        );
+        expect(txEvents).toEqual({ commits: 1, rollbacks: 0 });
+        expect(edgeSaves).toHaveLength(1);
+        expect(edgeSaves[0].InitialProvToken).toBeTruthy();
+        expect(captures.requests.every((r) => r.RequestForUserID === null)).toBe(true);
+        expect(captures.requests.every((r) => !String(r.Request).includes('Grace Period'))).toBe(true);
+
+        // If SourcedFrom save fails, the entire transaction rolls back so no sourceless concept is left behind
+        const failTxEvents = { commits: 0, rollbacks: 0 };
+        await expect(
+            store.UpsertConcept(
+                GRAPH_ID,
+                conceptWithCitation,
+                'Proposed',
+                runUser,
+                makeConceptProvider([], new Map(), { failSourcedFromEdge: true, txEvents: failTxEvents }),
+            ),
+        ).rejects.toThrow(/Source chunk unreadable/);
+        expect(failTxEvents).toEqual({ commits: 0, rollbacks: 1 });
+
+        // ResetRunTracking clears any per-run state cleanly
+        store.ResetRunTracking();
+        expect(store.RejectedEdgeCount).toBe(0);
+    });
+
+    it('Finding 420 (A36): refuses run user lacking Use permission on target graph with a plain message', async () => {
+        const saves: ConceptSaveRecord[] = [];
+        const provider = makeConceptProvider(saves, new Map(), {
+            graphPermissions: [{ GraphID: GRAPH_ID, UserID: runUser.ID, RoleID: null, PermissionLevel: 'Read' }],
+        });
+        await expect(
+            new EntityGraphOverlayStore().UpsertConcept(GRAPH_ID, synthesizedConcept(), 'Proposed', runUser, provider),
+        ).rejects.toThrow(/You do not have permission to write concepts or edges to this graph/);
         expect(saves).toEqual([]);
     });
 });

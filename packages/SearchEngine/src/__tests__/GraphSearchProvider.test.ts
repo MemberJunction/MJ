@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { EntityInfo, IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -362,5 +362,49 @@ describe('Slice 4.1 Review 1 hardenings (Findings 403, 405, 406, 407, 409)', () 
         expect(notices[0]).toContain('Alpha');
         expect(notices[0]).toContain('MaxResults=1');
         expect(notices[0]).toContain('2 additional hits omitted');
+    });
+
+    it('Finding 434: cap notice uses live renamed graph name from GraphEngine.Instance instead of stale constraint.GraphName', async () => {
+        const G_RENAMED = '11111111-1111-4111-8111-1111111111c3';
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((idOrName: string) =>
+            UUIDsEqual(idOrName, G_RENAMED)
+                ? ({ ID: G_RENAMED, Name: 'Live Renamed Graph', Status: 'Active' } as unknown as ReturnType<typeof GraphEngine.Instance.GetGraph>)
+                : undefined,
+        );
+        try {
+            const renameCaller = makeUser('u-live-name');
+            const service: IGraphExpansionService = {
+                ResolveSeeds: async () => [{ EntityName: 'MJ: Graph Concepts', RecordID: 'r1', Title: 'Seed', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph' }],
+                Expand: async () => ({
+                    Nodes: [
+                        { NodeID: 'n-r1', EntityName: 'MJ: Graph Concepts', RecordID: 'r1', Title: 'R1', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph', SeedScore: 1.0, SeedRank: 1, PathEdges: [] },
+                        { NodeID: 'n-r2', EntityName: 'MJ: Graph Concepts', RecordID: 'r2', Title: 'R2', GraphID: G_RENAMED, GraphName: 'Live Renamed Graph', SeedScore: 0.9, SeedRank: 1, PathEdges: [] },
+                    ],
+                    Edges: [],
+                }),
+            };
+            const lane = new GraphSearchProvider(service);
+            const notices: string[] = [];
+            const results = await lane.Search('Seed', 10, undefined, renameCaller, {
+                Graphs: [{ GraphID: G_RENAMED, GraphName: 'Stale Cached Row Name', Priority: 10, MaxResults: 1 }],
+                Notices: notices,
+            });
+            expect(results).toHaveLength(1);
+            expect(notices).toHaveLength(1);
+            expect(notices[0]).toContain('Live Renamed Graph');
+            expect(notices[0]).not.toContain('Stale Cached Row Name');
+        } finally {
+            getGraphSpy.mockRestore();
+        }
+    });
+
+    it('Finding 432: ScopeConfig.hasGovernedGraphRows=true blocks legacy ScopeConfig.graphNames fallback in GraphSearchProvider', async () => {
+        const { Service, Calls } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+        const res = await provider.Search('Open AR', 10, undefined, caller, {
+            ScopeConfig: { hasGovernedGraphRows: true, graphNames: ['MJ Canon'] },
+        });
+        expect(res).toEqual([]);
+        expect(Calls).toHaveLength(0);
     });
 });

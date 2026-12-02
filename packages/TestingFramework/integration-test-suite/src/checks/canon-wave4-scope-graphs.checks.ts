@@ -32,6 +32,7 @@ import {
     GraphEngine,
     LoadGraphEdgeProviders,
     QueryEngine,
+    SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY,
     SearchEngineBase,
     type MJGraphConceptEntity,
     type MJGraphEntity,
@@ -78,8 +79,20 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
             let graphId: string | null = null;
             let testQueryId: string | null = null;
             let restrictedUserId: string | null = null;
+            let testFailed = false;
 
             const cleanup = async (): Promise<void> => {
+                const cleanupFailures: string[] = [];
+                const deleteChecked = async (entity: BaseEntity, label: string): Promise<void> => {
+                    const deleted = await entity.Delete();
+                    if (!deleted) {
+                        const detail = entity.LatestResult?.CompleteMessage ?? entity.LatestResult?.Message ?? 'unknown error';
+                        const msg = `W4S1 cleanup: failed deleting ${label} (${entity.EntityInfo.Name}): ${detail}`;
+                        LogError(msg);
+                        cleanupFailures.push(msg);
+                    }
+                };
+
                 if (scopeId) {
                     const logRes = await rv.RunView<BaseEntity>(
                         {
@@ -89,9 +102,13 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                         },
                         ctx.User,
                     );
-                    if (logRes.Success) {
+                    if (!logRes.Success) {
+                        const msg = `W4S1 cleanup: failed querying MJ: Search Execution Logs: ${logRes.ErrorMessage ?? 'unknown error'}`;
+                        LogError(msg);
+                        cleanupFailures.push(msg);
+                    } else {
                         for (const log of logRes.Results ?? []) {
-                            await log.Delete();
+                            await deleteChecked(log, 'search execution log');
                         }
                     }
                     const permRes = await rv.RunView<BaseEntity>(
@@ -102,9 +119,13 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                         },
                         ctx.User,
                     );
-                    if (permRes.Success) {
+                    if (!permRes.Success) {
+                        const msg = `W4S1 cleanup: failed querying MJ: Search Scope Permissions: ${permRes.ErrorMessage ?? 'unknown error'}`;
+                        LogError(msg);
+                        cleanupFailures.push(msg);
+                    } else {
                         for (const p of permRes.Results ?? []) {
-                            await p.Delete();
+                            await deleteChecked(p, 'search scope permission');
                         }
                     }
                 }
@@ -113,10 +134,7 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     if (!rec.IsSaved) {
                         continue;
                     }
-                    const deleted = await rec.Delete();
-                    if (!deleted) {
-                        LogError(`W4S1 cleanup: failed deleting ${rec.EntityInfo.Name}: ${rec.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-                    }
+                    await deleteChecked(rec, `created fixture #${i}`);
                 }
                 if (graphId) {
                     const gpRes = await rv.RunView<BaseEntity>(
@@ -127,9 +145,13 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                         },
                         ctx.User,
                     );
-                    if (gpRes.Success) {
+                    if (!gpRes.Success) {
+                        const msg = `W4S1 cleanup: failed querying MJ: Graph Permissions: ${gpRes.ErrorMessage ?? 'unknown error'}`;
+                        LogError(msg);
+                        cleanupFailures.push(msg);
+                    } else {
                         for (const gp of gpRes.Results ?? []) {
-                            await gp.Delete();
+                            await deleteChecked(gp, 'graph permission');
                         }
                     }
                 }
@@ -142,14 +164,18 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                         },
                         ctx.User,
                     );
-                    if (urRes.Success) {
+                    if (!urRes.Success) {
+                        const msg = `W4S1 cleanup: failed querying MJ: User Roles: ${urRes.ErrorMessage ?? 'unknown error'}`;
+                        LogError(msg);
+                        cleanupFailures.push(msg);
+                    } else {
                         for (const ur of urRes.Results ?? []) {
-                            await ur.Delete();
+                            await deleteChecked(ur, 'restricted user role');
                         }
                     }
                     const u = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
                     if (await u.Load(restrictedUserId)) {
-                        await u.Delete();
+                        await deleteChecked(u, 'restricted user');
                     }
                 }
                 if (testQueryId) {
@@ -157,6 +183,9 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                 }
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                if (cleanupFailures.length > 0 && !testFailed) {
+                    throw new Error(`W4S1 cleanup failed:\n${cleanupFailures.join('\n')}`);
+                }
             };
 
             try {
@@ -300,8 +329,14 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     legacyExplains[0].Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames')),
                     'W4S1: ExplainScope must report migration diagnostic for legacy ScopeConfig.graphNames',
                 );
+                const legacySearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                AssertEqual(
+                    legacySearch.Results.length,
+                    2,
+                    'W4S1: legacy ScopeConfig.graphNames fallback must return both matching concepts before first governed row',
+                );
 
-                // Phase 3 (Findings 406 & 407): Add governed MJ: Search Scope Graphs row with MaxResults = 1
+                // Phase 3 (Findings 406, 407, 432, 435): Add governed MJ: Search Scope Graphs row with MaxResults = 1
                 const sg = await ctx.Provider.GetEntityObject<MJSearchScopeGraphEntity>('MJ: Search Scope Graphs', ctx.User);
                 sg.NewRecord();
                 sg.SearchScopeID = scope.ID;
@@ -342,6 +377,32 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     `W4S1 (407): SearchResult.Notices must report per-graph MaxResults cap, got: ${JSON.stringify(cappedSearch.Notices)}`,
                 );
 
+                // Findings 406 / 432 / 435: Manually attempting to re-add legacy ScopeConfig.graphNames
+                // while a governed row exists must either be refused on Save OR ignored by Search/ExplainScope.
+                const reAddWhileGoverned = await ctx.Provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', ctx.User);
+                Assert(await reAddWhileGoverned.Load(scope.ID), 'W4S1 (432/435): failed reloading scope for re-add check');
+                const cfgWhileGoverned = reAddWhileGoverned.ScopeConfig
+                    ? (JSON.parse(reAddWhileGoverned.ScopeConfig) as Record<string, unknown>)
+                    : {};
+                reAddWhileGoverned.ScopeConfig = JSON.stringify({
+                    ...cfgWhileGoverned,
+                    graphNames: [graph.Name],
+                });
+                const reAddWhileGovernedSaved = await reAddWhileGoverned.Save();
+                await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
+                probeEngine.ClearResultCache();
+                const explainWhileReAdded = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, ctx.User);
+                Assert(
+                    !explainWhileReAdded[0].Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames')),
+                    `W4S1 (406/432/435): legacy graphNames fallback must remain disabled while a governed row exists (saveReturned=${reAddWhileGovernedSaved})`,
+                );
+                const searchWhileReAdded = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                AssertEqual(
+                    searchWhileReAdded.Results.length,
+                    1,
+                    `W4S1 (406/432/435): governed MaxResults=1 must remain authoritative in real Search even after attempting to re-add graphNames (saveReturned=${reAddWhileGovernedSaved})`,
+                );
+
                 // Phase 4 (Findings 403, 404, 408): Restricted non-Owner user CANNOT see unreadable bound graph
                 // in Search, ExplainScope, OR RunView('MJ: Search Scope Graphs')!
                 probeEngine.ClearResultCache();
@@ -372,7 +433,9 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     'W4S1 (404): restricted user without Read on graph or Manage on scope must see 0 MJ: Search Scope Graphs rows',
                 );
 
-                // Phase 5 (Finding 406): Deleting the governed row MUST NOT resurrect legacy ScopeConfig.graphNames in real Search!
+                // Phase 5 (Findings 406, 432, 435): Deleting the governed row MUST NOT resurrect legacy
+                // ScopeConfig.graphNames in real Search, and manually re-adding graphNames when
+                // hasGovernedGraphRows is set must still reach 0 graphs in real Search!
                 Assert(await sg.Delete(), 'W4S1: failed deleting SearchScopeGraph row');
                 created.pop();
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
@@ -383,6 +446,38 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     afterDeleteSearch.Results.length,
                     0,
                     'W4S1 (406): deleting the last governed row must leave the scope reaching 0 graphs (never resurrecting legacy graphNames)',
+                );
+
+                const scopeAfterDelete = await ctx.Provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', ctx.User);
+                Assert(await scopeAfterDelete.Load(scope.ID), 'W4S1 (432/435): failed reloading scope after deleting last governed row');
+                const cfgAfterDelete = scopeAfterDelete.ScopeConfig
+                    ? (JSON.parse(scopeAfterDelete.ScopeConfig) as Record<string, unknown>)
+                    : {};
+                scopeAfterDelete.ScopeConfig = JSON.stringify({
+                    ...cfgAfterDelete,
+                    [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true,
+                    graphNames: [graph.Name],
+                });
+                const reAddAfterDeleteSaved = await scopeAfterDelete.Save();
+                await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
+                probeEngine.ClearResultCache();
+
+                const searchAfterReAdd = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                AssertEqual(
+                    searchAfterReAdd.Results.length,
+                    0,
+                    `W4S1 (406/432/435): real Search must return 0 hits when hasGovernedGraphRows=true even if graphNames is re-added after deleting last governed row (saveReturned=${reAddAfterDeleteSaved})`,
+                );
+                const explainAfterReAdd = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, ctx.User);
+                AssertEqual(
+                    explainAfterReAdd[0].Reachable,
+                    false,
+                    'W4S1 (432/435): ExplainScope must remain unreachable when hasGovernedGraphRows=true and no governed rows exist',
+                );
+                AssertEqual(
+                    explainAfterReAdd[0].Lanes.filter((l) => l.Kind === 'Graph').length,
+                    0,
+                    'W4S1 (432/435): ExplainScope must report 0 Graph lanes when hasGovernedGraphRows=true and no governed rows exist',
                 );
 
                 // Phase 6 (Finding 401): Restricted user running an Approved saved query over vwGraphConcepts MUST be refused
@@ -413,6 +508,9 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     (restrictedQueryRes.ErrorMessage ?? '').includes('does not exist or you do not have permission to run it'),
                     `W4S1 (401): refusal must use neutral unavailable-query message, got: ${restrictedQueryRes.ErrorMessage}`,
                 );
+            } catch (err) {
+                testFailed = true;
+                throw err;
             } finally {
                 await cleanup();
             }

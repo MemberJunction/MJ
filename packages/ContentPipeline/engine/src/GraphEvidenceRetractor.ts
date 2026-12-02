@@ -28,6 +28,7 @@
  */
 
 import {
+    BaseEntity,
     EntityPermissionType,
     IMetadataProvider,
     LogError,
@@ -36,13 +37,18 @@ import {
     RunView,
     ServerOperationScopeManager,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
+    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     HasProposalLedgerEntity,
+    PROPOSAL_LEDGER_ENTITY,
+    PROPOSAL_SOURCE_ENTITY,
+    type MJAIAgentLearningCycleProposalEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
-    RaiseCanonSourceRetractionReview,
+    RaiseCanonSourceRetractionReviews,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
@@ -101,6 +107,7 @@ export class GraphEvidenceRetractor {
                 edges.filter((e) => e.EdgeType === SOURCED_FROM),
                 conceptEntityID,
             );
+            await this.detachProposalLedgerReferencesForEdges(edges.map((e) => e.ID));
             let edgesRemoved = await this.deleteEdges(edges);
 
             const { Orphans: orphans, SourcelessApprovedCanon: sourcelessApprovedCanon } = await this.classifyOrphanedConcepts(
@@ -109,27 +116,23 @@ export class GraphEvidenceRetractor {
                 conceptEntityID,
             );
 
-            // D43: In the same transaction, keep every Approved concept in a Canon graph that lost
-            // its last SourcedFrom edge and raise a human review request to give it a new source or
-            // deprecate it. Never remove or deprecate it automatically.
+            // D43 / Finding 426: In the same transaction, keep every Approved concept in a Canon graph
+            // that lost its last SourcedFrom edge and raise human review requests in ONE batched check
+            // to give each concept a new source or deprecate it. Never remove or deprecate automatically.
             let reviewRequestsRaised = 0;
             if (sourcelessApprovedCanon.length > 0 && HasProposalLedgerEntity(this.provider)) {
-                for (const concept of sourcelessApprovedCanon) {
-                    const raised = await RaiseCanonSourceRetractionReview(
-                        {
-                            GraphID: concept.GraphID,
-                            ConceptID: concept.ID,
-                            ConceptName: concept.Name,
-                            RetractedEntityName: entityName,
-                            RetractedRecordIDs: recordIDs,
-                        },
-                        this.contextUser,
-                        this.provider,
-                    );
-                    if (!raised.AlreadyExisted) {
-                        reviewRequestsRaised++;
-                    }
-                }
+                const raisedList = await RaiseCanonSourceRetractionReviews(
+                    sourcelessApprovedCanon.map((concept) => ({
+                        GraphID: concept.GraphID,
+                        ConceptID: concept.ID,
+                        ConceptName: concept.Name,
+                        RetractedEntityName: entityName,
+                        RetractedRecordIDs: recordIDs,
+                    })),
+                    this.contextUser,
+                    this.provider,
+                );
+                reviewRequestsRaised = raisedList.filter((r) => !r.AlreadyExisted).length;
             }
 
             if (orphans.length === 0) {
@@ -171,7 +174,7 @@ export class GraphEvidenceRetractor {
         return platform === 'postgresql' ? `LOWER([${columnName}])` : `[${columnName}]`;
     }
 
-    /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to non-`Proposed` `Inferred` `SourcedFrom`/`Mentions` evidence edges. */
+    /** Edges with any of `recordIDs` (of the entity `entityID`) as an endpoint; `inferredOnly` limits to `Inferred` `SourcedFrom`/`Mentions` evidence edges (including `Proposed`, Finding 419 / W1B_M4). */
     private async loadEdgesTouching(entityID: string, recordIDs: readonly string[], inferredOnly: boolean): Promise<MJGraphEdgeEntity[]> {
         const entity = `'${EscapeSQLString(entityID)}'`;
         const ids = inList(recordIDs);
@@ -179,7 +182,7 @@ export class GraphEvidenceRetractor {
         const tgtExpr = this.endpointRecordColumnExpr('TargetRecordID');
         const filter =
             `(([SourceEntityID] = ${entity} AND ${srcExpr} IN (${ids})) OR ([TargetEntityID] = ${entity} AND ${tgtExpr} IN (${ids})))` +
-            (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions') AND [Status] <> 'Proposed'` : '');
+            (inferredOnly ? ` AND [Origin] = 'Inferred' AND [EdgeType] IN ('SourcedFrom', 'Mentions')` : '');
         const result = await RunView.FromMetadataProvider(this.provider).RunView<MJGraphEdgeEntity>(
             { EntityName: EDGES_ENTITY, ExtraFilter: filter, ResultType: 'entity_object', IgnoreMaxRows: true, BypassCache: true },
             this.contextUser,
@@ -188,6 +191,150 @@ export class GraphEvidenceRetractor {
             throw new Error(`GraphEvidenceRetractor: reading graph edges failed: ${result.ErrorMessage}`);
         }
         return result.Results ?? [];
+    }
+
+    private async resolveSystemUser(): Promise<UserInfo | null> {
+        try {
+            return (await WellKnownUserSource.Instance.GetSystemUser(this.provider)) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Detaches proposal-ledger FK references (`AppliedGraphEdgeID` and `SourceGraphEdgeID`) before
+     * deleting retracted `Inferred` edges so `FK_AIAgentProposal_AppliedEdge` never blocks retraction.
+     */
+    private async detachProposalLedgerReferencesForEdges(edgeIDs: readonly string[]): Promise<void> {
+        if (edgeIDs.length === 0 || !HasProposalLedgerEntity(this.provider)) {
+            return;
+        }
+        const adminUser = (await this.resolveSystemUser()) ?? this.contextUser;
+        const rv = RunView.FromMetadataProvider(this.provider);
+        const list = inList(edgeIDs);
+        const [sourcesRes, proposalsRes] = await rv.RunViews(
+            [
+                {
+                    EntityName: PROPOSAL_SOURCE_ENTITY,
+                    ExtraFilter: `[SourceGraphEdgeID] IN (${list})`,
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                    BypassCache: true,
+                },
+                {
+                    EntityName: PROPOSAL_LEDGER_ENTITY,
+                    ExtraFilter: `[AppliedGraphEdgeID] IN (${list})`,
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                    BypassCache: true,
+                },
+            ],
+            adminUser,
+        );
+        if (sourcesRes?.Success) {
+            for (const src of (sourcesRes.Results ?? []) as BaseEntity[]) {
+                if (typeof src.Delete === 'function' && !(await src.Delete())) {
+                    throw new Error(
+                        `GraphEvidenceRetractor: failed detaching proposal source for retracted edge: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            }
+        }
+        if (proposalsRes?.Success) {
+            for (const proposal of (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[]) {
+                if (typeof proposal.Save !== 'function') {
+                    continue;
+                }
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                        userId: adminUser.ID,
+                        targetRecordId: proposal.ID,
+                    },
+                    async () => {
+                        proposal.AppliedGraphEdgeID = null;
+                        if (proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval') {
+                            proposal.Status = 'Rolled Back';
+                        }
+                        if (!(await proposal.Save())) {
+                            throw new Error(
+                                `GraphEvidenceRetractor: failed detaching proposal '${proposal.ID}' from retracted edge: ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    /**
+     * Detaches proposal-ledger FK references (`AppliedGraphConceptID` and `SourceGraphConceptID`)
+     * before deleting an orphaned `Inferred` concept (e.g., `Proposed` concept in `W1B_M4`).
+     */
+    private async detachProposalLedgerReferencesForConcept(conceptID: string): Promise<void> {
+        if (!HasProposalLedgerEntity(this.provider)) {
+            return;
+        }
+        const adminUser = (await this.resolveSystemUser()) ?? this.contextUser;
+        const rv = RunView.FromMetadataProvider(this.provider);
+        const escaped = `'${EscapeSQLString(conceptID)}'`;
+        const [sourcesRes, proposalsRes] = await rv.RunViews(
+            [
+                {
+                    EntityName: PROPOSAL_SOURCE_ENTITY,
+                    ExtraFilter: `[SourceGraphConceptID] = ${escaped}`,
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                    BypassCache: true,
+                },
+                {
+                    EntityName: PROPOSAL_LEDGER_ENTITY,
+                    ExtraFilter: `[AppliedGraphConceptID] = ${escaped}`,
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                    BypassCache: true,
+                },
+            ],
+            adminUser,
+        );
+        if (sourcesRes?.Success) {
+            for (const src of (sourcesRes.Results ?? []) as BaseEntity[]) {
+                if (typeof src.Delete === 'function' && !(await src.Delete())) {
+                    throw new Error(
+                        `GraphEvidenceRetractor: failed detaching proposal source for orphaned concept '${conceptID}': ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            }
+        }
+        if (proposalsRes?.Success) {
+            for (const proposal of (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[]) {
+                if (typeof proposal.Save !== 'function') {
+                    continue;
+                }
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                        userId: adminUser.ID,
+                        targetRecordId: proposal.ID,
+                    },
+                    async () => {
+                        proposal.AppliedGraphConceptID = null;
+                        if (proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval') {
+                            proposal.Status = 'Rolled Back';
+                        }
+                        if (!(await proposal.Save())) {
+                            throw new Error(
+                                `GraphEvidenceRetractor: failed detaching proposal '${proposal.ID}' from orphaned concept '${conceptID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
+                    },
+                );
+            }
+        }
     }
 
     /** Concepts at either end of these edges. */
@@ -405,7 +552,9 @@ export class GraphEvidenceRetractor {
                 if (!this.canDeleteConcept(concept)) {
                     return null;
                 }
+                await this.detachProposalLedgerReferencesForEdges(edges.map((e) => e.ID));
                 const removed = await this.deleteEdges(edges);
+                await this.detachProposalLedgerReferencesForConcept(concept.ID);
                 if (!(await concept.Delete())) {
                     const message = `GraphEvidenceRetractor: could not delete orphaned concept '${concept.Name}' (${concept.ID}): ${concept.LatestResult?.CompleteMessage ?? 'unknown error'}`;
                     LogError(message);

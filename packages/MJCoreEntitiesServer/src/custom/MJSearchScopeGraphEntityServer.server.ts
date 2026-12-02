@@ -1,129 +1,74 @@
 /**
  * @fileoverview Server-side entity subclass and `PreRunView`/`PostRunView` read-security hooks
- * for `MJ: Search Scope Graphs` (Findings 404 & 406):
+ * for `MJ: Search Scope Graphs` (Findings 404, 406, 430, 431, 432, 435):
  *
- * 1. **Read security (Finding 404):** `vwSearchScopeGraphs` joins the bound graph's `Name`.
- *    Non-Owner, non-system callers may read a `MJ: Search Scope Graphs` row ONLY when they hold
- *    `Read` permission on `row.GraphID` OR hold `Manage` permission on `row.SearchScopeID` in
- *    `MJ: Search Scope Permissions` (direct user grant or role grant, respecting explicit direct
- *    user `'None'` deny). Enforced across `RunView` (including `count_only` and narrow `Fields`)
- *    and direct `InnerLoad`, failing closed on any permission-read error. Registered with
- *    `RegisterPostRunViewProtectedEntity` so raw SQL / saved queries / differential cache cannot
- *    bypass the hook.
- * 2. **Legacy `ScopeConfig.graphNames` removal on first governed row (Finding 406):** When a new
- *    `MJ: Search Scope Graphs` row is created, removes any legacy `graphNames` key from the parent
- *    `MJ: Search Scopes.ScopeConfig` inside the same database transaction so deleting the last
- *    governed row later can NEVER resurrect legacy `ScopeConfig.graphNames`.
+ * 1. **Read security (Findings 404 & 431):** Built on the shared {@link CreateProtectedEntityReadHooks}
+ *    helper so non-Owner, non-system callers see ONLY rows whose graph they can `Read` OR whose
+ *    scope they `Manage` (honoring explicit direct-user `'None'` deny), with exact visible
+ *    `TotalRowCount` on paged, empty-page, and `count_only` queries, direct `InnerLoad` checks,
+ *    and fail-closed behavior.
+ * 2. **Write & delete authorization (Finding 430):** In `ValidateAsync()` (create, or any change
+ *    to `GraphID`/`SearchScopeID`), `Save()` (bypass guard), and `Delete()`, requires `Manage` on
+ *    every affected scope AND `Read` on every affected graph (both old and new on a move), refuses
+ *    transaction-variable bindings on `GraphID`/`SearchScopeID`, and returns ONE neutral error
+ *    message for missing and unreadable targets alike.
+ * 3. **Permanent legacy `graphNames` retirement (Findings 406 & 432):** On create OR move into a
+ *    scope, sets `ScopeConfig.hasGovernedGraphRows = true` and deletes legacy `graphNames` on the
+ *    parent `MJ: Search Scopes` row in the SAME transaction — ONLY AFTER write authorization passes.
  *
  * @module @memberjunction/core-entities-server
  */
 
 import {
     BaseEntity,
+    BaseEntityResult,
     CompositeKey,
+    EntityDeleteOptions,
     EntitySaveOptions,
-    GetDataHooks,
     IMetadataProvider,
     LogError,
-    Metadata,
-    PostRunViewHook,
-    PreRunViewHook,
-    RegisterDataHook,
-    RegisterPostRunViewProtectedEntity,
     RunInEntityTransaction,
     RunView,
     RunViewParams,
-    RunViewResult,
     UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
+    ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     GraphEngine,
     MJSearchScopeEntity,
     MJSearchScopeGraphEntity,
+    SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY,
 } from '@memberjunction/core-entities';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import {
-    EntityNamesMatch,
-    ResolveTargetEntityNameAsync,
-    StripSyntheticFieldsFromRow,
-} from './ArtifactSecurityHookHelpers';
-import { IsGraphOwnerUser } from './graphPermissionGuard';
+    CreateProtectedEntityReadHooks,
+    IsProtectedHookExemptUser,
+    type ProtectedRowDecision,
+    ReadProtectedRowStringField,
+} from './ProtectedEntityReadHookHelper';
 
 const SEARCH_SCOPE_GRAPHS_ENTITY_NAME = 'MJ: Search Scope Graphs';
 const SEARCH_SCOPES_ENTITY_NAME = 'MJ: Search Scopes';
 const SEARCH_SCOPE_PERMISSIONS_ENTITY_NAME = 'MJ: Search Scope Permissions';
 const REQUIRED_SECURITY_FIELDS = ['ID', 'SearchScopeID', 'GraphID'] as const;
 
-const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_SEARCH_SCOPE_GRAPH_SEC_PARAMS__';
-const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_SEARCH_SCOPE_GRAPH_FIELDS_BY_PARAMS__';
-
-function getInternalParamsSet(): WeakSet<object> {
-    const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
-        if (existing instanceof WeakSet) {
-            return existing;
-        }
-        const created = new WeakSet<object>();
-        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
-        return created;
-    }
-    return new WeakSet<object>();
-}
-
-function getOriginalFieldsMap(): WeakMap<RunViewParams, string[]> {
-    const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_ORIGINAL_FIELDS];
-        if (existing instanceof WeakMap) {
-            return existing;
-        }
-        const created = new WeakMap<RunViewParams, string[]>();
-        store[GLOBAL_KEY_ORIGINAL_FIELDS] = created;
-        return created;
-    }
-    return new WeakMap<RunViewParams, string[]>();
-}
-
-function isExemptUser(user: UserInfo | undefined): boolean {
-    if (!user) {
-        return false;
-    }
-    if (IsGraphOwnerUser(user)) {
-        return true;
-    }
-    const sysUser = UserCache.Instance.GetSystemUser();
-    return Boolean(sysUser?.ID && user.ID && UUIDsEqual(user.ID, sysUser.ID));
-}
-
-function resolveProvider(hookProvider: IMetadataProvider | undefined): IMetadataProvider | null {
-    return hookProvider ?? Metadata.Provider ?? null;
-}
-
-function readRowStringField(row: unknown, fieldName: 'ID' | 'SearchScopeID' | 'GraphID'): string {
-    if (!row || typeof row !== 'object') {
-        return '';
-    }
-    if (row instanceof MJSearchScopeGraphEntity) {
-        if (fieldName === 'ID') return row.ID ?? '';
-        if (fieldName === 'SearchScopeID') return row.SearchScopeID ?? '';
-        return row.GraphID ?? '';
-    }
-    if (row instanceof BaseEntity) {
-        const val = row.GetFieldByName(fieldName)?.Value;
-        return typeof val === 'string' ? val.trim() : '';
-    }
-    const val = (row as Record<string, unknown>)[fieldName];
-    return typeof val === 'string' ? val.trim() : '';
-}
+/** Neutral authorization refusal returned for missing, unreadable, or unmanageable scopes/graphs (Finding 430). */
+export const SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE =
+    'The specified search scope or graph does not exist or you do not have permission to modify its binding.';
 
 interface ScopePermissionRow {
     SearchScopeID: string;
     UserID: string | null;
     RoleID: string | null;
     PermissionLevel: string | null;
+}
+
+function isMetadataProvider(value: unknown): value is IMetadataProvider {
+    return Boolean(value && typeof value === 'object' && 'ProviderType' in value && 'EntityByName' in value);
 }
 
 /**
@@ -135,6 +80,7 @@ async function resolveManagedScopeIds(
     scopeIds: readonly string[],
     user: UserInfo,
     provider: IMetadataProvider,
+    markInternal: (p: RunViewParams) => void,
 ): Promise<UUIDSet> {
     const managed = new UUIDSet();
     const uniqueScopeIds = Array.from(new UUIDSet(scopeIds.filter((id) => id.trim().length > 0)));
@@ -160,7 +106,7 @@ async function resolveManagedScopeIds(
         ResultType: 'simple',
         IgnoreMaxRows: true,
     };
-    getInternalParamsSet().add(params);
+    markInternal(params);
     try {
         const res = await RunView.FromMetadataProvider(provider).RunView<ScopePermissionRow>(params, readUser);
         if (!res.Success || !Array.isArray(res.Results)) {
@@ -202,186 +148,60 @@ async function resolveManagedScopeIds(
     return managed;
 }
 
-/**
- * Evaluates which indices of `rows` the caller is allowed to see (`CanUserReadGraph(graphId)` OR
- * `Manage` permission on `scopeId`). Fails closed on any missing ID or permission check error.
- */
-async function findDeniedSearchScopeGraphRowIndices(
-    rows: readonly unknown[],
-    user: UserInfo,
-    provider: IMetadataProvider,
-): Promise<Set<number>> {
-    const denied = new Set<number>();
-    const parsed: Array<{ Index: number; ScopeID: string; GraphID: string }> = [];
-    const distinctScopeIds = new UUIDSet();
-    const distinctGraphIds = new UUIDSet();
+const searchScopeGraphHooks = CreateProtectedEntityReadHooks({
+    EntityName: SEARCH_SCOPE_GRAPHS_ENTITY_NAME,
+    LogTag: 'SearchScopeGraphReadSecurityHook',
+    ExemptOwners: true,
+    RequiredFields: () => REQUIRED_SECURITY_FIELDS,
+    EvaluateRows: async (rows, _params, user, provider): Promise<ProtectedRowDecision[]> => {
+        const parsed: Array<{ ScopeID: string | null; GraphID: string | null }> = [];
+        const distinctScopeIds = new UUIDSet();
 
-    for (let i = 0; i < rows.length; i++) {
-        const scopeId = readRowStringField(rows[i], 'SearchScopeID');
-        const graphId = readRowStringField(rows[i], 'GraphID');
-        if (!scopeId || !graphId) {
-            denied.add(i);
-            continue;
-        }
-        parsed.push({ Index: i, ScopeID: scopeId, GraphID: graphId });
-        distinctScopeIds.Add(scopeId);
-        distinctGraphIds.Add(graphId);
-    }
-    if (parsed.length === 0) {
-        return denied;
-    }
-
-    const managedScopes = await resolveManagedScopeIds(Array.from(distinctScopeIds), user, provider);
-    const graphReadCache = new UUIDMap<boolean>();
-    for (const item of parsed) {
-        if (managedScopes.Has(item.ScopeID)) {
-            continue;
-        }
-        let canRead = graphReadCache.Get(item.GraphID);
-        if (canRead === undefined) {
-            try {
-                canRead = await GraphEngine.Instance.CanUserReadGraph(user, item.GraphID, provider);
-            } catch (err: unknown) {
-                LogError(`SearchScopeGraphReadSecurityHook: graph read check failed for graph '${item.GraphID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
-                canRead = false;
+        for (const row of rows) {
+            const scopeId = ReadProtectedRowStringField(row, 'SearchScopeID');
+            const graphId = ReadProtectedRowStringField(row, 'GraphID');
+            parsed.push({ ScopeID: scopeId, GraphID: graphId });
+            if (scopeId) {
+                distinctScopeIds.Add(scopeId);
             }
-            graphReadCache.Set(item.GraphID, canRead);
         }
-        if (!canRead) {
-            denied.add(item.Index);
-        }
-    }
-    return denied;
-}
 
-export const SearchScopeGraphPreRunViewHook: PreRunViewHook = async (
-    params: RunViewParams,
-    contextUser: UserInfo | undefined,
-    hookProvider?: IMetadataProvider,
-): Promise<RunViewParams> => {
-    if (!params || !contextUser || getInternalParamsSet().has(params) || isExemptUser(contextUser)) {
-        return params;
-    }
-    const provider = resolveProvider(hookProvider);
-    if (!provider || provider.ProviderType !== 'Database') {
-        return params;
-    }
-    const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
-    if (!entityName || !EntityNamesMatch(entityName, SEARCH_SCOPE_GRAPHS_ENTITY_NAME, provider)) {
-        return params;
-    }
-    if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
-        return params;
-    }
-    const existingLower = new Set(params.Fields.map((f) => f.trim().toLowerCase()));
-    const missing = REQUIRED_SECURITY_FIELDS.filter((f) => !existingLower.has(f.toLowerCase()));
-    if (missing.length === 0) {
-        return params;
-    }
-    getOriginalFieldsMap().set(params, [...params.Fields]);
-    return {
-        ...params,
-        Fields: [...params.Fields, ...missing],
-    };
-};
+        const managedScopes = await resolveManagedScopeIds(
+            Array.from(distinctScopeIds),
+            user,
+            provider,
+            (p) => searchScopeGraphHooks.MarkInternalParams(p),
+        );
+        const graphReadCache = new UUIDMap<boolean>();
 
-export const SearchScopeGraphPostRunViewHook: PostRunViewHook = async (
-    params: RunViewParams,
-    results: RunViewResult,
-    contextUser: UserInfo | undefined,
-    hookProvider?: IMetadataProvider,
-): Promise<RunViewResult> => {
-    if (!results?.Success || !params || !contextUser || getInternalParamsSet().has(params) || isExemptUser(contextUser)) {
-        return results;
-    }
-    const provider = resolveProvider(hookProvider);
-    if (!provider || provider.ProviderType !== 'Database') {
-        return results;
-    }
-    const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
-    if (!entityName || !EntityNamesMatch(entityName, SEARCH_SCOPE_GRAPHS_ENTITY_NAME, provider)) {
-        return results;
-    }
-    const originalFields = getOriginalFieldsMap().get(params);
-    if (originalFields) {
-        getOriginalFieldsMap().delete(params);
-    }
-
-    try {
-        if (params.ResultType === 'count_only') {
-            return await adjustCountOnlyResult(params, results, contextUser, provider);
-        }
-        const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
-        if (rows.length === 0) {
-            return results;
-        }
-        const denied = await findDeniedSearchScopeGraphRowIndices(rows, contextUser, provider);
-        const kept: unknown[] = [];
-        for (let i = 0; i < rows.length; i++) {
-            if (denied.has(i)) {
+        const decisions: ProtectedRowDecision[] = [];
+        for (const item of parsed) {
+            if (!item.ScopeID || !item.GraphID) {
+                decisions.push({ Action: 'Drop' });
                 continue;
             }
-            const row = rows[i];
-            kept.push(
-                originalFields && row != null && typeof row === 'object'
-                    ? StripSyntheticFieldsFromRow(row, originalFields)
-                    : row,
-            );
+            if (managedScopes.Has(item.ScopeID)) {
+                decisions.push({ Action: 'Keep' });
+                continue;
+            }
+            let canRead = graphReadCache.Get(item.GraphID);
+            if (canRead === undefined) {
+                try {
+                    canRead = await GraphEngine.Instance.CanUserReadGraph(user, item.GraphID, provider);
+                } catch (err: unknown) {
+                    LogError(`SearchScopeGraphReadSecurityHook: graph read check failed for graph '${item.GraphID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+                    canRead = false;
+                }
+                graphReadCache.Set(item.GraphID, canRead);
+            }
+            decisions.push(canRead ? { Action: 'Keep' } : { Action: 'Drop' });
         }
-        if (denied.size === 0 && !originalFields) {
-            return results;
-        }
-        const removed = rows.length - kept.length;
-        return {
-            ...results,
-            Results: kept,
-            RowCount: kept.length,
-            TotalRowCount: Math.max(
-                kept.length,
-                (results.TotalRowCount ?? results.RowCount ?? rows.length) - removed,
-            ),
-        };
-    } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        LogError(`SearchScopeGraphPostRunViewHook failed; failing closed: ${msg}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
-    }
-};
+        return decisions;
+    },
+});
 
-async function adjustCountOnlyResult(
-    params: RunViewParams,
-    results: RunViewResult,
-    user: UserInfo,
-    provider: IMetadataProvider,
-): Promise<RunViewResult> {
-    const rawCount = results.TotalRowCount ?? 0;
-    if (rawCount <= 0) {
-        return results;
-    }
-    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
-    const probeParams: RunViewParams = {
-        EntityName: SEARCH_SCOPE_GRAPHS_ENTITY_NAME,
-        ExtraFilter: params.ExtraFilter,
-        Fields: [...REQUIRED_SECURITY_FIELDS],
-        ResultType: 'simple',
-        IgnoreMaxRows: true,
-    };
-    getInternalParamsSet().add(probeParams);
-    const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, systemUser);
-    if (!probeRes.Success) {
-        LogError(`SearchScopeGraphPostRunViewHook count_only probe failed; failing closed: ${probeRes.ErrorMessage}`);
-        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
-    }
-    const probeRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
-    if (probeRows.length === 0) {
-        return { ...results, TotalRowCount: 0 };
-    }
-    const denied = await findDeniedSearchScopeGraphRowIndices(probeRows, user, provider);
-    return {
-        ...results,
-        TotalRowCount: Math.max(0, probeRows.length - denied.size),
-    };
-}
+export const SearchScopeGraphPreRunViewHook = searchScopeGraphHooks.PreRunViewHook;
+export const SearchScopeGraphPostRunViewHook = searchScopeGraphHooks.PostRunViewHook;
 
 /**
  * Registers the `MJ: Search Scope Graphs` `PreRunView`/`PostRunView` security hooks and marks the
@@ -389,81 +209,134 @@ async function adjustCountOnlyResult(
  * Idempotent.
  */
 export function EnsureSearchScopeGraphReadHookRegistered(): void {
-    const existingPre = GetDataHooks<PreRunViewHook>('PreRunView');
-    if (!existingPre.includes(SearchScopeGraphPreRunViewHook)) {
-        RegisterDataHook('PreRunView', SearchScopeGraphPreRunViewHook);
-    }
-    const existingPost = GetDataHooks<PostRunViewHook>('PostRunView');
-    if (!existingPost.includes(SearchScopeGraphPostRunViewHook)) {
-        RegisterDataHook('PostRunView', SearchScopeGraphPostRunViewHook);
-    }
-    RegisterPostRunViewProtectedEntity(SEARCH_SCOPE_GRAPHS_ENTITY_NAME);
+    searchScopeGraphHooks.EnsureRegistered();
 }
 
 /**
- * Strips legacy `graphNames` from a scope's `ScopeConfig` JSON string when present.
- * Returns `{ Changed: false, NextConfig: raw }` when no `graphNames` key exists.
+ * Marks `ScopeConfig` JSON with `hasGovernedGraphRows: true` AND strips any legacy `graphNames`
+ * key (Findings 406 & 432). Always sets `Changed: true` unless `hasGovernedGraphRows` is already
+ * `true` and `graphNames` is absent.
  */
 export function StripLegacyGraphNamesFromScopeConfig(
     raw: string | null | undefined,
 ): { Changed: boolean; NextConfig: string | null } {
-    if (typeof raw !== 'string' || raw.trim().length === 0) {
+    let baseObj: Record<string, unknown> = {};
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        try {
+            const parsed: unknown = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                baseObj = { ...(parsed as Record<string, unknown>) };
+            }
+        } catch (err: unknown) {
+            LogError(`MJSearchScopeGraphEntityServer: could not parse parent ScopeConfig JSON while marking governed graph rows: ${err instanceof Error ? err.message : String(err)}`);
+            return { Changed: false, NextConfig: raw };
+        }
+    }
+    const hadGraphNames = Object.prototype.hasOwnProperty.call(baseObj, 'graphNames');
+    const alreadyMarked = baseObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true;
+    if (!hadGraphNames && alreadyMarked) {
         return { Changed: false, NextConfig: raw ?? null };
     }
-    try {
-        const parsed: unknown = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-            return { Changed: false, NextConfig: raw };
-        }
-        const obj = { ...(parsed as Record<string, unknown>) };
-        if (!Object.prototype.hasOwnProperty.call(obj, 'graphNames')) {
-            return { Changed: false, NextConfig: raw };
-        }
-        delete obj['graphNames'];
-        const nextConfig = Object.keys(obj).length > 0 ? JSON.stringify(obj) : null;
-        return { Changed: true, NextConfig: nextConfig };
-    } catch (err: unknown) {
-        LogError(`MJSearchScopeGraphEntityServer: could not parse parent ScopeConfig JSON while clearing legacy graphNames: ${err instanceof Error ? err.message : String(err)}`);
-        return { Changed: false, NextConfig: raw };
+    delete baseObj['graphNames'];
+    baseObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] = true;
+    return { Changed: true, NextConfig: JSON.stringify(baseObj) };
+}
+
+async function authorizeScopeAndGraphAccess(
+    scopeIds: readonly string[],
+    graphIds: readonly string[],
+    user: UserInfo | undefined,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (!user) {
+        return SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE;
     }
+    if (IsProtectedHookExemptUser(user, true)) {
+        return null;
+    }
+    const uniqueScopes = Array.from(new UUIDSet(scopeIds.filter((id) => id.trim().length > 0)));
+    const uniqueGraphs = Array.from(new UUIDSet(graphIds.filter((id) => id.trim().length > 0)));
+    if (uniqueScopes.length === 0 || uniqueGraphs.length === 0) {
+        return SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE;
+    }
+
+    const managedScopes = await resolveManagedScopeIds(
+        uniqueScopes,
+        user,
+        provider,
+        (p) => searchScopeGraphHooks.MarkInternalParams(p),
+    );
+    for (const sid of uniqueScopes) {
+        if (!managedScopes.Has(sid)) {
+            return SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE;
+        }
+    }
+
+    for (const gid of uniqueGraphs) {
+        try {
+            const canRead = await GraphEngine.Instance.CanUserReadGraph(user, gid, provider);
+            if (!canRead) {
+                return SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE;
+            }
+        } catch (err: unknown) {
+            LogError(`MJSearchScopeGraphEntityServer: CanUserReadGraph failed for '${gid}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+            return SEARCH_SCOPE_GRAPH_ACCESS_DENIED_MESSAGE;
+        }
+    }
+
+    return null;
 }
 
 @RegisterClass(BaseEntity, SEARCH_SCOPE_GRAPHS_ENTITY_NAME)
 export class MJSearchScopeGraphEntityServer extends MJSearchScopeGraphEntity {
+    public override get DefaultSkipAsyncValidation(): boolean {
+        return false;
+    }
+
     public override async InnerLoad(CompositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
         const loaded = await super.InnerLoad(CompositeKey, EntityRelationshipsToLoad);
         if (!loaded) {
             return false;
         }
-        const user = this.ContextCurrentUser;
-        if (!user || isExemptUser(user)) {
-            return true;
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        return searchScopeGraphHooks.EnforceDirectLoad(this, this.ContextCurrentUser, provider);
+    }
+
+    public override async ValidateAsync(): Promise<ValidationResult> {
+        const result = await super.ValidateAsync();
+        const authError = await this.evaluateWriteAuthorizationAsync();
+        if (authError) {
+            result.Errors.push(authError);
+            result.Success = false;
         }
-        const provider = this.ProviderToUse as unknown as IMetadataProvider | undefined;
-        if (!provider || provider.ProviderType !== 'Database') {
-            return true;
-        }
-        const denied = await findDeniedSearchScopeGraphRowIndices([this], user, provider);
-        if (denied.has(0)) {
-            this.NewRecord();
-            return false;
-        }
-        return true;
+        return result;
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const isCreate = !this.IsSaved;
-        if (!isCreate) {
-            return super.Save(options);
+        const scopeIdField = this.GetFieldByName('SearchScopeID');
+        const scopeMoved = !isCreate && scopeIdField?.Dirty === true;
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+
+        if (options?.ReplayOnly || options?.SkipAsyncValidation) {
+            const authError = await this.evaluateWriteAuthorizationAsync();
+            if (authError) {
+                return this.refuseOperation(isCreate ? 'create' : 'update', authError.Message);
+            }
         }
-        const provider = this.ProviderToUse as unknown as IMetadataProvider | undefined;
-        if (!provider || provider.ProviderType !== 'Database') {
+
+        if (!provider || provider.ProviderType !== 'Database' || (!isCreate && !scopeMoved)) {
             return super.Save(options);
         }
 
-        // Finding 406: creating a governed MJ: Search Scope Graphs row removes legacy
-        // ScopeConfig.graphNames on the parent scope in the SAME transaction so deleting
-        // the last governed row later can never resurrect legacy graphNames.
+        // Finding 430: authorize BEFORE entering the system-user parent scope config update.
+        const authError = await this.evaluateWriteAuthorizationAsync();
+        if (authError) {
+            return this.refuseOperation(isCreate ? 'create' : 'update', authError.Message);
+        }
+
+        // Findings 406 & 432: creating a governed row OR moving one into a scope marks
+        // ScopeConfig.hasGovernedGraphRows = true and strips legacy graphNames in the SAME transaction.
         return RunInEntityTransaction(this.ProviderToUse, async () => {
             const saved = await super.Save(options);
             if (!saved) {
@@ -472,26 +345,112 @@ export class MJSearchScopeGraphEntityServer extends MJSearchScopeGraphEntity {
             if (!this.SearchScopeID) {
                 return true;
             }
-            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? this.ContextCurrentUser;
-            const scope = await provider.GetEntityObject<MJSearchScopeEntity>(SEARCH_SCOPES_ENTITY_NAME, systemUser);
-            const scopeLoaded = await scope.Load(this.SearchScopeID);
-            if (!scopeLoaded) {
-                LogError(`MJSearchScopeGraphEntityServer.Save: failed loading parent scope '${this.SearchScopeID}' to clear legacy ScopeConfig.graphNames.`);
-                throw new Error(`Failed loading parent search scope '${this.SearchScopeID}' while clearing legacy graphNames.`);
-            }
-            const stripped = StripLegacyGraphNamesFromScopeConfig(scope.ScopeConfig);
-            if (!stripped.Changed) {
-                return true;
-            }
-            scope.ScopeConfig = stripped.NextConfig;
-            const scopeSaved = await scope.Save();
-            if (!scopeSaved) {
-                const errMsg = scope.LatestResult?.CompleteMessage ?? 'unknown error';
-                LogError(`MJSearchScopeGraphEntityServer.Save: failed clearing legacy ScopeConfig.graphNames on scope '${this.SearchScopeID}': ${errMsg}`);
-                throw new Error(`Failed clearing legacy ScopeConfig.graphNames on scope '${this.SearchScopeID}': ${errMsg}`);
-            }
+            await this.markParentScopeGovernedAsync(this.SearchScopeID, provider);
             return true;
         });
+    }
+
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        if (provider && provider.ProviderType === 'Database') {
+            const storedScopeId = this.storedFieldString('SearchScopeID');
+            const storedGraphId = this.storedFieldString('GraphID');
+            const denial = await authorizeScopeAndGraphAccess(
+                storedScopeId ? [storedScopeId] : [],
+                storedGraphId ? [storedGraphId] : [],
+                this.ContextCurrentUser,
+                provider,
+            );
+            if (denial) {
+                return this.refuseOperation('delete', denial);
+            }
+        }
+        return super.Delete(options);
+    }
+
+    private async evaluateWriteAuthorizationAsync(): Promise<ValidationErrorInfo | null> {
+        if (IsSetByTransactionVariable(this, ['GraphID', 'SearchScopeID'])) {
+            return new ValidationErrorInfo(
+                'GraphID',
+                'GraphID and SearchScopeID on MJ: Search Scope Graphs cannot be bound via transaction variables.',
+                this.GraphID,
+                ValidationErrorType.Failure,
+            );
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        if (!provider || provider.ProviderType !== 'Database') {
+            return null;
+        }
+        const scopeField = this.GetFieldByName('SearchScopeID');
+        const graphField = this.GetFieldByName('GraphID');
+        const requiresAuth = !this.IsSaved || scopeField?.Dirty === true || graphField?.Dirty === true;
+        if (!requiresAuth) {
+            return null;
+        }
+
+        const affectedScopes: string[] = [];
+        if (this.SearchScopeID) affectedScopes.push(this.SearchScopeID);
+        if (this.IsSaved && typeof scopeField?.OldValue === 'string' && scopeField.OldValue.trim().length > 0) {
+            affectedScopes.push(scopeField.OldValue);
+        }
+
+        const affectedGraphs: string[] = [];
+        if (this.GraphID) affectedGraphs.push(this.GraphID);
+        if (this.IsSaved && typeof graphField?.OldValue === 'string' && graphField.OldValue.trim().length > 0) {
+            affectedGraphs.push(graphField.OldValue);
+        }
+
+        const denial = await authorizeScopeAndGraphAccess(
+            affectedScopes,
+            affectedGraphs,
+            this.ContextCurrentUser,
+            provider,
+        );
+        if (!denial) {
+            return null;
+        }
+        return new ValidationErrorInfo('GraphID', denial, this.GraphID, ValidationErrorType.Failure);
+    }
+
+    private storedFieldString(fieldName: 'SearchScopeID' | 'GraphID'): string | null {
+        const field = this.GetFieldByName(fieldName);
+        if (this.IsSaved && typeof field?.OldValue === 'string' && field.OldValue.trim().length > 0) {
+            return field.OldValue.trim();
+        }
+        const current = fieldName === 'SearchScopeID' ? this.SearchScopeID : this.GraphID;
+        return typeof current === 'string' && current.trim().length > 0 ? current.trim() : null;
+    }
+
+    private async markParentScopeGovernedAsync(scopeId: string, provider: IMetadataProvider): Promise<void> {
+        const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? this.ContextCurrentUser;
+        const scope = await provider.GetEntityObject<MJSearchScopeEntity>(SEARCH_SCOPES_ENTITY_NAME, systemUser);
+        const scopeLoaded = await scope.Load(scopeId);
+        if (!scopeLoaded) {
+            LogError(`MJSearchScopeGraphEntityServer.Save: failed loading parent scope '${scopeId}' to mark governed graph rows.`);
+            throw new Error(`Failed loading parent search scope '${scopeId}' while marking governed graph rows.`);
+        }
+        const updated = StripLegacyGraphNamesFromScopeConfig(scope.ScopeConfig);
+        if (!updated.Changed) {
+            return;
+        }
+        scope.ScopeConfig = updated.NextConfig;
+        const scopeSaved = await scope.Save();
+        if (!scopeSaved) {
+            const errMsg = scope.LatestResult?.CompleteMessage ?? 'unknown error';
+            LogError(`MJSearchScopeGraphEntityServer.Save: failed updating parent ScopeConfig on scope '${scopeId}': ${errMsg}`);
+            throw new Error(`Failed updating parent ScopeConfig on scope '${scopeId}': ${errMsg}`);
+        }
+    }
+
+    private refuseOperation(type: BaseEntityResult['Type'], message: string): false {
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = type;
+        result.Message = message;
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(result);
+        return false;
     }
 }
 

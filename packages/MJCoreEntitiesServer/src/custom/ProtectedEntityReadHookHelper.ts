@@ -1,0 +1,506 @@
+/**
+ * @fileoverview Shared server-side `PreRunView`/`PostRunView` and `InnerLoad` security helper
+ * for `PostRunView`-protected entities (Findings 376, 377, 404, 417, 429, 431).
+ *
+ * Centralizes every invariant a protected-entity read hook must enforce so no hook can miss a case:
+ * 1. Unified exempt-user detection (`WellKnownUserSource` + `UserCache` + Owner).
+ * 2. Narrow-`Fields` synthetic projection in `PreRunView` + lossless stripping in `PostRunView`.
+ * 3. Row-level filtering and non-mutating allow-list redaction / transformation in `PostRunView`.
+ * 4. Exact visible `TotalRowCount` on `count_only`, partial pages (`MaxRows`/`StartRow`), and
+ *    empty pages (`StartRow` past end) — never leaking raw or page-only counts (Finding 431).
+ * 5. Direct `InnerLoad` enforcement using the exact same row evaluator.
+ * 6. Fail-closed behavior on missing user, missing metadata, probe failure, or thrown exception.
+ *
+ * @module @memberjunction/core-entities-server
+ */
+
+import {
+    BaseEntity,
+    GetDataHooks,
+    IMetadataProvider,
+    LogError,
+    Metadata,
+    PostRunViewHook,
+    PreRunViewHook,
+    RegisterDataHook,
+    RegisterPostRunViewProtectedEntity,
+    RunView,
+    RunViewParams,
+    RunViewResult,
+    UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
+import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+    EntityNamesMatch,
+    ResolveTargetEntityNameAsync,
+    StripSyntheticFieldsFromRow,
+} from './ArtifactSecurityHookHelpers';
+import { IsGraphOwnerUser } from './graphPermissionGuard';
+
+/** Per-row decision returned by a protected entity's batched evaluator. */
+export type ProtectedRowDecision =
+    | { readonly Action: 'Keep' }
+    | { readonly Action: 'Drop' }
+    | { readonly Action: 'Transform'; readonly Row: unknown };
+
+/** Configuration for {@link CreateProtectedEntityReadHooks}. */
+export interface ProtectedEntityReadHookConfig {
+    /** Exact entity name (e.g. `'MJ: Search Scope Graphs'`). */
+    readonly EntityName: string;
+    /** Short label for error logs (e.g. `'SearchScopeGraphReadSecurityHook'`). */
+    readonly LogTag: string;
+    /**
+     * When `true` (default), both system user AND Owner (`User.Type === 'Owner'`) bypass the hook.
+     * Set `false` when only the system user is exempt (e.g. `MJ: Graph Concepts` provenance).
+     */
+    readonly ExemptOwners?: boolean;
+    /** Fields required on rows for evaluation when caller specifies a narrow `Fields` list. */
+    readonly RequiredFields: (params: RunViewParams) => readonly string[];
+    /** Fields fetched by the internal system-user probe when computing visible `TotalRowCount`. */
+    readonly ProbeFields?: (params: RunViewParams) => readonly string[];
+    /** Optional re-entrancy predicate (e.g. `IsInsideGraphConceptVisibilityEval`). */
+    readonly IsInternalCall?: () => boolean;
+    /**
+     * Batched row evaluator invoked for both `PostRunView` rows and `count_only`/paged probes.
+     * Must return an array of the exact same length as `rows`, failing closed on any error.
+     */
+    readonly EvaluateRows: (
+        rows: readonly unknown[],
+        params: RunViewParams,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ) => Promise<ProtectedRowDecision[]>;
+    /**
+     * Optional in-place transform applied to a `BaseEntity` during direct `InnerLoad` when
+     * `EvaluateRows` returns `Action: 'Transform'`. If omitted and `Transform` is returned on a
+     * `BaseEntity`, the evaluator is assumed to have mutated the entity in place (or returned it).
+     */
+    readonly ApplyDirectLoadTransform?: (entity: BaseEntity, decision: Extract<ProtectedRowDecision, { Action: 'Transform' }>) => void;
+    /**
+     * Optional custom count probe override (used when an entity needs specialized `count_only`
+     * semantics such as `MJ: Graph Concepts` view/filter handling).
+     */
+    readonly ComputeVisibleCount?: (
+        params: RunViewParams,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ) => Promise<number>;
+}
+
+/** Returned hooks and helpers created by {@link CreateProtectedEntityReadHooks}. */
+export interface ProtectedEntityReadHookBundle {
+    readonly PreRunViewHook: PreRunViewHook;
+    readonly PostRunViewHook: PostRunViewHook;
+    readonly EnsureRegistered: () => void;
+    readonly EnforceDirectLoad: (
+        entity: BaseEntity,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | null | undefined,
+    ) => Promise<boolean>;
+    readonly MarkInternalParams: (params: RunViewParams) => void;
+    readonly ComputeVisibleCount: (
+        params: RunViewParams,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ) => Promise<number>;
+}
+
+const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_PROTECTED_READ_HOOK_INTERNAL_PARAMS__';
+const GLOBAL_KEY_ORIGINAL_FIELDS_PREFIX = '__MJ_PROTECTED_READ_HOOK_ORIG_FIELDS__';
+
+function getSharedInternalParamsSet(): WeakSet<object> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_INTERNAL_PARAMS];
+        if (existing instanceof WeakSet) {
+            return existing;
+        }
+        const created = new WeakSet<object>();
+        store[GLOBAL_KEY_INTERNAL_PARAMS] = created;
+        return created;
+    }
+    return new WeakSet<object>();
+}
+
+function getOriginalFieldsMap(entityName: string): WeakMap<RunViewParams, string[]> {
+    const key = `${GLOBAL_KEY_ORIGINAL_FIELDS_PREFIX}${entityName.trim().toLowerCase()}`;
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[key];
+        if (existing instanceof WeakMap) {
+            return existing;
+        }
+        const created = new WeakMap<RunViewParams, string[]>();
+        store[key] = created;
+        return created;
+    }
+    return new WeakMap<RunViewParams, string[]>();
+}
+
+/**
+ * Unified server system-user check used across all protected-entity hooks and `GenericDatabaseProvider`
+ * (Finding 437: single source of truth combining `WellKnownUserSource` and `UserCache`).
+ */
+export function IsProtectedHookSystemUser(user: UserInfo | null | undefined): boolean {
+    if (!user) {
+        return false;
+    }
+    if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+        return true;
+    }
+    const sysUser = UserCache.Instance?.GetSystemUser?.();
+    return Boolean(sysUser?.ID && user.ID && UUIDsEqual(user.ID, sysUser.ID));
+}
+
+/** Unified exempt-user check: system user or (when `exemptOwners !== false`) Owner. */
+export function IsProtectedHookExemptUser(user: UserInfo | null | undefined, exemptOwners: boolean = true): boolean {
+    if (!user) {
+        return false;
+    }
+    if (IsProtectedHookSystemUser(user)) {
+        return true;
+    }
+    return exemptOwners && IsGraphOwnerUser(user);
+}
+
+/** Resolves a database metadata provider from hook arg, context user, or global Metadata fallback. */
+export function ResolveProtectedHookProvider(
+    hookProvider: IMetadataProvider | null | undefined,
+    contextUser: UserInfo | null | undefined,
+): IMetadataProvider | null {
+    return (
+        hookProvider ??
+        contextUser?.OwningProvider ??
+        Metadata.Provider ?? // global-provider-ok: fallback when provider is not attached to hook or user
+        null
+    );
+}
+
+/** Type-safe string reader for plain RunView rows or `BaseEntity` instances (case-insensitive fallback). */
+export function ReadProtectedRowStringField(row: unknown, fieldName: string): string | null {
+    if (!row || typeof row !== 'object') {
+        return null;
+    }
+    if (row instanceof BaseEntity) {
+        const val = row.GetFieldByName(fieldName)?.Value;
+        return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+    }
+    const rec = row as Record<string, unknown>;
+    const direct = rec[fieldName];
+    if (typeof direct === 'string' && direct.trim().length > 0) {
+        return direct.trim();
+    }
+    const lower = fieldName.toLowerCase();
+    for (const [k, v] of Object.entries(rec)) {
+        if (k.trim().toLowerCase() === lower && typeof v === 'string' && v.trim().length > 0) {
+            return v.trim();
+        }
+    }
+    return null;
+}
+
+/**
+ * Non-mutating helper that blanks a set of field names to `null` on a plain row clone or resets
+ * them on a `BaseEntity` instance. Never mutates frozen cache rows.
+ */
+export function BlankFieldsOnProtectedRow(row: unknown, fieldNames: readonly string[]): unknown {
+    if (!row || typeof row !== 'object' || fieldNames.length === 0) {
+        return row;
+    }
+    const targetsLower = new Set(fieldNames.map((f) => f.trim().toLowerCase()));
+    if (row instanceof BaseEntity) {
+        for (const field of row.Fields) {
+            if (targetsLower.has(field.Name.trim().toLowerCase()) && field.Value != null) {
+                field.Value = null;
+                field.ResetOldValue();
+            }
+        }
+        return row;
+    }
+    const rec = row as Record<string, unknown>;
+    let needsClone = false;
+    for (const [k, v] of Object.entries(rec)) {
+        if (targetsLower.has(k.trim().toLowerCase()) && v != null) {
+            needsClone = true;
+            break;
+        }
+    }
+    if (!needsClone) {
+        return row;
+    }
+    const copy: Record<string, unknown> = { ...rec };
+    for (const k of Object.keys(copy)) {
+        if (targetsLower.has(k.trim().toLowerCase())) {
+            copy[k] = null;
+        }
+    }
+    return copy;
+}
+
+function stripSyntheticIfNeeded(row: unknown, originalFields: string[] | undefined): unknown {
+    if (!originalFields || !row || typeof row !== 'object') {
+        return row;
+    }
+    return StripSyntheticFieldsFromRow(row, originalFields);
+}
+
+/**
+ * Builds a complete, fail-closed `PreRunView` + `PostRunView` + `InnerLoad` security bundle for a
+ * `PostRunView`-protected entity (Finding 431).
+ */
+export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookConfig): ProtectedEntityReadHookBundle {
+    const exemptOwners = config.ExemptOwners !== false;
+    const internalParams = getSharedInternalParamsSet();
+
+    const markInternalParams = (params: RunViewParams): void => {
+        internalParams.add(params);
+    };
+
+    const defaultComputeVisibleCount = async (
+        params: RunViewParams,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> => {
+        const probeFields = config.ProbeFields ? config.ProbeFields(params) : config.RequiredFields(params);
+        let systemUser: UserInfo | null = null;
+        try {
+            systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        } catch (err: unknown) {
+            LogError(`${config.LogTag}: failed resolving system user for count probe; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+            return 0;
+        }
+        const readUser = systemUser ?? UserCache.Instance?.GetSystemUser?.() ?? contextUser;
+        const probeParams: RunViewParams = {
+            EntityName: config.EntityName,
+            ExtraFilter: params.ExtraFilter,
+            UserSearchString: params.UserSearchString,
+            ViewID: params.ViewID,
+            ViewName: params.ViewName,
+            ViewEntity: params.ViewEntity,
+            Fields: [...probeFields],
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+        };
+        internalParams.add(probeParams);
+        const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, readUser);
+        if (!probeRes.Success) {
+            LogError(`${config.LogTag}: visible-count probe failed; failing closed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
+            return 0;
+        }
+        const probeRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
+        if (probeRows.length === 0) {
+            return 0;
+        }
+        const decisions = await config.EvaluateRows(probeRows, params, contextUser, provider);
+        if (decisions.length !== probeRows.length) {
+            LogError(`${config.LogTag}: evaluator length mismatch during visible-count probe; failing closed.`);
+            return 0;
+        }
+        let visible = 0;
+        for (const d of decisions) {
+            if (d.Action !== 'Drop') {
+                visible++;
+            }
+        }
+        return visible;
+    };
+
+    const computeVisibleCount = config.ComputeVisibleCount ?? defaultComputeVisibleCount;
+
+    const preRunViewHook: PreRunViewHook = async (
+        params: RunViewParams,
+        contextUser: UserInfo | undefined,
+        hookProvider?: IMetadataProvider,
+    ): Promise<RunViewParams> => {
+        if (
+            !params ||
+            !contextUser ||
+            internalParams.has(params) ||
+            config.IsInternalCall?.() ||
+            IsProtectedHookExemptUser(contextUser, exemptOwners)
+        ) {
+            return params;
+        }
+        const provider = ResolveProtectedHookProvider(hookProvider, contextUser);
+        if (!provider || provider.ProviderType !== 'Database') {
+            return params;
+        }
+        const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
+        if (!entityName || !EntityNamesMatch(entityName, config.EntityName, provider)) {
+            return params;
+        }
+        if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
+            return params;
+        }
+        const existingLower = new Set(params.Fields.map((f) => (typeof f === 'string' ? f.trim().toLowerCase() : '')));
+        const required = config.RequiredFields(params);
+        const additions = required.filter((f) => !existingLower.has(f.trim().toLowerCase()));
+        if (additions.length === 0) {
+            return params;
+        }
+        getOriginalFieldsMap(config.EntityName).set(params, [...params.Fields]);
+        params.Fields = [...params.Fields, ...additions];
+        return params;
+    };
+
+    const postRunViewHook: PostRunViewHook = async (
+        params: RunViewParams,
+        results: RunViewResult,
+        contextUser: UserInfo | undefined,
+        hookProvider?: IMetadataProvider,
+    ): Promise<RunViewResult> => {
+        const origMap = getOriginalFieldsMap(config.EntityName);
+        const originalFields = origMap.get(params);
+        origMap.delete(params);
+
+        if (!results?.Success || !params || internalParams.has(params) || config.IsInternalCall?.()) {
+            return results;
+        }
+        const provider = ResolveProtectedHookProvider(hookProvider, contextUser);
+        if (!provider || provider.ProviderType !== 'Database') {
+            return results;
+        }
+        const entityName = await ResolveTargetEntityNameAsync(params, provider, contextUser);
+        if (!entityName || !EntityNamesMatch(entityName, config.EntityName, provider)) {
+            return results;
+        }
+        if (!contextUser) {
+            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        if (IsProtectedHookExemptUser(contextUser, exemptOwners)) {
+            if (originalFields && Array.isArray(results.Results)) {
+                return {
+                    ...results,
+                    Results: (results.Results as unknown[]).map((r) => stripSyntheticIfNeeded(r, originalFields)),
+                };
+            }
+            return results;
+        }
+
+        try {
+            if (params.ResultType === 'count_only') {
+                const rawCount = results.TotalRowCount ?? 0;
+                if (rawCount <= 0) {
+                    return { ...results, TotalRowCount: 0 };
+                }
+                const visibleCount = await computeVisibleCount(params, contextUser, provider);
+                return { ...results, TotalRowCount: visibleCount };
+            }
+
+            const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
+            const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
+            const isPagedOrEmptyWithTotal =
+                !params.SkipTotalRowCount &&
+                (rawTotal > rows.length ||
+                    (typeof params.StartRow === 'number' && params.StartRow > 0) ||
+                    (typeof params.MaxRows === 'number' && params.MaxRows > 0 && rows.length >= params.MaxRows));
+
+            if (rows.length === 0) {
+                if (!isPagedOrEmptyWithTotal || rawTotal <= 0) {
+                    return results;
+                }
+                // Finding 376b & 431: an empty page (e.g. StartRow past end) must NEVER leak raw TotalRowCount.
+                const exactTotal = await computeVisibleCount(params, contextUser, provider);
+                return exactTotal === results.TotalRowCount ? results : { ...results, TotalRowCount: exactTotal };
+            }
+
+            const decisions = await config.EvaluateRows(rows, params, contextUser, provider);
+            if (decisions.length !== rows.length) {
+                LogError(`${config.LogTag}: evaluator length mismatch (${decisions.length} vs ${rows.length}); failing closed.`);
+                return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+            }
+
+            const kept: unknown[] = [];
+            let anyChanged = Boolean(originalFields);
+            for (let i = 0; i < rows.length; i++) {
+                const decision = decisions[i];
+                if (decision.Action === 'Drop') {
+                    anyChanged = true;
+                    continue;
+                }
+                const nextRow = decision.Action === 'Transform' ? decision.Row : rows[i];
+                if (decision.Action === 'Transform') {
+                    anyChanged = true;
+                }
+                kept.push(stripSyntheticIfNeeded(nextRow, originalFields));
+            }
+
+            // Finding 431: for any paged read, compute TotalRowCount from the full visible set
+            // (never subtract only this page's denied rows from the raw DB TotalRowCount).
+            const visibleTotal = isPagedOrEmptyWithTotal
+                ? await computeVisibleCount(params, contextUser, provider)
+                : kept.length;
+
+            if (!anyChanged && visibleTotal === (results.TotalRowCount ?? results.RowCount ?? rows.length)) {
+                return results;
+            }
+            return {
+                ...results,
+                Results: kept,
+                RowCount: kept.length,
+                TotalRowCount: Math.max(kept.length, visibleTotal),
+            };
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`${config.LogTag} failed; failing closed: ${msg}`);
+            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+    };
+
+    const enforceDirectLoad = async (
+        entity: BaseEntity,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | null | undefined,
+    ): Promise<boolean> => {
+        if (!provider || provider.ProviderType !== 'Database') {
+            return true;
+        }
+        if (!contextUser) {
+            entity.NewRecord();
+            return false;
+        }
+        if (IsProtectedHookExemptUser(contextUser, exemptOwners) || config.IsInternalCall?.()) {
+            return true;
+        }
+        try {
+            const decisions = await config.EvaluateRows([entity], { EntityName: config.EntityName }, contextUser, provider);
+            const decision = decisions[0];
+            if (!decision || decision.Action === 'Drop') {
+                entity.NewRecord();
+                return false;
+            }
+            if (decision.Action === 'Transform' && config.ApplyDirectLoadTransform) {
+                config.ApplyDirectLoadTransform(entity, decision);
+            }
+            return true;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`${config.LogTag} direct InnerLoad failed; failing closed: ${msg}`);
+            entity.NewRecord();
+            return false;
+        }
+    };
+
+    const ensureRegistered = (): void => {
+        const existingPre = GetDataHooks<PreRunViewHook>('PreRunView');
+        if (!existingPre.includes(preRunViewHook)) {
+            RegisterDataHook('PreRunView', preRunViewHook);
+        }
+        const existingPost = GetDataHooks<PostRunViewHook>('PostRunView');
+        if (!existingPost.includes(postRunViewHook)) {
+            RegisterDataHook('PostRunView', postRunViewHook);
+        }
+        RegisterPostRunViewProtectedEntity(config.EntityName);
+    };
+
+    return {
+        PreRunViewHook: preRunViewHook,
+        PostRunViewHook: postRunViewHook,
+        EnsureRegistered: ensureRegistered,
+        EnforceDirectLoad: enforceDirectLoad,
+        MarkInternalParams: markInternalParams,
+        ComputeVisibleCount: computeVisibleCount,
+    };
+}

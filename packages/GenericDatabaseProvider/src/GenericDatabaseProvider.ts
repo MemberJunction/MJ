@@ -41,6 +41,7 @@ import {
     Metadata,
     RunView,
     RunViewParams,
+    GetServerSecurityPredicates,
     RunViewParameters,
     RunViewParameterScalar,
     RunViewParameterValue,
@@ -110,6 +111,7 @@ import {
     NormalizeRunViewParameters,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    GetRecordChangeQueryRowFilter,
     WellKnownUserSource,
 } from '@memberjunction/core';
 
@@ -4182,6 +4184,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 bHasWhere = true;
             }
 
+            // 5b. Server-authored PreRunView security predicates (Finding 427): attached via the
+            //     AttachServerSecurityPredicate Symbol channel so server security hooks (such as
+            //     PostgreSQL's bounded WITH RECURSIVE artifact delegation walk) are ANDed beside
+            //     Row-Level Security without weakening ValidateUserProvidedSQLClause for caller ExtraFilter.
+            const serverSecurityPredicates = GetServerSecurityPredicates(params);
+            for (const pred of serverSecurityPredicates) {
+                whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+                bHasWhere = true;
+            }
+
             // 6. Keyset (AfterKey) seek predicate — only on the data query, NOT the count query.
             //    The count is the total matching the user-visible filters; the seek predicate is
             //    a pagination cursor, conceptually distinct from "how many records match overall".
@@ -5942,6 +5954,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const rlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
         if (rlsWhereClause && rlsWhereClause.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
+            bHasWhere = true;
+        }
+
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        for (const pred of serverSecurityPredicates) {
+            whereSQL = bHasWhere ? `${whereSQL} AND (${pred})` : `(${pred})`;
+            bHasWhere = true;
         }
 
         return whereSQL;
@@ -6175,6 +6194,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         if (params.Parameters && Object.keys(params.Parameters).some((k) => params.Parameters![k] !== undefined)) {
             throw new Error(`Parameterized ExtraFilter (Parameters) is not supported for external-data-source entity '${entityName}'.`);
+        }
+        if (GetServerSecurityPredicates(params).length > 0) {
+            throw new Error(`Server security predicates cannot be enforced on external-data-source entity '${entityName}'.`);
         }
         // Apply the same forbidden-keyword screen the MJ-DB path runs on caller-supplied SQL
         // clauses before they're passed to the remote driver. The driver still parameterizes
@@ -6901,25 +6923,34 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (user.Type?.trim().toLowerCase() === 'owner') {
             return true;
         }
+        // Finding 437: unified system-user detection combining WellKnownUserSource and UserCache.
+        if (WellKnownUserSource.Instance.IsSystemUser(user)) {
+            return true;
+        }
         const sysUser = UserCache.Instance.GetSystemUser();
         return Boolean(sysUser?.ID && user.ID && UUIDsEqual(user.ID, sysUser.ID));
     }
 
     /**
-     * Finding 401 (388): `IsPostRunViewProtectedEntity` entities that MUST NOT be read via saved
-     * `RunQuery` by non-Owner, non-system callers (even when Approved or carrying a role list).
+     * Findings 401, 428 & 429: `IsPostRunViewProtectedEntity` entities that MUST NOT be read via
+     * saved `RunQuery` by non-Owner, non-system callers (even when Approved or carrying a role list).
      *
-     * Shipped Approved conversation/artifact queries (`GetConversationComplete`,
-     * `GetArtifactVersionsByID`, etc.) intentionally read `vwConversations` and `vwArtifacts`
-     * (and are restricted for magic-link sessions by `isMagicLinkRestrictedArtifactQuery` above),
-     * whereas `MJ: Graph Concepts`, `MJ: Record Changes`, and `MJ: Search Scope Graphs` enforce
-     * provenance/graph visibility hooks that `RunQuery` never executes.
+     * Note on `MJ: Record Changes` (Finding 428): NOT refused up front here so shipped non-graph
+     * audit queries (`ExternalChangeDetection_DetectCreations`, `_DetectDeletions`,
+     * `recent-entity-changes`, `user-activity-summary`, and host audit queries) keep working for
+     * non-Owner callers; instead, `InternalRunQuery` passes returned rows through the registered
+     * `RecordChangeQueryRowFilter` (`evaluateGraphRecordChangeRows`) and refuses only when rows
+     * cannot be evaluated and the SQL references a graph entity.
      */
     private static readonly RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES = new Set<string>([
         'mj: graph concepts',
-        'mj: record changes',
         'mj: search scope graphs',
+        'mj: ai agent learning cycle proposals',
+        'mj: ai agent learning cycle proposal sources',
+        'mj: ai agent context items',
     ]);
+
+    private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
 
     private isRunQueryRestrictedProtectedEntity(entityName: string): boolean {
         return (
@@ -6928,13 +6959,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    /** Matches a SQL identifier token (including bracketed/quoted or schema-qualified names). */
+    private static sqlMentionsIdentifier(sqlLower: string, rawName: string): boolean {
+        const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
+        if (!clean) {
+            return false;
+        }
+        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
+        return re.test(sqlLower);
+    }
+
     /**
-     * Finding 401 (388): returns names of any RunQuery-restricted `IsPostRunViewProtectedEntity`
-     * entities (`MJ: Graph Concepts`, `MJ: Record Changes`, `MJ: Search Scope Graphs`) referenced
-     * by `query`'s declared `QueryEntities` OR by `sqlToInspect` (via AST relation extraction,
-     * failing closed when SQL cannot be parsed and names a restricted protected view/table).
-     * Saved queries bypass RunView read hooks and `ResolveVisibility`, so non-Owner, non-system
-     * callers are refused with the neutral `QueryUnavailableMessage`.
+     * Findings 401, 429 & 437: returns names of any RunQuery-restricted `IsPostRunViewProtectedEntity`
+     * entities referenced by `query`'s declared `QueryEntities` OR by `sqlToInspect` (checking both
+     * AST relation extraction AND alternate base views on the main path, and failing closed when SQL
+     * cannot be parsed and names a restricted protected base view, base table, or alternate base view).
      */
     private findPostRunViewProtectedEntitiesInQuery(
         query: MJQueryEntityExtended,
@@ -6961,16 +7001,29 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
         if (typeof sql === 'string' && sql.trim().length > 0) {
+            const sqlLower = sql.toLowerCase();
             const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
             if (relations !== null) {
                 for (const ent of relations) {
                     addProtected(ent.Name);
                 }
+                // Finding 437: also check alternate base views on the main path (RelationEntities may
+                // only index BaseView/BaseTable, not every AlternateBaseView).
+                for (const ent of this.Entities) {
+                    if (!this.isRunQueryRestrictedProtectedEntity(ent.Name)) {
+                        continue;
+                    }
+                    for (const abv of ent.AlternateBaseViews ?? []) {
+                        if (abv.ViewName && GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, abv.ViewName)) {
+                            addProtected(ent.Name);
+                            break;
+                        }
+                    }
+                }
             } else {
                 // Fail closed when SQL cannot be parsed by the relation extractor (for example
                 // unrendered Nunjucks blocks or platform-specific syntax): scan for any restricted
                 // protected entity's base view, base table, or alternate base view identifier token.
-                const sqlLower = sql.toLowerCase();
                 for (const ent of this.Entities) {
                     if (!this.isRunQueryRestrictedProtectedEntity(ent.Name)) {
                         continue;
@@ -6982,11 +7035,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         if (abv.ViewName) candidates.push(abv.ViewName);
                     }
                     for (const rawName of candidates) {
-                        const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
-                        if (!clean) continue;
-                        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                        const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
-                        if (re.test(sqlLower)) {
+                        if (GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, rawName)) {
                             addProtected(ent.Name);
                             break;
                         }
@@ -6996,6 +7045,77 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
 
         return found;
+    }
+
+    /** True when `query` or `sqlToInspect` reads `MJ: Record Changes` (Finding 428). */
+    private queryTouchesRecordChanges(query: MJQueryEntityExtended, sqlToInspect?: string): boolean {
+        if (!this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+            return false;
+        }
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            const name = (meta?.Name ?? qe.Entity ?? '').trim().toLowerCase();
+            if (name === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER) {
+                return true;
+            }
+        }
+        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        if (typeof sql !== 'string' || sql.trim().length === 0) {
+            return false;
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+        if (relations !== null) {
+            if (relations.some((ent) => ent.Name.trim().toLowerCase() === GenericDatabaseProvider.RECORD_CHANGES_ENTITY_LOWER)) {
+                return true;
+            }
+        }
+        const rcEntity = this.EntityByName('MJ: Record Changes');
+        if (!rcEntity) {
+            return false;
+        }
+        const sqlLower = sql.toLowerCase();
+        const candidates: string[] = [];
+        if (rcEntity.BaseView) candidates.push(rcEntity.BaseView);
+        if (rcEntity.BaseTable) candidates.push(rcEntity.BaseTable);
+        for (const abv of rcEntity.AlternateBaseViews ?? []) {
+            if (abv.ViewName) candidates.push(abv.ViewName);
+        }
+        return candidates.some((name) => GenericDatabaseProvider.sqlMentionsIdentifier(sqlLower, name));
+    }
+
+    /**
+     * Finding 428: when a saved query reads `MJ: Record Changes` for a non-Owner, non-system user,
+     * passes its rows through the registered `RecordChangeQueryRowFilter` (`evaluateGraphRecordChangeRows`).
+     * Non-graph audit rows pass through untouched; inaccessible graph rows are dropped or redacted;
+     * queries whose rows cannot be evaluated and whose SQL references a graph entity are refused.
+     */
+    private async filterRecordChangeQueryRowsIfNeeded(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        rows: Record<string, unknown>[],
+        requestedLabel: string,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>[]> {
+        const user = contextUser || this.CurrentUser;
+        if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            return rows;
+        }
+        if (!this.queryTouchesRecordChanges(query, renderedSQL)) {
+            return rows;
+        }
+        const rowFilter = GetRecordChangeQueryRowFilter();
+        if (!rowFilter) {
+            // Fail closed: MJ: Record Changes is PostRunView-protected but no query row filter is registered.
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        const evaluation = await rowFilter(rows, renderedSQL, user, this);
+        if (!evaluation.Allowed) {
+            this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
+        return evaluation.Rows;
     }
 
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
@@ -7980,6 +8100,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         matTotalRowCount = paginated.totalRowCount;
                     }
                     rows = this.filterQueryRows(rows, columnFilter);
+                    rows = await this.filterRecordChangeQueryRowsIfNeeded(query, finalSQL, rows, requestedLabel, contextUser);
+                    if (rows.length < matTotalRowCount && !matUseSQLPaging) {
+                        matTotalRowCount = rows.length;
+                    }
                     if (params.Enrichment?.EnricherKey) {
                         rows = await this.enrichQueryResults(rows, params, query, contextUser);
                     }
@@ -8044,7 +8168,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // Check paged cache before executing SQL
                 const pagedCacheHit = await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params));
                 if (pagedCacheHit) {
-                    return { ...pagedCacheHit, Results: this.filterQueryRows(pagedCacheHit.Results, columnFilter) };
+                    const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
+                        query,
+                        finalSQL,
+                        this.filterQueryRows(pagedCacheHit.Results, columnFilter),
+                        requestedLabel,
+                        contextUser,
+                    );
+                    return { ...pagedCacheHit, Results: filteredCached, RowCount: filteredCached.length };
                 }
 
                 const paging = QueryPagingEngine.WrapWithPaging(
@@ -8064,15 +8195,35 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (!dataResult) throw new Error('Error executing paged query SQL');
 
                 this.ConvertByteArrayValuesToBase64(dataResult);
-                paginatedResult = this.filterQueryRows(dataResult, columnFilter);
-                totalRowCount = countResult?.[0]?.TotalRowCount != null
+                const preRcCount = dataResult.length;
+                paginatedResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                    query,
+                    finalSQL,
+                    this.filterQueryRows(dataResult, columnFilter),
+                    requestedLabel,
+                    contextUser,
+                );
+                const rawPagedTotal = countResult?.[0]?.TotalRowCount != null
                     ? Number(countResult[0].TotalRowCount)
                     : paginatedResult.length;
+                totalRowCount = Math.max(paginatedResult.length, rawPagedTotal - (preRcCount - paginatedResult.length));
             } else {
                 // Check full-result cache before executing
                 const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
                 if (cachedResult) {
-                    return { ...cachedResult, Results: this.filterQueryRows(cachedResult.Results, columnFilter) };
+                    const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
+                        query,
+                        finalSQL,
+                        this.filterQueryRows(cachedResult.Results, columnFilter),
+                        requestedLabel,
+                        contextUser,
+                    );
+                    return {
+                        ...cachedResult,
+                        Results: filteredCached,
+                        RowCount: filteredCached.length,
+                        TotalRowCount: filteredCached.length,
+                    };
                 }
 
                 // No paging requested — execute full query, apply in-memory pagination as fallback
@@ -8081,8 +8232,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 fullResult = timing.result;
 
                 const paginated = this.applyQueryPagination(fullResult, params);
-                paginatedResult = this.filterQueryRows(paginated.paginatedResult, columnFilter);
-                totalRowCount = paginated.totalRowCount;
+                const preRcLen = paginated.paginatedResult.length;
+                paginatedResult = await this.filterRecordChangeQueryRowsIfNeeded(
+                    query,
+                    finalSQL,
+                    this.filterQueryRows(paginated.paginatedResult, columnFilter),
+                    requestedLabel,
+                    contextUser,
+                );
+                totalRowCount = preRcLen === paginatedResult.length
+                    ? paginated.totalRowCount
+                    : Math.max(paginatedResult.length, paginated.totalRowCount - (preRcLen - paginatedResult.length));
 
                 // Cache full (unpaginated) results if enabled (fire-and-forget)
                 void this.cacheQueryResults(query, params.Parameters || {}, fullResult, cacheSlot.Key);

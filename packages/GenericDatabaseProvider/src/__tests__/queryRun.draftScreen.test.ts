@@ -367,4 +367,106 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
         expect(ownerResult.Success).toBe(true);
         expect(provider.Executed).toHaveLength(1);
     });
+
+    it('Finding 437: refuses base table, bracketed schema-qualified view, alternate base view, templated name, and unparseable SQL reading protected views', async () => {
+        const altConceptEntity = new EntityInfo({
+            ID: CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            SchemaName: '__mj',
+            BaseTable: 'GraphConcept',
+            BaseView: 'vwGraphConcepts',
+            AlternateBaseViews: [{ ID: 'abv-1', EntityID: CONCEPTS_ID, ViewName: 'vwGraphConcepts_Search', Description: 'Alt' }],
+            Fields: [
+                { ID: 'f-c1', EntityID: CONCEPTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-c2', EntityID: CONCEPTS_ID, Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
+            ],
+            Permissions: [
+                { EntityID: CONCEPTS_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+            ],
+        });
+        provider.SeedEntities([...provider.Entities.filter((e) => e.ID !== CONCEPTS_ID), altConceptEntity]);
+
+        for (const sql of [
+            'SELECT Name FROM __mj.GraphConcept',
+            'SELECT Name FROM [__mj].[vwGraphConcepts]',
+            'SELECT Name FROM __mj.vwGraphConcepts_Search',
+            'SELECT Name FROM __mj.vwGraphConcepts WHERE Name = {{ param | sqlString }}',
+            'SELECT * FROM __mj.vwGraphConcepts UNPARSEABLE (((',
+        ]) {
+            const res = await run(provider, sql, uiUser, 'Approved');
+            expect(res.Success).toBe(false);
+        }
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('Finding 429: refuses Approved saved queries reading vwAIAgentContextItems, vwAIAgentLearningCycleProposals, and vwAIAgentLearningCycleProposalSources for non-Owners', async () => {
+        const extraSpecs = [
+            { id: 'E0000000-0000-0000-0000-0000000000D6', name: 'MJ: AI Agent Context Items', table: 'AIAgentContextItem', view: 'vwAIAgentContextItems' },
+            { id: 'E0000000-0000-0000-0000-0000000000D7', name: 'MJ: AI Agent Learning Cycle Proposals', table: 'AIAgentLearningCycleProposal', view: 'vwAIAgentLearningCycleProposals' },
+            { id: 'E0000000-0000-0000-0000-0000000000D8', name: 'MJ: AI Agent Learning Cycle Proposal Sources', table: 'AIAgentLearningCycleProposalSource', view: 'vwAIAgentLearningCycleProposalSources' },
+        ];
+        const extraEntities: EntityInfo[] = [];
+        for (const spec of extraSpecs) {
+            RegisterPostRunViewProtectedEntity(spec.name);
+            extraEntities.push(new EntityInfo({
+                ID: spec.id,
+                Name: spec.name,
+                SchemaName: '__mj',
+                BaseTable: spec.table,
+                BaseView: spec.view,
+                Fields: [{ ID: `${spec.id}-f1`, EntityID: spec.id, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+                Permissions: [{ EntityID: spec.id, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            }));
+        }
+        provider.SeedEntities([...provider.Entities, ...extraEntities]);
+
+        for (const spec of extraSpecs) {
+            const res = await run(provider, `SELECT ID FROM __mj.${spec.view}`, uiUser, 'Approved');
+            expect(res.Success).toBe(false);
+        }
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('Finding 428: permits non-Owner audit query over vwRecordChanges for non-graph rows while filtering out concept change rows via registered filter', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000D9';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            vi.spyOn(provider, 'ExecuteSQL').mockResolvedValue([
+                { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept' },
+            ] as never);
+
+            const res = await run(provider, 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges', uiUser, 'Approved');
+            expect(res.Success).toBe(true);
+            expect(res.Results).toHaveLength(1);
+            expect((res.Results as Array<Record<string, unknown>>)[0]['ID']).toBe('rc-1');
+
+            // Refusal when filter rejects an unevaluable graph-referencing query
+            RegisterRecordChangeQueryRowFilter(async () => ({ Allowed: false, Rows: [], RefusalReason: 'missing EntityID/RecordID' }));
+            const refused = await run(provider, 'SELECT FullRecordJSON FROM __mj.vwRecordChanges', uiUser, 'Approved');
+            expect(refused.Success).toBe(false);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
 });
