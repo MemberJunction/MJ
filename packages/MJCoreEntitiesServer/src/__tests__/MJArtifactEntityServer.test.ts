@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BaseEntityResult, EntityDeleteOptions, EntityInfo, EntitySaveOptions, IMetadataProvider, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { BaseEntityResult, EntityDeleteOptions, EntityInfo, EntitySaveOptions, GetServerSecurityPredicates, IMetadataProvider, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     ArtifactDelegateContext,
     ArtifactPermissionEngine,
@@ -657,10 +657,11 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
             sharedEditorUser,
             scopedProvider
         );
-        expect(String(hooked.ExtraFilter)).toContain('EXISTS (');
-        expect(String(hooked.ExtraFilter)).toContain('vwArtifacts');
-        expect(String(hooked.ExtraFilter)).toContain('vwArtifactPermissions');
-        expect(String(hooked.ExtraFilter)).toContain(sharedEditorUser.ID);
+        const hookedPred = GetServerSecurityPredicates(hooked).join(' AND ');
+        expect(hookedPred).toContain('EXISTS (');
+        expect(hookedPred).toContain('vwArtifacts');
+        expect(hookedPred).toContain('vwArtifactPermissions');
+        expect(hookedPred).toContain(sharedEditorUser.ID);
         expect(hooked.Fields).toEqual(['Name', 'ID']);
 
         const post = await ArtifactPostRunViewHook(
@@ -740,9 +741,10 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
             sharedEditorUser,
             provider
         );
-        expect(String(sqlScoped.ExtraFilter)).toContain('EXISTS (');
-        expect(String(sqlScoped.ExtraFilter)).toContain('[__mj].[vwArtifacts].[ID]');
-        expect(String(sqlScoped.ExtraFilter)).not.toContain('ID IN (');
+        const sqlScopedPred = GetServerSecurityPredicates(sqlScoped).join(' AND ');
+        expect(sqlScopedPred).toContain('EXISTS (');
+        expect(sqlScopedPred).toContain('[__mj].[vwArtifacts].[ID]');
+        expect(sqlScopedPred).not.toContain('ID IN (');
 
         // Also check PostgreSQL quoting for ArtifactVersion + Collection predicates
         const pgEntities = [
@@ -1509,7 +1511,7 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
                         ResultType: 'count_only'
                     };
                     const out = await hook(params, deniedUser, provider);
-                    expect(String(out.ExtraFilter)).toMatch(/1 = 0|EXISTS \(/);
+                    expect(GetServerSecurityPredicates(out).join(' AND ')).toMatch(/1 = 0|EXISTS \(/);
                 }
                 for (const rawFilter of bypassFilters) {
                     const adversarialFilter = rawFilter.replace(/CollectionID|ID/g, colName);
@@ -1520,7 +1522,7 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
                     };
                     try {
                         const out = await hook(params, deniedUser, provider);
-                        expect(String(out.ExtraFilter)).toMatch(/1 = 0|EXISTS \(/);
+                        expect(GetServerSecurityPredicates(out).join(' AND ')).toMatch(/1 = 0|EXISTS \(/);
                     } catch (err) {
                         expect(err instanceof Error ? err.message : String(err)).toMatch(/Invalid ExtraFilter/i);
                     }
@@ -1531,5 +1533,30 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
         } finally {
             vi.restoreAllMocks();
         }
+    });
+
+    it('Finding 389 (DSLC14): PostgreSQL BuildSqlArtifactReadablePredicate uses bounded WITH RECURSIVE instead of 8-hop nested EXISTS', () => {
+        const pgProvider = {
+            ProviderType: 'Database',
+            PlatformKey: 'postgresql',
+            MJCoreSchemaName: '__mj',
+            Entities: [{ ID: '00000000-0000-4000-8000-0000000000e1', Name: 'MJ: Artifacts', BaseView: 'vwArtifacts', SchemaName: '__mj' }],
+            EntityByName: (name: string) =>
+                name.trim().toLowerCase() === 'mj: artifacts'
+                    ? { ID: '00000000-0000-4000-8000-0000000000e1', Name: 'MJ: Artifacts', BaseView: 'vwArtifacts', SchemaName: '__mj' }
+                    : undefined
+        } as unknown as IMetadataProvider;
+        const pred = BuildSqlArtifactReadablePredicate(
+            '"__mj"."vwArtifactVersions"."ArtifactID"',
+            pgProvider,
+            sharedEditorUser,
+            { precomputedCollectionIds: new Set() }
+        );
+        expect(pred).toContain('EXISTS (WITH RECURSIVE');
+        expect(pred).toContain('"__mj"."vwArtifacts"');
+        expect(pred).toContain('"__mj"."vwArtifactPermissions"');
+        expect(pred).toContain('< 8');
+        // Flat CTE instead of 8 nested EXISTS over vwArtifacts (prevents PG LLVM JIT explosion)
+        expect((pred.match(/vwArtifacts/g) ?? []).length).toBe(2);
     });
 });

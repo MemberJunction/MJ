@@ -13,7 +13,7 @@ export interface GraphFindPathEndpoint {
 
 /** Input for `Graph.FindPath`. */
 export interface GraphFindPathInput {
-    /** Name or ID of an active graph. Default: "MJ Canon". */
+    /** Optional name or ID of an active graph. When omitted, searches every active Canon graph the caller can read. */
     GraphName?: string;
     /** Start of the path. */
     From: GraphFindPathEndpoint;

@@ -31,7 +31,8 @@ import {
     QUERY_VALIDATION_SQL_REFUSAL,
     UserCanApproveQueries,
 } from "@memberjunction/core-entities";
-import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { EscapeSQLString, Float32VectorToBase64, RegisterClass, MJGlobal, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { IsQueryParentSaveInChain, RunAsQueryParentSave } from "./queryParentSaveChain";
 import { GenericDatabaseProvider, UserCache } from "@memberjunction/generic-database-provider";
 import { CompositionFullPath } from "@memberjunction/sql-parser";
 import { EmbedTextLocalHelper, IsLocalEmbeddingStaleHelper } from "./util";
@@ -63,8 +64,14 @@ import type {
     ChildRowWriteSummary,
     CompositionTargetRead,
 } from "./query-extraction";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
+
+type StoredQueryApproval = StoredApprovalRow & {
+    SQL?: string | null;
+    UsesTemplate?: boolean | null;
+    ExternalDataSourceID?: string | null;
+};
 
 /** The provider shape extraction reads and writes through. */
 type ExtractionProvider = IMetadataProvider & IRunViewProvider;
@@ -81,12 +88,6 @@ function IsExtractionProvider(provider: unknown): provider is ExtractionProvider
     return typeof Reflect.get(provider, 'RunView') === 'function' && typeof Reflect.get(provider, 'GetEntityObject') === 'function';
 }
 
-/**
- * Queries whose save is running in this process, by ID, counting nested saves (a re-extraction can
- * run inside another save). A dialect row written during its query's save leaves the fingerprint to
- * that save, which stamps last; see {@link MJQueryEntityServer.IsSaveInProgress}.
- */
-const savesInProgress = new UUIDMap<number>();
 
 /** Whether and how a save extracts. */
 interface ExtractionPlan {
@@ -223,24 +224,18 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         // the save reaches applies the approval rules and extracts; doing it here too would write the
         // child rows twice, the second time from the client.
         if (this.savesOverNetwork) return super.Save(options);
-        const id = this.ID;
-        savesInProgress.Set(id, (savesInProgress.Get(id) ?? 0) + 1);
-        try {
-            return await this.saveOnServerAsync(options);
-        } finally {
-            const remaining = (savesInProgress.Get(id) ?? 1) - 1;
-            if (remaining > 0) savesInProgress.Set(id, remaining);
-            else savesInProgress.Delete(id);
-        }
+        // Finding 74: the marker rides this save's own call chain (see queryParentSaveChain.ts).
+        return RunAsQueryParentSave(this.ID, () => this.saveOnServerAsync(options));
     }
 
     /**
-     * Whether a save of this query is running in this process. Its dialect and parameter rows are
-     * written during that save, before it stamps the fingerprints, so a row saved then needs no
-     * stamp of its own.
+     * Whether a save of this query is running in the current async call chain: the caller is that
+     * save's own work (its extraction writing the dialect and parameter rows, before it stamps the
+     * fingerprints), so a row saved then needs no stamp of its own. False for every other request,
+     * even while the same query is being saved there (Finding 74).
      */
     public static IsSaveInProgress(queryID: string): boolean {
-        return savesInProgress.Has(queryID);
+        return IsQueryParentSaveInChain(queryID);
     }
 
     /**
@@ -253,6 +248,21 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         await this.stampFingerprintsAsync(undefined, false);
     }
 
+    /**
+     * D55: records the fingerprint of this query when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`), from the definition as stored: the query row and its
+     * dialect and parameter rows. Writes the row directly, without the extraction and approval rules in
+     * {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        return RecordMissingApprovedFingerprintAsync(
+            this,
+            'Status',
+            async () => ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync()),
+            (writeOptions) => super.Save(writeOptions),
+        );
+    }
+
     private async saveOnServerAsync(options: EntitySaveOptions | undefined): Promise<boolean> {
         let approving: boolean;
         try {
@@ -262,7 +272,25 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                 this.returnEditedApprovalToPending();
             }
             // Approving is a server act; a ReplayOnly save writes nothing, so it has nothing to stamp.
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'Status', this.Status, this.approverRule);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync<StoredQueryApproval>(
+                this,
+                'Status',
+                this.Status,
+                this.approverRule,
+                {
+                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
+                    ComputeStoredFingerprint: async (stored) =>
+                        ComputeQueryFingerprintAsync(
+                            {
+                                SQL: stored.SQL ?? null,
+                                UsesTemplate: Boolean(stored.UsesTemplate),
+                                ExternalDataSourceID: stored.ExternalDataSourceID ?? null,
+                            },
+                            await this.loadDefinitionRowsAsync(),
+                        ),
+                },
+            );
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -279,6 +307,37 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             this.presetExtraction = null;
             this.refreshing = false;
         }
+    }
+
+    /**
+     * Whether this save changes the stored definition, or may: its SQL, template flag or external
+     * source differ from the stored row, or it will run extraction (Finding 70). Extraction can
+     * rewrite the parameter and dialect rows the fingerprint covers, and their own hooks are skipped
+     * while this save is in progress, so a save that extracts counts as a change even when the SQL
+     * is the same.
+     */
+    private hasDefinitionChangeAgainstStored(stored: StoredQueryApproval, options: EntitySaveOptions | undefined): boolean {
+        return (
+            (this.SQL ?? '') !== (stored.SQL ?? '') ||
+            Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
+            !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
+            this.GetFieldByName('SQL')?.Dirty === true ||
+            (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
+            this.ExtractionOverride === 'Force' ||
+            this.planExtraction(options, this.declaresChildRows(options)).Run
+        );
+    }
+
+    /** Whether this save writes declared child rows (see {@link PrepareDeclaredChildrenAsync}); reads nothing. */
+    private declaresChildRows(options: EntitySaveOptions | undefined): boolean {
+        if (options?.ReplayOnly || options?.SkipRelatedCollections) {
+            return false;
+        }
+        return HasDeclaredQueryChildren(CollectDeclaredQueryChildren({
+            Parameters: this.DeclaredParameters,
+            Fields: this.DeclaredFields,
+            Entities: this.DeclaredEntities,
+        }));
     }
 
     /**
@@ -559,10 +618,13 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         const [sqls, parameters] = await this.RunViewProviderToUse.RunViews<DefinitionRow>([
             { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple', BypassCache: true },
-        ], this.ContextCurrentUser);
+        ], this.extractionUser);
         if (!sqls?.Success || !parameters?.Success) {
             throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
         }
+        // A column field security dropped would change the fingerprint without a definition change.
+        for (const row of sqls.Results) AssertStoredColumnsPresent(row, ['SQLDialectID', 'SQL'], `dialect rows of query ${this.ID}`);
+        for (const row of parameters.Results) AssertStoredColumnsPresent(row, ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], `parameter rows of query ${this.ID}`);
         return { SQLs: sqls.Results, Parameters: parameters.Results };
     }
 

@@ -112,6 +112,7 @@ export class HomeQuickAccessWidgetComponent extends BaseDashboardPart {
             DefaultSizeClass: 'lg',
             DefaultColSpan: 6, // Half of the 12-column Core Home grid
             DefaultRowSpan: 2, // Pairs vertically with Pinned Shortcuts
+            SelfHeaded: true,
             Properties: [
                 {
                     name: 'maxApps',

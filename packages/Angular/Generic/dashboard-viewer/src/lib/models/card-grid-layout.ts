@@ -1,6 +1,8 @@
 import type { IMetadataProvider } from '@memberjunction/core';
-import { FilterByUUIDs, NormalizeUUID, OrdinalCompare } from '@memberjunction/global';
+import { FilterByUUIDs, MJGlobal, NormalizeUUID, OrdinalCompare } from '@memberjunction/global';
+import { BaseDashboardPart } from '../parts/base-dashboard-part';
 import {
+    ComponentEvent,
     ComponentProperty,
     ComponentSpec,
     IsJsonObject,
@@ -13,6 +15,7 @@ import {
 } from '@memberjunction/interactive-component-types';
 import {
     ComponentTypeToValueType,
+    DashboardPartEventInfo,
     DashboardPartInput,
     DashboardPartInputMapping,
     DashboardProperty,
@@ -36,10 +39,38 @@ export const DEFAULT_CARD_GRID_GAP_PX = 16; // Standard 16px gutter matching --m
 export const DEFAULT_CARD_GRID_ROW_SPAN = 1; // Single grid row height default
 /** Default column span for placements without an explicit colSpan. */
 export const DEFAULT_CARD_GRID_COL_SPAN = 4; // One-third width in a 12-column grid
+/** Default column span for built-in Data & Views parts (View, Query, Artifact, WebURL) added to Card Grid. */
+export const DEFAULT_DATA_VIEW_COL_SPAN = 6; // Half-width card gives tables, queries, artifacts, and web pages readable room
+/** Default explicit height (px) for built-in Data & Views parts added to Card Grid (snapped to 48px micro-rows). */
+export const DEFAULT_DATA_VIEW_HEIGHT_PX = 384; // 8 × 48px micro-rows provides comfortable height for grids and embeds
+
+/** Horizontal container width mode for Card Grid dashboards (`'standard'` centered max-width vs `'full'` edge-to-edge). */
+export type CardGridLayoutWidth = 'standard' | 'full';
+
+/** Default horizontal container width mode for Card Grid dashboards. */
+export const DEFAULT_CARD_GRID_LAYOUT_WIDTH: CardGridLayoutWidth = 'standard';
+
+/** Type guard validating a Card Grid horizontal container width value (`'standard' | 'full'`). */
+export function IsCardGridLayoutWidth(value: JsonValue | undefined): value is CardGridLayoutWidth {
+    return value === 'standard' || value === 'full';
+}
+
+/** Built-in non-Component dashboard part types supported natively on Card Grid via `PartType.DriverClass`. */
+const BUILT_IN_DATA_VIEW_PART_TYPES = new Set<string>(['view', 'query', 'artifact', 'weburl']);
 
 /**
- * Reference to either a runtime TSX/JSX `MJ: Components` widget or a compiled
- * Angular widget class registered with `MJGlobal.Instance.ClassFactory` (P13).
+ * Returns true when `partTypeName` names one of the built-in Data & Views part types
+ * (`View`, `Query`, `Artifact`, `WebURL`) that mount via their `MJ: Dashboard Part Types` `DriverClass`.
+ */
+export function IsBuiltInDataViewPartType(partTypeName: string | null | undefined): boolean {
+    const clean = partTypeName?.trim().toLowerCase();
+    return Boolean(clean && BUILT_IN_DATA_VIEW_PART_TYPES.has(clean));
+}
+
+/**
+ * Reference to either a runtime TSX/JSX `MJ: Components` widget, a compiled
+ * Angular widget class registered with `MJGlobal.Instance.ClassFactory` (P13),
+ * or a built-in Data & Views part (`View`, `Query`, `Artifact`, `WebURL`).
  */
 export interface CardGridWidgetRef {
     /** Registered `MJ: Components` name for runtime TSX/JSX widgets. */
@@ -50,6 +81,8 @@ export interface CardGridWidgetRef {
     componentVersion?: string;
     /** Registered `BaseDashboardPart` ClassFactory key for compiled Angular widgets (P13). */
     compiledWidgetClassName?: string;
+    /** Optional built-in `MJ: Dashboard Part Types` name (`'View' | 'Query' | 'Artifact' | 'WebURL'`) for non-Component parts. */
+    partTypeName?: string;
 }
 
 /**
@@ -82,12 +115,16 @@ export interface CardGridPlacement {
     colSpan: number;
     /** Row span (>= 1). */
     rowSpan: number;
+    /** Optional explicit card height in pixels snapped to 48px micro-row tracks; omitted means Auto (fit intrinsic content). */
+    heightPx?: number;
     /** Explicit display order (ascending). */
     order: number;
     /** When true, user overrides cannot move, resize, hide, or reconfigure this placement. */
     locked?: boolean;
     /** When true, renders without outer card border/shadow/header in view mode so widgets blend seamlessly into the page. */
     frameless?: boolean;
+    /** When true, the widget renders its own header bar so outer `.card-grid-item__header` is suppressed in view mode. */
+    selfHeaded?: boolean;
     /** When true, forces this placement to start on column 1 of a new grid row (`grid-column: 1 / span N`). */
     startNewRow?: boolean;
     /** Placement configuration (props, input mappings, settings). */
@@ -104,6 +141,8 @@ export interface CardGridBaseLayout {
     columns?: number;
     /** Grid gap in pixels (defaults to {@link DEFAULT_CARD_GRID_GAP_PX}). */
     gapPx?: number;
+    /** Horizontal container width (`'standard'` centered max-width or `'full'` edge-to-edge). */
+    layoutWidth?: CardGridLayoutWidth;
     /** Ordered placements in this base layout. */
     placements: CardGridPlacement[];
 }
@@ -126,8 +165,12 @@ export interface CardGridRoleLayout extends CardGridBaseLayout {
  */
 export interface CardGridUserPlacementOverride {
     placementId: string;
+    title?: string;
+    icon?: string;
     colSpan?: number;
     rowSpan?: number;
+    /** Explicit height in pixels snapped to 48px increments, or `null` to reset a base explicit height back to Auto. */
+    heightPx?: number | null;
     order?: number;
     startNewRow?: boolean;
     hidden?: boolean;
@@ -142,6 +185,8 @@ export interface CardGridUserOverrides {
     placements: Record<string, CardGridUserPlacementOverride>;
     /** Optional user-added widget placements appended onto the winning base layout (always unlocked). */
     addedPlacements?: CardGridPlacement[]; // case-violation-ok-legacy-back-compat: matches CardGridUserOverrides.placements JSON schema
+    /** Optional per-user horizontal container width override (`'standard'` or `'full'`). */
+    layoutWidth?: CardGridLayoutWidth; // case-violation-ok-legacy-back-compat: matches CardGridUserOverrides.placements JSON schema
 }
 
 /**
@@ -158,6 +203,8 @@ export interface AddCardGridUserWidgetOptions {
     ColSpan?: number;
     /** Optional row span (`>= 1`). */
     RowSpan?: number;
+    /** Optional explicit height in pixels snapped to 48px micro-row tracks; omitted means Auto. */
+    HeightPx?: number;
     /** Optional explicit display order (defaults to appending after existing placements). */
     Order?: number;
     /** Optional placement configuration (props, inputMappings, settings). */
@@ -179,6 +226,50 @@ export interface AddCardGridUserWidgetResult {
 }
 
 /**
+ * Options passed to {@link AddCardGridUserPart} when adding any configured dashboard part
+ * (`View`, `Query`, `Artifact`, `WebURL`, or `Component`) onto a user's Card Grid personal layer.
+ */
+export interface AddCardGridUserPartOptions {
+    /** Canonical `MJ: Dashboard Part Types.Name` (e.g. `'View'`, `'Query'`, `'Artifact'`, `'WebURL'`, `'Component'`). */
+    PartTypeName: string;
+    /** Display title for the card header and customize bar. */
+    Title: string;
+    /** Optional Font Awesome Solid icon class. */
+    Icon?: string;
+    /** Complete part configuration payload (e.g. `viewId`, `queryId`, `artifactId`, `url`, `inputMappings`, `props`). */
+    Config: CardGridPlacementConfig;
+    /** Optional explicit placement identifier; generated deterministically when omitted. */
+    PlacementId?: string;
+    /** Optional column span (clamped to `[1..columns]`). */
+    ColSpan?: number;
+    /** Optional row span (`>= 1`). */
+    RowSpan?: number;
+    /** Optional explicit height in pixels snapped to 48px micro-row tracks; defaults to 384px for Data & Views parts. */
+    HeightPx?: number;
+    /** Optional explicit display order (defaults to appending after existing placements). */
+    Order?: number;
+    /** Optional target surface (defaults to `config?.surface ?? 'dashboard'`). */
+    Surface?: WidgetSurface;
+    /** Optional user role IDs used to resolve the winning base layer for grid bounds and ID checks. */
+    UserRoleIds?: readonly string[];
+}
+
+/**
+ * Update payload passed to {@link UpdateCardGridUserPlacementConfig} when configuring an existing
+ * unlocked Card Grid placement (either base or user-added) on the personal layer.
+ */
+export interface UpdateCardGridUserPlacementConfigInput {
+    /** Updated part configuration payload. */
+    Config: CardGridPlacementConfig;
+    /** Optional updated display title. */
+    Title?: string;
+    /** Optional updated Font Awesome Solid icon class. */
+    Icon?: string;
+    /** Optional updated widget reference when a Component part's source changed. */
+    WidgetRef?: CardGridWidgetRef;
+}
+
+/**
  * Result of {@link RemoveCardGridUserWidget}.
  */
 export interface RemoveCardGridUserWidgetResult {
@@ -194,6 +285,8 @@ export interface CardGridLayoutConfig {
     columns?: number;
     /** Default grid gap in pixels across layers (defaults to 16). */
     gapPx?: number;
+    /** Default horizontal container width across layers (`'standard'` by default). */
+    layoutWidth?: CardGridLayoutWidth;
     /** Default widget host surface (defaults to `'dashboard'`). */
     surface?: WidgetSurface;
     /** When true, placements default to frameless chrome in view mode (blending seamlessly with page canvas). */
@@ -243,10 +336,14 @@ export interface ResolvedCardGridPlacement {
     icon?: string;
     colSpan: number;
     rowSpan: number;
+    /** Effective explicit height in pixels snapped to 48px micro-row tracks, or `null` for Auto intrinsic content height. */
+    heightPx: number | null;
     order: number;
     locked: boolean;
     /** True when the card blends seamlessly with no outer frame/header in view mode (lifts into a tactile card in Customize mode). */
     frameless: boolean;
+    /** True when the widget renders its own header bar so Card Grid view mode suppresses `.card-grid-item__header`. */
+    selfHeaded: boolean;
     /** When true, forces this placement to start on column 1 of a new grid row (`grid-column: 1 / span N`). */
     startNewRow: boolean;
     config?: CardGridPlacementConfig;
@@ -269,6 +366,8 @@ export interface ResolvedCardGridLayout {
     Columns: number;
     /** Effective grid gap in pixels. */
     GapPx: number;
+    /** Effective horizontal container width (`'standard'` centered max-width or `'full'` edge-to-edge). */
+    LayoutWidth: CardGridLayoutWidth;
     /** Visible resolved placements sorted deterministically by `order`, then `placementId`. */
     Placements: ResolvedCardGridPlacement[];
     /** Placement IDs whose user overrides were ignored because `locked === true`. */
@@ -298,14 +397,21 @@ export function ResolveLayeredCardGridLayout(
 ): ResolvedCardGridLayout {
     const defaultColumns = normalizePositiveInt(config?.columns, DEFAULT_CARD_GRID_COLUMNS);
     const defaultGap = normalizeNonNegativeInt(config?.gapPx, DEFAULT_CARD_GRID_GAP_PX);
+    const defaultLayoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(config?.layoutWidth)
+        ? config.layoutWidth
+        : DEFAULT_CARD_GRID_LAYOUT_WIDTH;
     const defaultSurface: WidgetSurface = options.surface ?? config?.surface ?? 'dashboard';
 
     if (!config) {
+        const overrideWidth = IsCardGridLayoutWidth(options.userOverrides?.layoutWidth)
+            ? options.userOverrides.layoutWidth
+            : defaultLayoutWidth;
         return {
             WinningScope: 'global',
             WinningRoleId: null,
             Columns: defaultColumns,
             GapPx: defaultGap,
+            LayoutWidth: overrideWidth,
             Placements: [],
             IgnoredLockedOverrides: [],
         };
@@ -316,8 +422,14 @@ export function ResolveLayeredCardGridLayout(
     const baseLayerOrigin: 'role' | 'global' = winningRole ? 'role' : 'global';
     const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
     const gapPx = normalizeNonNegativeInt(winningBase.gapPx, defaultGap);
+    const baseLayoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(winningBase.layoutWidth)
+        ? winningBase.layoutWidth
+        : defaultLayoutWidth;
     const defaultFrameless = config.frameless === true;
     const overrides = options.userOverrides ?? config.userOverrides ?? null;
+    const layoutWidth: CardGridLayoutWidth = IsCardGridLayoutWidth(overrides?.layoutWidth)
+        ? overrides.layoutWidth
+        : baseLayoutWidth;
 
     const ignoredLockedOverrides: string[] = [];
     const resolved: ResolvedCardGridPlacement[] = [];
@@ -368,6 +480,7 @@ export function ResolveLayeredCardGridLayout(
         WinningRoleId: winningRole ? winningRole.roleId : null,
         Columns: columns,
         GapPx: gapPx,
+        LayoutWidth: layoutWidth,
         Placements: resolved,
         IgnoredLockedOverrides: ignoredLockedOverrides,
     };
@@ -476,6 +589,7 @@ export function AddCardGridUserWidget(
         placementId = generateUniqueUserPlacementId(widgetMetadata, existingIds);
     }
 
+    const normalizedHeightPx = NormalizeCardGridHeightPx(options.HeightPx);
     const newPlacement: CardGridPlacement = {
         placementId,
         widgetRef,
@@ -483,8 +597,10 @@ export function AddCardGridUserWidget(
         icon: options.Icon?.trim() || widgetMetadata.Icon,
         colSpan: clampSpan(options.ColSpan ?? widgetMetadata.DefaultColSpan, columns, DEFAULT_CARD_GRID_COL_SPAN),
         rowSpan: Math.max(1, Math.floor(options.RowSpan ?? widgetMetadata.DefaultRowSpan ?? DEFAULT_CARD_GRID_ROW_SPAN)),
+        ...(normalizedHeightPx !== null ? { heightPx: normalizedHeightPx } : {}),
         order: options.Order !== undefined && Number.isFinite(options.Order) ? options.Order : maxOrder + 1,
         locked: false,
+        ...(widgetMetadata.SelfHeaded === true ? { selfHeaded: true } : {}),
         surface: options.Surface ?? defaultSurface,
         ...(options.Config ? { config: clonePlacementConfig(options.Config) } : {}),
     };
@@ -494,10 +610,185 @@ export function AddCardGridUserWidget(
         Overrides: {
             placements: clonedCurrent.placements,
             addedPlacements: nextAdded,
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Placement: clonePlacement(newPlacement),
         Applied: true,
     };
+}
+
+/**
+ * Pure, immutable helper that appends ANY configured dashboard part (`View`, `Query`, `Artifact`,
+ * `WebURL`, or `Component`) onto `CardGridUserOverrides.addedPlacements` as an unlocked placement.
+ */
+export function AddCardGridUserPart(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    options: AddCardGridUserPartOptions,
+): AddCardGridUserWidgetResult {
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    const partTypeName = options.PartTypeName?.trim() || (typeof options.Config?.type === 'string' ? options.Config.type.trim() : '');
+    if (!partTypeName) {
+        return {
+            Overrides: clonedCurrent,
+            Placement: null,
+            Applied: false,
+            Reason: 'PartTypeName is required to add a Card Grid part.',
+        };
+    }
+
+    const widgetRef = buildWidgetRefFromPartConfig(partTypeName, options.Config);
+    const defaultColumns = normalizePositiveInt(config?.columns, DEFAULT_CARD_GRID_COLUMNS);
+    const defaultSurface: WidgetSurface = options.Surface ?? config?.surface ?? 'dashboard';
+    const winningRole = selectWinningRoleLayout(config?.roleLayouts, options.UserRoleIds);
+    const winningBase: CardGridBaseLayout = winningRole ?? config?.globalLayout ?? { placements: config?.placements ?? [] };
+    const columns = normalizePositiveInt(winningBase.columns, defaultColumns);
+
+    const existingIds = new Set<string>();
+    let maxOrder = 0;
+    for (const p of winningBase.placements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+    for (const p of clonedCurrent.addedPlacements ?? []) {
+        existingIds.add(p.placementId);
+        const ovOrder = clonedCurrent.placements[p.placementId]?.order;
+        const effectiveOrder = ovOrder !== undefined && Number.isFinite(ovOrder) ? ovOrder : p.order;
+        if (Number.isFinite(effectiveOrder) && effectiveOrder > maxOrder) {
+            maxOrder = effectiveOrder;
+        }
+    }
+
+    let placementId: string;
+    if (options.PlacementId !== undefined) {
+        const trimmed = options.PlacementId.trim();
+        if (!trimmed || existingIds.has(trimmed)) {
+            return {
+                Overrides: clonedCurrent,
+                Placement: null,
+                Applied: false,
+                Reason: !trimmed
+                    ? 'PlacementId must be a non-empty string.'
+                    : `Placement "${trimmed}" already exists in the layout.`,
+            };
+        }
+        placementId = trimmed;
+    } else {
+        const slug = slugifyWidgetKey(`${partTypeName}-${options.Title || partTypeName}`);
+        const baseId = `user-part-${slug}`;
+        placementId = baseId;
+        let suffix = 2;
+        while (existingIds.has(placementId)) {
+            placementId = `${baseId}-${suffix}`;
+            suffix++;
+        }
+    }
+
+    const isDataView = IsBuiltInDataViewPartType(partTypeName);
+    const defaultColSpan = isDataView ? DEFAULT_DATA_VIEW_COL_SPAN : DEFAULT_CARD_GRID_COL_SPAN;
+    const rawHeightPx = options.HeightPx !== undefined
+        ? options.HeightPx
+        : (isDataView ? DEFAULT_DATA_VIEW_HEIGHT_PX : undefined);
+    const normalizedHeightPx = NormalizeCardGridHeightPx(rawHeightPx);
+    const normalizedConfig: CardGridPlacementConfig = {
+        ...clonePlacementConfig(options.Config),
+        type: partTypeName,
+    };
+
+    const newPlacement: CardGridPlacement = {
+        placementId,
+        widgetRef,
+        title: options.Title?.trim() || partTypeName,
+        ...(options.Icon?.trim() ? { icon: options.Icon.trim() } : {}),
+        colSpan: clampSpan(options.ColSpan, columns, defaultColSpan),
+        rowSpan: Math.max(1, Math.floor(options.RowSpan ?? DEFAULT_CARD_GRID_ROW_SPAN)),
+        ...(normalizedHeightPx !== null ? { heightPx: normalizedHeightPx } : {}),
+        order: options.Order !== undefined && Number.isFinite(options.Order) ? options.Order : maxOrder + 1,
+        locked: false,
+        surface: options.Surface ?? defaultSurface,
+        config: normalizedConfig,
+    };
+
+    const nextAdded = [...(clonedCurrent.addedPlacements ?? []), newPlacement];
+    return {
+        Overrides: {
+            placements: clonedCurrent.placements,
+            addedPlacements: nextAdded,
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
+        },
+        Placement: clonePlacement(newPlacement),
+        Applied: true,
+    };
+}
+
+/**
+ * Pure, immutable helper that updates an unlocked placement's configuration (and optional title/icon)
+ * on the user's personal layer — updating `addedPlacements` directly for user-added placements or
+ * writing a flat per-placement override in `placements[placementId]` for unlocked base placements.
+ */
+export function UpdateCardGridUserPlacementConfig(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    placementId: string,
+    update: UpdateCardGridUserPlacementConfigInput,
+    userRoleIds?: readonly string[],
+): { Overrides: CardGridUserOverrides; Applied: boolean; Reason?: string } {
+    const cleanId = placementId.trim();
+    const clonedCurrent = cloneUserOverrides(currentOverrides);
+    if (!cleanId) {
+        return { Overrides: clonedCurrent, Applied: false, Reason: 'PlacementId is required.' };
+    }
+
+    const addedIdx = (clonedCurrent.addedPlacements ?? []).findIndex(p => p.placementId === cleanId);
+    if (addedIdx >= 0 && clonedCurrent.addedPlacements) {
+        const existing = clonedCurrent.addedPlacements[addedIdx];
+        const nextType = typeof update.Config.type === 'string' && update.Config.type.trim()
+            ? update.Config.type.trim()
+            : (existing.config?.type ?? 'Component');
+        const nextWidgetRef = update.WidgetRef
+            ? { ...update.WidgetRef }
+            : buildWidgetRefFromPartConfig(nextType, update.Config, existing.widgetRef);
+        const updatedPlacement: CardGridPlacement = {
+            ...existing,
+            widgetRef: nextWidgetRef,
+            ...(update.Title?.trim() ? { title: update.Title.trim() } : {}),
+            ...(update.Icon?.trim() ? { icon: update.Icon.trim() } : {}),
+            config: clonePlacementConfig(update.Config),
+        };
+        const nextAdded = clonedCurrent.addedPlacements.map((p, i) => (i === addedIdx ? updatedPlacement : p));
+        const nextPlacements = { ...clonedCurrent.placements };
+        if (nextPlacements[cleanId]) {
+            const { config: _droppedConfig, title: _droppedTitle, icon: _droppedIcon, ...restOverride } = nextPlacements[cleanId];
+            nextPlacements[cleanId] = restOverride;
+        }
+        return {
+            Overrides: {
+                placements: nextPlacements,
+                addedPlacements: nextAdded,
+                ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
+            },
+            Applied: true,
+        };
+    }
+
+    const nextConfig = clonePlacementConfig(update.Config);
+    if (nextConfig && nextConfig.inputMappings === undefined) {
+        const basePlacement = ResolveLayeredCardGridLayout(config, { userRoleIds }).Placements.find(p => p.placementId === cleanId);
+        if (basePlacement?.config?.inputMappings && basePlacement.config.inputMappings.length > 0) {
+            nextConfig.inputMappings = [];
+        }
+    }
+    const patch: CardGridUserPlacementOverride = {
+        placementId: cleanId,
+        config: nextConfig,
+        ...(update.Title?.trim() ? { title: update.Title.trim() } : {}),
+        ...(update.Icon?.trim() ? { icon: update.Icon.trim() } : {}),
+    };
+    return ApplyCardGridPlacementOverride(config, clonedCurrent, patch, userRoleIds);
 }
 
 /**
@@ -526,6 +817,7 @@ export function RemoveCardGridUserWidget(
         Overrides: {
             placements: nextPlacements,
             ...(nextAdded.length > 0 ? { addedPlacements: nextAdded } : {}),
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Removed: true,
     };
@@ -574,6 +866,26 @@ export function ApplyCardGridPlacementOverride(
         config: patch.config ? { ...(existing?.config ?? {}), ...patch.config } : existing?.config,
     };
 
+    // Normalize explicit heightPx patch; when resetting back to Auto (null) on a base that is already Auto, omit heightPx
+    if (patch.heightPx === null) {
+        if (target.heightPx === null) {
+            delete merged.heightPx;
+        } else {
+            merged.heightPx = null;
+        }
+    } else if (patch.heightPx !== undefined) {
+        const snapped = NormalizeCardGridHeightPx(patch.heightPx);
+        if (snapped === null) {
+            if (target.heightPx === null) {
+                delete merged.heightPx;
+            } else {
+                merged.heightPx = null;
+            }
+        } else {
+            merged.heightPx = snapped;
+        }
+    }
+
     return {
         Overrides: {
             placements: {
@@ -581,9 +893,34 @@ export function ApplyCardGridPlacementOverride(
                 [patch.placementId]: merged,
             },
             ...(clonedCurrent.addedPlacements ? { addedPlacements: clonedCurrent.addedPlacements } : {}),
+            ...(IsCardGridLayoutWidth(clonedCurrent.layoutWidth) ? { layoutWidth: clonedCurrent.layoutWidth } : {}),
         },
         Applied: true,
     };
+}
+
+/**
+ * Pure, immutable helper that updates the user's personal horizontal container width override
+ * (`'standard' | 'full'`). Clears the override when it matches the winning base layer's width
+ * so personal override counts stay accurate.
+ */
+export function SetCardGridUserLayoutWidth(
+    config: CardGridLayoutConfig | null | undefined,
+    currentOverrides: CardGridUserOverrides | null | undefined,
+    layoutWidth: CardGridLayoutWidth,
+    userRoleIds?: readonly string[],
+): CardGridUserOverrides {
+    const next = cloneUserOverrides(currentOverrides);
+    const baseResolved = ResolveLayeredCardGridLayout(config, {
+        userRoleIds,
+        userOverrides: { placements: {} },
+    });
+    if (layoutWidth === baseResolved.LayoutWidth) {
+        delete next.layoutWidth;
+    } else {
+        next.layoutWidth = layoutWidth;
+    }
+    return next;
 }
 
 /**
@@ -623,6 +960,20 @@ function selectWinningRoleLayout(
     return sorted[0];
 }
 
+function isCompiledWidgetSelfHeaded(widgetRef: CardGridWidgetRef): boolean {
+    const className = widgetRef.compiledWidgetClassName?.trim();
+    if (!className) return false;
+    try {
+        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, className);
+        if (!reg) return false;
+        const regMeta = (reg.Metadata as { widgetDiscovery?: WidgetDiscoveryMetadata } | undefined)?.widgetDiscovery;
+        const ctorMeta = (reg.SubClass as { WidgetDiscoveryMetadata?: WidgetDiscoveryMetadata } | undefined)?.WidgetDiscoveryMetadata;
+        return (regMeta?.SelfHeaded ?? ctorMeta?.SelfHeaded) === true;
+    } catch {
+        return false;
+    }
+}
+
 function toResolvedPlacement(
     placement: CardGridPlacement,
     columns: number,
@@ -631,6 +982,8 @@ function toResolvedPlacement(
     layerOrigin: CardGridLayerOrigin,
     defaultFrameless = false,
 ): ResolvedCardGridPlacement {
+    const heightPx = NormalizeCardGridHeightPx(placement.heightPx);
+    const selfHeaded = placement.selfHeaded === true || isCompiledWidgetSelfHeaded(placement.widgetRef);
     return {
         placementId: placement.placementId,
         widgetRef: { ...placement.widgetRef },
@@ -638,9 +991,11 @@ function toResolvedPlacement(
         icon: placement.icon,
         colSpan: clampSpan(placement.colSpan, columns, DEFAULT_CARD_GRID_COL_SPAN),
         rowSpan: Math.max(1, Math.floor(placement.rowSpan || DEFAULT_CARD_GRID_ROW_SPAN)),
+        heightPx,
         order: Number.isFinite(placement.order) ? placement.order : 0,
         locked: placement.locked === true,
         frameless: placement.frameless ?? defaultFrameless,
+        selfHeaded,
         startNewRow: placement.startNewRow === true,
         config: placement.config ? { ...placement.config } : undefined,
         surface: placement.surface ?? defaultSurface,
@@ -667,6 +1022,11 @@ function applyUnlockedOverride(
     const rowSpan = override.rowSpan !== undefined
         ? Math.max(1, Math.floor(override.rowSpan))
         : Math.max(1, Math.floor(base.rowSpan || DEFAULT_CARD_GRID_ROW_SPAN));
+    const heightPx = override.heightPx === null
+        ? null
+        : (override.heightPx !== undefined
+            ? NormalizeCardGridHeightPx(override.heightPx)
+            : NormalizeCardGridHeightPx(base.heightPx));
     const order = override.order !== undefined && Number.isFinite(override.order)
         ? override.order
         : base.order;
@@ -679,13 +1039,17 @@ function applyUnlockedOverride(
 
     const hasUserOverride = override.colSpan !== undefined
         || override.rowSpan !== undefined
+        || override.heightPx !== undefined
         || override.order !== undefined
         || override.startNewRow !== undefined
-        || override.config !== undefined;
+        || override.config !== undefined
+        || override.title !== undefined
+        || override.icon !== undefined;
 
-    // A frameless base card that the user resized below full width or stretched vertically adopts card chrome so 2D bento cards stay visually structured
+    // A frameless base card that the user resized below full width or gave an explicit height adopts card chrome
     const baseFrameless = base.frameless ?? defaultFrameless;
-    const frameless = baseFrameless && colSpan >= columns && (override.rowSpan === undefined || rowSpan <= 1);
+    const frameless = baseFrameless && colSpan >= columns && heightPx === null && (override.rowSpan === undefined || rowSpan <= 1);
+    const selfHeaded = base.selfHeaded === true || isCompiledWidgetSelfHeaded(base.widgetRef);
 
     const layerOrigin: CardGridLayerOrigin = baseOrigin === 'user-added'
         ? 'user-added'
@@ -694,13 +1058,15 @@ function applyUnlockedOverride(
     return {
         placementId: base.placementId,
         widgetRef: { ...base.widgetRef },
-        title: base.title,
-        icon: base.icon,
+        title: override.title?.trim() || base.title,
+        icon: override.icon?.trim() || base.icon,
         colSpan,
         rowSpan,
+        heightPx,
         order,
         locked: false,
         frameless,
+        selfHeaded,
         startNewRow,
         config,
         surface: base.surface ?? defaultSurface,
@@ -716,19 +1082,30 @@ function mergePlacementConfig(
     const mergedProps = base?.props || override.props
         ? { ...(base?.props ?? {}), ...(override.props ?? {}) }
         : undefined;
-    return {
+    const merged: CardGridPlacementConfig = {
         ...(base ?? {}),
         ...override,
         ...(mergedProps ? { props: mergedProps } : {}),
     };
+    if (override.inputMappings !== undefined) {
+        if (override.inputMappings.length > 0) {
+            merged.inputMappings = override.inputMappings.map(m => ({ ...m }));
+        } else {
+            delete merged.inputMappings;
+        }
+    }
+    return merged;
 }
 
 function cloneUserOverrides(overrides: CardGridUserOverrides | null | undefined): CardGridUserOverrides {
     const placements = clonePlacementsMap(overrides?.placements);
     const addedPlacements = overrides?.addedPlacements?.map(clonePlacement);
-    return addedPlacements && addedPlacements.length > 0
-        ? { placements, addedPlacements }
-        : { placements };
+    const layoutWidth = IsCardGridLayoutWidth(overrides?.layoutWidth) ? overrides.layoutWidth : undefined;
+    return {
+        placements,
+        ...(addedPlacements && addedPlacements.length > 0 ? { addedPlacements } : {}),
+        ...(layoutWidth ? { layoutWidth } : {}),
+    };
 }
 
 function clonePlacementsMap(
@@ -759,6 +1136,41 @@ function clonePlacementConfig(config: CardGridPlacementConfig): CardGridPlacemen
         ...(config.props ? { props: { ...config.props } } : {}),
         ...(config.inputMappings ? { inputMappings: config.inputMappings.map(m => ({ ...m })) } : {}),
     };
+}
+
+function buildWidgetRefFromPartConfig(
+    partTypeName: string,
+    config: CardGridPlacementConfig,
+    fallbackRef?: CardGridWidgetRef,
+): CardGridWidgetRef {
+    if (IsBuiltInDataViewPartType(partTypeName)) {
+        return { partTypeName };
+    }
+    const compiledClass = typeof config['compiledWidgetClassName'] === 'string' && config['compiledWidgetClassName'].trim()
+        ? config['compiledWidgetClassName'].trim()
+        : (typeof config['driverClass'] === 'string' && config['driverClass'].trim()
+            ? config['driverClass'].trim()
+            : fallbackRef?.compiledWidgetClassName?.trim());
+    if (compiledClass) {
+        return { compiledWidgetClassName: compiledClass };
+    }
+    const componentName = typeof config['componentName'] === 'string' && config['componentName'].trim()
+        ? config['componentName'].trim()
+        : fallbackRef?.componentName?.trim();
+    if (componentName) {
+        const componentNamespace = typeof config['componentNamespace'] === 'string' && config['componentNamespace'].trim()
+            ? config['componentNamespace'].trim()
+            : fallbackRef?.componentNamespace?.trim();
+        const componentVersion = typeof config['componentVersion'] === 'string' && config['componentVersion'].trim()
+            ? config['componentVersion'].trim()
+            : fallbackRef?.componentVersion?.trim();
+        return {
+            componentName,
+            ...(componentNamespace ? { componentNamespace } : {}),
+            ...(componentVersion ? { componentVersion } : {}),
+        };
+    }
+    return fallbackRef ? { ...fallbackRef } : { partTypeName };
 }
 
 function buildWidgetRefFromMetadata(widgetMetadata: WidgetDiscoveryMetadata): CardGridWidgetRef | null {
@@ -928,6 +1340,15 @@ export function ValidateCardGridLayout(
         });
     }
 
+    if (layout.layoutWidth !== undefined && !IsCardGridLayoutWidth(layout.layoutWidth)) {
+        errors.push({
+            Code: 'INVALID_GRID_CONFIG',
+            Layer: 'root',
+            Field: 'cardGrid.layoutWidth',
+            Message: `Unsupported Card Grid layoutWidth "${String(layout.layoutWidth)}". Expected "standard" or "full".`,
+        });
+    }
+
     const rootColumns = normalizePositiveInt(layout.columns, DEFAULT_CARD_GRID_COLUMNS);
 
     if (layout.globalLayout) {
@@ -969,6 +1390,14 @@ function validateLayer(
             Layer: layerName,
             Field: 'columns',
             Message: `Layer "${layerName}" columns must be a positive integer.`,
+        });
+    }
+    if (layer.layoutWidth !== undefined && !IsCardGridLayoutWidth(layer.layoutWidth)) {
+        errors.push({
+            Code: 'INVALID_GRID_CONFIG',
+            Layer: layerName,
+            Field: 'layoutWidth',
+            Message: `Layer "${layerName}" has unsupported layoutWidth "${String(layer.layoutWidth)}". Expected "standard" or "full".`,
         });
     }
     const maxCols = normalizePositiveInt(layer.columns, defaultColumns);
@@ -1037,6 +1466,13 @@ function validatePlacement(
         });
     }
 
+    const partTypeName = typeof placement.config?.type === 'string' && placement.config.type.trim()
+        ? placement.config.type.trim()
+        : (placement.widgetRef?.partTypeName?.trim() || null);
+    if (IsBuiltInDataViewPartType(partTypeName)) {
+        return;
+    }
+
     const hasComponentName = Boolean(placement.widgetRef?.componentName?.trim());
     const hasCompiledClass = Boolean(placement.widgetRef?.compiledWidgetClassName?.trim());
     if (!hasComponentName && !hasCompiledClass) {
@@ -1064,13 +1500,15 @@ function validatePlacement(
     }
 
     const properties = descriptor.Spec?.properties ?? descriptor.CompiledMetadata?.Properties ?? [];
-    validatePlacementProperties(layerName, placement, properties, context.DashboardProperties ?? [], errors);
+    const events = descriptor.Spec?.events ?? descriptor.CompiledMetadata?.Events ?? [];
+    validatePlacementProperties(layerName, placement, properties, events, context.DashboardProperties ?? [], errors);
 }
 
 function validatePlacementProperties(
     layerName: string,
     placement: CardGridPlacement,
     declaredProperties: readonly ComponentProperty[],
+    declaredEvents: readonly ComponentEvent[],
     dashboardProperties: DashboardProperty[],
     errors: CardGridValidationIssue[],
 ): void {
@@ -1085,12 +1523,20 @@ function validatePlacementProperties(
         ServerSet: false,
     }));
 
+    const partEvents: DashboardPartEventInfo[] = declaredEvents.map(event => ({
+        Name: event.name,
+        Values: (event.parameters ?? []).map(p => ({
+            Name: p.name,
+            Type: ComponentTypeToValueType(p.type),
+        })),
+    }));
+
     const mappings = placement.config?.inputMappings ?? [];
     if (mappings.length > 0) {
         const mappingErrors = ValidatePartMappings(
             placement.title || placement.placementId,
             mappings,
-            { Inputs: partInputs, Events: [] },
+            { Inputs: partInputs, Events: partEvents },
             dashboardProperties,
         );
         for (const msg of mappingErrors) {
@@ -1172,9 +1618,12 @@ export async function LoadCardGridUserOverrides(
         if (IsJsonObject(parsed) && IsJsonObject(parsed['placements'])) {
             const placements = extractValidatedOverrides(parsed['placements']);
             const addedPlacements = extractValidatedAddedPlacements(parsed['addedPlacements']);
-            return addedPlacements.length > 0
-                ? { ...placements, addedPlacements }
-                : placements;
+            const layoutWidth = IsCardGridLayoutWidth(parsed['layoutWidth']) ? parsed['layoutWidth'] : undefined;
+            return {
+                ...placements,
+                ...(addedPlacements.length > 0 ? { addedPlacements } : {}),
+                ...(layoutWidth ? { layoutWidth } : {}),
+            };
         }
         return { placements: {} };
     } catch {
@@ -1192,23 +1641,28 @@ function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardG
         const placementId = typeof entry['placementId'] === 'string' ? entry['placementId'].trim() : '';
         if (!placementId || seen.has(placementId)) continue;
         const rawRef = entry['widgetRef'];
-        if (!IsJsonObject(rawRef)) continue;
+        const refObj = IsJsonObject(rawRef) ? rawRef : null;
+        const rawConfig = IsJsonObject(entry['config']) ? entry['config'] : null;
+        const configType = rawConfig && typeof rawConfig['type'] === 'string' ? rawConfig['type'].trim() : '';
+        const partTypeName = (refObj && typeof refObj['partTypeName'] === 'string' ? refObj['partTypeName'].trim() : '')
+            || (IsBuiltInDataViewPartType(configType) ? configType : '');
 
-        const componentName = typeof rawRef['componentName'] === 'string' ? rawRef['componentName'].trim() : '';
-        const compiledWidgetClassName = typeof rawRef['compiledWidgetClassName'] === 'string'
-            ? rawRef['compiledWidgetClassName'].trim()
+        const componentName = refObj && typeof refObj['componentName'] === 'string' ? refObj['componentName'].trim() : '';
+        const compiledWidgetClassName = refObj && typeof refObj['compiledWidgetClassName'] === 'string'
+            ? refObj['compiledWidgetClassName'].trim()
             : '';
-        if (!componentName && !compiledWidgetClassName) continue;
+        if (!componentName && !compiledWidgetClassName && !IsBuiltInDataViewPartType(partTypeName)) continue;
 
         const widgetRef: CardGridWidgetRef = {
             ...(componentName ? { componentName } : {}),
-            ...(typeof rawRef['componentNamespace'] === 'string' && rawRef['componentNamespace'].trim()
-                ? { componentNamespace: rawRef['componentNamespace'].trim() }
+            ...(refObj && typeof refObj['componentNamespace'] === 'string' && refObj['componentNamespace'].trim()
+                ? { componentNamespace: refObj['componentNamespace'].trim() }
                 : {}),
-            ...(typeof rawRef['componentVersion'] === 'string' && rawRef['componentVersion'].trim()
-                ? { componentVersion: rawRef['componentVersion'].trim() }
+            ...(refObj && typeof refObj['componentVersion'] === 'string' && refObj['componentVersion'].trim()
+                ? { componentVersion: refObj['componentVersion'].trim() }
                 : {}),
             ...(compiledWidgetClassName ? { compiledWidgetClassName } : {}),
+            ...(partTypeName ? { partTypeName } : {}),
         };
 
         const rawSurface = entry['surface'];
@@ -1223,6 +1677,9 @@ function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardG
             ? entry['order']
             : results.length + 1;
 
+        const rawHeightPx = typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx'])
+            ? NormalizeCardGridHeightPx(entry['heightPx'])
+            : null;
         seen.add(placementId);
         results.push({
             placementId,
@@ -1231,8 +1688,10 @@ function extractValidatedAddedPlacements(rawAdded: JsonValue | undefined): CardG
             ...(typeof entry['icon'] === 'string' && entry['icon'].trim() ? { icon: entry['icon'].trim() } : {}),
             colSpan,
             rowSpan,
+            ...(rawHeightPx !== null ? { heightPx: rawHeightPx } : {}),
             order,
             locked: false,
+            ...(entry['selfHeaded'] === true ? { selfHeaded: true } : {}),
             ...(entry['startNewRow'] === true ? { startNewRow: true } : {}),
             ...(surface ? { surface } : {}),
             ...(IsJsonObject(entry['config']) ? { config: entry['config'] as CardGridPlacementConfig } : {}),
@@ -1249,8 +1708,15 @@ function extractValidatedOverrides(rawPlacements: JsonObject): CardGridUserOverr
             ? entry['placementId']
             : id;
         const item: CardGridUserPlacementOverride = { placementId };
+        if (typeof entry['title'] === 'string' && entry['title'].trim()) item.title = entry['title'].trim();
+        if (typeof entry['icon'] === 'string' && entry['icon'].trim()) item.icon = entry['icon'].trim();
         if (typeof entry['colSpan'] === 'number') item.colSpan = entry['colSpan'];
         if (typeof entry['rowSpan'] === 'number') item.rowSpan = entry['rowSpan'];
+        if (entry['heightPx'] === null) {
+            item.heightPx = null;
+        } else if (typeof entry['heightPx'] === 'number' && Number.isFinite(entry['heightPx'])) {
+            item.heightPx = entry['heightPx'];
+        }
         if (typeof entry['order'] === 'number') item.order = entry['order'];
         if (typeof entry['startNewRow'] === 'boolean') item.startNewRow = entry['startNewRow'];
         if (typeof entry['hidden'] === 'boolean') item.hidden = entry['hidden'];
@@ -1309,44 +1775,71 @@ export async function ClearCardGridUserOverrides(
 // Direct-Manipulation Canvas Helpers
 // ========================================
 
-/** Standard 12-column resize snap widths (1/3, 1/2, 2/3, Full). */
-export const CARD_GRID_RESIZE_SNAP_SPANS: readonly number[] = [4, 6, 8, 12];
+/** Minimum column span allowed during fluid 12-column resize (quarter-width card). */
+export const CARD_GRID_MIN_COL_SPAN = 3; // Quarter-width minimum (3 of 12 columns) unlocking 3+9, 4+8, 5+7, 6+6, 4+4+4, 3+3+3+3
 
-/** Standard 2D Bento row span snap stops (1x, 2x, 3x rows). */
-export const CARD_GRID_RESIZE_ROW_SPANS: readonly number[] = [1, 2, 3];
+/** Fluid 12-column resize snap widths: every integer column from 3 (1/4) through 12 (Full). */
+export const CARD_GRID_RESIZE_SNAP_SPANS: readonly number[] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
-/** Baseline single-row track height in pixels used for 2D Bento height resize snapping. */
-export const DEFAULT_CARD_GRID_ROW_UNIT_PX = 140;
+/** Fluid micro-row track unit in pixels used for smooth 48px height resize snapping and alignment. */
+export const DEFAULT_CARD_GRID_ROW_UNIT_PX = 48; // 48px fluid micro-row track increment for smooth bento height alignment
+
+/** Minimum explicit card height expressed in 48px micro-row tracks (~144px). */
+export const CARD_GRID_MIN_HEIGHT_ROWS = 3; // 3 x 48px = 144px minimum explicit height so cards fit header and body cleanly
+
+/** Maximum explicit card height expressed in 48px micro-row tracks (~1152px). */
+export const CARD_GRID_MAX_HEIGHT_ROWS = 24; // 24 x 48px = 1152px maximum explicit height preventing runaway tall cards
+
+/** Minimum explicit card height in pixels (3 micro-row tracks). */
+export const MIN_CARD_GRID_HEIGHT_PX = 144; // Minimum explicit card height (3 x 48px micro-row tracks)
+
+/** Maximum explicit card height in pixels (24 micro-row tracks). */
+export const MAX_CARD_GRID_HEIGHT_PX = 1152; // Maximum explicit card height (24 x 48px micro-row tracks)
+
+/** Fluid micro-row snap stops from 3 (144px) through 24 (1152px). */
+export const CARD_GRID_RESIZE_ROW_SPANS: readonly number[] = Array.from(
+    { length: CARD_GRID_MAX_HEIGHT_ROWS - CARD_GRID_MIN_HEIGHT_ROWS + 1 },
+    (_, idx) => CARD_GRID_MIN_HEIGHT_ROWS + idx,
+);
 
 /** Minimum pointer travel (px) from `pointerdown` before activating Card Grid drag-and-drop. */
-export const CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX = 5;
+export const CARD_GRID_DRAG_ACTIVATION_THRESHOLD_PX = 5; // 5px deadzone distinguishing click from drag start
 
 /** Minimum pointer travel (px) after a live CSS `order` swap before allowing a swap back (prevents oscillation). */
-export const CARD_GRID_DRAG_SWAP_HYSTERESIS_PX = 16;
+export const CARD_GRID_DRAG_SWAP_HYSTERESIS_PX = 16; // 16px hysteresis preventing rapid back-and-forth card oscillation
 
 /** Distance from top/bottom edge of scroll container (px) that triggers smooth auto-scroll while dragging. */
-export const CARD_GRID_EDGE_SCROLL_ZONE_PX = 72;
+export const CARD_GRID_EDGE_SCROLL_ZONE_PX = 72; // 72px viewport edge band activating auto-scroll while dragging
+
+/** Maximum inside-card top/bottom lip (px) resolving to a new-row drop on tall cards so hovering the upper body resolves beside. */
+const CARD_GRID_ROW_LIP_MAX_PX = 36; // 36px max top/bottom lip keeps tall cards easy to drop beside
+
+/** Width ratio threshold below which a card is treated as multi-column (allows 9+3 side-by-side rows). */
+const CARD_GRID_MULTI_COL_WIDTH_RATIO = 0.85; // 85% threshold unlocks 9/12 (75%) + 3/12 (25%) side-by-side drops
+
+/** Horizontal edge fraction on full-width cards that triggers beside-drop row splitting (`[12] -> [6, 6]` or `[8, 4]`). */
+const CARD_GRID_FULL_WIDTH_SIDE_ZONE_RATIO = 0.22; // Left/right 22% side bands on full-width cards split the row beside
 
 /**
- * Returns valid snap column spans for the given grid column count.
+ * Returns valid fluid snap column spans for the given grid column count.
+ * On a 12-column grid, returns every integer column from `3` (`1/4`) to `12` (`Full`).
  */
 export function GetCardGridResizeSnapSpans(columns: number = DEFAULT_CARD_GRID_COLUMNS): readonly number[] {
     const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
-    if (safeCols === 12) {
+    if (safeCols === DEFAULT_CARD_GRID_COLUMNS) {
         return CARD_GRID_RESIZE_SNAP_SPANS;
     }
-    const candidates = [
-        Math.max(1, Math.round(safeCols / 3)),
-        Math.max(1, Math.round(safeCols / 2)),
-        Math.max(1, Math.round((safeCols * 2) / 3)),
-        safeCols,
-    ];
-    return [...new Set(candidates)].sort((a, b) => a - b);
+    const minSpan = Math.max(1, Math.round(safeCols / 4));
+    const spans: number[] = [];
+    for (let col = minSpan; col <= safeCols; col++) {
+        spans.push(col);
+    }
+    return spans;
 }
 
 /**
  * Snaps a normalized width ratio (`0..1+`) from a live pointer drag to the nearest
- * tactile column span (`4`, `6`, `8`, `12` on a 12-column grid).
+ * fluid column span (`3..12` on a 12-column grid).
  */
 export function SnapColSpanFromRatio(ratio: number, columns: number = DEFAULT_CARD_GRID_COLUMNS): number {
     const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
@@ -1366,7 +1859,20 @@ export function SnapColSpanFromRatio(ratio: number, columns: number = DEFAULT_CA
 }
 
 /**
- * Steps a placement's `colSpan` one snap stop narrower (`-1`) or wider (`+1`) for keyboard resize accessibility.
+ * Snaps a target pixel width inside a grid of `gridWidthPx` to the nearest fluid column span (`3..12`).
+ */
+export function SnapColSpanFromWidth(
+    targetWidthPx: number,
+    gridWidthPx: number,
+    columns: number = DEFAULT_CARD_GRID_COLUMNS,
+): number {
+    const safeGridWidth = Number.isFinite(gridWidthPx) && gridWidthPx > 0 ? gridWidthPx : 1;
+    const safeTargetWidth = Number.isFinite(targetWidthPx) ? Math.max(0, targetWidthPx) : safeGridWidth;
+    return SnapColSpanFromRatio(safeTargetWidth / safeGridWidth, columns);
+}
+
+/**
+ * Steps a placement's `colSpan` one fluid column narrower (`-1`) or wider (`+1`) for keyboard resize accessibility.
  */
 export function StepColSpanPreset(
     currentColSpan: number,
@@ -1381,32 +1887,89 @@ export function StepColSpanPreset(
 }
 
 /**
- * Snaps a live pointer drag target height in pixels to the nearest 2D Bento row span (`1`, `2`, `3`).
+ * Normalizes an optional explicit card height in pixels to a clamped multiple of `48px`
+ * (`144px`..`1152px`), returning `null` for `Auto` when omitted, null, non-finite, or `<= 0`.
+ */
+export function NormalizeCardGridHeightPx(
+    value: number | null | undefined,
+    rowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX,
+): number | null {
+    if (value == null || !Number.isFinite(value) || value <= 0) {
+        return null;
+    }
+    return SnapHeightPx(value, rowUnitPx);
+}
+
+/**
+ * Snaps a live pointer drag target height in pixels to the nearest `48px` micro-row increment
+ * clamped to `[144px..1152px]` (`CARD_GRID_MIN_HEIGHT_ROWS`..`CARD_GRID_MAX_HEIGHT_ROWS`).
+ */
+export function SnapHeightPx(
+    targetHeightPx: number,
+    rowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX,
+): number {
+    const safeUnit = Number.isFinite(rowUnitPx) && rowUnitPx >= 16 ? Math.round(rowUnitPx) : DEFAULT_CARD_GRID_ROW_UNIT_PX;
+    const minPx = CARD_GRID_MIN_HEIGHT_ROWS * safeUnit;
+    const maxPx = CARD_GRID_MAX_HEIGHT_ROWS * safeUnit;
+    const safeHeight = Number.isFinite(targetHeightPx) ? targetHeightPx : minPx;
+    const snappedRows = Math.min(
+        CARD_GRID_MAX_HEIGHT_ROWS,
+        Math.max(CARD_GRID_MIN_HEIGHT_ROWS, Math.round(safeHeight / safeUnit)),
+    );
+    return Math.min(maxPx, Math.max(minPx, snappedRows * safeUnit));
+}
+
+/**
+ * Steps a card's explicit height one `48px` micro-row shorter (`-1`) or taller (`+1`) for keyboard resize.
+ * When currently `Auto` (`null`), starts from `fallbackCurrentPx` (or `MIN_CARD_GRID_HEIGHT_PX`).
+ */
+export function StepHeightPx(
+    currentHeightPx: number | null,
+    direction: -1 | 1,
+    fallbackCurrentPx?: number,
+    rowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX,
+): number {
+    const safeUnit = Number.isFinite(rowUnitPx) && rowUnitPx >= 16 ? Math.round(rowUnitPx) : DEFAULT_CARD_GRID_ROW_UNIT_PX;
+    const basePx = currentHeightPx !== null
+        ? SnapHeightPx(currentHeightPx, safeUnit)
+        : SnapHeightPx(fallbackCurrentPx ?? CARD_GRID_MIN_HEIGHT_ROWS * safeUnit, safeUnit);
+    return SnapHeightPx(basePx + direction * safeUnit, safeUnit);
+}
+
+/**
+ * Computes the proportional CSS Grid `grid-row: span N` track count for an explicit `heightPx`
+ * on `minmax(48px, auto)` tracks with row gap `gapPx`, guaranteeing `N * rowUnit + (N - 1) * gap <= heightPx`
+ * so explicit-height cards align cleanly with adjacent stacked cards without creating excess dead space.
+ */
+export function ComputeMicroRowSpanFromHeightPx(
+    heightPx: number,
+    gapPx: number = DEFAULT_CARD_GRID_GAP_PX,
+    rowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX,
+): number {
+    const safeUnit = Number.isFinite(rowUnitPx) && rowUnitPx >= 16 ? rowUnitPx : DEFAULT_CARD_GRID_ROW_UNIT_PX;
+    const safeGap = Number.isFinite(gapPx) && gapPx >= 0 ? gapPx : DEFAULT_CARD_GRID_GAP_PX;
+    const safeHeight = Number.isFinite(heightPx) && heightPx > 0 ? heightPx : safeUnit;
+    return Math.max(1, Math.floor((safeHeight + safeGap) / (safeUnit + safeGap)));
+}
+
+/**
+ * Snaps a live pointer drag target height in pixels to the nearest micro-row count (`3..24` at `48px` steps).
  */
 export function SnapRowSpanFromHeight(
     targetHeightPx: number,
     rowUnitPx: number = DEFAULT_CARD_GRID_ROW_UNIT_PX,
-    gapPx: number = DEFAULT_CARD_GRID_GAP_PX,
+    _gapPx: number = DEFAULT_CARD_GRID_GAP_PX,
 ): number {
-    const safeUnit = Number.isFinite(rowUnitPx) && rowUnitPx > 20 ? rowUnitPx : DEFAULT_CARD_GRID_ROW_UNIT_PX;
-    const safeGap = Number.isFinite(gapPx) && gapPx >= 0 ? gapPx : DEFAULT_CARD_GRID_GAP_PX;
-    const safeHeight = Number.isFinite(targetHeightPx) ? Math.max(0, targetHeightPx) : safeUnit;
-
-    let best = CARD_GRID_RESIZE_ROW_SPANS[0];
-    let bestDist = Number.POSITIVE_INFINITY;
-    for (const span of CARD_GRID_RESIZE_ROW_SPANS) {
-        const expectedHeight = span * safeUnit + Math.max(0, span - 1) * safeGap;
-        const dist = Math.abs(safeHeight - expectedHeight);
-        if (dist < bestDist) {
-            bestDist = dist;
-            best = span;
-        }
-    }
-    return best;
+    const safeUnit = Number.isFinite(rowUnitPx) && rowUnitPx >= 16 ? rowUnitPx : DEFAULT_CARD_GRID_ROW_UNIT_PX;
+    const safeHeight = Number.isFinite(targetHeightPx) ? Math.max(0, targetHeightPx) : safeUnit * CARD_GRID_MIN_HEIGHT_ROWS;
+    return Math.min(
+        CARD_GRID_MAX_HEIGHT_ROWS,
+        Math.max(CARD_GRID_MIN_HEIGHT_ROWS, Math.round(safeHeight / safeUnit)),
+    );
 }
 
 /**
- * Steps a placement's `rowSpan` one snap stop shorter (`-1`) or taller (`+1`) within `{1, 2, 3}`
+ * Steps a placement's micro-row height one stop shorter (`-1`) or taller (`+1`) within `[3..24]`
  * for keyboard resize accessibility.
  */
 export function StepRowSpanPreset(currentRowSpan: number, direction: -1 | 1): number {
@@ -1418,37 +1981,46 @@ export function StepRowSpanPreset(currentRowSpan: number, direction: -1 | 1): nu
 }
 
 /**
- * Human-readable fraction label for a snapped column span (`1/3`, `1/2`, `2/3`, `Full`).
+ * Human-readable fraction label for a fluid column span:
+ * standard stops display crisp fractions (`3 → '1/4'`, `4 → '1/3'`, `6 → '1/2'`, `8 → '2/3'`,
+ * `9 → '3/4'`, `12 → 'Full'`), and intermediate stops display `'5/12'`, `'7/12'`, `'10/12'`, `'11/12'`.
  */
 export function FormatColSpanLabel(colSpan: number, columns: number = DEFAULT_CARD_GRID_COLUMNS): string {
     const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
     if (colSpan >= safeCols) return 'Full';
     const ratio = colSpan / safeCols;
-    if (Math.abs(ratio - 1 / 3) < 0.06) return '1/3';
-    if (Math.abs(ratio - 0.5) < 0.06) return '1/2';
-    if (Math.abs(ratio - 2 / 3) < 0.06) return '2/3';
+    if (Math.abs(ratio - 0.25) < 0.02) return '1/4';
+    if (Math.abs(ratio - 1 / 3) < 0.02) return '1/3';
+    if (Math.abs(ratio - 0.5) < 0.02) return '1/2';
+    if (Math.abs(ratio - 2 / 3) < 0.02) return '2/3';
+    if (Math.abs(ratio - 0.75) < 0.02) return '3/4';
     return `${colSpan}/${safeCols}`;
 }
 
 /**
- * Formats 2D Bento dimensions (`colSpan` + `rowSpan`) for badges, resize ghosts, and ARIA labels.
- * - Single-row compact badge: `'1/2'` (or `'1/2 width'` when `includeWidthSuffix` is true)
- * - Multi-row: `'1/2 × 2 rows'`, `'Full × 3 rows'`
- * - When `alwaysShowRows` is true (e.g. during height/corner resize): `'1/2 × 1 row'`
+ * Formats fluid Card Grid dimensions (`colSpan` + `Auto` or explicit `heightPx`) for badges,
+ * live resize ghosts, and ARIA labels:
+ * - Auto height: `'1/3 · Auto'`, `'Full · Auto'`
+ * - Explicit height: `'1/3 · 480px'`, `'3/4 · 384px'`
  */
 export function FormatPlacementDimensionsLabel(
     colSpan: number,
     rowSpan: number,
     columns: number = DEFAULT_CARD_GRID_COLUMNS,
-    options: { includeWidthSuffix?: boolean; alwaysShowRows?: boolean } = {},
+    options: { heightPx?: number | null; includeWidthSuffix?: boolean; alwaysShowRows?: boolean } = {},
 ): string {
     const widthLabel = FormatColSpanLabel(colSpan, columns);
-    const safeRows = Math.max(1, Math.floor(Number.isFinite(rowSpan) ? rowSpan : 1));
-    if (safeRows > 1 || options.alwaysShowRows) {
-        const unit = safeRows === 1 ? 'row' : 'rows';
-        return `${widthLabel} × ${safeRows} ${unit}`;
+    let effectiveHeightPx: number | null = null;
+    if (options.heightPx !== undefined) {
+        effectiveHeightPx = NormalizeCardGridHeightPx(options.heightPx);
+    } else if (Number.isFinite(rowSpan) && rowSpan >= CARD_GRID_MIN_HEIGHT_ROWS) {
+        effectiveHeightPx = SnapHeightPx(rowSpan * DEFAULT_CARD_GRID_ROW_UNIT_PX);
     }
-    return options.includeWidthSuffix ? `${widthLabel} width` : widthLabel;
+
+    if (effectiveHeightPx !== null) {
+        return `${widthLabel} · ${Math.round(effectiveHeightPx)}px`;
+    }
+    return `${widthLabel} · Auto`;
 }
 
 /**
@@ -1562,7 +2134,35 @@ export function ResolveGridDropTargetFromPoint(
         };
     }
 
-    // Pass 3: Pointer is in a gap or beside cards -> nearest sibling rect
+    // Pass 1.5: Pointer is horizontally in empty space beside one or more cards on the same vertical row band.
+    // Prefer the horizontally closest card overlapping clientY over a card on a different row above/below
+    // (otherwise a full-width card directly below a tall narrow card wins Euclidean distance and snaps back to full width).
+    let sameBandBestIdx = -1;
+    let sameBandBestHorizDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < siblings.length; i++) {
+        const r = siblings[i];
+        if (clientY >= r.Top && clientY <= r.Top + r.Height) {
+            const clampedX = Math.min(Math.max(clientX, r.Left), r.Left + r.Width);
+            const horizDist = Math.abs(clientX - clampedX);
+            if (horizDist < sameBandBestHorizDist) {
+                sameBandBestHorizDist = horizDist;
+                sameBandBestIdx = i;
+            }
+        }
+    }
+
+    if (sameBandBestIdx >= 0) {
+        const hit = siblings[sameBandBestIdx];
+        const { Position, RowIntent } = resolveBeforeOrAfterWithIntent(hit, safeContainerWidth, clientX, clientY);
+        return {
+            TargetPlacementId: hit.PlacementId,
+            Position,
+            TargetIndex: Position === 'after' ? sameBandBestIdx + 1 : sameBandBestIdx,
+            RowIntent,
+        };
+    }
+
+    // Pass 3: Pointer is in a gap between rows -> nearest sibling rect
     let nearestIdx = 0;
     let nearestDistSq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < siblings.length; i++) {
@@ -1594,10 +2194,21 @@ function resolveBeforeOrAfterWithIntent(
 ): { Position: 'before' | 'after'; RowIntent: CardGridDropRowIntent } {
     const midX = rect.Left + rect.Width / 2;
     const midY = rect.Top + rect.Height / 2;
-    const isMultiColumnCard = rect.Width < containerWidth * 0.75;
+    const edgeLip = Math.min(rect.Height * 0.18, CARD_GRID_ROW_LIP_MAX_PX);
+    const topEdgeLimit = rect.Top + edgeLip;
+    const bottomEdgeLimit = rect.Top + rect.Height - edgeLip;
+    const isMultiColumnCard = rect.Width < containerWidth * CARD_GRID_MULTI_COL_WIDTH_RATIO;
+
     if (isMultiColumnCard) {
-        const topEdgeLimit = rect.Top + rect.Height * 0.24;
-        const bottomEdgeLimit = rect.Top + rect.Height * 0.76;
+        // Empty side space horizontally outside a sibling card within its vertical bounds ALWAYS resolves 'beside'
+        const withinVertBounds = clientY >= rect.Top && clientY <= rect.Top + rect.Height;
+        if (withinVertBounds && clientX > rect.Left + rect.Width) {
+            return { Position: 'after', RowIntent: 'beside' };
+        }
+        if (withinVertBounds && clientX < rect.Left) {
+            return { Position: 'before', RowIntent: 'beside' };
+        }
+
         if (clientY < topEdgeLimit) {
             return { Position: 'before', RowIntent: 'new-row-before' };
         }
@@ -1606,9 +2217,158 @@ function resolveBeforeOrAfterWithIntent(
         }
         return { Position: clientX < midX ? 'before' : 'after', RowIntent: 'beside' };
     }
+
+    // Full-width card: left 22% / right 22% vertical middle band splits the row beside; center 56% & top/bottom lips stack above/below
+    if (clientY >= topEdgeLimit && clientY <= bottomEdgeLimit) {
+        const sideBand = rect.Width * CARD_GRID_FULL_WIDTH_SIDE_ZONE_RATIO;
+        if (clientX <= rect.Left + sideBand) {
+            return { Position: 'before', RowIntent: 'beside' };
+        }
+        if (clientX >= rect.Left + rect.Width - sideBand) {
+            return { Position: 'after', RowIntent: 'beside' };
+        }
+    }
+
     return clientY < midY
         ? { Position: 'before', RowIntent: 'new-row-before' }
         : { Position: 'after', RowIntent: 'new-row-after' };
+}
+
+/** Minimal placement width/lock descriptor for {@link ComputeRowRebalanceColSpans}. */
+export interface CardGridRowMember {
+    placementId: string;
+    colSpan: number;
+    locked?: boolean;
+}
+
+/** Result of {@link ComputeRowRebalanceColSpans}. */
+export interface CardGridRowRebalanceResult {
+    /** True when the dragged card can join the target row (with or without width rebalancing); false when caller should fall back to a new row. */
+    CanFit: boolean;
+    /** Minimal map of `placementId -> colSpan` changes required so every card stays `>= minColSpan` and the row sums to `<= columns`. */
+    ColSpanOverrides: Record<string, number>;
+}
+
+/**
+ * Pure helper rebalancing column spans when dropping `draggedId` (`draggedColSpan`) `'beside'`
+ * existing `rowMembers` on a `columns`-column grid:
+ * - Step A: If `sum(existing) + draggedColSpan <= columns`, no width changes needed.
+ * - Step B: If `remaining = columns - sum(existing) >= minColSpan`, shrink only `draggedId` to `remaining` (e.g. `[8]` + drop `6` -> `[8, 4]`).
+ * - Step C: If the row is full (`remaining < minColSpan`) and unlocked neighbors can give up space down to `minColSpan`
+ *   (up to 4 cards on a 12-col grid), carve space cleanly across the row (`[12]` + drop `4` -> `[8, 4]`, `[12]` + drop `12` -> `[6, 6]`,
+ *   `[6, 6]` + drop -> `[4, 4, 4]`, `[4, 4, 4]` + drop -> `[3, 3, 3, 3]`). Locked neighbors are preserved untouched.
+ *   Returns `{ CanFit: false, ColSpanOverrides: {} }` when the row cannot fit another card so the caller falls back to a new row.
+ */
+export function ComputeRowRebalanceColSpans(
+    rowMembers: readonly CardGridRowMember[],
+    draggedId: string,
+    draggedColSpan: number,
+    columns: number = DEFAULT_CARD_GRID_COLUMNS,
+    minColSpan: number = CARD_GRID_MIN_COL_SPAN,
+): CardGridRowRebalanceResult {
+    const existing = rowMembers.filter(m => m.placementId !== draggedId);
+    if (existing.length === 0) {
+        return { CanFit: true, ColSpanOverrides: {} };
+    }
+
+    const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
+    const safeMin = Math.max(1, Math.floor(minColSpan));
+    const safeDragged = Math.min(Math.max(safeMin, Math.floor(draggedColSpan)), safeCols);
+    const existingSum = existing.reduce((sum, m) => sum + Math.max(1, Math.floor(m.colSpan)), 0);
+
+    // Step A: Already fits with zero width changes
+    if (existingSum + safeDragged <= safeCols) {
+        return { CanFit: true, ColSpanOverrides: {} };
+    }
+
+    // Step B: Open slot >= minColSpan -> shrink only draggedId to fill remaining width
+    const remaining = safeCols - existingSum;
+    if (remaining >= safeMin) {
+        return {
+            CanFit: true,
+            ColSpanOverrides: remaining !== draggedColSpan ? { [draggedId]: remaining } : {},
+        };
+    }
+
+    // Step C: Row is full (< minColSpan left) -> rebalance unlocked neighbors + draggedId if room permits
+    const lockedSum = existing
+        .filter(m => m.locked === true)
+        .reduce((sum, m) => sum + Math.max(1, Math.floor(m.colSpan)), 0);
+    const unlocked = existing.filter(m => m.locked !== true);
+    const totalFlexCount = unlocked.length + 1;
+    const available = safeCols - lockedSum;
+
+    if (unlocked.length === 0 || available < totalFlexCount * safeMin) {
+        return { CanFit: false, ColSpanOverrides: {} };
+    }
+
+    const overrides: Record<string, number> = {};
+
+    // Clean 2-card split (e.g., [12] + drop 4 -> [8, 4]; [12] + drop 6/12 -> [6, 6])
+    if (unlocked.length === 1) {
+        const neighbor = unlocked[0];
+        const half = Math.floor(available / 2);
+        const draggedNext = safeDragged <= half
+            ? Math.max(safeMin, safeDragged)
+            : Math.max(safeMin, half);
+        const neighborNext = available - draggedNext;
+        if (neighborNext < safeMin) {
+            return { CanFit: false, ColSpanOverrides: {} };
+        }
+        if (neighborNext !== neighbor.colSpan) {
+            overrides[neighbor.placementId] = neighborNext;
+        }
+        if (draggedNext !== draggedColSpan) {
+            overrides[draggedId] = draggedNext;
+        }
+        return { CanFit: true, ColSpanOverrides: overrides };
+    }
+
+    // Multi-card balanced split ([6, 6] + drop -> [4, 4, 4], [8, 4] + drop -> [4, 4, 4], [4, 4, 4] + drop -> [3, 3, 3, 3])
+    const baseWidth = Math.floor(available / totalFlexCount);
+    let remainder = available - baseWidth * totalFlexCount;
+
+    // Distribute any remainder columns to the widest existing unlocked neighbors first for deterministic balance
+    const unlockedByWidth = [...unlocked].sort((a, b) => b.colSpan - a.colSpan || OrdinalCompare(a.placementId, b.placementId));
+    const bonusIds = new Set<string>();
+    for (const member of unlockedByWidth) {
+        if (remainder <= 0) break;
+        bonusIds.add(member.placementId);
+        remainder--;
+    }
+
+    for (const member of unlocked) {
+        const nextWidth = baseWidth + (bonusIds.has(member.placementId) ? 1 : 0);
+        if (nextWidth !== member.colSpan) {
+            overrides[member.placementId] = nextWidth;
+        }
+    }
+    const draggedNext = baseWidth + (remainder > 0 ? remainder : 0);
+    if (draggedNext !== draggedColSpan) {
+        overrides[draggedId] = draggedNext;
+    }
+
+    return { CanFit: true, ColSpanOverrides: overrides };
+}
+
+/**
+ * Convenience single-neighbor wrapper over {@link ComputeRowRebalanceColSpans} for 1-to-1 auto-fit checks.
+ */
+export function ComputeAutoFitColSpanForBesideDrop(
+    targetColSpan: number,
+    draggedColSpan: number,
+    rowIntent: CardGridDropRowIntent,
+    columns: number = DEFAULT_CARD_GRID_COLUMNS,
+): number | null {
+    if (rowIntent !== 'beside') return null;
+    const safeCols = normalizePositiveInt(columns, DEFAULT_CARD_GRID_COLUMNS);
+    const safeTarget = Math.max(1, Math.floor(targetColSpan));
+    const safeDragged = Math.max(1, Math.floor(draggedColSpan));
+    const remaining = safeCols - safeTarget;
+    if (safeTarget + safeDragged > safeCols && remaining >= CARD_GRID_MIN_COL_SPAN) {
+        return remaining;
+    }
+    return null;
 }
 
 /**
@@ -1747,6 +2507,7 @@ export function ApplyCardGridReorderOrder(
     orderedIds: readonly string[],
     userRoleIds?: readonly string[],
     startNewRowOverrides?: Readonly<Record<string, boolean>>,
+    colSpanOverrides?: Readonly<Record<string, number>>,
 ): { Overrides: CardGridUserOverrides; Applied: boolean } {
     let working = cloneUserOverrides(currentOverrides);
     let anyApplied = false;
@@ -1754,10 +2515,13 @@ export function ApplyCardGridReorderOrder(
         const placementId = orderedIds[i];
         const hasRowFlag = startNewRowOverrides !== undefined
             && Object.prototype.hasOwnProperty.call(startNewRowOverrides, placementId);
+        const hasColFit = colSpanOverrides !== undefined
+            && Object.prototype.hasOwnProperty.call(colSpanOverrides, placementId);
         const patch: CardGridUserPlacementOverride = {
             placementId,
             order: i + 1,
             ...(hasRowFlag ? { startNewRow: startNewRowOverrides[placementId] } : {}),
+            ...(hasColFit ? { colSpan: colSpanOverrides[placementId] } : {}),
         };
         const res = ApplyCardGridPlacementOverride(
             config,

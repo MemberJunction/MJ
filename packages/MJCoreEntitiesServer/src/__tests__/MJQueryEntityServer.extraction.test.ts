@@ -116,7 +116,12 @@ vi.mock('../custom/util', () => ({
     EmbedTextLocalHelper: vi.fn().mockResolvedValue({ vector: [1, 2], modelID: 'm' }),
     IsLocalEmbeddingStaleHelper: vi.fn().mockResolvedValue(false),
 }));
-vi.mock('../custom/approvalStamp', () => ({ ApplyApprovalRulesAsync: vi.fn().mockResolvedValue(false), ApprovalRefusalResult: vi.fn() }));
+vi.mock('../custom/approvalStamp', () => ({
+    ApplyApprovalRulesAsync: vi.fn().mockResolvedValue(false),
+    ApprovalRefusalResult: vi.fn(),
+    AssertStoredColumnsPresent: vi.fn(),
+    StoredRowReadUser: <T>(user: T) => user,
+}));
 
 import { MJQueryEntityServer } from '../custom/MJQueryEntityServer.server';
 import { MJQuerySQLEntityServer } from '../custom/MJQuerySQLEntityServer.server';

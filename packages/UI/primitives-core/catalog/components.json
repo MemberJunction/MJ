@@ -670,13 +670,13 @@
         "--mj-metric-bg",
         "--mj-metric-border",
         "--mj-metric-delta-text",
+        "--mj-metric-font-size",
         "--mj-metric-gap",
         "--mj-metric-label-text",
         "--mj-metric-lg-font-size",
         "--mj-metric-min-height",
         "--mj-metric-sm-font-size",
         "--mj-metric-text",
-        "--mj-metric-value-size",
         "--mj-metric-xs-font-size"
       ],
       "tagName": "mj-metric"
@@ -1833,6 +1833,13 @@
     },
     {
       "component": "metric",
+      "description": "Metric value font size override",
+      "fallsBackTo": "--mj-text-2xl",
+      "name": "--mj-metric-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
       "description": "Metric internal stack gap",
       "fallsBackTo": "--mj-space-1",
       "name": "--mj-metric-gap",
@@ -1871,13 +1878,6 @@
       "description": "Metric primary value color",
       "fallsBackTo": "--mj-text-primary",
       "name": "--mj-metric-text",
-      "tier": "component"
-    },
-    {
-      "component": "metric",
-      "description": "Metric value font size override",
-      "fallsBackTo": "--mj-text-2xl",
-      "name": "--mj-metric-value-size",
       "tier": "component"
     },
     {
