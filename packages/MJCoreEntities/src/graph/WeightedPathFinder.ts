@@ -252,6 +252,11 @@ export interface WeightedPathSearchInput {
     GetEdgesForFrontier: (frontier: GraphNodeRef[]) => Promise<GraphEdgeView[]>;
     /** Batched visibility resolver (applies caller + audience permissions, AsOfDate, and D45 active-only entities). */
     ResolveVisibleNodes: (candidates: GraphNodeRef[]) => Promise<Map<string, GraphNodeView>>;
+    /**
+     * Optional loader returning approved `Supersedes` / `PreferredOver` edges targeting any of the
+     * discovered visible nodes regardless of traversal direction or depth (Finding 319).
+     */
+    LoadDisfavorEdges?: (nodeRefs: readonly GraphNodeRef[]) => Promise<readonly GraphEdgeView[]>;
 }
 
 /** Detailed outcome of {@link FindWeightedPathsDetailed}, surfacing `MaxNodes` budget truncation (Finding 273). */
@@ -487,10 +492,26 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
     }
 
     // Identify disfavored/superseded target nodes from approved Preferred Over / Supersedes edges.
+    // Finding 319: also pre-load incoming Supersedes/PreferredOver edges for all discovered visible
+    // nodes regardless of traversal direction or depth so tier 1 vs tier 2 labelling is deterministic.
     const disfavoredNodeKeys = new Set<string>();
-    for (const edge of edgesById.values()) {
+    const recordDisfavorEdge = (edge: GraphEdgeView): void => {
         if (edge.Status === 'Approved' && DISFAVOR_TARGET_EDGE_TYPES.has(NormalizeGraphEdgeTypeName(edge.TypeName))) {
             disfavoredNodeKeys.add(input.NodeKey(edge.Target));
+        }
+    };
+    for (const edge of edgesById.values()) {
+        recordDisfavorEdge(edge);
+    }
+    if (input.LoadDisfavorEdges && visibleByKey.size > 0) {
+        const visibleRefs: GraphNodeRef[] = Array.from(visibleByKey.values()).map((v) => ({
+            EntityName: v.EntityName,
+            EntityID: v.EntityID,
+            RecordID: v.RecordID,
+        }));
+        const extraDisfavorEdges = await input.LoadDisfavorEdges(visibleRefs);
+        for (const edge of extraDisfavorEdges) {
+            recordDisfavorEdge(edge);
         }
     }
 

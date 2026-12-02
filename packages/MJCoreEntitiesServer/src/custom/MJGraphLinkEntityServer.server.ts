@@ -22,6 +22,8 @@ import {
     MJGraphLinkEntity,
     NeutralGraphNodeLabel,
 } from '@memberjunction/core-entities';
+import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
+import { HasDirectUserGraphDeny, IsGraphOwnerUser } from './graphPermissionGuard';
 import { IsGraphLinkMetadataProvider } from './graphRlsCacheInvalidation';
 export { IsGraphLinkMetadataProvider };
 
@@ -145,9 +147,15 @@ async function defaultCheckGraphPermission(
     action: PermissionAction,
     provider?: IMetadataProvider,
 ): Promise<boolean> {
-    const permProvider = new GraphPermissionProvider();
-    const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
-    return res.Allowed;
+    try {
+        const permProvider = new GraphPermissionProvider();
+        const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
+        return res.Allowed;
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`MJGraphLinkEntityServer: graph permission check failed closed for user '${user.ID}' on graph '${graphId}' (${action}): ${msg}`);
+        return false;
+    }
 }
 
 /** Callback verifying that the linked target record exists and is readable by `user`. */
@@ -243,10 +251,10 @@ async function defaultCheckLinkedRecordReadable(
         if (visible.size === 0) {
             return false;
         }
-        // Also refuse when the node policy redacted the target (neutral label + null description)
-        // so redacted records cannot be linked either (Finding 336).
+        // Also refuse when the node policy redacted the target (neutral label) so redacted records
+        // cannot be linked regardless of whether Description is null or non-null (Finding 336 / Wave 2 Review 18 note #2).
         for (const view of visible.values()) {
-            if (view.Description === null && view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID)) {
+            if (view.Label === NeutralGraphNodeLabel(view.EntityName, view.RecordID)) {
                 return false;
             }
         }
@@ -339,7 +347,28 @@ export async function EvaluateGraphLinkWriteAccess(
     if (nonEmptyGraphIds.length === 0) {
         return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
     }
+    if (IsGraphOwnerUser(user)) {
+        return { Allowed: true };
+    }
     if (IsGraphLinkAdminUser(user)) {
+        // A26 / Finding 362: only Owner is exempt from explicit user-direct 'None' denies.
+        if (provider && checkPermission === defaultCheckGraphPermission) {
+            const checkedAdmin = new UUIDSet();
+            for (const graphId of nonEmptyGraphIds) {
+                if (checkedAdmin.Has(graphId)) {
+                    continue;
+                }
+                checkedAdmin.Add(graphId);
+                try {
+                    if (await HasDirectUserGraphDeny(user, graphId, provider)) {
+                        return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
+                    }
+                } catch (err: unknown) {
+                    LogError(`EvaluateGraphLinkWriteAccess direct-deny check failed for user '${user.ID}': ${err instanceof Error ? err.message : String(err)}`);
+                    return { Allowed: false, Reason: GRAPH_LINK_ACCESS_DENIED_MESSAGE };
+                }
+            }
+        }
         return { Allowed: true };
     }
 
@@ -414,6 +443,18 @@ export class MJGraphLinkEntityServer extends MJGraphLinkEntity {
             result.Success = false;
             return result;
         }
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            result.Errors.push(
+                new ValidationErrorInfo(
+                    'GraphID',
+                    'GraphID on MJ: Graph Links cannot be bound via transaction variables.',
+                    this.GraphID,
+                    ValidationErrorType.Failure,
+                ),
+            );
+            result.Success = false;
+            return result;
+        }
         const errors = ValidateGraphLinkInvariants(
             {
                 GraphID: this.GraphID,
@@ -432,6 +473,9 @@ export class MJGraphLinkEntityServer extends MJGraphLinkEntity {
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         const opType: BaseEntityResult['Type'] = this.IsSaved ? 'update' : 'create';
+        if (IsSetByTransactionVariable(this, ['GraphID'])) {
+            return this.refuseOperation(opType, 'GraphID on MJ: Graph Links cannot be bound via transaction variables.');
+        }
         const provider = this.resolveMetadataProvider();
         if (!provider) {
             return this.refuseOperation(opType, GRAPH_LINK_ACCESS_DENIED_MESSAGE);

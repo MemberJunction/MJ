@@ -722,12 +722,19 @@ describe('MJGraphConceptEntityServer.ValidateAsync & Delete', () => {
             expect((await curatorWithVar.ValidateAsync()).Success).toBe(true);
         }
 
-        // Creating a Proposed concept whose GraphID/ParentID comes from a TransactionVariable remains allowed
-        const newProposedWithFkVar = makeConcept('Proposed', staff);
-        asInternal(newProposedWithFkVar).TransactionGroup = {
-            Variables: [{ EntityObject: newProposedWithFkVar, Type: 'Use', FieldName: 'GraphID' }],
+        // Creating a Proposed concept whose non-GraphID FK (ParentID) comes from a TransactionVariable remains allowed,
+        // while binding GraphID via a TransactionVariable is refused (Finding 361).
+        const newProposedWithParentVar = makeConcept('Proposed', staff);
+        asInternal(newProposedWithParentVar).TransactionGroup = {
+            Variables: [{ EntityObject: newProposedWithParentVar, Type: 'Use', FieldName: 'ParentID' }],
         };
-        expect((await newProposedWithFkVar.ValidateAsync()).Success).toBe(true);
+        expect((await newProposedWithParentVar.ValidateAsync()).Success).toBe(true);
+
+        const newProposedWithGraphIdVar = makeConcept('Proposed', staff);
+        asInternal(newProposedWithGraphIdVar).TransactionGroup = {
+            Variables: [{ EntityObject: newProposedWithGraphIdVar, Type: 'Use', FieldName: 'GraphID' }],
+        };
+        expect((await newProposedWithGraphIdVar.ValidateAsync()).Success).toBe(false);
 
         // Updating an Approved or Provisional concept via a TransactionVariable on any governed column (including a new one) is gated
         for (const fieldName of ['Description', 'Origin', 'HypotheticalNewColumn'] as const) {

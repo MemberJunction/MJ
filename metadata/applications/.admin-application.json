@@ -72,12 +72,20 @@
             "type": "widget",
             "driverClass": "SystemHealthWidget",
             "defaultColSpan": 6,
-            "supportedSurfaces": ["home", "dashboard", "tray"],
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "tray"
+            ],
             "selfHeaded": false
           }
         },
         "primaryKey": {
           "ID": "C50246D3-9026-4F57-B0FD-39F717B33C7A"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.174Z",
+          "checksum": "bd5ee72083d694ba088372ca7053f6e8c6429242768c88ec521cd1cca8c2b3ef"
         }
       }
     ]
