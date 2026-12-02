@@ -6828,6 +6828,7 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
 - 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.
 - 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
 - 2026-12-02 — merged origin/next @437fb5aebe (#7114, explorer-core header app buttons; no migration, no conflict). Next: push.
+- 2026-12-02 — owner demo in MJExplorer (claudefp, W1 renewal): the Agent Requests inbox answers the plan card as `Responded` + `ResponseData.decision`, which `BuildApprovalResolver` (rule 2) and `BuildApprovalClaims.HeldApproval` refused (only `Approved`), so no UI approval could build. Fixed PS-side: `PlanApprovalAnswer.IsApproval` (Approved, or Responded + decision approve); tests red first (resolver 5, helper 10, HeldApproval 3). PS Engine 2459/2459. Re-run in the UI: approve → claim `built` → pipeline B8D1F15E… → model A56CDA17… (holdout log-loss 0.477, gate keep-simple-baseline).
 
 ## 12. Refresh log (append-only)
 

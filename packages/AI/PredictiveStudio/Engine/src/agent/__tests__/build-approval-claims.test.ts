@@ -166,3 +166,32 @@ describe('attack 17: every other writer of a claim row is refused by the guard',
     expect(BuildApprovalClaims.CheckDelete(other)).toBe(true);
   });
 });
+
+describe('HeldApproval: the builder re-reads the claim and its request\'s answer', () => {
+  const CLAIM = 'CL000000-0000-4000-8000-000000000001';
+  const PARENT = 'B1000000-0000-4000-8000-000000000001';
+  const REQ = 'D1000000-0000-4000-8000-000000000001';
+  const PERSON = 'E1000000-0000-4000-8000-000000000001';
+  const respondedAt = new Date('2026-12-02T19:20:00Z');
+
+  /** A provider whose claim and request load as given; request fields are the answer under test. */
+  function providerWith(request: { Status: string; ResponseData: string | null }): IMetadataProvider {
+    const claim = { Load: async () => true, Outcome: 'claimed', ClaimingAgentRunID: PARENT, PlanHash: 'H1', AgentRequestID: REQ, ClaimedAt: respondedAt };
+    const req = { Load: async () => true, ResponseByUserID: PERSON, RespondedAt: respondedAt, ...request };
+    return {
+      GetEntityObject: async (name: string) => (name === 'MJ: AI Agent Requests' ? req : claim),
+    } as unknown as IMetadataProvider;
+  }
+  const held = (p: IMetadataProvider) => BuildApprovalClaims.HeldApproval(CLAIM, PARENT, 'H1', 'P1', p, user);
+
+  it('an Approved request → the approval', async () => {
+    expect(await held(providerWith({ Status: 'Approved', ResponseData: null }))).toMatchObject({ requestId: REQ, approvedBy: { kind: 'human', userId: PERSON } });
+  });
+  it('the Agent Requests inbox answer (Responded, decision approve) → the approval', async () => {
+    const p = providerWith({ Status: 'Responded', ResponseData: JSON.stringify({ plan: 'x', decision: 'approve' }) });
+    expect(await held(p)).toMatchObject({ requestId: REQ, planHash: 'H1' });
+  });
+  it('Responded with decision reject → null', async () => {
+    expect(await held(providerWith({ Status: 'Responded', ResponseData: JSON.stringify({ decision: 'reject' }) }))).toBeNull();
+  });
+});

@@ -9,7 +9,9 @@
  *  1. created by the session's own orchestrator Plan step (the request's `OriginatingAgentRunID` is a session run of this
  *     agent, its `OriginatingAgentRunStepID` that run's `Plan Presented for Approval` step, and it is that step's first
  *     request) — `not-agent-created`;
- *  2. created `Requested` with no responder and answered by a separate save (`MJ: Record Changes`) — `not-two-step`;
+ *  2. created `Requested` with no responder and answered by a separate save (`MJ: Record Changes`) that approves it —
+ *     `Approved`, or `Responded` with the plan card's `decision: approve` (the Agent Requests inbox's answer,
+ *     {@link PlanApprovalAnswer}); a request that is neither is `not-approved`, one approved without such a save `not-two-step`;
  *  3. the answering save is the session person's own (`ResponseByUserID` = `RequestForUserID` = the run's user = the Record
  *     Change's user, not the MJ system user) — `not-human`. `ResponseSource` is never read;
  *  4. that person may create `MJ: ML Training Pipelines` and `MJ: ML Models` rows — `responder-not-permitted`;
@@ -35,6 +37,7 @@ import { JsonParse, type BuildApproval, type BuildApprovalPermissionEntity, type
 
 import { PreSaveHookRegistration } from '../registry/pre-save-hook-registration';
 import { BuildApprovalClaims } from './build-approval-claims';
+import { PlanApprovalAnswer } from './plan-approval-answer';
 import type { AgentBuildApprovalRefusal } from './control-path';
 
 /** The run columns the session walk reads. */
@@ -74,6 +77,8 @@ export class BuildApprovalResolver {
   public static readonly PERMISSION_ENTITIES: readonly BuildApprovalPermissionEntity[] = ['MJ: ML Training Pipelines', 'MJ: ML Models'];
   /** The statuses that answer a request. */
   private static readonly answeredStatuses: readonly MJAIAgentRequestEntity['Status'][] = ['Approved', 'Rejected', 'Responded'];
+  /** The statuses an approving answer leaves the request in ({@link PlanApprovalAnswer}). */
+  private static readonly approvingStatuses: readonly MJAIAgentRequestEntity['Status'][] = ['Approved', 'Responded'];
 
   /**
    * The approval the session holds for the plan whose hash is `planHash` (the current payload's), or why it holds none.
@@ -87,9 +92,9 @@ export class BuildApprovalResolver {
     if (!request) return { kind: 'no-request' };
     const evidence = await BuildApprovalResolver.evidenceFor(request, provider, contextUser);
     if (!BuildApprovalResolver.CreatedByOrchestratorRun(request, requests, session, evidence.Step, run)) return { kind: 'not-agent-created', requestId: request.ID };
-    if (request.Status !== 'Approved') return { kind: 'not-approved', status: request.Status };
+    if (!BuildApprovalResolver.approvingStatuses.includes(request.Status)) return { kind: 'not-approved', status: request.Status };
     const answer = BuildApprovalResolver.AnsweredInSeparateSave(evidence.Changes);
-    if (!answer) return { kind: 'not-two-step', requestId: request.ID };
+    if (!answer) return request.Status === 'Approved' ? { kind: 'not-two-step', requestId: request.ID } : { kind: 'not-approved', status: request.Status };
     const notHuman = BuildApprovalResolver.ResponderIsSessionPerson(answer, request, run);
     if (notHuman !== null) return { kind: 'not-human', userId: notHuman };
     const responder = UserCache.Instance.UserByID(answer.UserID);
@@ -166,21 +171,22 @@ export class BuildApprovalResolver {
 
   /**
    * Rule 2: the request's Record Changes open with a create of a `Requested` row with no responder, and a later update
-   * moved it to `Approved`. Returns the newest such update (the answering save), or null.
+   * moved it to an approving answer ({@link PlanApprovalAnswer.IsApproval}). Returns the newest such update (the answering
+   * save), or null.
    */
   protected static AnsweredInSeparateSave(changes: readonly RequestChangeRow[]): AnsweringSave | null {
     const ordered = [...changes].sort((a, b) => new Date(a.ChangedAt).getTime() - new Date(b.ChangedAt).getTime());
     const create = ordered[0];
     const created = create ? BuildApprovalResolver.rowOf(create) : null;
     if (!create || create.Type !== 'Create' || !created || created.Status !== 'Requested' || created.ResponseByUserID) return null;
-    let status = 'Requested';
+    let approved = false;
     let answer: AnsweringSave | null = null;
     for (const change of ordered.slice(1)) {
       const row = BuildApprovalResolver.rowOf(change);
       if (!row || change.Type !== 'Update') continue;
-      const next = JsonParse.JsonString(row, 'Status') ?? status;
-      if (next === 'Approved' && status !== 'Approved') answer = { UserID: change.UserID, Row: row, ChangedAt: change.ChangedAt };
-      status = next;
+      const approves = PlanApprovalAnswer.IsApproval(JsonParse.JsonString(row, 'Status'), JsonParse.JsonString(row, 'ResponseData'));
+      if (approves && !approved) answer = { UserID: change.UserID, Row: row, ChangedAt: change.ChangedAt };
+      approved = approves;
     }
     return answer;
   }

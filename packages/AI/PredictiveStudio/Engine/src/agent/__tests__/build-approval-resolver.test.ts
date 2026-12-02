@@ -136,10 +136,40 @@ describe('attack 1 (rule 1): a row the client created is refused', () => {
   });
 });
 
-describe('the request must be Approved', () => {
-  it.each(['Requested', 'Rejected', 'Responded', 'Canceled', 'Expired'] as const)('%s → not-approved', async (status) => {
+describe('the request must be approved', () => {
+  it.each(['Requested', 'Rejected', 'Canceled', 'Expired'] as const)('%s → not-approved', async (status) => {
     db['MJ: AI Agent Requests'][0].Status = status;
     expect(await resolve()).toEqual({ kind: 'not-approved', status });
+  });
+});
+
+describe('the Agent Requests inbox answers the plan card as Responded, with the decision in ResponseData', () => {
+  /** The answer the inbox saves: Status Responded, the card's fields in ResponseData. */
+  function inboxAnswer(responseData: object): void {
+    const answered: Row = { ...APPROVED, Status: 'Responded', ResponseData: JSON.stringify(responseData) };
+    db['MJ: AI Agent Requests'][0] = { ...db['MJ: AI Agent Requests'][0], Status: 'Responded', ResponseData: answered.ResponseData };
+    db['MJ: Record Changes'][1] = change('Update', PERSON, answered, '2026-11-26T09:05:00Z');
+  }
+  it('Responded with decision approve → the BuildApproval', async () => {
+    inboxAnswer({ plan: PLAN_TEXT, decision: 'approve' });
+    expect(await resolve()).toMatchObject({ requestId: Q1, planHash: HASH, approvedBy: { kind: 'human', userId: PERSON } });
+  });
+  it('Responded with decision reject → not-approved', async () => {
+    inboxAnswer({ plan: PLAN_TEXT, decision: 'reject', reason: 'no' });
+    expect(await resolve()).toEqual({ kind: 'not-approved', status: 'Responded' });
+  });
+  it('Responded with no decision → not-approved', async () => {
+    inboxAnswer({ plan: PLAN_TEXT });
+    expect(await resolve()).toEqual({ kind: 'not-approved', status: 'Responded' });
+  });
+  it('Responded approve with an edited plan → plan-edited', async () => {
+    inboxAnswer({ plan: `${PLAN_TEXT}\nand also Salary`, decision: 'approve' });
+    expect(await resolve()).toEqual({ kind: 'plan-edited', requestId: Q1 });
+  });
+  it('Responded approve saved by another person → not-human', async () => {
+    inboxAnswer({ plan: PLAN_TEXT, decision: 'approve' });
+    db['MJ: Record Changes'][1] = change('Update', OTHER, { ...APPROVED, Status: 'Responded', ResponseByUserID: OTHER, ResponseData: JSON.stringify({ plan: PLAN_TEXT, decision: 'approve' }) }, '2026-11-26T09:05:00Z');
+    expect(await resolve()).toEqual({ kind: 'not-human', userId: OTHER });
   });
 });
 

@@ -20,6 +20,7 @@ import type { BuildApproval } from '@memberjunction/predictive-studio-core';
 
 import { PreSaveHookRegistration } from '../registry/pre-save-hook-registration';
 import { BuildApprovalClaimWriteAuthorisations } from './build-approval-claim-write-authorisations';
+import { PlanApprovalAnswer } from './plan-approval-answer';
 
 /** A claim taken, or the claim that already consumed the approval. */
 export type BuildApprovalClaimResult =
@@ -106,7 +107,7 @@ export class BuildApprovalClaims {
     if (!(await claim.Load(claimId))) return null;
     if (claim.Outcome !== 'claimed' || !UUIDsEqual(claim.ClaimingAgentRunID, parentRunId) || claim.PlanHash !== planHash) return null;
     const request = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
-    if (!(await request.Load(claim.AgentRequestID)) || !request.ResponseByUserID || request.Status !== 'Approved') return null;
+    if (!(await request.Load(claim.AgentRequestID)) || !request.ResponseByUserID || !PlanApprovalAnswer.IsApproval(request.Status, request.ResponseData)) return null;
     return {
       planId, planHash: claim.PlanHash, approvedBy: { kind: 'human', userId: request.ResponseByUserID },
       conversationDetailId: null, approvedAt: (request.RespondedAt ?? claim.ClaimedAt).toISOString(), requestId: claim.AgentRequestID,
