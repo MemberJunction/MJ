@@ -2093,3 +2093,63 @@ describe("live avatars: the mint says whether the avatar shows, and why not", ()
         expect(developer.SupportsAvatarOutput('gemini-3.1-flash-live-preview')).toBe(false);
     });
 });
+
+/* ------------------------------------------------------------------ */
+/*  Gemini 4 Live: legality that depends on the thinking level         */
+/*                                                                    */
+/*  Probed live 2026-12-02: BLOCKING + thinkingLevel HIGH closes the   */
+/*  setup with 1007; above minimal the server marks idle with          */
+/*  interactionStatus, and its first turnComplete is not idle.         */
+/* ------------------------------------------------------------------ */
+describe('Gemini 4 Live: the session follows its thinking level', () => {
+    const lookup = { Name: 'lookup', Description: 'Look something up', ParametersSchema: { type: 'object' } };
+    const behaviorsOf = (config: LiveConnectConfig): unknown[] =>
+        (config.tools ?? []).flatMap((group) => ('functionDeclarations' in group ? (group.functionDeclarations ?? []).map((fn) => fn.behavior) : []));
+
+    beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    it('sends the configured thinking level, forces NON_BLOCKING above minimal, and mints interactionStatus', () => {
+        const driver = new PactProbe('k');
+        const config = driver.Config(makeParams({ Model: 'gemini-4-live', Tools: [lookup], Config: { reasoning: { Level: 'high' }, toolBehavior: 'BLOCKING' } }));
+        expect(config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+        expect(behaviorsOf(config)).toEqual(['NON_BLOCKING']);
+        expect(driver.Pact('gemini-4-live', config)).toMatchObject({ idleSignal: 'interactionStatus', supportsBlocking: false, supportsScheduling: false });
+    });
+
+    it('at the default thinking level keeps BLOCKING and turnComplete, as 3.8 Live did', () => {
+        const driver = new PactProbe('k');
+        const config = driver.Config(makeParams({ Model: 'gemini-4-live', Tools: [lookup], Config: { toolBehavior: 'BLOCKING' } }));
+        expect(config.thinkingConfig).toBeUndefined();
+        expect(behaviorsOf(config)).toEqual(['BLOCKING']);
+        expect(driver.Pact('gemini-4-live', config)).toMatchObject({ idleSignal: 'turnComplete', supportsBlocking: true, supportsInboundVideo: true });
+    });
+
+    it('a server-bridged session reports asynchronous reasoning when it thinks above minimal', async () => {
+        const deep = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'low' } } }));
+        const shallow = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: 'gemini-4-live' }));
+        expect(deep.Capabilities?.SupportsAsynchronousReasoning).toBe(true);
+        expect(shallow.Capabilities?.SupportsAsynchronousReasoning).toBe(false);
+    });
+});
+
+describe('keys no current Live model accepts never reach Google', () => {
+    beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    it('drops enableAffectiveDialog for a model the profile table does not know', async () => {
+        const d = new TestGeminiRealtime('k');
+        await d.StartSession(makeParams({ Model: 'gemini-9-live', Config: { enableAffectiveDialog: true } }));
+        expect((d.LastConnectArgs?.Config as LiveConnectConfig).enableAffectiveDialog).toBeUndefined();
+    });
+
+    it('drops proactiveAudio:false on every model: a no-op where proactive audio is opt-in, a 1007 where it is always on', async () => {
+        for (const model of ['gemini-3.1-flash-live-preview', 'gemini-9-live']) {
+            const d = new TestGeminiRealtime('k');
+            await d.StartSession(makeParams({ Model: model, Config: { proactivity: { proactiveAudio: false } } }));
+            expect((d.LastConnectArgs?.Config as LiveConnectConfig).proactivity).toBeUndefined();
+        }
+    });
+});

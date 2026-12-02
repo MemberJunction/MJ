@@ -326,12 +326,14 @@ export class GeminiRealtime extends BaseRealtimeModel {
      * provider's frames and the MemberJunction realtime contract.
      */
     public async StartSession(params: RealtimeSessionParams): Promise<IRealtimeSession> {
-        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint);
+        const config = this.BuildConnectConfig(this.withoutAvatarOnServer(params));
+        // Resolved from the built config: on a model with deep-thinking facts, the thinking level it sends decides tool
+        // legality and the idle signal.
+        const profile = ResolveGeminiLiveProfile(params.Model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         const session = new GeminiRealtimeSession(profile, RealtimeDriverFactsOf(this), this);
         session.SetConnectTimeTools(params.Tools ?? []);
         session.SetZeroDataRetention(params.ZeroDataRetention === true);
         session.ApplySessionTimingConfig(AsConfigRecord(params.Config));
-        const config = this.BuildConnectConfig(this.withoutAvatarOnServer(params));
         session.SetContextWindowCompressionEnabled(GeminiRealtime.hasContextWindowCompression(config));
         session.SetAvatar(this.serverAvatarStatus(params, config), profile.AvatarOutputEncoding);
         // Meeting mode (auto activity detection disabled) → the session must drive turns manually.
@@ -482,7 +484,8 @@ export class GeminiRealtime extends BaseRealtimeModel {
      *   go through MJAPI's relay, which writes the setup, passes a smaller one.
      */
     protected SessionPactFor(model: string, config: LiveConnectConfig, browserConfig: LiveConnectConfig = config): JSONObject {
-        const profile = ResolveGeminiLiveProfile(model, this.Endpoint);
+        // The idle signal and tool facts follow the thinking level the session sends (deep thinking on gemini-4-live).
+        const profile = ResolveGeminiLiveProfile(model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         return JSON.parse(
             JSON.stringify({
                 model,
@@ -1122,11 +1125,19 @@ export class GeminiRealtime extends BaseRealtimeModel {
             );
         }
 
-        // C2 — proactive audio is permanently ON; `proactiveAudio: false` is an error, not a default.
-        if (profile.ProactiveAudioAlwaysOn && config.proactivity?.proactiveAudio === false) {
-            delete config.proactivity;
+        // C2 — `proactiveAudio: false` is never sent. Where proactive audio is opt-in (the 3.1 preview) false is already
+        // the default, and where it is permanently on (3.8 and later) Google closes the setup with 1007, so it changes
+        // nothing on any model and a model this table does not know is safe too.
+        if (config.proactivity?.proactiveAudio === false) {
+            const rest = { ...config.proactivity };
+            delete rest.proactiveAudio;
+            if (Object.keys(rest).length > 0) {
+                config.proactivity = rest;
+            } else {
+                delete config.proactivity;
+            }
             console.warn(
-                `[GeminiRealtime] Dropped \`proactivity.proactiveAudio: false\` for ${params.Model}: proactive audio is permanently enabled on this model and disabling it returns an error.`
+                `[GeminiRealtime] Dropped \`proactivity.proactiveAudio: false\` for ${params.Model}: proactive audio is off by default where it is optional, and disabling it returns an error where it is always on.`
             );
         }
 
@@ -1153,14 +1164,15 @@ export class GeminiRealtime extends BaseRealtimeModel {
         GeminiRealtime.applyTurnCoverage(config, coverageSetting, profile, params.Model);
         GeminiRealtime.applyActivityDetection(config, turnSettings, params.Model);
 
-        // C5 / C5a / C5b — state behavior on every declaration, whatever its origin.
-        // Drops the !SupportsBlockingExecution gate so 3.8-live bag tools are stated too.
+        // C5 / C5a / C5b — state behavior on every declaration, whatever its origin, at the thinking level the
+        // session sends: gemini-4-live refuses BLOCKING above minimal thinking (1007) and accepts it at minimal.
+        const toolProfile = ResolveGeminiLiveProfile(params.Model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
         if (config.tools) {
             for (const toolGroup of config.tools) {
                 if ('functionDeclarations' in toolGroup && toolGroup.functionDeclarations) {
                     for (const fn of toolGroup.functionDeclarations) {
                         const rawBehavior = fn.behavior ? String(fn.behavior).trim().toUpperCase() : undefined;
-                        if (!profile.Tooling.SupportsBlockingExecution) {
+                        if (!toolProfile.Tooling.SupportsBlockingExecution) {
                             if (rawBehavior === Behavior.BLOCKING || rawBehavior === 'BLOCKING') {
                                 console.warn(
                                     `[GeminiRealtime] Forcing \`behavior: NON_BLOCKING\` for tool "${fn.name}" on ${params.Model}: ` +
@@ -1274,6 +1286,25 @@ export class GeminiRealtime extends BaseRealtimeModel {
         }
         const trimmed = value.trim();
         return trimmed.length > 0 ? trimmed : undefined;
+    }
+
+    /**
+     * The thinking level a connect config sends, in MJ's lowercase form, or `undefined` when it sends none (Google's
+     * default, minimal). A wire value MJ has no name for reads as none.
+     */
+    public static ThinkingLevelOf(config: LiveConnectConfig): GeminiThinkingLevel | undefined {
+        switch (config.thinkingConfig?.thinkingLevel) {
+            case ThinkingLevel.MINIMAL:
+                return 'minimal';
+            case ThinkingLevel.LOW:
+                return 'low';
+            case ThinkingLevel.MEDIUM:
+                return 'medium';
+            case ThinkingLevel.HIGH:
+                return 'high';
+            default:
+                return undefined;
+        }
     }
 
     /** Maps MJ's lowercase thinking level onto the SDK's uppercase {@link ThinkingLevel} enum. */
