@@ -11,6 +11,7 @@ import {
 import {
     ComputeEdgePhysicalCost,
     DefaultGraphNodeKey,
+    DescribePathWithAnnotations,
     DescribePathsWithAnnotations,
     ExtractReferenceAccess,
     FindWeightedPaths,
@@ -23,6 +24,12 @@ import {
     SEMANTIC_TIER_ENDORSED,
     SEMANTIC_TIER_SCHEMA,
 } from '../../graph/WeightedPathFinder';
+import {
+    ClampGraphMaxNodes,
+    ClampWeightedPathMaxNodes,
+    GRAPH_MAX_NODES,
+    GRAPH_MAX_WEIGHTED_PATH_NODES,
+} from '../../graph/GraphEngine';
 import type { MJGraphEntity } from '../../generated/entity_subclasses';
 
 const ENTITIES_META_ID = 'E0000000-0000-4000-8000-000000000001';
@@ -1162,5 +1169,143 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         expect(res.Paths[0].SemanticTier).toBe(1);
         expect(res.Paths[1].Nodes.map((n) => n.RecordID)).toEqual([NODE_A, NODE_B, NODE_T]);
         expect(res.Paths[1].SemanticTier).toBe(2);
+    });
+
+    it('classifies non-leading composite index keys as NonLeadingIndexKey rather than TableScan (MJ #6956)', () => {
+        const orders = makeEntity({
+            ID: ORDERS_ID,
+            Name: 'Orders',
+            Fields: [
+                { ID: 'F-ORD-PK', Name: 'ID', IsPrimaryKey: true },
+                { ID: 'F-ORD-TENANT', Name: 'TenantID' },
+                { ID: 'F-ORD-CUST', Name: 'CustomerID', RelatedEntityID: CUSTOMERS_ID, RelatedEntityFieldName: 'ID' },
+            ],
+            Indexes: [
+                {
+                    ID: 'IDX-ORD-PK',
+                    Name: 'PK_Orders',
+                    IsPrimaryKey: true,
+                    IsUnique: true,
+                    KeyColumns: ['ID'],
+                },
+                {
+                    ID: 'IDX-ORD-COMP-FILTERED',
+                    Name: 'IX_Orders_Tenant_Cust_Active',
+                    FilterDefinition: "[Status]='Active'",
+                    KeyColumns: ['TenantID', 'CustomerID'],
+                },
+                {
+                    ID: 'IDX-ORD-COMP',
+                    Name: 'IX_Orders_Tenant_Cust',
+                    KeyColumns: ['TenantID', 'CustomerID'],
+                },
+            ],
+        });
+
+        const access = EvaluateEntityColumnAccess(orders, 'CustomerID');
+        expect(access.AccessPath).toBe('NonLeadingIndexKey');
+        // Unfiltered composite index is preferred over filtered composite index at the same tier
+        expect(access.IndexName).toBe('IX_Orders_Tenant_Cust');
+        expect(access.HasFilter).toBe(false);
+
+        const seekEdge = makeRefEdge({ id: 'e-seek', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek', targetRows: 100_000 });
+        const filteredEdge = makeRefEdge({ id: 'e-flt', fromId: NODE_A, toId: NODE_B, forwardPath: 'FilteredIndex', targetRows: 100_000 });
+        const nonLeadingEdge = makeRefEdge({
+            id: 'e-nl',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'NonLeadingIndexKey',
+            indexName: 'IX_Orders_Tenant_Cust',
+            targetRows: 100_000,
+        });
+        const scanEdge = makeRefEdge({ id: 'e-scan', fromId: NODE_A, toId: NODE_B, forwardPath: 'TableScan', targetRows: 100_000 });
+
+        expect(ComputeEdgePhysicalCost(seekEdge, true)).toBeLessThan(ComputeEdgePhysicalCost(filteredEdge, true));
+        expect(ComputeEdgePhysicalCost(filteredEdge, true)).toBeLessThan(ComputeEdgePhysicalCost(nonLeadingEdge, true));
+        expect(ComputeEdgePhysicalCost(nonLeadingEdge, true)).toBeLessThan(ComputeEdgePhysicalCost(scanEdge, true));
+        expect(FormatReferenceAccessBadge(nonLeadingEdge, true)).toBe('[NonLeadingIndex: IX_Orders_Tenant_Cust]');
+    });
+
+    it('renders SQL BaseTable, PK, and ON join keys in DescribePathWithAnnotations / DescribePathsWithAnnotations (MJ #6956)', async () => {
+        const edgeOrdCust = makeRefEdge({
+            id: 'e-ord-cust',
+            fromId: ORDERS_ID,
+            toId: CUSTOMERS_ID,
+            forwardPath: 'PrimaryKey',
+            reversePath: 'IndexSeek',
+            indexName: 'IX_Orders_CustomerID',
+        });
+        (edgeOrdCust.Attributes as Record<string, unknown>)['FieldName'] = 'CustomerID';
+        (edgeOrdCust.Attributes as Record<string, unknown>)['TargetFieldName'] = 'ID';
+
+        const edgeInvOrd = makeRefEdge({
+            id: 'e-inv-ord',
+            fromId: INVOICES_ID,
+            toId: ORDERS_ID,
+            forwardPath: 'PrimaryKey',
+            reversePath: 'IndexSeek',
+            indexName: 'IX_Invoices_OrderID',
+        });
+        (edgeInvOrd.Attributes as Record<string, unknown>)['FieldName'] = 'OrderID';
+        (edgeInvOrd.Attributes as Record<string, unknown>)['TargetFieldName'] = 'OrderID';
+
+        const edges: GraphEdgeView[] = [edgeOrdCust, edgeInvOrd];
+        const nodes = makeNodeMap([
+            [CUSTOMERS_ID, 'Customers'],
+            [ORDERS_ID, 'Orders'],
+            [INVOICES_ID, 'Invoices'],
+        ]);
+        const base = makeGraphCallbacks(nodes, edges);
+        const paths = await FindWeightedPaths({
+            From: refNode(CUSTOMERS_ID),
+            To: refNode(INVOICES_ID),
+            MaxDepth: 3,
+            MaxNodes: 50,
+            MaxPaths: 2,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            GetEdgesForFrontier: base.GetEdgesForFrontier,
+            ResolveVisibleNodes: base.ResolveVisibleNodes,
+        });
+
+        const sqlInfoMap = new Map([
+            [CUSTOMERS_ID, { BaseTable: 'dbo.Customer', PrimaryKey: 'ID' }],
+            [ORDERS_ID, { BaseTable: 'dbo.Order', PrimaryKey: 'OrderID' }],
+            [INVOICES_ID, { BaseTable: 'dbo.Invoice', PrimaryKey: 'ID' }],
+        ]);
+        const resolveSql = (node: GraphNodeView) => sqlInfoMap.get(node.RecordID) ?? null;
+
+        const singleRendered = DescribePathWithAnnotations(paths[0], DefaultGraphNodeKey, undefined, {
+            ResolveEntitySqlInfo: resolveSql,
+        });
+        expect(singleRendered).toContain('(`dbo.Customer`, PK: `ID`)');
+        expect(singleRendered).toContain('(`dbo.Order`, PK: `OrderID`)');
+        expect(singleRendered).toContain('(`dbo.Invoice`, PK: `ID`)');
+        // Reverse traversal: Customers <-- Orders <-- Invoices
+        expect(singleRendered).toContain('[ON `dbo.Customer.ID = dbo.Order.CustomerID`]');
+        expect(singleRendered).toContain('[ON `dbo.Order.OrderID = dbo.Invoice.OrderID`]');
+
+        // Multi-path rendering propagates ResolveEntitySqlInfo to every sub-path
+        const multiRendered = DescribePathsWithAnnotations([paths[0], paths[0]], DefaultGraphNodeKey, {
+            ResolveEntitySqlInfo: resolveSql,
+        });
+        expect(multiRendered).toContain('#### Path #1');
+        expect(multiRendered).toContain('#### Path #2');
+        expect(multiRendered).toContain('(`dbo.Order`, PK: `OrderID`)');
+
+        // Stored edges must never emit ON clauses from untrusted Attributes (Finding 275)
+        const storedSpoof = makeRefEdge({ id: 'e-spoof', fromId: ORDERS_ID, toId: CUSTOMERS_ID, origin: 'Declared' });
+        const spoofPath = { ...paths[0], Edges: [storedSpoof], Nodes: [paths[0].Nodes[0], paths[0].Nodes[1]] };
+        expect(DescribePathWithAnnotations(spoofPath, DefaultGraphNodeKey)).not.toContain('[ON ');
+    });
+
+    it('clamps weighted path node budget to GRAPH_MAX_WEIGHTED_PATH_NODES (500) without altering general GRAPH_MAX_NODES (200)', () => {
+        expect(GRAPH_MAX_NODES).toBe(200);
+        expect(GRAPH_MAX_WEIGHTED_PATH_NODES).toBe(500);
+        expect(ClampGraphMaxNodes(5000)).toBe(200);
+        expect(ClampWeightedPathMaxNodes(undefined)).toBe(500);
+        expect(ClampWeightedPathMaxNodes(5000)).toBe(500);
+        expect(ClampWeightedPathMaxNodes(350)).toBe(350);
+        expect(ClampWeightedPathMaxNodes(0)).toBe(1);
     });
 });

@@ -23,6 +23,7 @@ export type EntityReferenceAccessPath =
     | 'UniqueIndex'
     | 'IndexSeek'
     | 'FilteredIndex'
+    | 'NonLeadingIndexKey'
     | 'TableScan'
     | 'Unknown';
 
@@ -56,8 +57,9 @@ const ACCESS_PATH_RANK: Record<EntityReferenceAccessPath, number> = {
     UniqueIndex: 1,
     IndexSeek: 2,
     FilteredIndex: 3,
-    TableScan: 4,
-    Unknown: 5,
+    NonLeadingIndexKey: 4,
+    TableScan: 5,
+    Unknown: 6,
 };
 
 function resolveIndexFieldName(
@@ -122,15 +124,19 @@ export function EvaluateEntityColumnAccess(
 
     for (const idx of activeIndexes) {
         const keyFields = idx.KeyFields ?? [];
-        const leadingKey = keyFields[0];
-        const leadingName = leadingKey ? resolveIndexFieldName(leadingKey, fieldNameById)?.toLowerCase() : undefined;
-        if (!leadingName || leadingName !== targetCol) {
+        const keyPos = keyFields.findIndex((k) => {
+            const name = resolveIndexFieldName(k, fieldNameById)?.toLowerCase();
+            return name === targetCol;
+        });
+        if (keyPos === -1) {
             continue;
         }
         const hasFilter = typeof idx.FilterDefinition === 'string' && idx.FilterDefinition.trim().length > 0;
         const isSingleColumnKey = keyFields.length === 1;
         let accessPath: EntityReferenceAccessPath;
-        if (hasFilter) {
+        if (keyPos > 0) {
+            accessPath = 'NonLeadingIndexKey';
+        } else if (hasFilter) {
             accessPath = 'FilteredIndex';
         } else if (idx.IsPrimaryKey && isSingleColumnKey) {
             accessPath = 'PrimaryKey';
@@ -155,6 +161,10 @@ export function EvaluateEntityColumnAccess(
             !best ||
             ACCESS_PATH_RANK[candidate.AccessPath] < ACCESS_PATH_RANK[best.AccessPath] ||
             (ACCESS_PATH_RANK[candidate.AccessPath] === ACCESS_PATH_RANK[best.AccessPath] &&
+                !candidate.HasFilter &&
+                best.HasFilter) ||
+            (ACCESS_PATH_RANK[candidate.AccessPath] === ACCESS_PATH_RANK[best.AccessPath] &&
+                candidate.HasFilter === best.HasFilter &&
                 candidate.IncludeColumns.length > best.IncludeColumns.length)
         ) {
             best = candidate;

@@ -94,6 +94,7 @@ import {
     IsActiveEntityForPathSearch,
     IsActiveNodeEntityForPathSearch,
     UNAVAILABLE_ENDPOINT_MESSAGE,
+    type EntityPromptSqlInfo,
     type WeightedPathSearchResult,
 } from './WeightedPathFinder';
 
@@ -103,8 +104,14 @@ export const GRAPH_DEFAULT_DEPTH = 2;
 export const GRAPH_MAX_DEPTH = 4;
 /** Node budget used when the caller gives none. */
 export const GRAPH_DEFAULT_MAX_NODES = 50;
-/** Hard upper bound on nodes a traversal returns. */
+/** Hard upper bound on nodes a general traversal returns. */
 export const GRAPH_MAX_NODES = 200;
+/**
+ * Upper bound on nodes expanded by weighted schema/join path search (`Strategy: 'Weighted'`).
+ * Sized for enterprise schemas with high-degree hubs (100–200+ incoming FKs) where a 200-node
+ * budget truncates valid multi-hop join paths (MJ #6956).
+ */
+export const GRAPH_MAX_WEIGHTED_PATH_NODES = 500;
 /** Row cap on the stored edges one expansion step reads on demand. */
 export const GRAPH_MAX_STORED_EDGES_PER_STEP = 1000;
 
@@ -1442,7 +1449,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
             }
             const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
-            const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
+            const maxNodes = ClampWeightedPathMaxNodes(options.MaxNodes, GRAPH_MAX_WEIGHTED_PATH_NODES);
             const detailed = await this.FindPathsDetailed(graphName, from, to, { ...options, MaxPaths: 1 }, user, provider);
             if (detailed.Paths.length > 0 && detailed.Paths[0].Found) {
                 return detailed.Paths[0];
@@ -1556,7 +1563,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const dataProvider = this.graphProvider(provider);
         const principals = this.principals(user, options.AudienceReaders);
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
-        const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
+        const maxNodes = ClampWeightedPathMaxNodes(options.MaxNodes, GRAPH_MAX_WEIGHTED_PATH_NODES);
         const minWeight = options.MinWeight ?? 0;
         const includeProposed = options.IncludeProposed === true;
         const stalePolicy = ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy);
@@ -1625,7 +1632,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     /**
      * Render a {@link GraphPath} as one Markdown line per hop for LLM prompt injection. Each edge is
      * shown in its own direction, so a hop taken against an edge reads `<--`. Enriches `References`
-     * hops with physical index/scan annotations when present (MJ #6956).
+     * hops with physical index/scan annotations, SQL base table, primary key, and `ON` join keys
+     * when present (MJ #6956).
      */
     public DescribePathForPrompt(path: GraphPath, provider?: IMetadataProvider): string {
         const resolvedProvider = this.graphProvider(provider);
@@ -1633,20 +1641,27 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             path,
             (ref) => this.nodeKey(ref, resolvedProvider),
             undefined,
-            { LimitReached: path.LimitReached },
+            {
+                LimitReached: path.LimitReached,
+                ResolveEntitySqlInfo: (node) => resolveEntityPromptSqlInfo(node, resolvedProvider),
+            },
         );
     }
 
     /**
      * Render up to top-k {@link GraphPath} entries as compact Markdown for LLM prompt injection,
-     * showing semantic tier badges, hop counts, costs, and physical index/scan annotations (MJ #6956).
+     * showing semantic tier badges, hop counts, costs, physical index/scan annotations, SQL base
+     * tables, primary keys, and `ON` join keys (MJ #6956).
      */
     public DescribePathsForPrompt(paths: readonly GraphPath[], provider?: IMetadataProvider): string {
         const resolvedProvider = this.graphProvider(provider);
         return DescribePathsWithAnnotations(
             paths,
             (ref) => this.nodeKey(ref, resolvedProvider),
-            { LimitReached: paths.some((p) => p.LimitReached === true) },
+            {
+                LimitReached: paths.some((p) => p.LimitReached === true),
+                ResolveEntitySqlInfo: (node) => resolveEntityPromptSqlInfo(node, resolvedProvider),
+            },
         );
     }
 
@@ -3504,6 +3519,42 @@ export function ClampGraphDepth(requested: number | undefined): number {
 export function ClampGraphMaxNodes(requested: number | undefined, fallback: number = GRAPH_DEFAULT_MAX_NODES): number {
     const value = requested != null && Number.isFinite(requested) ? Math.floor(requested) : fallback;
     return Math.max(1, Math.min(GRAPH_MAX_NODES, value));
+}
+
+/** Clamp a requested node budget for weighted path search to `1..500` (default `500`, or `fallback`) (MJ #6956). */
+export function ClampWeightedPathMaxNodes(
+    requested: number | undefined,
+    fallback: number = GRAPH_MAX_WEIGHTED_PATH_NODES,
+): number {
+    const value = requested != null && Number.isFinite(requested) ? Math.floor(requested) : fallback;
+    return Math.max(1, Math.min(GRAPH_MAX_WEIGHTED_PATH_NODES, value));
+}
+
+/**
+ * Resolves schema-qualified SQL `BaseTable` and `PrimaryKey` for a visible `MJ: Entities` node.
+ * Returns `null` for non-entity nodes or redacted nodes so hidden metadata is never leaked.
+ */
+function resolveEntityPromptSqlInfo(node: GraphNodeView, provider: IMetadataProvider): EntityPromptSqlInfo | null {
+    if (isNodeRedacted(node)) {
+        return null;
+    }
+    const nameLower = node.EntityName.trim().toLowerCase();
+    if (nameLower !== 'mj: entities' && nameLower !== 'entities') {
+        return null;
+    }
+    const entity = provider.EntityByID(node.RecordID);
+    if (!entity || !entity.BaseTable || entity.BaseTable.trim().length === 0) {
+        return null;
+    }
+    const schemaPrefix = entity.SchemaName && entity.SchemaName.trim().length > 0 ? `${entity.SchemaName.trim()}.` : '';
+    const baseTable = `${schemaPrefix}${entity.BaseTable.trim()}`;
+    const pkNames = Array.isArray(entity.PrimaryKeys)
+        ? entity.PrimaryKeys.map((pk) => pk?.Name?.trim()).filter((n): n is string => Boolean(n))
+        : [];
+    return {
+        BaseTable: baseTable,
+        PrimaryKey: pkNames.length > 0 ? pkNames.join(', ') : null,
+    };
 }
 
 /** A {@link GraphPath} that found nothing, with the reason. */

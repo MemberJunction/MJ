@@ -38,6 +38,7 @@ const ACCESS_PATH_BASE_COST: Record<EntityReferenceAccessPath, number> = {
     UniqueIndex: 0.08, // Non-PK unique seek
     IndexSeek: 0.2, // Non-unique leading-column seek
     FilteredIndex: 0.45, // Partial/filtered index seek (may miss unfiltered rows)
+    NonLeadingIndexKey: 0.65, // Composite index where FK is non-leading (index scan, cheaper than full table scan)
     TableScan: 1.0, // Full scan baseline before row-count scaling
     Unknown: 0, // Missing index catalog rows: unknown access path carries zero physical penalty
 };
@@ -155,6 +156,7 @@ function parseAccessInfo(
         ap !== 'UniqueIndex' &&
         ap !== 'IndexSeek' &&
         ap !== 'FilteredIndex' &&
+        ap !== 'NonLeadingIndexKey' &&
         ap !== 'TableScan' &&
         ap !== 'Unknown'
     ) {
@@ -274,12 +276,25 @@ export interface WeightedPathSearchResult {
     InvalidParameterMessage?: string;
 }
 
+/** SQL table and primary-key metadata resolved for an `MJ: Entities` node during prompt rendering (MJ #6956). */
+export interface EntityPromptSqlInfo {
+    /** Schema-qualified base table name (e.g. `dbo.Orders`). */
+    BaseTable: string;
+    /** Primary key column name(s), comma-separated for composite keys, or `null` when unavailable. */
+    PrimaryKey: string | null;
+}
+
 /** Optional rendering flags for {@link DescribePathWithAnnotations} and {@link DescribePathsWithAnnotations}. */
 export interface DescribePathOptions {
     /** When `true`, appends a note warning that the search stopped at the `MaxNodes` limit (Finding 273). */
     LimitReached?: boolean;
     /** Optional `MaxNodes` cap value to include in the truncation warning. */
     MaxNodes?: number;
+    /**
+     * Optional resolver providing SQL `BaseTable` and `PrimaryKey` for visible `MJ: Entities` nodes
+     * so LLM agents can write exact SQL joins without extra `GetEntityDetails` round-trips (MJ #6956).
+     */
+    ResolveEntitySqlInfo?: (node: GraphNodeView) => EntityPromptSqlInfo | null;
 }
 
 interface DirectedStep {
@@ -1117,6 +1132,8 @@ export function FormatReferenceAccessBadge(edge: GraphEdgeView, forward: boolean
             return IndexName ? `[IndexSeek: ${IndexName}]` : '[IndexSeek]';
         case 'FilteredIndex':
             return IndexName ? `[FILTERED: ${IndexName}]` : '[FILTERED]';
+        case 'NonLeadingIndexKey':
+            return IndexName ? `[NonLeadingIndex: ${IndexName}]` : '[NonLeadingIndex]';
         case 'TableScan': {
             const rowPart = info.ScannedRows != null ? ` ~${formatRowCount(info.ScannedRows)} rows` : '';
             return `[TableScan${rowPart}]`;
@@ -1145,6 +1162,36 @@ function formatNodeLimitNotice(hasPaths: boolean, pathCount: number, maxNodes?: 
     return `Search stopped at the${budgetPart} limit; a path may exist beyond the node budget.`;
 }
 
+function formatEntitySqlSuffix(sqlInfo: EntityPromptSqlInfo | null): string {
+    if (!sqlInfo || !sqlInfo.BaseTable) {
+        return '';
+    }
+    if (sqlInfo.PrimaryKey) {
+        return ` (\`${sqlInfo.BaseTable}\`, PK: \`${sqlInfo.PrimaryKey}\`)`;
+    }
+    return ` (\`${sqlInfo.BaseTable}\`)`;
+}
+
+function formatReferenceJoinClause(
+    edge: GraphEdgeView,
+    forward: boolean,
+    fromNode: GraphNodeView,
+    toNode: GraphNodeView,
+    fromSql: EntityPromptSqlInfo | null,
+    toSql: EntityPromptSqlInfo | null,
+): string | null {
+    const info = ExtractReferenceAccess(edge, forward);
+    if (!info.FieldName || !info.TargetFieldName) {
+        return null;
+    }
+    const fromQual = fromSql?.BaseTable || fromNode.Label;
+    const toQual = toSql?.BaseTable || toNode.Label;
+    if (forward) {
+        return `[ON \`${fromQual}.${info.FieldName} = ${toQual}.${info.TargetFieldName}\`]`;
+    }
+    return `[ON \`${fromQual}.${info.TargetFieldName} = ${toQual}.${info.FieldName}\`]`;
+}
+
 /** Renders a single {@link GraphPath} as compact Markdown with optional semantic & physical access annotations. */
 export function DescribePathWithAnnotations(
     path: GraphPath,
@@ -1159,6 +1206,8 @@ export function DescribePathWithAnnotations(
         }
         return path.Message ? `No graph path found. ${path.Message}` : 'No graph path found.';
     }
+    const resolveSql = options?.ResolveEntitySqlInfo;
+    const nodeSqlCache = path.Nodes.map((n) => (resolveSql ? resolveSql(n) : null));
     const hopLabel = `${path.Edges.length} hop${path.Edges.length === 1 ? '' : 's'}`;
     const headerPrefix = rankIndex != null ? `#### Path #${rankIndex + 1}` : '### Graph Path';
     const metaParts: string[] = [hopLabel];
@@ -1171,16 +1220,22 @@ export function DescribePathWithAnnotations(
         metaParts.push(`weight ${path.PathWeight.toFixed(2)}`);
     }
     const lines: string[] = [`${headerPrefix} (${metaParts.join(', ')})`];
-    lines.push(`- **[${path.Nodes[0].EntityName}] ${path.Nodes[0].Label}**`);
+    lines.push(`- **[${path.Nodes[0].EntityName}] ${path.Nodes[0].Label}**${formatEntitySqlSuffix(nodeSqlCache[0])}`);
     for (let i = 0; i < path.Edges.length; i++) {
         const edge = path.Edges[i];
+        const current = path.Nodes[i];
         const next = path.Nodes[i + 1];
-        const forward = nodeKeyFn(edge.Source) === path.Nodes[i].Key;
+        const forward = nodeKeyFn(edge.Source) === current.Key;
         const arrow = !edge.IsDirected ? '<-->' : forward ? '-->' : '<--';
         const accessBadge = FormatReferenceAccessBadge(edge, forward);
         const badgePart = accessBadge ? ` ${accessBadge}` : '';
+        const joinClause = formatReferenceJoinClause(edge, forward, current, next, nodeSqlCache[i], nodeSqlCache[i + 1]);
+        const joinPart = joinClause ? ` ${joinClause}` : '';
         const desc = edge.Description ? ` (${edge.Description})` : '';
-        lines.push(`  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${badgePart}${desc} **[${next.EntityName}] ${next.Label}**`);
+        const nextSqlSuffix = formatEntitySqlSuffix(nodeSqlCache[i + 1]);
+        lines.push(
+            `  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${badgePart}${joinPart}${desc} **[${next.EntityName}] ${next.Label}**${nextSqlSuffix}`,
+        );
     }
     if (limitReached) {
         lines.push('', `> ${formatNodeLimitNotice(true, 1, options?.MaxNodes)}`);
@@ -1206,7 +1261,10 @@ export function DescribePathsWithAnnotations(
     if (found.length === 1) {
         return DescribePathWithAnnotations(found[0], nodeKeyFn, undefined, options);
     }
-    const sections = found.map((p, idx) => DescribePathWithAnnotations(p, nodeKeyFn, idx));
+    const perPathOptions: DescribePathOptions | undefined = options?.ResolveEntitySqlInfo
+        ? { ResolveEntitySqlInfo: options.ResolveEntitySqlInfo }
+        : undefined;
+    const sections = found.map((p, idx) => DescribePathWithAnnotations(p, nodeKeyFn, idx, perPathOptions));
     const body = `### Top ${found.length} Graph Paths\n${sections.join('\n\n')}`;
     if (limitReached) {
         return `${body}\n\n> ${formatNodeLimitNotice(true, found.length, options?.MaxNodes)}`;
