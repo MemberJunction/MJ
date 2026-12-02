@@ -632,6 +632,15 @@ describe('MJQueryEntityServer', () => {
             expect(db.views.find(v => v.EntityName === 'MJ: Data Context Items')?.ExtraFilter).toBe("QueryID='rec-1'");
         });
 
+        it('reads every data context item that points at it, not just the entity\'s default page of rows', async () => {
+            db.canApproveQueries = false;
+            const query = create(MJQueryEntityServer);
+            expect(await query.Delete()).toBe(true);
+            const items = db.views.find(v => v.EntityName === 'MJ: Data Context Items');
+            expect(items?.IgnoreMaxRows).toBe(true);
+            expect(items?.MaxRows).toBeUndefined();
+        });
+
         it('reads what uses the query as the system user, whose reads no row filter narrows', async () => {
             db.canApproveQueries = false;
             db.contextItems = [{ ID: 'item-1', DataContextID: 'ctx-1' }];

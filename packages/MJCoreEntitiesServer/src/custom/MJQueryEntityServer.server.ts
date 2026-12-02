@@ -670,7 +670,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             { EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${id}' AND QueryID<>'${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Lists', ExtraFilter: `SourceQueryID='${id}' AND UserID<>'${userID}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Materialized Result Queries', ExtraFilter: `QueryID='${id}'`, Fields: ['ID'], MaxRows: 1, ResultType: 'simple', BypassCache: true },
-            { EntityName: 'MJ: Data Context Items', ExtraFilter: `QueryID='${id}'`, Fields: ['ID', 'DataContextID'], ResultType: 'simple', BypassCache: true },
+            { EntityName: 'MJ: Data Context Items', ExtraFilter: `QueryID='${id}'`, Fields: ['ID', 'DataContextID'], ResultType: 'simple', BypassCache: true, IgnoreMaxRows: true },
         ], reader);
         const reads = [dependents, lists, materialized, contextItems];
         const failed = reads.findIndex(r => !r?.Success);
