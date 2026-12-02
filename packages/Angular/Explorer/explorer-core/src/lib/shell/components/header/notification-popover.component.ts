@@ -78,8 +78,11 @@ export class NotificationPopoverComponent extends BaseAngularComponent implement
   public FilteredTotalCount = 0;
   public MarkingAllRead = false;
 
+  private static nextInstanceId = 0;
+
   private initialized = false;
   private userPickedTab = false;
+  private readonly instanceId = NotificationPopoverComponent.nextInstanceId++;
   private notificationTypes: MJUserNotificationTypeEntity[] = [];
   private readonly previewCache = new Map<string, { rawMessage: string; preview: string }>();
 
@@ -199,6 +202,52 @@ export class NotificationPopoverComponent extends BaseAngularComponent implement
       event.stopPropagation();
       this.CloseRequested.emit();
     }
+  }
+
+  /**
+   * Builds the accessible name for a notification row's primary action button,
+   * preserving the visible title prefix (WCAG 2.5.3) and surfacing unread state.
+   */
+  public RowMainAriaLabel(vm: NotificationPopoverVM): string {
+    const title = vm.Notification.Title?.trim() || 'Notification';
+    return vm.Notification.Unread ? `${title}, unread` : title;
+  }
+
+  /** Builds the accessible name for a row's quick-read toggle button. */
+  public RowQuickReadAriaLabel(vm: NotificationPopoverVM): string {
+    const title = vm.Notification.Title?.trim() || 'Notification';
+    return (vm.Notification.Unread ? 'Mark as read: ' : 'Mark as unread: ') + title;
+  }
+
+  /** Element ID for a row's timestamp text, referenced by `aria-describedby` when rendered. */
+  public RowTimeId(index: number): string {
+    return `mj-notif-pop-${this.instanceId}-time-${index}`;
+  }
+
+  /** Element ID for a row's preview snippet, referenced by `aria-describedby` when present. */
+  public RowPreviewId(index: number): string {
+    return `mj-notif-pop-${this.instanceId}-preview-${index}`;
+  }
+
+  /** Element ID for a row's type/open metadata strip, referenced by `aria-describedby`. */
+  public RowMetaId(index: number): string {
+    return `mj-notif-pop-${this.instanceId}-meta-${index}`;
+  }
+
+  /**
+   * Space-separated element IDs describing a notification row's primary action
+   * so screen readers announce preview, metadata, and timestamp after the concise label.
+   */
+  public RowDescribedBy(vm: NotificationPopoverVM, index: number): string {
+    const ids: string[] = [];
+    if (vm.Preview) {
+      ids.push(this.RowPreviewId(index));
+    }
+    ids.push(this.RowMetaId(index));
+    if (vm.RelativeTime || vm.Notification.__mj_CreatedAt) {
+      ids.push(this.RowTimeId(index));
+    }
+    return ids.join(' ');
   }
 
   private async markSingleRead(notification: MJUserNotificationEntity, bRead: boolean): Promise<void> {
