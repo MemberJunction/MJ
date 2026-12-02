@@ -26,6 +26,7 @@ import { DataQualityReportGenerator } from '../generators/DataQualityReportGener
 import { DataQualityRunner } from '../quality/DataQualityRunner.js';
 import { DBAutoDocConfig } from '../types/config.js';
 import { DatabaseDocumentation, AnalysisRun, DataSamplingPhase, TableDefinition } from '../types/state.js';
+import type { SampleQuery } from '../types/sample-queries.js';
 import { DiscoveryTriggerAnalyzer } from '../discovery/DiscoveryTriggerAnalyzer.js';
 import { DiscoveryEngine } from '../discovery/DiscoveryEngine.js';
 import { OrganicKeyDetector } from '../discovery/OrganicKeyDetector.js';
@@ -1390,14 +1391,7 @@ export class AnalysisOrchestrator {
       }
 
       if (result.Success) {
-        const mergedQueries = [...retainedQueries];
-        const seenIds = new Set(retainedQueries.map(q => q.id));
-        for (const q of result.Queries) {
-          if (!seenIds.has(q.id)) {
-            seenIds.add(q.id);
-            mergedQueries.push(q);
-          }
-        }
+        const mergedQueries = AnalysisOrchestrator.MergeSampleQueries(retainedQueries, result.Queries);
         state.sampleQueries = {
           generatedAt: savedByGenerator?.sampleQueries?.generatedAt ?? new Date().toISOString(),
           status: savedByGenerator?.sampleQueries?.status ?? 'completed',
@@ -1445,6 +1439,32 @@ export class AnalysisOrchestrator {
         error: (error as Error).message
       });
     }
+  }
+
+  /**
+   * Combine retained sample queries (for unchanged tables) with newly generated queries
+   * (for changed tables). Model-authored IDs can collide across runs, so colliding new
+   * queries are re-ID'd rather than dropped.
+   */
+  public static MergeSampleQueries(retained: SampleQuery[], generated: SampleQuery[]): SampleQuery[] {
+    const merged: SampleQuery[] = [...retained];
+    const usedIds = new Set(retained.map(q => q.id));
+    for (const q of generated) {
+      if (!usedIds.has(q.id)) {
+        usedIds.add(q.id);
+        merged.push(q);
+        continue;
+      }
+      let suffix = 2;
+      let candidateId = `${q.id}-${suffix}`;
+      while (usedIds.has(candidateId)) {
+        suffix++;
+        candidateId = `${q.id}-${suffix}`;
+      }
+      usedIds.add(candidateId);
+      merged.push({ ...q, id: candidateId });
+    }
+    return merged;
   }
 
   private filterSchemasForIncrementalQueries(

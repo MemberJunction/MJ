@@ -55,6 +55,7 @@ export function MergeIncrementalState(
   );
   preservePrunedOrganicKeyCache(previousState, state);
   preserveUnchangedSampleQueries(previousState, state, diff);
+  preserveUnchangedDataQuality(previousState, state, diff);
 
   return { State: state, DiscoveryScope: scope };
 }
@@ -628,8 +629,12 @@ function preserveUnchangedSampleQueries(
 ): void {
   if (!previousState.sampleQueries?.queries?.length) return;
   const unchangedLower = new Set(diff.UnchangedTables.map((t) => t.toLowerCase()));
+  const knownTablesLower = new Set<string>([
+    ...indexTablesByLowerKey(previousState.schemas ?? []).keys(),
+    ...indexTablesByLowerKey(mergedState.schemas ?? []).keys(),
+  ]);
   const kept: SampleQuery[] = previousState.sampleQueries.queries.filter((q) =>
-    areQueryEntitiesUnchanged(q, unchangedLower),
+    areQueryEntitiesUnchanged(q, unchangedLower, knownTablesLower),
   );
   if (kept.length === 0) return;
 
@@ -644,10 +649,75 @@ function preserveUnchangedSampleQueries(
   mergedState.sampleQueries = deliverable;
 }
 
-function areQueryEntitiesUnchanged(query: SampleQuery, unchangedLower: Set<string>): boolean {
+function areQueryEntitiesUnchanged(
+  query: SampleQuery,
+  unchangedLower: Set<string>,
+  knownTablesLower: Set<string>,
+): boolean {
   const entities = [...(query.primaryEntities ?? []), ...(query.relatedEntities ?? [])];
   if (entities.length === 0) return false;
-  return entities.every((e) => unchangedLower.has(`${e.schema}.${e.table}`.toLowerCase()));
+  // Entities that exist in neither the previous nor the live schema (e.g. a model-listed
+  // out-of-database table) must not invalidate an unchanged table's retained query.
+  const knownEntities = entities.filter((e) =>
+    knownTablesLower.has(`${e.schema}.${e.table}`.toLowerCase()),
+  );
+  if (knownEntities.length === 0) return false;
+  return knownEntities.every((e) => unchangedLower.has(`${e.schema}.${e.table}`.toLowerCase()));
+}
+
+function preserveUnchangedDataQuality(
+  previousState: DatabaseDocumentation,
+  mergedState: DatabaseDocumentation,
+  diff: SchemaDiffSummary,
+): void {
+  const priorDQ = previousState.phases?.dataQuality;
+  if (!priorDQ) return;
+
+  const totalTables = mergedState.schemas.reduce((sum, s) => sum + s.tables.length, 0);
+  if (priorDQ.Status === 'skipped') {
+    mergedState.phases.dataQuality = {
+      ...priorDQ,
+      TotalTables: totalTables,
+      TableProbes: {},
+      RelationshipProbes: {},
+    };
+    return;
+  }
+
+  const unchangedLower = new Set(diff.UnchangedTables.map((t) => t.toLowerCase()));
+  const liveMap = indexTablesByLowerKey(mergedState.schemas);
+
+  const tableProbes: typeof priorDQ.TableProbes = {};
+  for (const [key, probe] of Object.entries(priorDQ.TableProbes ?? {})) {
+    const lower = key.toLowerCase();
+    if (!unchangedLower.has(lower)) continue;
+    const live = liveMap.get(lower);
+    if (!live) continue;
+    tableProbes[`${live.Schema.name}.${live.Table.name}`] = structuredClone(probe);
+  }
+
+  const relationshipProbes: typeof priorDQ.RelationshipProbes = {};
+  for (const [key, probe] of Object.entries(priorDQ.RelationshipProbes ?? {})) {
+    const childKey = `${probe.Child.Schema}.${probe.Child.Table}`.toLowerCase();
+    const parentKey = `${probe.Parent.Schema}.${probe.Parent.Table}`.toLowerCase();
+    if (unchangedLower.has(childKey) && unchangedLower.has(parentKey)) {
+      relationshipProbes[key] = structuredClone(probe);
+    }
+  }
+
+  const tableValues = Object.values(tableProbes);
+  const relValues = Object.values(relationshipProbes);
+  mergedState.phases.dataQuality = {
+    ...priorDQ,
+    TotalTables: totalTables,
+    TablesProbed: tableValues.filter((p) => p.Outcome === 'ok' || p.Outcome === 'partial').length,
+    TablesSkipped: tableValues.filter((p) => p.Outcome === 'skipped').length,
+    TablesFailed: tableValues.filter((p) => p.Outcome === 'failed').length,
+    RelationshipsProbed: relValues.filter((p) => p.Outcome === 'ok').length,
+    RelationshipsFailed: relValues.filter((p) => p.Outcome === 'failed').length,
+    TableProbes: tableProbes,
+    RelationshipProbes: relationshipProbes,
+  };
 }
 
 function indexTablesByLowerKey(

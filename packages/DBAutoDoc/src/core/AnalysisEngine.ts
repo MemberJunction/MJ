@@ -557,7 +557,9 @@ export class AnalysisEngine {
       const srcTable = this.stateManager.findTable(state, fk.schemaName, fk.sourceTable);
       if (srcTable) {
         srcTable.dependsOn = srcTable.dependsOn.filter(dep => {
-          if (dep.constraintName) return true; // never drop a declared catalog constraint
+          if (dep.constraintName || IsCatalogForeignKeyRef(state, fk.schemaName, fk.sourceTable, dep)) {
+            return true; // never drop a declared catalog constraint
+          }
           const depTable = bare(dep.table);
           const depRef = dep.referencedColumn || dep.column;
           return !(
@@ -569,14 +571,26 @@ export class AnalysisEngine {
         });
         const survivingEdge = srcTable.dependsOn.find(dep => dep.column === fk.sourceColumn);
         const col = srcTable.columns.find(c => c.name === fk.sourceColumn);
-        if (col && !col.foreignKeyReferences?.constraintName) {
+        if (col && !col.isCatalogForeignKey && !col.foreignKeyReferences?.constraintName) {
           this.repointColumnReference(col, fk, survivingEdge);
         }
       }
 
       const tgtTable = this.stateManager.findTable(state, fk.targetSchema, fk.targetTable);
       if (tgtTable) {
-        const remainingEdgesToTarget = (srcTable?.dependsOn ?? []).filter(
+        if (!srcTable) {
+          // Source table not found: remove only the specific rejected edge instead of all dependents from that source table.
+          tgtTable.dependents = tgtTable.dependents.filter(dep => {
+            if (dep.schema !== fk.schemaName || bare(dep.table) !== fk.sourceTable) return true;
+            const matchesDiscovered =
+              dep.column === fk.sourceColumn && (dep.referencedColumn || dep.column) === fk.targetColumn;
+            const matchesIntrospected =
+              dep.column === fk.targetColumn && (dep.referencedColumn || dep.column) === fk.sourceColumn;
+            return !(matchesDiscovered || matchesIntrospected);
+          });
+          continue;
+        }
+        const remainingEdgesToTarget = srcTable.dependsOn.filter(
           dep => dep.schema === fk.targetSchema && bare(dep.table) === fk.targetTable
         );
         if (remainingEdgesToTarget.length === 0) {
@@ -643,64 +657,6 @@ export class AnalysisEngine {
     onlyTables?: ReadonlySet<string>
   ): Promise<{ removed: number; kept: number }> {
     return this.PruneForeignKeys(state, run, onlyTables);
-  }
-
-  private unflagRejectedForeignKeys(
-    state: DatabaseDocumentation,
-    foreignKeys: import('../types/discovery.js').FKCandidate[]
-  ): void {
-    const bare = (name: string): string => (name.includes('.') ? (name.split('.').pop() ?? name) : name);
-    const rejected = foreignKeys.filter(fk => fk.status === 'rejected');
-    for (const fk of rejected) {
-      const stillActiveOnColumn = foreignKeys.some(
-        other =>
-          other.status !== 'rejected' &&
-          other.schemaName === fk.schemaName &&
-          other.sourceTable === fk.sourceTable &&
-          other.sourceColumn === fk.sourceColumn
-      );
-      const srcTable = this.stateManager.findTable(state, fk.schemaName, fk.sourceTable);
-      if (srcTable) {
-        srcTable.dependsOn = srcTable.dependsOn.filter(
-          dep =>
-            IsCatalogForeignKeyRef(state, fk.schemaName, fk.sourceTable, dep) ||
-            !(
-              dep.column === fk.sourceColumn &&
-              dep.schema === fk.targetSchema &&
-              bare(dep.table) === fk.targetTable &&
-              (dep.referencedColumn || dep.column) === fk.targetColumn
-            )
-        );
-        const stillHasCatalogDep = srcTable.dependsOn.some(dep => dep.column === fk.sourceColumn);
-        const col = srcTable.columns.find(c => c.name === fk.sourceColumn);
-        if (col && !col.isCatalogForeignKey && !stillActiveOnColumn && !stillHasCatalogDep) {
-          col.isForeignKey = false;
-          col.foreignKeyReferences = undefined;
-        }
-      }
-      const tgtTable = this.stateManager.findTable(state, fk.targetSchema, fk.targetTable);
-      if (tgtTable) {
-        const remainingEdgesToTarget = (srcTable?.dependsOn ?? []).filter(
-          dep => dep.schema === fk.targetSchema && bare(dep.table) === fk.targetTable
-        );
-        if (remainingEdgesToTarget.length === 0) {
-          tgtTable.dependents = tgtTable.dependents.filter(
-            dep => !(dep.schema === fk.schemaName && bare(dep.table) === fk.sourceTable)
-          );
-        } else {
-          tgtTable.dependents = tgtTable.dependents.filter(dep => {
-            if (dep.schema !== fk.schemaName || bare(dep.table) !== fk.sourceTable) return true;
-            // Discovered/proposed dependents store `{ column: sourceColumn, referencedColumn: targetColumn }`;
-            // introspected catalog dependents store `{ column: targetColumn, referencedColumn: sourceColumn }`.
-            return remainingEdgesToTarget.some(
-              edge =>
-                (dep.column === edge.column && dep.referencedColumn === (edge.referencedColumn || edge.column)) ||
-                (dep.column === (edge.referencedColumn || edge.column) && dep.referencedColumn === edge.column)
-            );
-          });
-        }
-      }
-    }
   }
 
   /**
