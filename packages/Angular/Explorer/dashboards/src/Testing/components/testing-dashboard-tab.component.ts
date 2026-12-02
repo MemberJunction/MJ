@@ -62,7 +62,7 @@ interface TestAlert {
       <div class="dashboard-container">
 
         <!-- KPI Row -->
-        <mj-surface class="testing-kpi-surface" Level="base" Padding="md" Radius="surface" aria-label="Testing key metrics">
+        <mj-surface class="testing-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Testing key metrics">
           <div class="kpi-row" style="margin-bottom: 0;">
             @for (kpi of KpiCards; track kpi.title) {
               <mj-stat-tile

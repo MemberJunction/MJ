@@ -215,3 +215,20 @@ export function IsValidUpgrade(currentVersion: string, targetVersion: string): V
         Message: `Target version ${targetVersion} is older than installed version ${currentVersion}`
     };
 }
+
+/**
+ * Checks whether `version` shares a major release line allowed by `requiredRange`
+ * (e.g., `6.2.0-edge.1` or `6.1.0` against `>=6.3.0 <7.0.0` both target major `6`,
+ * whereas `5.37.0` or `7.0.0-edge.0` against `>=6.0.0 <7.0.0` does not).
+ *
+ * Used when installing from an explicit git ref (`--ref` / `--dep-ref`) so an
+ * unreleased/unbumped branch manifest on the same major line warns instead of
+ * hard-failing, while a genuine cross-major mismatch still fails loudly.
+ */
+export function IsOnCompatibleMajorLine(version: string, requiredRange: string): boolean {
+    const parsed = semver.parse(version);
+    if (!parsed || !semver.validRange(requiredRange)) {
+        return false;
+    }
+    return semver.intersects(requiredRange, `>=${parsed.major}.0.0 <${parsed.major + 1}.0.0`, { includePrerelease: true });
+}

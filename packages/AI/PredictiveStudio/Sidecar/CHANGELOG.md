@@ -1,5 +1,11 @@
 # @memberjunction/predictive-studio-sidecar
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- @memberjunction/predictive-studio-core@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

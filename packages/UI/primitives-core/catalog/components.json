@@ -177,11 +177,13 @@
         "is-hover",
         "is-selected",
         "mj-card",
+        "mj-card-bare",
         "mj-card-base",
         "mj-card-body",
         "mj-card-disabled",
         "mj-card-elevated",
         "mj-card-footer",
+        "mj-card-frameless",
         "mj-card-header",
         "mj-card-interactive",
         "mj-card-overlay",
@@ -249,6 +251,17 @@
         },
         {
           "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
+          "description": "Removes outer box border, background fill, shadow, and default padding so cards blend seamlessly inside host containers.",
+          "kind": "boolean",
+          "name": "Frameless",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
             "none",
             "xs",
             "sm",
@@ -288,7 +301,8 @@
             "sunken",
             "base",
             "elevated",
-            "overlay"
+            "overlay",
+            "bare"
           ],
           "defaultValue": "elevated",
           "description": "Surface nesting level (sunken suppresses interactive and selected states).",
@@ -656,13 +670,13 @@
         "--mj-metric-bg",
         "--mj-metric-border",
         "--mj-metric-delta-text",
+        "--mj-metric-font-size",
         "--mj-metric-gap",
         "--mj-metric-label-text",
         "--mj-metric-lg-font-size",
         "--mj-metric-min-height",
         "--mj-metric-sm-font-size",
         "--mj-metric-text",
-        "--mj-metric-value-size",
         "--mj-metric-xs-font-size"
       ],
       "tagName": "mj-metric"
@@ -1021,7 +1035,8 @@
             "sunken",
             "base",
             "elevated",
-            "overlay"
+            "overlay",
+            "bare"
           ],
           "defaultValue": "elevated",
           "description": "Underlying card surface level.",
@@ -1130,10 +1145,12 @@
         "is-hover",
         "is-selected",
         "mj-surface",
+        "mj-surface-bare",
         "mj-surface-base",
         "mj-surface-body",
         "mj-surface-elevated",
         "mj-surface-footer",
+        "mj-surface-frameless",
         "mj-surface-header",
         "mj-surface-interactive",
         "mj-surface-overlay",
@@ -1184,6 +1201,17 @@
             "true"
           ],
           "defaultValue": false,
+          "description": "Removes outer box border, background fill, shadow, and default padding so nested widgets blend seamlessly.",
+          "kind": "boolean",
+          "name": "Frameless",
+          "openAxis": false
+        },
+        {
+          "builtInValues": [
+            "false",
+            "true"
+          ],
+          "defaultValue": false,
           "description": "Applies .is-hover state class programmatically (ignored when Level is sunken).",
           "kind": "boolean",
           "name": "Hovered",
@@ -1205,7 +1233,8 @@
             "sunken",
             "base",
             "elevated",
-            "overlay"
+            "overlay",
+            "bare"
           ],
           "defaultValue": "base",
           "description": "Surface nesting level. Sunken is a passive well and suppresses interactive and selected states.",
@@ -1354,6 +1383,7 @@
       "selected"
     ],
     "variants": [
+      "bare",
       "base",
       "compact",
       "disabled",
@@ -1361,6 +1391,7 @@
       "down",
       "elevated",
       "flat",
+      "frameless",
       "interactive",
       "lg",
       "md",
@@ -1802,6 +1833,13 @@
     },
     {
       "component": "metric",
+      "description": "Metric value font size override",
+      "fallsBackTo": "--mj-text-2xl",
+      "name": "--mj-metric-font-size",
+      "tier": "component"
+    },
+    {
+      "component": "metric",
       "description": "Metric internal stack gap",
       "fallsBackTo": "--mj-space-1",
       "name": "--mj-metric-gap",
@@ -1840,13 +1878,6 @@
       "description": "Metric primary value color",
       "fallsBackTo": "--mj-text-primary",
       "name": "--mj-metric-text",
-      "tier": "component"
-    },
-    {
-      "component": "metric",
-      "description": "Metric value font size override",
-      "fallsBackTo": "--mj-text-2xl",
-      "name": "--mj-metric-value-size",
       "tier": "component"
     },
     {

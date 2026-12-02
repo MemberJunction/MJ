@@ -24,6 +24,8 @@ export interface ProposeCanonDomainsActionResult extends ActionResultSimple {
     Proposals?: DomainProposal[];
     ConceptsCreated?: number;
     EdgesCreated?: number;
+    ConceptProposalIDs?: string[];
+    EdgeProposalIDs?: string[];
 }
 
 /**
@@ -48,7 +50,7 @@ export class ProposeCanonDomainsAction extends BaseAction {
             const provider = params.Provider ?? Metadata.Provider;
             await CanonGraphEngine.Instance.EnsureConfigured(params.ContextUser, provider);
             const graphName = GetGraphActionString(params, 'GraphName') ?? ProposeCanonDomainsAction.DEFAULT_GRAPH_NAME;
-            const graph = GraphEngine.Instance.GetGraph(graphName);
+            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, params.ContextUser, undefined, provider, 'Read');
             if (!graph) {
                 return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${graphName}' was not found or is not active.` };
             }
@@ -63,6 +65,12 @@ export class ProposeCanonDomainsAction extends BaseAction {
             const saved = await SaveDomainProposals(graph, proposals, params.ContextUser, provider);
             SetGraphActionOutput(params, 'ConceptsCreated', saved.ConceptIDs.length);
             SetGraphActionOutput(params, 'EdgesCreated', saved.EdgeCount);
+            if (saved.ConceptProposalIDs) {
+                SetGraphActionOutput(params, 'ConceptProposalIDs', saved.ConceptProposalIDs);
+            }
+            if (saved.EdgeProposalIDs) {
+                SetGraphActionOutput(params, 'EdgeProposalIDs', saved.EdgeProposalIDs);
+            }
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
@@ -70,6 +78,8 @@ export class ProposeCanonDomainsAction extends BaseAction {
                 Proposals: proposals,
                 ConceptsCreated: saved.ConceptIDs.length,
                 EdgesCreated: saved.EdgeCount,
+                ConceptProposalIDs: saved.ConceptProposalIDs,
+                EdgeProposalIDs: saved.EdgeProposalIDs,
             };
         } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);

@@ -130,7 +130,7 @@ export {
     ContextTokenFilters,
 } from './template/queryLanguage.js';
 export type { TemplateParameterType, MJQuerySqlFilter } from './template/queryLanguage.js';
-export type { TemplateParameter, ParameterUse, ContextTokenUse } from './template/parameterAnalysis.js';
+export type { TemplateParameter, ParameterUse, ContextTokenUse, CompositionForward } from './template/parameterAnalysis.js';
 export type { ValueUseRole } from './template/templateWalker.js';
 export type { CompositionReference } from './template/compositionReferences.js';
 export {

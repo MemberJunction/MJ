@@ -109,7 +109,7 @@ const PAGE_SIZE = 25;
             </div>
         } @else {
             <!-- Stats Summary Bar -->
-            <mj-surface class="stats-surface" Level="base" Padding="sm" Radius="surface">
+            <mj-surface class="stats-surface" Level="bare" [Frameless]="true" Padding="none">
                 <div class="stats-grid">
                     <mj-card class="stat-card accent-brand" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
                         <div class="stat-label">Total Runs</div>

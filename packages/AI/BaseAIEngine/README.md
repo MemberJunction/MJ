@@ -277,6 +277,11 @@ Canonical guides:
 - [BaseAgent Rebase Map](../../../guides/BASE_AGENT_REBASE_MAP.md)
 - [Agent Permissions & Inheritance Guide](../../../guides/AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md)
 
+## Agent Notes Caching (`_agentNotes`)
+
+- Startup preload uses a structured `CompositeFilterDescriptor` (`Status IN ('Active', 'Provisional')`) so non-injectable notes (`Pending`, `Archived`, `Revoked`) are excluded from memory at load time.
+- `_agentNotes` participates in immediate in-memory entity mutations (`HandleIndividualBaseEntityEvent`) and updates per-agent `agent.Notes` slices in place via `NotifyDataChange`, inserting transitions into injectable statuses and evicting transitions out without triggering full-table reloads.
+
 ## Dependencies
 
 - `@memberjunction/core` -- BaseEngine, Metadata, RunView

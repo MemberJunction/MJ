@@ -5,7 +5,7 @@
     <mj-empty-state Icon="fa-solid fa-layer-group" Title="No subscriptions"
       Message="Create a topic and a subscription (MJ: Work Queue Topics / Subscriptions) to see them here." />
   } @else {
-    <mj-surface class="wq-kpi-strip" Level="base" Padding="md" Radius="surface" aria-label="Work queue summary metrics">
+    <mj-surface class="wq-kpi-strip" Level="bare" [Frameless]="true" Padding="none" aria-label="Work queue summary metrics">
       <div class="wq-kpi-grid">
         <mj-stat-tile Label="Pending" [Value]="TotalPending" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
         <mj-stat-tile Label="In Flight" [Value]="TotalInFlight" IconName="activity" [IconTone]="TotalInFlight > 0 ? 'info' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
