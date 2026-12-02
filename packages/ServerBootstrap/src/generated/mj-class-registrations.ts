@@ -1537,9 +1537,10 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (23 classes)
+// @memberjunction/content-pipeline (25 classes)
 import {
     ArchiveExtractor,
+    BrowserLoginAccessDriver,
     CredentialAccessDriver,
     DeleteContentItemStage,
     DeleteStage,
@@ -1548,6 +1549,7 @@ import {
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
     HtmlExtractor,
@@ -3212,6 +3214,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RecordProcessResumeRunServerOperation,
     RecordProcessRunNowServerOperation,
     ArchiveExtractor,
+    BrowserLoginAccessDriver,
     CredentialAccessDriver,
     DeleteContentItemStage,
     DeleteStage,
@@ -3220,6 +3223,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EmbedContentItemStage,
     EmbedStage,
     ExtractStage,
+    FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
     HtmlExtractor,
@@ -3339,12 +3343,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
     MJMLModelPublishRecordEntityServer,
-    MJMLModelScoringBindingEntityServer,
-    MJMLOutputBindingEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJMLModelScoringBindingEntityServer,
+    MJMLOutputBindingEntityServer,
     MJMLPredictionUnitEntityServer,
     MJMLTrainingPipelineEntityServer,
     MJMLTrainingSnapshotEntityServer,
@@ -3543,12 +3547,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GetRecordsAction,
     GetRoutineRunResultsAction,
     GetSignatureStatusAction,
-    GetSkillDetailsAction,
-    GetStockPriceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    GetSkillDetailsAction,
+    GetStockPriceAction,
     GetUploadUrlAction,
     GetWeatherAction,
     Get_AI_Model_Cost_Action,
@@ -3728,7 +3732,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1561;
+export const CLASS_REGISTRATIONS_COUNT = 1563;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
