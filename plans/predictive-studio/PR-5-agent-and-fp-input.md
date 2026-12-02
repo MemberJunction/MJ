@@ -4016,7 +4016,7 @@ close of superseded rows, the narrowed `UQ_FeatureValue_ValueKey` and the open-r
 - Environment variables read by new code: <!-- gen:env -->DB_PORT, GRAPHQL_PORT, MJ_API_KEY, PREDICTIVE_STUDIO_SIDECAR_URL, PS_COMPUTE_USD_PER_SECOND<!-- /gen:env -->
 - Gate rows added (tagged `owner:PR5`): <!-- gen:gates -->9<!-- /gen:gates -->
 - Gate checks added (`ps-gate-*.checks.ts`): <!-- gen:checks -->9<!-- /gen:checks -->
-- Head: <!-- gen:head -->820b0017b2<!-- /gen:head -->
+- Head: <!-- gen:head -->093bc9a57a<!-- /gen:head -->
 
 **Behaviour changes to note:** models trained on `llm-derived` features before this PR have no version pin and are
 refused at scoring until retrained; saved agent sessions with an `Approved` flag but no approval request are asked to
@@ -5396,6 +5396,7 @@ The plan for this PR is `plans/predictive-studio/PR-5-agent-and-fp-input.md`.
   $1.9378 (of it the Live Model suite 131 runs $1.2563). `MJ_PS_PR5_claudefp` **474 runs, $0.7926**, 1,499,748 tokens.
   Total measured **$4.29**.
 - **Rulings:** D5-65 (owner, §9), D5-M1-1 (integrator, above).
+- 2026-12-01 — controller: merged `ps/pr-5-agent-fp-input--pg` (`6fe42a834a`): the PostgreSQL migration `migrations-pg/v6/V202612011301__v6.3.x__PS_Agent_FP_Input.pg.sql` via pg-migrate-v2 (0 gaps; fresh PG apply 226 migrations, sync push 0 errors) and owner-batch item 18 (three converter fixes, test-first). Owner ruling D5-65 (follow next's CLAUDE.md: PG migration + Live Model suite). Live Model suite blocked on an invalid Anthropic key (401), owner to supply.
 
 ## 12. Refresh log (append-only)
 
