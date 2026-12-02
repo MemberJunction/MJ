@@ -97,7 +97,7 @@
     "@memberjunction/ng-react": "6.3.0-edge.2",
     "@memberjunction/excel-addin": "6.3.0-edge.2"
   },
-  "sideEffects": false,
+  "sideEffects": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
