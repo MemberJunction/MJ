@@ -362,7 +362,12 @@ async function runCoreAction(
     runParams.Action = action!;
     runParams.ContextUser = user;
     runParams.Provider = provider;
-    runParams.Params = boundParams;
+    // L1.3 exercises Wave 1 lexical Get Graph Context scoping without a semantic search provider;
+    // opt out of D64 semantic-only CanonContextResolver so L1.3 stays deterministic when the host flag is ON.
+    runParams.Params =
+        actionName === 'Get Graph Context'
+            ? [...boundParams, { Name: 'UseCanonContextResolver', Value: false, Type: 'Input' as const }]
+            : boundParams;
     const result = await ActionEngineServer.Instance.RunAction(runParams);
     if (result.LogEntry?.ID) {
         trackedExecutionLogIds.push(result.LogEntry.ID);

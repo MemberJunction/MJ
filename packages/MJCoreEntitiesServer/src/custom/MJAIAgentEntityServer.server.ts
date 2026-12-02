@@ -9,6 +9,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    LogError,
     Metadata,
     RunView,
     UserInfo,
@@ -19,11 +20,13 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import {
+    FormatSaveTimeConstraintWarning,
     MJAIAgentCategoryEntity,
     MJAIAgentEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentTypeEntity,
 } from '@memberjunction/core-entities';
+import { D62_CONFLICT_EVALUATION_FAILED_WARNING, EvaluateSaveTimeInstanceConstraintConflicts } from './AgentConstraintConflictService';
 import {
     AGENT_ACCEPTS_SKILLS_RANK,
     AGENT_ARTIFACT_CREATION_MODE_RANK,
@@ -2162,6 +2165,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
         AllAgentTypes: MJAIAgentTypeEntity[];
         ErrorMessage?: string;
     } | null = null;
+    private _pendingD62SaveWarnings: ValidationErrorInfo[] = [];
 
     /** Enable async validation so TypeConfiguration, BaseAgentID chain, and sandbox checks run. */
     public override get DefaultSkipAsyncValidation(): boolean {
@@ -2242,6 +2246,29 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                 return false;
             }
 
+            // D62 detection point #1: attach any save-time Constraint conflict warning to LatestResult
+            // after saving succeeds (warns without ever refusing the save).
+            if (Array.isArray(this._pendingD62SaveWarnings) && this._pendingD62SaveWarnings.length > 0) {
+                const warningSummary = this._pendingD62SaveWarnings.map((w) => w.Message).join(' ');
+                if (this.LatestResult) {
+                    if (!Array.isArray(this.LatestResult.Errors)) {
+                        this.LatestResult.Errors = [];
+                    }
+                    for (const warn of this._pendingD62SaveWarnings) {
+                        this.LatestResult.Errors.push(warn);
+                    }
+                    this.LatestResult.Message = this.LatestResult.Message
+                        ? `${this.LatestResult.Message} ${warningSummary}`
+                        : warningSummary;
+                } else {
+                    const warnResult = new BaseEntityResult(true, warningSummary, isCreate ? 'create' : 'update');
+                    warnResult.StartedAt = new Date();
+                    warnResult.EndedAt = new Date();
+                    warnResult.Errors = [...this._pendingD62SaveWarnings];
+                    this.RegisterResultHistoryEntry(warnResult);
+                }
+            }
+
             // Maintain single IsPrimaryInstance per (OwnerUserID, RootBaseAgentID)
             if (this.BaseAgentID && this.OwnerUserID && this.IsPrimaryInstance === true) {
                 const rootId = this.RootBaseAgentID ?? resolvedRootBaseId ?? this.BaseAgentID;
@@ -2253,6 +2280,7 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             this._configDirtyBeforeSync = null;
             this._dirtyLegacyPatchForValidation = null;
             this._saveGuardCache = null;
+            this._pendingD62SaveWarnings = [];
         }
     }
 
@@ -2534,6 +2562,72 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
             if (sandboxErrors.length > 0) {
                 result.Errors.push(...sandboxErrors);
                 result.Success = result.Success && sandboxErrors.every((e) => e.Type !== ValidationErrorType.Failure);
+            }
+        }
+
+        // 1b. D62 detection point #1: warn (NEVER refuse) when saving a personal agent instance's
+        //     AdditionalInstructions that contradict any approved Constraint visible to the caller.
+        this._pendingD62SaveWarnings = [];
+        const instructionsDirty = !this.IsSaved || (this.GetFieldByName('AdditionalInstructions')?.Dirty ?? false);
+        if (
+            result.Success &&
+            this.BaseAgentID &&
+            instructionsDirty &&
+            this.AdditionalInstructions &&
+            this.AdditionalInstructions.trim().length > 0 &&
+            IsMetadataProvider(this.ProviderToUse)
+        ) {
+            const ancestorIds = new Set<string>();
+            ancestorIds.add(this.BaseAgentID.toLowerCase());
+            if (this._saveGuardCache?.AllAgents) {
+                const byId = IndexByUUID(this._saveGuardCache.AllAgents, (a) => a.ID);
+                let cur: string | null = this.BaseAgentID;
+                let hops = 0;
+                while (cur && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+                    ancestorIds.add(cur.toLowerCase());
+                    const next = byId.Get(cur)?.BaseAgentID ?? null;
+                    if (!next || ancestorIds.has(next.toLowerCase())) break;
+                    cur = next;
+                    hops++;
+                }
+            }
+            try {
+                const conflicts = await EvaluateSaveTimeInstanceConstraintConflicts(
+                    {
+                        AgentID: this.ID ?? '',
+                        AgentName: this.Name ?? '',
+                        BaseAgentID: this.BaseAgentID,
+                        OwnerUserID: this.OwnerUserID ?? user?.ID ?? null,
+                        AdditionalInstructions: this.AdditionalInstructions,
+                    },
+                    ancestorIds,
+                    user,
+                    this.ProviderToUse,
+                );
+                if (conflicts.length > 0) {
+                    const warn = new ValidationErrorInfo(
+                        'AdditionalInstructions',
+                        FormatSaveTimeConstraintWarning(conflicts),
+                        this.AdditionalInstructions,
+                        ValidationErrorType.Warning,
+                    );
+                    result.Errors.push(warn);
+                    this._pendingD62SaveWarnings.push(warn);
+                }
+            } catch (conflictErr: unknown) {
+                // Findings 511 & 529: save still succeeds; log raw exception detail and attach a fixed non-raw warning.
+                const detail = conflictErr instanceof Error ? conflictErr.message : String(conflictErr);
+                LogError(
+                    `MJAIAgentEntityServer: D62 save-time constraint conflict check failed for agent '${this.ID ?? this.Name}': ${detail}`,
+                );
+                const warn = new ValidationErrorInfo(
+                    'AdditionalInstructions',
+                    D62_CONFLICT_EVALUATION_FAILED_WARNING,
+                    this.AdditionalInstructions,
+                    ValidationErrorType.Warning,
+                );
+                result.Errors.push(warn);
+                this._pendingD62SaveWarnings.push(warn);
             }
         }
 

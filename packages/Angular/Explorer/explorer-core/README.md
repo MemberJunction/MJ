@@ -245,6 +245,8 @@ export class PlanChromePolicy extends BaseShellChromePolicy {
 
 Booleans can only be narrowed (a `true` from the policy never re-enables what Instance Config turned off); `recordOpenStyle` is resolved at startup and is not the policy's to change; `appSwitcherStyle` may be replaced.
 
+`navBarApps` gates the header icon buttons for applications whose `TopNavLocation` places them in the header, separately from `appSwitcher` (the full app list). A host can hide the switcher and keep those buttons, for example a two-app product whose admins toggle between its member and admin views. It has no Instance Config key, since each application opts in through its own `TopNavLocation`, so turning `Shell.AppSwitcher.Enabled` off no longer hides these buttons. A policy whose answer leaves the field out keeps the buttons; one that sets it narrows it like any other flag. `ShellChromePolicyService` has the matching `showNavBarApps` for role rules and user preferences, separate from `showAppSwitcher`; restricted participants default to off for both, and a role rule that gives them the switcher must also set `showNavBarApps` to give them the buttons.
+
 ### Command Palette
 
 The command palette is available globally via Ctrl+K (Cmd+K on Mac). Custom commands can be registered via `CommandPaletteService`.

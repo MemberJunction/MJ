@@ -6,6 +6,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { LogError } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { GraphPermissionProvider } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
@@ -148,21 +149,30 @@ export async function CheckUserCanWriteTargetGraph(
         return { Allowed: true };
     }
 
-    const permProvider = new GraphPermissionProvider();
-    const check = await permProvider.CheckPermission(context.ContextUser, 'Graphs', graphID, 'Execute', context.Provider);
-    if (check.MatchedPermission?.Effect === 'Deny') {
+    try {
+        const permProvider = new GraphPermissionProvider();
+        const check = await permProvider.CheckPermission(context.ContextUser, 'Graphs', graphID, 'Execute', context.Provider);
+        if (check.MatchedPermission?.Effect === 'Deny') {
+            return {
+                Allowed: false,
+                Reason: check.Reason ?? `user '${context.ContextUser.Name || context.ContextUser.ID}' is explicitly denied write access to target graph '${graphID}'`,
+            };
+        }
+        if (context.ContextUser.Type?.trim() === 'Owner') {
+            return { Allowed: true };
+        }
+        if (!check.Allowed) {
+            return {
+                Allowed: false,
+                Reason: check.Reason ?? `user '${context.ContextUser.Name || context.ContextUser.ID}' lacks 'Use'/'Approve' permission on target graph '${graphID}'`,
+            };
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`CheckUserCanWriteTargetGraph: permission check failed for target graph '${graphID}'; failing closed: ${msg}`);
         return {
             Allowed: false,
-            Reason: check.Reason ?? `user '${context.ContextUser.Name || context.ContextUser.ID}' is explicitly denied write access to target graph '${graphID}'`,
-        };
-    }
-    if (context.ContextUser.Type?.trim() === 'Owner') {
-        return { Allowed: true };
-    }
-    if (!check.Allowed) {
-        return {
-            Allowed: false,
-            Reason: check.Reason ?? `user '${context.ContextUser.Name || context.ContextUser.ID}' lacks 'Use'/'Approve' permission on target graph '${graphID}'`,
+            Reason: `write permission check failed for target graph '${graphID}': ${msg}`,
         };
     }
     for (const entityName of ['MJ: Graph Concepts', 'MJ: Graph Edges']) {
