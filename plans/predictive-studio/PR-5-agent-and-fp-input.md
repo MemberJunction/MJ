@@ -6825,6 +6825,8 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
   - **Tests:** FeaturePipelines 24 files / 390 passed; FeaturePipelinesEngine 18 / 340; PS Engine 161 / 2441;
     Sidecar 5 / 41; integration-test-suite 81 / 1194; 0 failed, 0 skipped. Builds 0 errors; `check:guards` exit 0;
     `check:changeset` ok. LLM spend: $0.
+- 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.
+- 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
 
 ## 12. Refresh log (append-only)
 
@@ -6963,5 +6965,3 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
   exit 0; plan 2,723 lines before this entry (cap 3,076); ```` ```ts ```` fences 1 (as after the refresh).
 - **Decisions recorded:** §9 D5-18 (agent JSON one owner per wave), D5-19 (allowlist additions), D5-20 (waves kept);
   the owner batch (2 items, both `FeaturePipelinesEngine/…/InferProcessor.ts`: B1 `inputAsOf`, B3 the budget slice).
-- 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.
-- 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
