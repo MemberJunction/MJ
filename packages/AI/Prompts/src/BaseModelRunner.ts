@@ -1749,10 +1749,10 @@ export abstract class BaseModelRunner {
   }
 
   /**
-   * Sets a prompt run's failover fields now, and again in {@link FinalizeRunRecord}'s queued update.
-   * The run's 'Running' INSERT is queued without being awaited, and when it lands the entity reloads
-   * from what was inserted — undoing any field set while it was in flight. Writing the fields inside
-   * the finalize task, which runs after that reload, is what makes them persist.
+   * Sets a prompt run's failover fields now, and again in {@link FinalizeRunRecord} once the run's
+   * 'Running' INSERT has landed. The INSERT is queued without being awaited, and when it lands the entity
+   * reloads from what was inserted — undoing any field set while it was in flight. Writing the fields
+   * again after that reload is what makes them persist.
    */
   private recordFailoverFields(promptRun: MJAIPromptRunEntityExtended, apply: (run: MJAIPromptRunEntityExtended) => void): void {
     apply(promptRun);
@@ -2613,86 +2613,16 @@ export abstract class BaseModelRunner {
   }
 
   /**
-   * Standard `MJAIPromptRunEntityExtended` columns that may be populated or updated during
-   * {@link FinalizeRunRecord}, failover bookkeeping, or a subclass's `applyResultFields` callback.
-   */
-  private static readonly FINALIZE_PROMPT_RUN_COLUMNS: ReadonlyArray<string> = [
-    'CompletedAt',
-    'ExecutionTimeMS',
-    'Success',
-    'Status',
-    'ModelID',
-    'VendorID',
-    'FailoverAttempts',
-    'FailoverErrors',
-    'FailoverDurations',
-    'TotalFailoverDuration',
-    'Result',
-    'ErrorMessage',
-    'ErrorDetails',
-    'Cancelled',
-    'CancellationReason',
-    'CacheHit',
-    'WasSelectedResult',
-    'TokensPrompt',
-    'TokensCompletion',
-    'TokensUsed',
-    'TokensCacheRead',
-    'TokensCacheWrite',
-    'TokensPromptRollup',
-    'TokensCompletionRollup',
-    'TokensUsedRollup',
-    'TokensCacheReadRollup',
-    'TokensCacheWriteRollup',
-    'Cost',
-    'CostCurrency',
-    'DescendantCost',
-    'TotalCost',
-    'QueueTime',
-    'PromptTime',
-    'CompletionTime',
-    'ResponseTimeMS',
-    'ModelSpecificResponseDetails',
-    'ValidationAttemptCount',
-    'SuccessfulValidationCount',
-    'FinalValidationPassed',
-    'LastAttemptAt',
-    'TotalRetryDurationMS',
-    'FinalValidationError',
-    'ValidationErrorCount',
-    'CommonValidationError',
-    'ValidationAttempts',
-    'ValidationSummary',
-    'UsageTypeID',
-    'InputUnitsUsed',
-    'OutputUnitsUsed',
-    'ToolCallingMode',
-    'Messages',
-  ];
-
-  private static readonly INTERNAL_MOCK_KEYS: ReadonlySet<string> = new Set([
-    'saveCount',
-    'savedRows',
-    'Persisted',
-    'Inserted',
-    'LatestResult',
-    'saveLog',
-    'callIndex',
-    'failOn',
-    'Fields',
-  ]);
-
-  /**
-   * Finalizes a prompt-run record in memory **immediately** AND queues a fire-and-forget UPDATE on
-   * {@link _promptRunQueue} that re-applies the finalized state after any in-flight `'Running'` INSERT
-   * and its `finalizeSave` reload complete.
+   * Finalizes a prompt-run record once its `'Running'` INSERT has landed, and queues the completion UPDATE on
+   * {@link _promptRunQueue}.
    *
-   * Applying the completion fields synchronously in memory ensures callers that inspect
-   * `result.promptRun` right after `ExecutePrompt` (such as `BaseAgent.calculateTokenStats()` reading
-   * `TokensPromptRollup`, `TokensCompletionRollup`, `TotalCost`, and `Status`) see the finalized values
-   * immediately without blocking on the database round-trip, while re-applying the captured snapshot
-   * inside `_promptRunQueue.Update(promptRun, ...)` guarantees an in-flight INSERT reload can never
-   * revert the persisted row back to `'Running'`.
+   * The INSERT is queued without being awaited when the run starts, so a fast model call can finish while it is
+   * still in flight. Writing the completion onto the entity then would let the INSERT's save mark it clean: the
+   * UPDATE would carry no change to `CompletedAt`, and the server's prompt-run entity, which prices a run when its
+   * completion is saved, would leave the run unpriced. So this waits for the INSERT (usually long done, since it
+   * started before the model call) and only then writes the completion, which the UPDATE saves as a change. Once
+   * this resolves, callers that read `result.promptRun` (such as `BaseAgent.calculateTokenStats()`) see the
+   * finalized values; the UPDATE itself stays fire-and-forget.
    *
    * In order, it sets: the completion timing (`CompletedAt`, `ExecutionTimeMS`); the outcome (`Success`,
    * and `Status` = `'Completed'` or `'Failed'` from it); any pending failover fields; the subclass's
@@ -2711,12 +2641,7 @@ export abstract class BaseModelRunner {
     executionTimeMS: number,
     applyResultFields: (promptRun: MJAIPromptRunEntityExtended) => void
   ): Promise<void> {
-    const runRecord = promptRun as unknown as Record<string, unknown>;
-    const candidateKeys = this.collectPromptRunSnapshotKeys(runRecord);
-    const beforeValues = new Map<string, unknown>();
-    for (const key of candidateKeys) {
-      beforeValues.set(key, runRecord[key]);
-    }
+    await this._promptRunQueue.Settled(promptRun);
 
     const pendingFailover = this._pendingFailoverFields.get(promptRun);
     this._pendingFailoverFields.delete(promptRun);
@@ -2752,72 +2677,8 @@ export abstract class BaseModelRunner {
       });
     }
 
-    const afterKeys = this.collectPromptRunSnapshotKeys(runRecord);
-    const finalizedEntries: Array<[string, unknown]> = [];
-    for (const key of afterKeys) {
-      const afterVal = runRecord[key];
-      const beforeVal = beforeValues.get(key);
-      if (
-        !Object.is(afterVal, beforeVal) ||
-        key === 'CompletedAt' ||
-        key === 'ExecutionTimeMS' ||
-        key === 'Success' ||
-        key === 'Status'
-      ) {
-        if (afterVal !== undefined || beforeValues.has(key)) {
-          finalizedEntries.push([key, afterVal]);
-        }
-      }
-    }
-
-    // Queue the force-persisted UPDATE chained after the initial INSERT. If the INSERT was still in
-    // flight when FinalizeRunRecord ran, its finalizeSave reload will revert in-memory fields back to
-    // the inserted 'Running' snapshot; re-applying `pendingFailover` and `finalizedEntries` inside this
-    // post-INSERT task restores every finalized field right before the UPDATE save executes.
-    this._promptRunQueue.Update(promptRun, () => {
-      try {
-        pendingFailover?.(promptRun);
-        for (const [key, value] of finalizedEntries) {
-          runRecord[key] = value;
-        }
-        if (promptRun.RunType !== 'ParallelParent' && promptRun.Cost != null) {
-          promptRun.TotalCost = promptRun.Cost + (promptRun.DescendantCost ?? 0);
-        }
-      } catch (error) {
-        this.logError(error, {
-          category: 'PromptRunUpdate',
-          metadata: {
-            promptRunId: promptRun.ID
-          }
-        });
-      }
-    });
-  }
-
-  /**
-   * Collects the property names on `promptRun` to snapshot across {@link FinalizeRunRecord}, combining
-   * the standard `MJAIPromptRunEntityExtended` finalize columns, any `BaseEntity.Fields` entries, and
-   * any own properties set on test doubles (excluding internal test-harness bookkeeping fields).
-   */
-  private collectPromptRunSnapshotKeys(runRecord: Record<string, unknown>): Set<string> {
-    const keys = new Set<string>(BaseModelRunner.FINALIZE_PROMPT_RUN_COLUMNS);
-    const fields = runRecord['Fields'];
-    if (Array.isArray(fields)) {
-      for (const field of fields) {
-        const f = field as { Name?: unknown; NotLoaded?: boolean } | null;
-        if (f?.NotLoaded) continue;
-        const name = f?.Name;
-        if (typeof name === 'string' && !BaseModelRunner.INTERNAL_MOCK_KEYS.has(name)) {
-          keys.add(name);
-        }
-      }
-    }
-    for (const ownKey of Object.keys(runRecord)) {
-      if (!BaseModelRunner.INTERNAL_MOCK_KEYS.has(ownKey) && typeof runRecord[ownKey] !== 'function') {
-        keys.add(ownKey);
-      }
-    }
-    return keys;
+    // The INSERT has landed, so the fields set above are this UPDATE's changes and nothing can revert them.
+    this._promptRunQueue.Update(promptRun);
   }
 
   // ==================== USAGE RECORDING ====================

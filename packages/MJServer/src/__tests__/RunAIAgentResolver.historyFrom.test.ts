@@ -32,6 +32,9 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    // No message in this suite answers a plan card (that path has its own suite, requestAnswers).
+    AgentFeedbackCoordinator: class { static ParsePlanApprovalAnswer(): undefined { return undefined; } },
+    MJAIAgentRequestEntityServer: class {},
     AgentRunner: class {
         RunAgentInConversation(...args: unknown[]) {
             return hoisted.runAgentInConversation(...args);
@@ -114,8 +117,8 @@ afterEach(() => {
 describe('RunAIAgentFromConversationDetail — agentHistoryFrom', () => {
     let resolver: RunAIAgentResolver;
     let seams: ResolverSeams;
-    /** The floor's position in executeAIAgent / executeAgentInBackground: fourth from last, before TrustReservedRunData, the branch, and the reply detail. */
-    const FLOOR_ARG = -4;
+    /** The floor's position (conversationHistoryFrom) in executeAIAgent's and executeAgentInBackground's arguments. */
+    const FLOOR_ARG = 23, BACKGROUND_FLOOR_ARG = 21;
 
     beforeEach(() => {
         ({ resolver, seams } = makeResolver());
@@ -132,7 +135,7 @@ describe('RunAIAgentFromConversationDetail — agentHistoryFrom', () => {
         expect(loaderArgs[0]).toBe('conv-1');
         expect(loaderArgs[4]).toBeUndefined(); // the reply row is created after the history loads, so nothing to exclude
         expect((loaderArgs[5] as Date).toISOString()).toBe(FLOOR_ISO);
-        const runFloor = seams.executeAIAgent.mock.calls[0].at(FLOOR_ARG) as Date;
+        const runFloor = seams.executeAIAgent.mock.calls[0][FLOOR_ARG] as Date;
         expect(runFloor.toISOString()).toBe(FLOOR_ISO);
     });
 
@@ -141,7 +144,7 @@ describe('RunAIAgentFromConversationDetail — agentHistoryFrom', () => {
 
         expect(result.success).toBe(true);
         expect(seams.executeAIAgent).not.toHaveBeenCalled();
-        const runFloor = seams.executeAgentInBackground.mock.calls[0].at(FLOOR_ARG) as Date;
+        const runFloor = seams.executeAgentInBackground.mock.calls[0][BACKGROUND_FLOOR_ARG] as Date;
         expect(runFloor.toISOString()).toBe(FLOOR_ISO);
     });
 
@@ -149,7 +152,7 @@ describe('RunAIAgentFromConversationDetail — agentHistoryFrom', () => {
         await runMutation(resolver, {});
 
         expect(seams.loadConversationHistoryWithAttachments.mock.calls[0][5]).toBeUndefined();
-        expect(seams.executeAIAgent.mock.calls[0].at(FLOOR_ARG)).toBeUndefined();
+        expect(seams.executeAIAgent.mock.calls[0][FLOOR_ARG]).toBeUndefined();
     });
 
     it('fails the request on an unreadable floor, before loading or running anything', async () => {

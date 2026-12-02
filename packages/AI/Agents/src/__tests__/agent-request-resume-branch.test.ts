@@ -180,12 +180,12 @@ describe('MJAIAgentRequestEntityServer resume — the run takes the originating 
 });
 
 /**
- * Owner-batch item 3 (D-091, D5-22): the conversation host settles a plan card's answer as the person's own save
+ * The conversation host settles a plan card's answer as the person's own save
  * BEFORE the continuation run, and marks that one save so it does not also start `resumeAgent` (the host runs the
  * continuation itself). Any other answer resumes exactly as before. `BaseEntity.Save` is spied (the database write);
  * the request double carries the fields `Save` reads.
  */
-describe('MJAIAgentRequestEntityServer — an answer the conversation host settles does not resume (A2 attack 13a)', () => {
+describe('MJAIAgentRequestEntityServer — an answer the conversation host settles does not resume', () => {
     let baseSave: MockInstance;
     let resume: MockInstance;
 

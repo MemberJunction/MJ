@@ -31,6 +31,9 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    // No message in this suite answers a plan card (that path has its own suite, requestAnswers).
+    AgentFeedbackCoordinator: class { static ParsePlanApprovalAnswer(): undefined { return undefined; } },
+    MJAIAgentRequestEntityServer: class {},
     AgentRunner: class {
         async CreateAgentReplyDetail() {
             return { ID: 'reply-1', ConversationID: 'conv-1', __mj_CreatedAt: new Date('2026-10-12T10:00:00.000Z') };

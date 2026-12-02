@@ -40,6 +40,9 @@ vi.mock('@memberjunction/api-keys', async (importOriginal) => ({
 }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    // No message in this suite answers a plan card (that path has its own suite, requestAnswers).
+    AgentFeedbackCoordinator: class { static ParsePlanApprovalAnswer(): undefined { return undefined; } },
+    MJAIAgentRequestEntityServer: class {},
     AgentRunner: class {
         async CreateAgentReplyDetail() {
             return { ID: 'reply-1', __mj_CreatedAt: new Date() };
