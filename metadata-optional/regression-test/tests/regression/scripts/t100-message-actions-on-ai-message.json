@@ -1,0 +1,217 @@
+{
+  "TestId": "0064867D-F7F2-4DCC-9460-332E96888135",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "068ea157",
+  "RecordedAt": "2026-12-02T13:45:21.403Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page. I will click the Chat application card (index 15) to open the Chat application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 82,
+            "YMin": 581,
+            "XMax": 352,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The Chat workspace has been stuck on 'Initializing...' for ~45 seconds. Following the recovery instructions, I will reload the page and wait for it to boot.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "refresh"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The Chat workspace has finished loading. The conversations sidebar is collapsed, so I will click the 'Show conversations' button (index 19) to reveal the sidebar and select 'Membership renewal questio",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The conversations sidebar is now open, and 'Membership renewal questions' is visible at index 32. I will click it to open the conversation.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Membership renewal questions\nSeeded regression fixture — exercises per-message action controls on a completed AI message",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[3]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 419,
+            "XMax": 299,
+            "YMax": 464
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Membership renewal questions' conversation is open and the AI reply's action row is visible with the trash-can delete button, 'Regenerate', 'Rate response', and 'Pin message' buttons. I will now ",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Rate response",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-conversation-message-list[1]/div[1]/mj-conversation-message-item[2]/div[1]/div[2]/div[3]/div[1]/mj-conversation-message-rating[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1080,
+            "YMin": 443,
+            "XMax": 1212,
+            "YMax": 472
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Rate this response' dialog is open with numbered buttons 1 to 10, '1 — WORST' / '10 — BEST' labels, and the 'Tell us more' box. I will now click 'Cancel' (index 52) to close the dialog without su",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/mj-dialog-container-internal[1]/div[1]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 476,
+            "YMin": 566,
+            "XMax": 560,
+            "YMax": 610
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Rate this response' dialog is now closed. I will click the 'Pin message' button (index 30) to pin the AI reply and verify it highlights / shows a thumbtack chip in the header.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pin message",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-conversation-message-list[1]/div[1]/mj-conversation-message-item[2]/div[1]/div[2]/div[3]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1220,
+            "YMin": 442,
+            "XMax": 1256,
+            "YMax": 474
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The AI reply is now pinned: the pin button is highlighted in yellow (tooltip 'Unpin message', index 31) and a thumbtack chip with '1' appeared in the conversation header. I will now click the pin butt",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Unpin message",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/div[1]/div[1]/mj-conversation-message-list[1]/div[1]/mj-conversation-message-item[2]/div[1]/div[2]/div[3]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1220,
+            "YMin": 442,
+            "XMax": 1256,
+            "YMax": 474
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

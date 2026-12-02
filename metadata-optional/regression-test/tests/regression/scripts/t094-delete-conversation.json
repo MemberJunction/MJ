@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e6e2bc7d",
-  "RecordedAt": "2026-12-02T08:33:30.308Z",
+  "RecordedAt": "2026-12-02T12:22:55.776Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "I see the Chat application card in 'My applications' at index 15. I will click it to open the Chat application.",
+      "Instruction": "I am on the Home page and see the 'Chat' application card under 'My applications' (index 15). I will click it to open the Chat application.",
       "UrlBefore": "http://localhost:4200/",
       "Action": {
         "Method": "click",
@@ -42,20 +42,21 @@
       }
     },
     {
-      "Instruction": "The Chat application is open, and there are currently no conversations listed under 'Messages' in the left sidebar. Per the instructions, if no conversations exist, I should first create one by sendin",
+      "Instruction": "The Chat application is open, but the conversations sidebar is collapsed. I will click 'Show conversations' (index 19) to open the left sidebar.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[3]/mj-conversation-chat-area[1]/div[1]/div[2]/div[1]/mj-conversation-empty-state[1]/div[1]/div[1]/div[3]/mj-message-input[1]/div[1]/mj-ai-composer[1]/mj-message-input-box[1]/div[1]/div[1]/mj-mention-editor[1]/div[1]/div[1]",
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
           "BoundingBox": {
-            "XMin": 399,
-            "YMin": 506,
-            "XMax": 1185,
-            "YMax": 563
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
           }
         }
       },
@@ -66,45 +67,21 @@
       }
     },
     {
-      "Instruction": "The Chat application is open, and there are currently no conversations listed under 'Messages' in the left sidebar. Per the instructions, if no conversations exist, I should first create one by sendin",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
-      "Action": {
-        "Method": "type",
-        "Text": "Hello, test conversation to delete"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The Chat application is open, and there are currently no conversations listed under 'Messages' in the left sidebar. Per the instructions, if no conversations exist, I should first create one by sendin",
-      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Enter"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "A conversation named 'New Conversation' has been created in the left sidebar under Messages. I will click its 'More options' (...) button at index 16 to open the context menu.",
+      "Instruction": "The sidebar is open and 'Scratch conversation (safe to delete)' is visible at index 34. I will click it to select it and reveal its '...' more options menu.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "More options",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[3]/button[1]",
+          "Role": "div",
+          "Name": "Scratch conversation (safe to delete)\nSeeded regression fixture — T094's delete target. Expendable by design.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[5]",
           "BoundingBox": {
-            "XMin": 266,
-            "YMin": 338,
-            "XMax": 294,
-            "YMax": 366
+            "XMin": 0,
+            "YMin": 509,
+            "XMax": 299,
+            "YMax": 554
           }
         }
       },
@@ -118,7 +95,32 @@
       }
     },
     {
-      "Instruction": "The '...' menu for 'New Conversation' is open, and 'Delete' is visible at index 22. I will click 'Delete'.",
+      "Instruction": "The 'Scratch conversation (safe to delete)' is selected and its 'More options' (...) button is visible at index 17. I will click it to open the menu.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[5]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 266,
+            "YMin": 518,
+            "XMax": 294,
+            "YMax": 546
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'More options' menu is open and the 'Delete' button is visible at index 22. I will click it.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",
@@ -130,9 +132,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[2]/button[5]",
           "BoundingBox": {
             "XMin": 267,
-            "YMin": 526,
+            "YMin": 475,
             "XMax": 455,
-            "YMax": 562
+            "YMax": 511
           }
         }
       },
@@ -143,7 +145,7 @@
       }
     },
     {
-      "Instruction": "The 'Delete Conversations' confirmation modal is open. I will click the 'Delete' button at index 37 to confirm the deletion.",
+      "Instruction": "The Delete Conversations confirmation modal is open. I will click the 'Delete' button (index 36) to confirm the deletion.",
       "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
       "Action": {
         "Method": "click",

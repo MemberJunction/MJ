@@ -1,8 +1,11 @@
 {
   "conversations": [
     "cu-t092@regression.test",
+    "cu-t094@regression.test",
+    "cu-t096@regression.test",
     "cu-t097@regression.test",
-    "cu-t098@regression.test"
+    "cu-t098@regression.test",
+    "cu-t100@regression.test"
   ],
   "lists": [
     "cu-t109@regression.test",

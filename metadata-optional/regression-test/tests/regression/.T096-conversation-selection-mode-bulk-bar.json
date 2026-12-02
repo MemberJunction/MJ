@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t096-conversation-selection-mode-bulk-bar.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,chat",
