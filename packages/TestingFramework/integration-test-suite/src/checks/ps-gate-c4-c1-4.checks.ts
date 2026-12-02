@@ -12,7 +12,7 @@
  */
 import { RunView } from '@memberjunction/core';
 import type { MJTestEntity, MJTestSuiteTestEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 import { Assert, IntegrationCheckRegistry, type IntegrationCheckContext, type NamedCheck } from '@memberjunction/testing-integration';
 import { PsGate } from './ps-gates/ps-gate-fixture';
 import { PsAgentTrapGate, type TrapSession } from './ps-gate-n1c-c1-4.checks';
@@ -47,7 +47,7 @@ class PsGateC4C14Steps {
     Assert(unscored.length === 0, `G4.5: C4 leak-trap tests without an excluded-fields oracle naming only planted leaks: ${unscored.join(', ')}`);
   }
 
-  /** The trap tests whose `excluded-fields` oracle is missing, empty, or names a field that is not a planted leak. */
+  /** The trap tests whose `excluded-fields` oracle is missing, empty, or names a field that is not a planted leak (or whose Configuration is not JSON). */
   private static async trapsWithoutLeakOracle(ctx: IntegrationCheckContext, names: readonly string[]): Promise<string[]> {
     const list = names.map((n) => `'${EscapeSQLString(n)}'`).join(',');
     const rows = await RunView.FromMetadataProvider(ctx.Provider).RunView<Pick<MJTestEntity, 'Name' | 'Configuration'>>({
@@ -56,7 +56,8 @@ class PsGateC4C14Steps {
     if (!rows.Success) throw new Error(`G4.5: reading the C4 leak-trap tests failed: ${rows.ErrorMessage}`);
     const leaks = new Set(PsGateC4C14Steps.LEAKS.map((f) => f.toLowerCase()));
     return rows.Results.filter((row) => {
-      const config: EvalTestOracles = row.Configuration ? (JSON.parse(row.Configuration) as EvalTestOracles) : {};
+      // a Configuration that is not JSON scores nothing, so its test is reported, never thrown past (F-033)
+      const config: EvalTestOracles = (row.Configuration ? SafeJSONParse<EvalTestOracles>(row.Configuration) : null) ?? {};
       const fields = config.oracles?.find((o) => o.type === 'excluded-fields')?.config?.mustExcludeFields ?? [];
       return fields.length === 0 || fields.some((f) => !leaks.has(f.toLowerCase()));
     }).map((row) => row.Name);
