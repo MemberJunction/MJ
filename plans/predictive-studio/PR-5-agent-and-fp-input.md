@@ -6827,6 +6827,7 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
     `check:changeset` ok. LLM spend: $0.
 - 2026-12-02 — owner ruling D5-69: no framework fixes. Owner-batch items 3–21 and the scope reworks of them reverted to `origin/next`; the PR keeps PS, Feature Pipelines (items 1, 2), generated files and PS registrations. The lease is released from `InferProcessor.BuildRunSummary`. Tests of the 19 touched packages 350/350 tasks green. Next: merge latest next, push, council round 3.
 - 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
+- 2026-12-02 — merged origin/next @437fb5aebe (#7114, explorer-core header app buttons; no migration, no conflict). Next: push.
 
 ## 12. Refresh log (append-only)
 
