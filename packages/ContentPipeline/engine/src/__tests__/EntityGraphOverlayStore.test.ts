@@ -166,10 +166,19 @@ function makeProvider(
     saves: SaveRecord[],
     endpoints: unknown[] = MEASURES_ENDPOINTS,
     existingEdgeRows: unknown[] = [],
-    options?: { includeLedgerEntity?: boolean; captures?: LedgerCaptures },
+    options?: {
+        includeLedgerEntity?: boolean;
+        captures?: LedgerCaptures;
+        conceptsById?: ReadonlyMap<string, { GraphID: string; Status: string }>;
+    },
 ): IMetadataProvider {
     const idSeq = { n: 100 };
     const persistedEdges = new Map<string, { ID: string; GraphID: string; Status: string }>();
+    const knownConcepts =
+        options?.conceptsById ??
+        new Map<string, { GraphID: string; Status: string }>([
+            [CONCEPT_ID, { GraphID: GRAPH_ID, Status: 'Approved' }],
+        ]);
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
@@ -203,14 +212,15 @@ function makeProvider(
             if (entityName === 'MJ: Graph Concepts') {
                 const conceptObj: Record<string, unknown> = {
                     ID: '',
-                    GraphID: GRAPH_ID,
-                    Status: 'Approved',
+                    GraphID: '',
+                    Status: '',
                     InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
                         const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
-                        if (!id) return false;
+                        const match = knownConcepts.get(id);
+                        if (!match) return false;
                         conceptObj.ID = id;
-                        conceptObj.GraphID = GRAPH_ID;
-                        conceptObj.Status = 'Approved';
+                        conceptObj.GraphID = match.GraphID;
+                        conceptObj.Status = match.Status;
                         return true;
                     },
                 };
@@ -329,6 +339,46 @@ describe('EntityGraphOverlayStore.UpsertEdges', () => {
         const synProposal = captures.proposals.find((p) => p.ProposalType === 'Add Synonym');
         expect(synProposal).toBeDefined();
         expect(synProposal?.AppliedGraphConceptID).toBe(CONCEPT_ID);
+    });
+
+    it('Finding 540: refuses Add Synonym proposal when target concept belongs to another graph or does not exist', async () => {
+        const OTHER_GRAPH_ID = '9C1E2F00-0000-4000-8000-0000000000FF';
+        const FOREIGN_CONCEPT_ID = '9C1E2F00-0000-4000-8000-000000000088';
+        const MISSING_CONCEPT_ID = '9C1E2F00-0000-4000-8000-000000000077';
+        const saves: SaveRecord[] = [];
+        const captures: LedgerCaptures = { proposals: [], requests: [] };
+        const foreignEdge: SynthesizedGraphEdge = {
+            EdgeTypeName: 'Related To',
+            SourceEntityName: 'MJ: Graph Concepts',
+            SourceRecordID: CONCEPT_ID,
+            TargetEntityName: 'MJ: Graph Concepts',
+            TargetRecordID: FOREIGN_CONCEPT_ID,
+            Weight: 0.8,
+            Confidence: 0.9,
+            Description: 'Cross-graph synonym attempt',
+            Attributes: { proposedSynonym: 'Foreign Alias' },
+        };
+        const foreignProvider = makeProvider(saves, [], [], {
+            captures,
+            conceptsById: new Map([
+                [CONCEPT_ID, { GraphID: GRAPH_ID, Status: 'Approved' }],
+                [FOREIGN_CONCEPT_ID, { GraphID: OTHER_GRAPH_ID, Status: 'Approved' }],
+            ]),
+        });
+        await expect(
+            new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, FOREIGN_CONCEPT_ID, [foreignEdge], 'Proposed', runUser, foreignProvider),
+        ).rejects.toThrow(/conflicts with target edge graph|does not match target record's authoritative graph/i);
+        expect(captures.proposals.filter((p) => p.ProposalType === 'Add Synonym')).toHaveLength(0);
+
+        const missingEdge: SynthesizedGraphEdge = {
+            ...foreignEdge,
+            TargetRecordID: MISSING_CONCEPT_ID,
+            Attributes: { proposedSynonym: 'Missing Alias' },
+        };
+        await expect(
+            new EntityGraphOverlayStore().UpsertEdges(GRAPH_ID, MISSING_CONCEPT_ID, [missingEdge], 'Proposed', runUser, foreignProvider),
+        ).rejects.toThrow(/could not be loaded, is unscoped, or is retracted/i);
+        expect(captures.proposals.filter((p) => p.ProposalType === 'Add Synonym')).toHaveLength(0);
     });
 
     it('refuses Approved or Provisional status on proposer writes (Frozen Test #8)', async () => {

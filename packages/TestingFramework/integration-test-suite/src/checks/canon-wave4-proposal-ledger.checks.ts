@@ -26,6 +26,7 @@
 import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
+    CANON_PROPOSAL_WITHDRAWN_REASON,
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     FindProposalsForGraphConcept,
@@ -783,6 +784,71 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await concurrentConceptRef.InnerLoad(CompositeKey.FromID(concurrentConceptID)), 'Concurrent settle concept must load');
                 created.push(concurrentConceptRef);
 
+                // Finding 533: dedicated concept for live concurrent withdraw-versus-approve across two DB connections
+                const withdrawRaceConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Withdraw Race ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Target for live concurrent withdraw-vs-approve check',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Withdraw Race' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(withdrawRaceConceptID);
+                const withdrawRaceConceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await withdrawRaceConceptRef.InnerLoad(CompositeKey.FromID(withdrawRaceConceptID)), 'Withdraw race concept must load');
+                created.push(withdrawRaceConceptRef);
+
+                // Finding 535: dedicated concepts for live direct SettleCanonProposal Approved AND Rejected request-close parity
+                const directApproveConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Direct Approve ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Target for direct SettleCanonProposal Approved request-close parity',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Direct Approve' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(directApproveConceptID);
+                const directApproveConceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await directApproveConceptRef.InnerLoad(CompositeKey.FromID(directApproveConceptID)), 'Direct approve concept must load');
+                created.push(directApproveConceptRef);
+
+                const directRejectConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Direct Reject ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Target for direct SettleCanonProposal Rejected request-close parity',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Direct Reject' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(directRejectConceptID);
+                const directRejectConceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await directRejectConceptRef.InnerLoad(CompositeKey.FromID(directRejectConceptID)), 'Direct reject concept must load');
+                created.push(directRejectConceptRef);
+
                 const allEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
                     ctx.User,
@@ -796,7 +862,21 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const [approveProp] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
                 const [stewardSelfProp] = await FindProposalsForGraphConcept(stewardSelfConceptID, ctx.User, ctx.Provider);
                 const [concurrentProp] = await FindProposalsForGraphConcept(concurrentConceptID, ctx.User, ctx.Provider);
-                Assert(Boolean(rejectProp?.ApprovalRequestID && approveProp?.ApprovalRequestID && stewardSelfProp?.ApprovalRequestID && concurrentProp?.ApprovalRequestID), 'All concepts must have linked proposals and review requests from proposer');
+                const [withdrawRaceProp] = await FindProposalsForGraphConcept(withdrawRaceConceptID, ctx.User, ctx.Provider);
+                const [directApproveProp] = await FindProposalsForGraphConcept(directApproveConceptID, ctx.User, ctx.Provider);
+                const [directRejectProp] = await FindProposalsForGraphConcept(directRejectConceptID, ctx.User, ctx.Provider);
+                Assert(
+                    Boolean(
+                        rejectProp?.ApprovalRequestID &&
+                            approveProp?.ApprovalRequestID &&
+                            stewardSelfProp?.ApprovalRequestID &&
+                            concurrentProp?.ApprovalRequestID &&
+                            withdrawRaceProp?.ApprovalRequestID &&
+                            directApproveProp?.ApprovalRequestID &&
+                            directRejectProp?.ApprovalRequestID,
+                    ),
+                    'All concepts must have linked proposals and review requests from proposer',
+                );
 
                 // Finding 503: capture a stale 'Awaiting Approval' handle BEFORE the first settlement so we can
                 // verify SettleCanonProposal's own DB status guard refuses a direct second call even with a stale handle.
@@ -1023,6 +1103,65 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                         AssertEqual(concConceptAfter.Status, 'Rejected', 'Finding 499/524: winning Rejected settlement must leave concept Rejected');
                         AssertEqual(concConceptAfter.ApprovedAt, null, 'Finding 524: winning Rejected settlement must NOT stamp ApprovedAt');
                         AssertEqual(concEdgesAfterRes.Results[0].Status, 'Proposed', 'Finding 524: winning Rejected settlement must leave SourcedFrom edge unapproved (losing Approved did not apply)');
+                    }
+
+                    // Finding 535: direct SettleCanonProposal closes the linked review request with matching
+                    // responded status (Approved / Rejected) and ResponseByUserID = settling steward!
+                    const directApproveHandle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                    Assert(await directApproveHandle.InnerLoad(CompositeKey.FromID(directApproveProp.ID)), 'Direct approve proposal must load');
+                    const directApproveRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        SettleCanonProposal(directApproveHandle, 'Approved', stewardUser, ctx.Provider),
+                    );
+                    AssertEqual(directApproveRes.Settled, true, 'Finding 535: direct SettleCanonProposal Approved must settle');
+                    const directApproveReqAfter = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                    Assert(await directApproveReqAfter.InnerLoad(CompositeKey.FromID(directApproveProp.ApprovalRequestID!)), 'Direct approve linked request must load');
+                    AssertEqual(directApproveReqAfter.Status, 'Approved', 'Finding 535: direct Approved settlement must close linked request as Approved');
+                    Assert(UUIDsEqual(directApproveReqAfter.ResponseByUserID, stewardUser.ID), 'Finding 535: direct Approved settlement must stamp ResponseByUserID = settling steward');
+
+                    const directRejectHandle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                    Assert(await directRejectHandle.InnerLoad(CompositeKey.FromID(directRejectProp.ID)), 'Direct reject proposal must load');
+                    const directRejectRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        SettleCanonProposal(directRejectHandle, 'Rejected', stewardUser, ctx.Provider),
+                    );
+                    AssertEqual(directRejectRes.Settled, true, 'Finding 535: direct SettleCanonProposal Rejected must settle');
+                    const directRejectReqAfter = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                    Assert(await directRejectReqAfter.InnerLoad(CompositeKey.FromID(directRejectProp.ApprovalRequestID!)), 'Direct reject linked request must load');
+                    AssertEqual(directRejectReqAfter.Status, 'Rejected', 'Finding 535: direct Rejected settlement must close linked request as Rejected');
+                    Assert(UUIDsEqual(directRejectReqAfter.ResponseByUserID, stewardUser.ID), 'Finding 535: direct Rejected settlement must stamp ResponseByUserID = settling steward');
+
+                    // Finding 533: live concurrent withdraw-versus-approve across two independent DB connections —
+                    // EXACTLY ONE wins and the graph concept + proposal row + linked request agree afterwards!
+                    const withdrawRaceHandleB = await concurrentProviderB.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                    Assert(await withdrawRaceHandleB.InnerLoad(CompositeKey.FromID(withdrawRaceProp.ID)), 'Withdraw race proposal handle B must load');
+                    const withdrawVsApproveOutcomes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        Promise.allSettled([
+                            WithdrawCanonProposal(withdrawRaceProp.ID, proposerUser, ctx.Provider),
+                            SettleCanonProposal(withdrawRaceHandleB, 'Approved', stewardUser, concurrentProviderB),
+                        ]),
+                    );
+                    const fulfilledWva = withdrawVsApproveOutcomes.filter((o) => o.status === 'fulfilled');
+                    const rejectedWva = withdrawVsApproveOutcomes.filter((o) => o.status === 'rejected');
+                    AssertEqual(fulfilledWva.length, 1, 'Finding 533: concurrent withdraw-vs-approve must have EXACTLY 1 winner');
+                    AssertEqual(rejectedWva.length, 1, 'Finding 533: concurrent withdraw-vs-approve must refuse the losing operation');
+
+                    const [wvaPropAfter] = await FindProposalsForGraphConcept(withdrawRaceConceptID, ctx.User, ctx.Provider);
+                    const wvaConceptAfter = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                    Assert(await wvaConceptAfter.InnerLoad(CompositeKey.FromID(withdrawRaceConceptID)), 'Withdraw race concept must load after race');
+                    const wvaReqAfter = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+                    Assert(await wvaReqAfter.InnerLoad(CompositeKey.FromID(withdrawRaceProp.ApprovalRequestID!)), 'Withdraw race request must load after race');
+
+                    if (withdrawVsApproveOutcomes[0].status === 'fulfilled') {
+                        // Withdraw won
+                        AssertEqual(wvaPropAfter.Status, 'Rolled Back', 'Finding 533: winning withdraw must leave proposal Rolled Back');
+                        AssertEqual(wvaPropAfter.HumanOverruleReason, CANON_PROPOSAL_WITHDRAWN_REASON, 'Finding 539: winning withdraw must stamp HumanOverruleReason = Withdrawn');
+                        AssertEqual(wvaConceptAfter.Status, 'Proposed', 'Finding 533: winning withdraw must leave graph concept Proposed');
+                        AssertEqual(wvaReqAfter.Status, 'Canceled', 'Finding 533: winning withdraw must cancel linked approval request');
+                    } else {
+                        // Approve won
+                        AssertEqual(wvaPropAfter.Status, 'Applied', 'Finding 533: winning approve must leave proposal Applied (never overwritten by concurrent withdraw)');
+                        AssertEqual(wvaConceptAfter.Status, 'Approved', 'Finding 533: winning approve must leave graph concept Approved');
+                        AssertEqual(wvaReqAfter.Status, 'Approved', 'Finding 533/535: winning approve must close linked approval request as Approved');
+                        Assert(UUIDsEqual(wvaReqAfter.ResponseByUserID, stewardUser.ID), 'Finding 535: winning approve must record steward as ResponseByUserID');
                     }
                 } finally {
                     if (secondDisposableProvider) {

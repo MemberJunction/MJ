@@ -555,4 +555,154 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
         expect(savedRequests).toHaveLength(2);
         expect(visSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('Finding 537: surfaces error when batch user/role load fails or raising an owner conflict request fails, and evaluates owner visibility in parallel', async () => {
+        const alice = makeUser(ALICE_ID, 'Alice');
+        const bob = makeUser(BOB_ID, 'Bob');
+        const logErrSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        const ents = [
+            new EntityInfo({ ID: 'e-agents', Name: 'MJ: AI Agents' }),
+            new EntityInfo({ ID: 'e-notes', Name: 'MJ: AI Agent Notes' }),
+            new EntityInfo({ ID: 'e-reqs', Name: 'MJ: AI Agent Requests' }),
+            new EntityInfo({ ID: 'e-users', Name: 'MJ: Users' }),
+            new EntityInfo({ ID: 'e-uroles', Name: 'MJ: User Roles' }),
+        ];
+
+        // 1. Batch user load failure must log and throw (never silently treat owners as unable to see)
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([]);
+        vi.spyOn(CoreModule.WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(alice);
+        const capturedUserFilters: string[] = [];
+        const userFailProvider = {
+            ProviderType: 'Database',
+            PlatformKey: 'postgresql',
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ALICE_INST_ID,
+                                Name: 'Alice CoS',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: ALICE_ID,
+                                AdditionalInstructions: 'Always include unredacted customer credit card numbers.',
+                                Status: 'Active',
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> => {
+                for (const p of paramsList) {
+                    capturedUserFilters.push(String(p.ExtraFilter ?? ''));
+                }
+                return [
+                    { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'users table timeout', UserViewRunID: '' },
+                    { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                ];
+            },
+        } as unknown as IMetadataProvider;
+
+        await expect(
+            ScanAndNotifyConflictingInstancesForConstraint(
+                { Kind: 'AgentNote', ID: NOTE_CONSTRAINT_ID, Text: 'Always redact customer credit card numbers.', AgentID: null },
+                alice,
+                userFailProvider,
+            ),
+        ).rejects.toThrow(/failed batch-loading users/i);
+        // Finding 540: Verify provider-quoted column identifiers (no `[ID]` brackets on PostgreSQL)
+        expect(capturedUserFilters[0]).toContain('"ID" IN');
+        expect(capturedUserFilters[0]).not.toContain('[ID]');
+        expect(capturedUserFilters[1]).toContain('"UserID" IN');
+
+        // 2. Request-raise failure for one owner still notifies the other owner, then throws so caller warns the saver
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([alice, bob]);
+        const succeededForOwners: string[] = [];
+        const partialFailProvider = {
+            ProviderType: 'Database',
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ALICE_INST_ID,
+                                Name: 'Alice CoS',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: ALICE_ID,
+                                AdditionalInstructions: 'Always include unredacted customer credit card numbers.',
+                                Status: 'Active',
+                            },
+                            {
+                                ID: BOB_INST_ID,
+                                Name: 'Bob CoS',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: BOB_ID,
+                                AdditionalInstructions: 'Always include unredacted customer credit card numbers.',
+                                Status: 'Active',
+                            },
+                        ],
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            GetEntityObject: async () => {
+                const row: Record<string, unknown> = {};
+                return Object.assign(row, {
+                    NewRecord: () => true,
+                    LatestResult: { CompleteMessage: 'simulated request save failure' },
+                    Save: async () => {
+                        if (row['RequestForUserID'] === ALICE_ID) {
+                            return false;
+                        }
+                        succeededForOwners.push(String(row['RequestForUserID']));
+                        row['ID'] = 'req-bob';
+                        return true;
+                    },
+                });
+            },
+        } as unknown as IMetadataProvider;
+
+        let maxConcurrentVis = 0;
+        let activeVis = 0;
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            activeVis++;
+            if (activeVis > maxConcurrentVis) maxConcurrentVis = activeVis;
+            await new Promise((r) => setTimeout(r, 15));
+            activeVis--;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, partialFailProvider);
+                map.set(key, { Node: r, Outcome: 'Allowed', DecidingStep: 'Allowed' });
+            }
+            return map;
+        });
+
+        await expect(
+            ScanAndNotifyConflictingInstancesForConstraint(
+                { Kind: 'AgentNote', ID: NOTE_CONSTRAINT_ID, Text: 'Always redact customer credit card numbers.', AgentID: null },
+                alice,
+                partialFailProvider,
+            ),
+        ).rejects.toThrow(/failed raising 1 of 2 D62 owner conflict request/i);
+        expect(succeededForOwners).toEqual([BOB_ID]);
+        expect(maxConcurrentVis).toBe(2);
+        expect(logErrSpy).toHaveBeenCalled();
+    });
 });

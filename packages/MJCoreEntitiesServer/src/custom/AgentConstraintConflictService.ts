@@ -16,12 +16,17 @@
  */
 
 import {
+    BaseEntity,
+    BaseEntityResult,
+    DatabaseProviderBase,
     FormatVisibilityNodeKey,
     type IMetadataProvider,
     LogError,
     ResolveVisibility,
     RunView,
     UserInfo,
+    ValidationErrorInfo,
+    ValidationErrorType,
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
@@ -54,6 +59,52 @@ export const D62_CONFLICT_EVALUATION_FAILED_WARNING =
     'Could not evaluate organizational constraint conflicts during save; check server logs for details.';
 
 const MAX_ANCESTOR_HOPS = 6; // Matches MAX_AGENT_INHERITANCE_DEPTH + 1 guard against cycles
+const OWNER_VISIBILITY_BATCH_SIZE = 8; // Bounds concurrent ResolveVisibility checks per constraint scan
+
+/**
+ * Shared helper attaching {@link D62_CONFLICT_EVALUATION_FAILED_WARNING} onto `entity.LatestResult`
+ * so a post-save D62 scan failure warns the saving user without failing the persisted save
+ * (Findings 529, 537 & 540).
+ */
+export function AttachD62ConstraintScanWarning(
+    entity: BaseEntity,
+    fieldName: string,
+    fieldValue: string | null | undefined,
+    wasNewRecord: boolean,
+): void {
+    const warn = new ValidationErrorInfo(
+        fieldName,
+        D62_CONFLICT_EVALUATION_FAILED_WARNING,
+        fieldValue,
+        ValidationErrorType.Warning,
+    );
+    if (entity.LatestResult) {
+        if (!Array.isArray(entity.LatestResult.Errors)) {
+            entity.LatestResult.Errors = [];
+        }
+        entity.LatestResult.Errors.push(warn);
+        entity.LatestResult.Message = entity.LatestResult.Message
+            ? `${entity.LatestResult.Message} ${D62_CONFLICT_EVALUATION_FAILED_WARNING}`
+            : D62_CONFLICT_EVALUATION_FAILED_WARNING;
+    } else {
+        const warnResult = new BaseEntityResult(true, D62_CONFLICT_EVALUATION_FAILED_WARNING, wasNewRecord ? 'create' : 'update');
+        warnResult.StartedAt = new Date();
+        warnResult.EndedAt = new Date();
+        warnResult.Errors = [warn];
+        entity.RegisterResultHistoryEntry(warnResult);
+    }
+}
+
+function quoteColumnForProvider(provider: IMetadataProvider, columnName: string): string {
+    if (provider instanceof DatabaseProviderBase) {
+        return provider.QuoteIdentifier(columnName);
+    }
+    const withQuote = provider as { QuoteIdentifier?: (name: string) => string; PlatformKey?: string };
+    if (typeof withQuote.QuoteIdentifier === 'function') {
+        return withQuote.QuoteIdentifier(columnName);
+    }
+    return withQuote.PlatformKey === 'postgresql' ? `"${columnName}"` : columnName;
+}
 
 /**
  * Evaluates a personal agent instance's `AdditionalInstructions` against all approved Constraints
@@ -125,6 +176,32 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         throw new Error(msg);
     }
 
+    const { PersonalInstances, AncestorsByAgentId } = await loadActivePersonalAgentInstances(constraint.ID, readUser, provider);
+    if (PersonalInstances.length === 0) {
+        return [];
+    }
+
+    const candidates = FindConflictingAgentInstancesForConstraint(constraint, PersonalInstances, AncestorsByAgentId);
+    const { EligibleCandidates, DistinctOwnerIds } = collectEligibleConflictCandidates(constraint, candidates);
+    if (EligibleCandidates.length === 0) {
+        return [];
+    }
+
+    const ownerUsersById = await resolveOwnerUsersForVisibilityBatch(DistinctOwnerIds, provider);
+    const ownerVisibilityCache = await resolveOwnerVisibilityBatch(constraint, DistinctOwnerIds, ownerUsersById, provider);
+    return notifyConflictingInstanceOwners(constraint, EligibleCandidates, ownerVisibilityCache, readUser, provider);
+}
+
+interface LoadedPersonalAgentInstances {
+    readonly PersonalInstances: AgentInstanceInstructionInput[];
+    readonly AncestorsByAgentId: Map<string, ReadonlySet<string>>;
+}
+
+async function loadActivePersonalAgentInstances(
+    constraintId: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<LoadedPersonalAgentInstances> {
     const rv = RunView.FromMetadataProvider(provider);
     const agentsRes = await rv.RunView<
         Pick<MJAIAgentEntity, 'ID' | 'Name' | 'BaseAgentID' | 'OwnerUserID' | 'AdditionalInstructions' | 'Status'>
@@ -132,7 +209,7 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         {
             EntityName: AI_AGENTS_ENTITY,
             Fields: ['ID', 'Name', 'BaseAgentID', 'OwnerUserID', 'AdditionalInstructions', 'Status'],
-            ExtraFilter: `[Status] = 'Active'`,
+            ExtraFilter: `${quoteColumnForProvider(provider, 'Status')} = 'Active'`,
             ResultType: 'simple',
             IgnoreMaxRows: true,
             BypassCache: true,
@@ -140,19 +217,17 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         readUser,
     );
     if (!agentsRes.Success) {
-        const msg = `AgentConstraintConflictService: failed loading active AI Agents for D62 constraint scan ('${constraint.ID}'): ${agentsRes.ErrorMessage || 'unknown error'}`;
+        const msg = `AgentConstraintConflictService: failed loading active AI Agents for D62 constraint scan ('${constraintId}'): ${agentsRes.ErrorMessage || 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);
     }
-    if (!agentsRes.Results || agentsRes.Results.length === 0) {
-        return [];
-    }
 
-    const allAgentsById = IndexByUUID(agentsRes.Results, (a) => a.ID);
+    const rows = agentsRes.Results ?? [];
+    const allAgentsById = IndexByUUID(rows, (a) => a.ID);
     const personalInstances: AgentInstanceInstructionInput[] = [];
     const ancestorsByAgentId = new Map<string, ReadonlySet<string>>();
 
-    for (const row of agentsRes.Results) {
+    for (const row of rows) {
         if (!row.BaseAgentID || !row.AdditionalInstructions || row.AdditionalInstructions.trim().length === 0) {
             continue;
         }
@@ -163,8 +238,7 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
             const key = cursorId.toLowerCase();
             if (ancestors.has(key)) break;
             ancestors.add(key);
-            const parent = allAgentsById.Get(cursorId);
-            cursorId = parent?.BaseAgentID ?? null;
+            cursorId = allAgentsById.Get(cursorId)?.BaseAgentID ?? null;
             hops++;
         }
         ancestorsByAgentId.set(row.ID.toLowerCase(), ancestors);
@@ -177,16 +251,13 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         });
     }
 
-    if (personalInstances.length === 0) {
-        return [];
-    }
+    return { PersonalInstances: personalInstances, AncestorsByAgentId: ancestorsByAgentId };
+}
 
-    const candidates = FindConflictingAgentInstancesForConstraint(constraint, personalInstances, ancestorsByAgentId);
-    if (candidates.length === 0) {
-        return [];
-    }
-
-    // Finding 530: deduplicate owner lookups & visibility checks across multiple contradicting instances owned by the same user.
+function collectEligibleConflictCandidates(
+    constraint: ApprovedConstraintInput,
+    candidates: readonly AgentConstraintConflict[],
+): { readonly EligibleCandidates: AgentConstraintConflict[]; readonly DistinctOwnerIds: string[] } {
     const eligibleCandidates: AgentConstraintConflict[] = [];
     const distinctOwnerIds: string[] = [];
     const seenOwners = new UUIDSet();
@@ -203,23 +274,51 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
             distinctOwnerIds.push(conflict.OwnerUserID);
         }
     }
-    if (eligibleCandidates.length === 0) {
-        return [];
-    }
+    return { EligibleCandidates: eligibleCandidates, DistinctOwnerIds: distinctOwnerIds };
+}
 
-    const ownerUsersById = await resolveOwnerUsersForVisibilityBatch(distinctOwnerIds, provider);
+/**
+ * Evaluates owner visibility in bounded parallel batches (Finding 537) rather than sequentially
+ * awaiting one owner at a time.
+ */
+async function resolveOwnerVisibilityBatch(
+    constraint: ApprovedConstraintInput,
+    distinctOwnerIds: readonly string[],
+    ownerUsersById: UUIDMap<UserInfo>,
+    provider: IMetadataProvider,
+): Promise<UUIDMap<boolean>> {
     const ownerVisibilityCache = new UUIDMap<boolean>();
-    for (const ownerId of distinctOwnerIds) {
-        const ownerUser = ownerUsersById.Get(ownerId);
-        const canSee = ownerUser
-            ? constraint.Kind === 'GraphConcept'
-                ? await canOwnerSeeGraphConcept(ownerUser, constraint.ID, provider)
-                : await canOwnerSeeAgentNote(ownerUser, constraint.ID, provider)
-            : false;
-        ownerVisibilityCache.Set(ownerId, canSee);
+    for (let i = 0; i < distinctOwnerIds.length; i += OWNER_VISIBILITY_BATCH_SIZE) {
+        const chunk = distinctOwnerIds.slice(i, i + OWNER_VISIBILITY_BATCH_SIZE);
+        const results = await Promise.all(
+            chunk.map(async (ownerId): Promise<readonly [string, boolean]> => {
+                const ownerUser = ownerUsersById.Get(ownerId);
+                if (!ownerUser) {
+                    return [ownerId, false] as const;
+                }
+                const canSee =
+                    constraint.Kind === 'GraphConcept'
+                        ? await canOwnerSeeGraphConcept(ownerUser, constraint.ID, provider)
+                        : await canOwnerSeeAgentNote(ownerUser, constraint.ID, provider);
+                return [ownerId, canSee] as const;
+            }),
+        );
+        for (const [ownerId, canSee] of results) {
+            ownerVisibilityCache.Set(ownerId, canSee);
+        }
     }
+    return ownerVisibilityCache;
+}
 
+async function notifyConflictingInstanceOwners(
+    constraint: ApprovedConstraintInput,
+    eligibleCandidates: readonly AgentConstraintConflict[],
+    ownerVisibilityCache: UUIDMap<boolean>,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<AgentConstraintConflict[]> {
     const notified: AgentConstraintConflict[] = [];
+    const failures: string[] = [];
     for (const conflict of eligibleCandidates) {
         const ownerId = conflict.OwnerUserID;
         if (!ownerId) {
@@ -238,12 +337,17 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
             await RaiseDeduplicatedInstanceConstraintConflictRequest(conflictToNotify, 'ConstraintChange', readUser, provider);
             notified.push(conflictToNotify);
         } catch (err: unknown) {
-            LogError(
-                `AgentConstraintConflictService: failed raising owner conflict request for instance '${conflict.InstanceAgentID}' / constraint '${conflict.ConstraintID}': ${err instanceof Error ? err.message : String(err)}`,
-            );
+            const msg = `AgentConstraintConflictService: failed raising owner conflict request for instance '${conflict.InstanceAgentID}' / constraint '${conflict.ConstraintID}': ${err instanceof Error ? err.message : String(err)}`;
+            LogError(msg);
+            failures.push(msg);
         }
     }
-
+    // Finding 537: surface failure after attempting all other owners so the entity server warns the saver.
+    if (failures.length > 0) {
+        throw new Error(
+            `AgentConstraintConflictService: failed raising ${failures.length} of ${eligibleCandidates.length} D62 owner conflict request(s) for constraint '${constraint.ID}': ${failures[0]}`,
+        );
+    }
     return notified;
 }
 
@@ -271,7 +375,7 @@ export async function ResolveConceptTypeNameForConstraintScan(
         {
             EntityName: GRAPH_CONCEPT_TYPES_ENTITY,
             Fields: ['ID', 'Name'],
-            ExtraFilter: `[ID] = '${EscapeSQLString(conceptTypeId)}'`,
+            ExtraFilter: `${quoteColumnForProvider(provider, 'ID')} = '${EscapeSQLString(conceptTypeId)}'`,
             MaxRows: 1,
             ResultType: 'simple',
         },
@@ -478,23 +582,27 @@ async function resolveOwnerUsersForVisibilityBatch(
     }
     const sysUser = await resolveSystemUser(provider);
     if (!sysUser) {
-        return resolved;
+        const msg = 'AgentConstraintConflictService: cannot batch-load users for D62 visibility check without system user.';
+        LogError(msg);
+        throw new Error(msg);
     }
     const inList = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const idCol = quoteColumnForProvider(provider, 'ID');
+    const userIdCol = quoteColumnForProvider(provider, 'UserID');
     const rv = RunView.FromMetadataProvider(provider);
     const [uRes, rRes] = await rv.RunViews(
         [
             {
                 EntityName: 'MJ: Users',
                 Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
-                ExtraFilter: `[ID] IN (${inList})`,
+                ExtraFilter: `${idCol} IN (${inList})`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
             },
             {
                 EntityName: 'MJ: User Roles',
                 Fields: ['UserID', 'RoleID', 'Role'],
-                ExtraFilter: `[UserID] IN (${inList})`,
+                ExtraFilter: `${userIdCol} IN (${inList})`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
             },
@@ -502,12 +610,14 @@ async function resolveOwnerUsersForVisibilityBatch(
         sysUser,
     );
     if (!uRes?.Success) {
-        LogError(`AgentConstraintConflictService: failed batch-loading users for visibility check: ${uRes?.ErrorMessage || 'unknown error'}`);
-        return resolved;
+        const msg = `AgentConstraintConflictService: failed batch-loading users for visibility check: ${uRes?.ErrorMessage || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
     }
     if (!rRes?.Success) {
-        LogError(`AgentConstraintConflictService: failed batch-loading roles for visibility check: ${rRes?.ErrorMessage || 'unknown error'}`);
-        return resolved;
+        const msg = `AgentConstraintConflictService: failed batch-loading roles for visibility check: ${rRes?.ErrorMessage || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
     }
     const rolesByUserId = new UUIDMap<Array<{ UserID: string; RoleID: string; Role: string }>>();
     for (const r of (rRes.Results ?? []) as Array<{ UserID: string; RoleID: string; Role: string }>) {

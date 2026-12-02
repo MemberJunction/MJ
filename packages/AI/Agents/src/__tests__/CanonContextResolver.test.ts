@@ -1201,5 +1201,50 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(await makeCanonReqForDelete('Canceled', 'Canceled', systemUser).Delete()).toBe(true);
             expect(superDeleteSpy).toHaveBeenCalledTimes(2);
         });
+
+        it('renders structural non-concept subgraph Markdown (e.g. MJ Canon entity/FK metadata) under the single MaxTotalChars budget', () => {
+            const structuralMd = [
+                '### Semantic Graph Context',
+                '**Nodes:**',
+                '- **[MJ: Entities] MJ: Graph Decision Classes** (`id-1`)',
+                '**Relationships:**',
+                '- "MJ: Graph Decision Classes" --[References (1.00)]--> "MJ: Graphs" (GraphID)',
+                '- "MJ: Graph Decision Classes" --[References (1.00)]--> "MJ: Users" (LastChangedByUserID)',
+            ].join('\n');
+
+            const full = AssembleCanonContextPrompt({
+                Concepts: [],
+                Notes: [],
+                Examples: [],
+                EvidenceChunks: [],
+                OpenContradictions: [],
+                StructuralSubgraphMarkdown: structuralMd,
+                Budget: ResolveCanonContextBudget(),
+                IncludeSynonymsInPrompt: false,
+                DuplicateConceptsCollapsed: 0,
+            });
+            expect(full.PromptText).toContain('<canon_context>');
+            expect(full.PromptText).toContain('## Graph Structure & Relationships');
+            expect(full.PromptText).toContain('MJ: Graph Decision Classes');
+            expect(full.PromptText).toContain('LastChangedByUserID');
+            expect(full.PromptText.endsWith('</canon_context>')).toBe(true);
+
+            // Tight char budget trims by whole lines without breaking XML tags
+            const tight = AssembleCanonContextPrompt({
+                Concepts: [],
+                Notes: [],
+                Examples: [],
+                EvidenceChunks: [],
+                OpenContradictions: [],
+                StructuralSubgraphMarkdown: structuralMd,
+                Budget: ResolveCanonContextBudget({ MaxTotalChars: full.PromptText.length - 40 }),
+                IncludeSynonymsInPrompt: false,
+                DuplicateConceptsCollapsed: 0,
+            });
+            expect(tight.PromptText.length).toBeLessThanOrEqual(full.PromptText.length - 40);
+            expect(tight.PromptText.endsWith('</canon_context>')).toBe(true);
+            expect(tight.BudgetStats.CharsLimitHit).toBe(true);
+            expect(tight.BudgetStats.CapsHit).toContain('maxTotalChars');
+        });
     });
 });

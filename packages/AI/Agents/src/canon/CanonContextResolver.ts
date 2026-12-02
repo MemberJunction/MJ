@@ -258,6 +258,13 @@ export class CanonContextResolver {
             new Set([...(params.InstanceConstraintConflictNotices ?? []), ...detectedConflicts.Notices]),
         );
 
+        const hasStructuralSubgraph = conceptPhase.Subgraph.Nodes.some(
+            (n) => n.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER,
+        );
+        const structuralSubgraphMarkdown = hasStructuralSubgraph
+            ? GraphEngine.Instance.DescribeForPrompt(conceptPhase.Subgraph)
+            : null;
+
         // Assemble unified prompt with strict precedence, single run budget, dedup, citations, D47 toggle
         const assembled = AssembleCanonContextPrompt({
             Concepts: allVisibleConcepts,
@@ -265,6 +272,7 @@ export class CanonContextResolver {
             Examples: memoryPhase.examples,
             EvidenceChunks: nonConceptChunks,
             OpenContradictions: openContradictions,
+            StructuralSubgraphMarkdown: structuralSubgraphMarkdown,
             Budget: budget,
             IncludeSynonymsInPrompt: includeSynonymsInPrompt,
             InstanceInstructionsBlock: instanceCtx.Block,

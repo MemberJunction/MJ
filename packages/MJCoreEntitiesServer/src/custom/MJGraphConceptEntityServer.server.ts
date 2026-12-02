@@ -39,7 +39,7 @@ import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
 import {
-    D62_CONFLICT_EVALUATION_FAILED_WARNING,
+    AttachD62ConstraintScanWarning,
     ResolveConceptTypeNameForConstraintScan,
     ScanAndNotifyConflictingInstancesForConstraint,
 } from './AgentConstraintConflictService';
@@ -681,35 +681,11 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                     LogError(
                         `MJGraphConceptEntityServer: D62 constraint conflict scan failed after saving concept '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
                     );
-                    this.attachD62ScanWarning(wasNewRecord);
+                    AttachD62ConstraintScanWarning(this, 'Status', this.Status, wasNewRecord);
                 }
             }
         }
         return saved;
-    }
-
-    private attachD62ScanWarning(wasNewRecord: boolean): void {
-        const warn = new ValidationErrorInfo(
-            'Status',
-            D62_CONFLICT_EVALUATION_FAILED_WARNING,
-            this.Status,
-            ValidationErrorType.Warning,
-        );
-        if (this.LatestResult) {
-            if (!Array.isArray(this.LatestResult.Errors)) {
-                this.LatestResult.Errors = [];
-            }
-            this.LatestResult.Errors.push(warn);
-            this.LatestResult.Message = this.LatestResult.Message
-                ? `${this.LatestResult.Message} ${D62_CONFLICT_EVALUATION_FAILED_WARNING}`
-                : D62_CONFLICT_EVALUATION_FAILED_WARNING;
-        } else {
-            const warnResult = new BaseEntityResult(true, D62_CONFLICT_EVALUATION_FAILED_WARNING, wasNewRecord ? 'create' : 'update');
-            warnResult.StartedAt = new Date();
-            warnResult.EndedAt = new Date();
-            warnResult.Errors = [warn];
-            this.RegisterResultHistoryEntry(warnResult);
-        }
     }
 
     private hasVectorSyncRelevantChanges(): boolean {

@@ -49,6 +49,7 @@ import {
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     IsCanonProposalSettlementRequestTypeID,
     IsCanonReviewerAgentID,
     IsNonWakingCanonRequestTypeID,
@@ -473,25 +474,29 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             governanceActingUser = resolvedResponder;
         }
 
+        const directSettlementFrame = isProposalSettlement
+            ? ServerOperationScopeManager.Instance.GetActiveOperationFrame([GRAPH_PROPOSAL_SETTLEMENT_OPERATION], 'MJ: AI Agent Requests')
+            : null;
+        const closingFromDirectSettlement = Boolean(
+            directSettlementFrame?.targetRecordId && UUIDsEqual(directSettlementFrame.targetRecordId, this.ID) && directSettlementFrame.userId,
+        );
         if (this.answersRequest()) {
-            // The responder is the user this save runs as, whatever the caller wrote. On a workflow step's request
-            // OR a Canon proposal review request (Finding 424) it is recorded only when the save is that user's own
-            // client request (or a verified human-task provider response), and nobody when server/agent code answers.
             const requiresHumanBoundary = this.OriginatingTaskID != null || isProposalSettlement;
-            this.ResponseByUserID = isDirectClientCrud || !requiresHumanBoundary ? (this.ContextCurrentUser?.ID ?? null) : null;
-            // A provider's answer names who decided in the provider's system, when it knows.
-            if (isNonWakingCanon && answeredByProvider && governanceActingUser) {
+            this.ResponseByUserID = closingFromDirectSettlement
+                ? directSettlementFrame!.userId!
+                : isDirectClientCrud || !requiresHumanBoundary
+                    ? (this.ContextCurrentUser?.ID ?? null)
+                    : null;
+            if (!closingFromDirectSettlement && isNonWakingCanon && answeredByProvider && governanceActingUser) {
                 this.ResponseByUserID = governanceActingUser.ID;
-            } else if (providerAnswer?.RespondingUserID && this.OriginatingTaskID == null) {
+            } else if (!closingFromDirectSettlement && providerAnswer?.RespondingUserID && this.OriginatingTaskID == null) {
                 this.ResponseByUserID = providerAnswer.RespondingUserID;
             }
         }
 
-        // Slice 4.2 / §5.3 / Findings 415, 424, 450, 452, 463, 483:
-        // Canon governance requests (identified ONLY by stored seeded RequestTypeID or CANON_REVIEWER_AGENT_ID)
-        // NEVER resume or wake an agent. When a proposal review request transitions from 'Requested' to
-        // a responded status, settle the linked proposal synchronously in the same transaction.
-        if (isProposalSettlement && wasRequested && isNowResponded) {
+        // Slice 4.2 / §5.3 / Findings 415, 424, 450, 452, 463, 483, 535:
+        // Canon proposal review requests settle synchronously in the same tx unless already closing from direct SettleCanonProposal.
+        if (isProposalSettlement && wasRequested && isNowResponded && !closingFromDirectSettlement) {
             if (!governanceActingUser) {
                 this.recordSettlementSaveFailure('Answering a Canon proposal review request requires an authenticated ContextCurrentUser.');
                 return false;
@@ -584,18 +589,9 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return true;
         }
 
-        // Only trigger resumption when:
-        // 1. Status transitioned from 'Requested' to a responded status
-        // 2. There's an originating run to resume from
-        // 3. No resuming run has been created yet (guard against re-trigger)
-        // 4. It is not a WORKFLOW approval. A request raised by a task graph carries
-        //    OriginatingTaskID, and resuming is exactly the wrong thing for it: the graph OUTLIVES
-        //    the run that submitted it, so nothing is suspended and nothing needs resuming — the
-        //    dispatcher settles the waiting task and releases its dependents on the next poll.
-        //    Resuming re-runs the Flow agent, which submits a BRAND-NEW graph, which raises its own
-        //    new approval. Every dashboard or API approval would both settle the step (correct) and
-        //    silently start a duplicate execution — observed in the wild: approving one request at
-        //    13:56 produced a second, unasked-for graph at 14:05.
+        // Only trigger resumption when Status transitioned from 'Requested' to a responded status,
+        // OriginatingAgentRunID is set, ResumingAgentRunID is null, and OriginatingTaskID is null
+        // (workflow requests settle their task-graph step via the dispatcher rather than resuming the run).
         const shouldResume =
             wasRequested &&
             isNowResponded &&

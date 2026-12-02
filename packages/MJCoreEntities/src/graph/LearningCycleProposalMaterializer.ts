@@ -22,8 +22,6 @@
 
 import {
     CompositeKey,
-    type DatabasePlatform,
-    type ExecuteSQLOptions,
     type IMetadataProvider,
     LogError,
     RunInEntityTransaction,
@@ -32,7 +30,7 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -47,10 +45,12 @@ import {
     type CanonProposalSettlementMetadata,
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
-    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    LockAndReadProposalStatusInTx,
     PROPOSAL_LEDGER_ENTITY,
     type ProposalJsonObject,
     type ProposalJsonValue,
+    ResolveAuthoritativeProposalTargetGraphIDs,
+    RunWithInMemoryProposalLock,
 } from './CanonProposalLedger';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
 import { GRAPH_PROPOSAL_SETTLEMENT_OPERATION, GraphEngine } from './GraphEngine';
@@ -131,63 +131,6 @@ interface ParsedEdgePayload {
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
-type SqlParamValue = string | number | boolean | Date | null | undefined;
-
-interface LockedSqlProvider {
-    ExecuteSQL<T>(
-        query: string,
-        parameters?: SqlParamValue[],
-        options?: ExecuteSQLOptions,
-        contextUser?: UserInfo,
-    ): Promise<Array<T>>;
-    PlatformKey?: DatabasePlatform;
-    QuoteIdentifier?: (name: string) => string;
-    QuoteSchemaAndView?: (schemaName: string, objectName: string) => string;
-    BuildParameterPlaceholder?: (index: number) => string;
-    ConfigData?: { MJCoreSchemaName?: string };
-}
-
-function hasExecuteSQL(provider: IMetadataProvider): provider is IMetadataProvider & LockedSqlProvider {
-    return 'ExecuteSQL' in provider && typeof (provider as Partial<LockedSqlProvider>).ExecuteSQL === 'function';
-}
-
-function quoteSqlCol(sqlProvider: LockedSqlProvider, name: string): string {
-    if (typeof sqlProvider.QuoteIdentifier === 'function') {
-        return sqlProvider.QuoteIdentifier(name);
-    }
-    return sqlProvider.PlatformKey === 'postgresql' ? `"${name}"` : `[${name}]`;
-}
-
-function quoteSqlSchemaAndTable(sqlProvider: LockedSqlProvider, schema: string, table: string): string {
-    if (typeof sqlProvider.QuoteSchemaAndView === 'function') {
-        return sqlProvider.QuoteSchemaAndView(schema, table);
-    }
-    return `${quoteSqlCol(sqlProvider, schema)}.${quoteSqlCol(sqlProvider, table)}`;
-}
-
-function sqlParamPlaceholder(sqlProvider: LockedSqlProvider, index: number): string {
-    if (typeof sqlProvider.BuildParameterPlaceholder === 'function') {
-        return sqlProvider.BuildParameterPlaceholder(index);
-    }
-    return sqlProvider.PlatformKey === 'postgresql' ? `$${index + 1}` : `@p${index}`;
-}
-
-const GLOBAL_KEY_INFLIGHT_SETTLEMENTS = '___MJ_CANON_INFLIGHT_PROPOSAL_SETTLEMENTS___';
-
-function getInFlightSettlements(): Set<string> {
-    const store = GetGlobalObjectStore();
-    if (store) {
-        const existing = store[GLOBAL_KEY_INFLIGHT_SETTLEMENTS];
-        if (existing instanceof Set) {
-            return existing as Set<string>;
-        }
-        const created = new Set<string>();
-        store[GLOBAL_KEY_INFLIGHT_SETTLEMENTS] = created;
-        return created;
-    }
-    return new Set<string>();
-}
-
 function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
     return 'SupportsEntityTransactions' in provider &&
         (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
@@ -256,27 +199,9 @@ function isOwnerOrGlobalGraphApprover(contextUser: UserInfo, provider: IMetadata
     return Boolean(check && !check.Unknown && check.Allowed);
 }
 
-const SUPPORTED_GRAPH_PROPOSAL_TYPES: ReadonlySet<string> = new Set([
-    'Create Canon Concept',
-    'Create Graph Edge',
-    'Resolve Graph Contradiction',
-    'Add Synonym',
-    'Revise Concept',
-    'Update Concept Profile',
-    'Deprecate Concept',
-]);
-
 /**
- * Authorizes `contextUser` to settle `proposal` strictly from server-derived targets (Findings 416/A34
- * & 463):
- * - For `Create Note` / `Promote To Canon`: loads the stored note; if the note itself is scoped to a
- *   graph (`PrimaryScopeEntityID === MJ: Graphs`), checks `CanUserApproveGraph` on THAT graph;
- *   otherwise requires Owner or global `Graph: Approve Edges` (never trusting `ProposedPayload.graphId`
- *   or `proposal.PrimaryScopeRecordID`).
- * - For `Draft Skill`: loads the stored skill and requires Owner or global `Graph: Approve Edges`.
- * - For graph proposals: derives target graph IDs from the stored concept/edge row(s) in DB (failing
- *   closed if referenced rows cannot be loaded), falling back to `PrimaryScopeRecordID`/`graphId` ONLY
- *   for brand-new concept/edge creation (and failing closed if both are set and disagree).
+ * Authorizes `contextUser` to settle `proposal` strictly from server-derived targets via the
+ * shared {@link ResolveAuthoritativeProposalTargetGraphIDs} resolver (Findings 416/A34, 463, 539).
  */
 async function authorizeProposalSettlement(
     proposal: MJAIAgentLearningCycleProposalEntity,
@@ -285,126 +210,31 @@ async function authorizeProposalSettlement(
     provider: IMetadataProvider,
 ): Promise<void> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
-    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
+    const resolved = await ResolveAuthoritativeProposalTargetGraphIDs(proposal, rawPayload, readUser, provider);
 
-    if (proposal.ProposalType === 'Create Note' || proposal.ProposalType === 'Promote To Canon') {
-        if (!proposal.AppliedNoteID) {
-            throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no AppliedNoteID.`);
-        }
-        const note = await provider.GetEntityObject<MJAIAgentNoteEntity>(NOTE_ENTITY, readUser);
-        if (!(await note.InnerLoad(CompositeKey.FromID(proposal.AppliedNoteID)))) { // first-pk-ok: single PK ID
-            throw new Error(`Linked note '${proposal.AppliedNoteID}' for proposal '${proposal.ID}' not found.`);
-        }
-        if (
-            graphsEntityID &&
-            note.PrimaryScopeEntityID &&
-            note.PrimaryScopeRecordID &&
-            UUIDsEqual(note.PrimaryScopeEntityID, graphsEntityID)
-        ) {
-            const canApprove = await GraphEngine.Instance.CanUserApproveGraph(contextUser, note.PrimaryScopeRecordID, provider);
+    if (resolved.GraphIDs.length > 0) {
+        for (const graphId of resolved.GraphIDs) {
+            const canApprove = await GraphEngine.Instance.CanUserApproveGraph(contextUser, graphId, provider);
             if (!canApprove) {
                 throw new Error(
-                    `User '${contextUser.Name || contextUser.ID}' lacks Approve permission on graph '${note.PrimaryScopeRecordID}' to settle note proposal '${proposal.ID}'.`,
+                    `User '${contextUser.Name || contextUser.ID}' lacks Approve permission on graph '${graphId}' to settle proposal '${proposal.ID}'.`,
                 );
             }
-            return;
         }
+        return;
+    }
+
+    if (resolved.RequiresGlobalApproverIfNoGraph) {
         if (!isOwnerOrGlobalGraphApprover(contextUser, provider)) {
+            const label = resolved.ScopeKind === 'skill' ? 'skill proposal' : 'non-graph-scoped note proposal';
             throw new Error(
-                `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle non-graph-scoped note proposal '${proposal.ID}'.`,
+                `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle ${label} '${proposal.ID}'.`,
             );
         }
         return;
     }
 
-    if (proposal.ProposalType === 'Draft Skill') {
-        if (!proposal.AppliedSkillID) {
-            throw new Error(`Proposal '${proposal.ID}' (${proposal.ProposalType}) has no AppliedSkillID.`);
-        }
-        const skill = await provider.GetEntityObject<MJAISkillEntity>(SKILL_ENTITY, readUser);
-        if (!(await skill.InnerLoad(CompositeKey.FromID(proposal.AppliedSkillID)))) { // first-pk-ok: single PK ID
-            throw new Error(`Linked skill '${proposal.AppliedSkillID}' for proposal '${proposal.ID}' not found.`);
-        }
-        if (!isOwnerOrGlobalGraphApprover(contextUser, provider)) {
-            throw new Error(
-                `User '${contextUser.Name || contextUser.ID}' lacks Owner or "${GRAPH_APPROVE_EDGES_AUTHORIZATION}" authorization to settle skill proposal '${proposal.ID}'.`,
-            );
-        }
-        return;
-    }
-
-    if (!SUPPORTED_GRAPH_PROPOSAL_TYPES.has(proposal.ProposalType)) {
-        throw new Error(
-            `Unsupported ProposalType '${String(proposal.ProposalType)}' on proposal '${proposal.ID}': refusing settlement rather than silently marking Applied.`,
-        );
-    }
-
-    const graphIDs = new UUIDSet();
-    const conceptIdsToCheck = new UUIDSet();
-    const edgeIdsToCheck = new UUIDSet();
-    if (proposal.AppliedGraphConceptID) {
-        conceptIdsToCheck.Add(proposal.AppliedGraphConceptID);
-    }
-    if (proposal.AppliedGraphEdgeID) {
-        edgeIdsToCheck.Add(proposal.AppliedGraphEdgeID);
-    }
-    const payloadConceptId = typeof rawPayload.conceptId === 'string' && rawPayload.conceptId.trim().length > 0 ? rawPayload.conceptId.trim() : null;
-    const payloadEdgeId = typeof rawPayload.edgeId === 'string' && rawPayload.edgeId.trim().length > 0 ? rawPayload.edgeId.trim() : null;
-    if (payloadConceptId && proposal.ProposalType !== 'Create Canon Concept') {
-        conceptIdsToCheck.Add(payloadConceptId);
-    }
-    if (payloadEdgeId && proposal.ProposalType !== 'Create Graph Edge' && proposal.ProposalType !== 'Resolve Graph Contradiction') {
-        edgeIdsToCheck.Add(payloadEdgeId);
-    }
-
-    for (const cid of conceptIdsToCheck) {
-        const concept = await provider.GetEntityObject<MJGraphConceptEntity>(CONCEPT_ENTITY, readUser);
-        if (!(await concept.InnerLoad(CompositeKey.FromID(cid))) || !concept.GraphID) { // first-pk-ok: single PK ID
-            throw new Error(`Proposal '${proposal.ID}' references missing or unscoped concept '${cid}'; refusing settlement (fail closed).`);
-        }
-        graphIDs.Add(concept.GraphID);
-    }
-    for (const eid of edgeIdsToCheck) {
-        const edge = await provider.GetEntityObject<MJGraphEdgeEntity>(EDGE_ENTITY, readUser);
-        if (!(await edge.InnerLoad(CompositeKey.FromID(eid))) || !edge.GraphID) { // first-pk-ok: single PK ID
-            throw new Error(`Proposal '${proposal.ID}' references missing or unscoped edge '${eid}'; refusing settlement (fail closed).`);
-        }
-        graphIDs.Add(edge.GraphID);
-    }
-
-    // Only brand-new concept/edge creation (no pre-existing concept/edge ID) may derive graph from scope/payload.
-    if (graphIDs.Size === 0) {
-        const scopeGraphId =
-            graphsEntityID &&
-            proposal.PrimaryScopeEntityID &&
-            proposal.PrimaryScopeRecordID &&
-            UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID)
-                ? proposal.PrimaryScopeRecordID.trim()
-                : null;
-        const payloadGraphId = typeof rawPayload.graphId === 'string' && rawPayload.graphId.trim().length > 0 ? rawPayload.graphId.trim() : null;
-        if (scopeGraphId && payloadGraphId && !UUIDsEqual(scopeGraphId, payloadGraphId)) {
-            throw new Error(
-                `Proposal '${proposal.ID}' has conflicting graph scope ('${scopeGraphId}' vs '${payloadGraphId}'); refusing settlement.`,
-            );
-        }
-        if (scopeGraphId) {
-            graphIDs.Add(scopeGraphId);
-        } else if (payloadGraphId) {
-            graphIDs.Add(payloadGraphId);
-        }
-    }
-
-    if (graphIDs.Size === 0) {
-        throw new Error(`Proposal '${proposal.ID}' has no server-resolvable target graph ID; refusing settlement (fail closed).`);
-    }
-    for (const graphId of graphIDs) {
-        const canApprove = await GraphEngine.Instance.CanUserApproveGraph(contextUser, graphId, provider);
-        if (!canApprove) {
-            throw new Error(
-                `User '${contextUser.Name || contextUser.ID}' lacks Approve permission on graph '${graphId}' to settle proposal '${proposal.ID}'.`,
-            );
-        }
-    }
+    throw new Error(`Proposal '${proposal.ID}' has no server-resolvable target graph ID; refusing settlement (fail closed).`);
 }
 
 interface LedgerSettlementPatch {
@@ -416,15 +246,9 @@ interface LedgerSettlementPatch {
 }
 
 /**
- * Findings 480 & 499: locks and reads the proposal's stored `Status` inside the active settlement
- * transaction BEFORE applying any concept/edge/note/skill mutation and refuses whenever the stored
- * status is not `'Awaiting Approval'`.
- *
- * On transactional SQL providers (`ExecuteSQL` available), executes a row-locking read matching
- * `MJUserRoutineEntityServer` (`WITH (UPDLOCK, ROWLOCK)` on SQL Server, `FOR UPDATE` on PostgreSQL)
- * so concurrent settlements across processes serialize atomically at the database row lock and fail
- * closed on SQL failure or missing row. Falls back to `RunView` (`BypassCache: true`) only for
- * non-SQL in-memory unit-test mock providers.
+ * Findings 480, 499 & 533: locks and reads the proposal's stored `Status` inside the active
+ * settlement transaction BEFORE applying any mutation via shared {@link LockAndReadProposalStatusInTx},
+ * refusing whenever the stored status is not `'Awaiting Approval'`.
  */
 async function assertStoredProposalAwaitingApprovalInTx(
     proposalID: string,
@@ -432,71 +256,10 @@ async function assertStoredProposalAwaitingApprovalInTx(
     provider: IMetadataProvider,
 ): Promise<void> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
-
-    if (hasExecuteSQL(provider)) {
-        if (!IsValidUUID(proposalID)) {
-            throw new Error(`Proposal ID '${proposalID}' is not a valid UUID; refusing settlement.`);
-        }
-        const entityInfo = provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY);
-        const schema = provider.ConfigData?.MJCoreSchemaName || entityInfo?.SchemaName || '__mj';
-        const baseTable = entityInfo?.BaseTable || 'AIAgentLearningCycleProposal';
-        const tableRef = quoteSqlSchemaAndTable(provider, schema, baseTable);
-        const colId = quoteSqlCol(provider, 'ID');
-        const colStatus = quoteSqlCol(provider, 'Status');
-        const p0 = sqlParamPlaceholder(provider, 0);
-        const isPg = provider.PlatformKey === 'postgresql';
-        const lockSql = isPg
-            ? `SELECT ${colId}, ${colStatus} FROM ${tableRef} WHERE ${colId} = ${p0} FOR UPDATE`
-            : `SELECT ${colId}, ${colStatus} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${colId} = ${p0}`;
-
-        let rows: Array<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>>;
-        try {
-            rows = await provider.ExecuteSQL<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>>(
-                lockSql,
-                [proposalID],
-                { isMutation: false, ignoreLogging: true },
-                readUser,
-            );
-        } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            LogError(`assertStoredProposalAwaitingApprovalInTx: locked status read failed for proposal '${proposalID}': ${msg}`);
-            throw new Error(`Failed locking proposal '${proposalID}' during settlement: ${msg}`);
-        }
-        if (!Array.isArray(rows) || rows.length === 0) {
-            throw new Error(`Proposal '${proposalID}' could not be locked or was not found during settlement.`);
-        }
-        const storedStatus = rows[0].Status;
-        if (storedStatus !== 'Awaiting Approval') {
-            throw new Error(
-                `Proposal '${proposalID}' has status '${storedStatus}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
-            );
-        }
-        return;
-    }
-
-    const res = await RunView.FromMetadataProvider(provider).RunView<
-        Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>
-    >(
-        {
-            EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'Status'],
-            ExtraFilter: `[ID] = '${EscapeSQLString(proposalID)}'`,
-            MaxRows: 1,
-            ResultType: 'simple',
-            BypassCache: true,
-        },
-        readUser,
-    );
-    if (!res.Success) {
-        throw new Error(`Failed verifying stored status for proposal '${proposalID}' during settlement: ${res.ErrorMessage ?? 'unknown error'}`);
-    }
-    const stored = res.Results?.[0];
-    if (!stored) {
-        throw new Error(`Proposal '${proposalID}' could not be reloaded from storage during settlement.`);
-    }
-    if (stored.Status !== 'Awaiting Approval') {
+    const storedStatus = await LockAndReadProposalStatusInTx(proposalID, readUser, provider, 'settlement');
+    if (storedStatus !== 'Awaiting Approval') {
         throw new Error(
-            `Proposal '${proposalID}' has status '${stored.Status}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
+            `Proposal '${proposalID}' has status '${storedStatus}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
         );
     }
 }
@@ -563,13 +326,23 @@ async function persistLedgerSettlement(
     );
 }
 
-async function closeOrphanedApprovalRequestInTx(
+/**
+ * Finding 535: when `SettleCanonProposal` is called directly, closes any still-`'Requested'`
+ * linked `ApprovalRequestID` row atomically in the same transaction with the **matching responded
+ * status** (`'Approved'`, `'Rejected'`, or `'Responded'` with `decision: 'provisional'`) and
+ * `ResponseByUserID = contextUser.ID`, inside {@link GRAPH_PROPOSAL_SETTLEMENT_OPERATION} scoped
+ * to `request.ID` on `'MJ: AI Agent Requests'` so `MJAIAgentRequestEntityServer` stamps the
+ * settling user and skips recursive settlement.
+ */
+async function closeLinkedApprovalRequestInTx(
     proposal: MJAIAgentLearningCycleProposalEntity,
+    decision: ProposalSettlementDecision,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    options?: SettleCanonProposalOptions,
 ): Promise<void> {
     const requestID = proposal.ApprovalRequestID?.trim();
-    if (!requestID || typeof provider.GetEntityObject !== 'function' || !provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
+    if (!requestID || typeof provider.GetEntityObject !== 'function') {
         return;
     }
     const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
@@ -580,19 +353,32 @@ async function closeOrphanedApprovalRequestInTx(
     if (request.Status !== 'Requested') {
         return;
     }
+    const respondedStatus: MJAIAgentRequestEntity['Status'] =
+        decision === 'Rejected' ? 'Rejected' : decision === 'Provisional' ? 'Responded' : 'Approved';
     await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
-            operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+            operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
             source: 'ServerEngine',
             allowedEntities: [AGENT_REQUESTS_ENTITY],
-            userId: adminUser.ID,
+            userId: contextUser.ID,
             targetRecordId: request.ID,
         },
         async () => {
-            request.Status = 'Canceled';
+            request.Status = respondedStatus;
+            request.ResponseByUserID = contextUser.ID;
+            request.RespondedAt = new Date();
+            if (decision === 'Provisional') {
+                request.ResponseData = JSON.stringify({ ...(options?.ResponseData ?? {}), decision: 'provisional' });
+            } else if (options?.ResponseData && !request.ResponseData) {
+                request.ResponseData = JSON.stringify(options.ResponseData);
+            }
+            const reason = options?.HumanOverruleReason?.trim() ?? options?.ResponseData?.humanOverruleReason?.trim() ?? '';
+            if (reason.length > 0 && !request.Response) {
+                request.Response = reason;
+            }
             if (!(await request.Save())) {
                 throw new Error(
-                    `Failed closing linked approval request '${request.ID}' after direct settlement of proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    `Failed closing linked approval request '${request.ID}' as '${respondedStatus}' after direct settlement of proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                 );
             }
         },
@@ -673,39 +459,26 @@ export async function SettleCanonProposal(
     // Findings 416 (A34) & 463: derive target graph / authorization strictly on the server before mutating.
     await authorizeProposalSettlement(proposal, rawPayload, contextUser, provider);
 
-    // Findings 480 & 499: on SQL providers, cross-process atomicity is enforced inside the transaction
-    // by the row-locking SQL read (WITH (UPDLOCK, ROWLOCK) / FOR UPDATE). For non-SQL in-memory unit-test
-    // mocks lacking row locks, retain the in-process Set guard so concurrent mock calls still serialize.
-    const executeSettlementTx = (): Promise<ProposalSettlementResult> =>
-        RunInEntityTransaction(txProvider, async () => {
-            await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
-            const result =
-                decision === 'Rejected'
-                    ? await settleRejected(proposal, contextUser, provider, options)
-                    : await settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
-            if (!options?.SkipApprovalRequestClose) {
-                await closeOrphanedApprovalRequestInTx(proposal, contextUser, provider);
-            }
-            return result;
-        });
-
-    if (hasExecuteSQL(provider)) {
-        return executeSettlementTx();
-    }
-
-    const inFlight = getInFlightSettlements();
-    const proposalKey = NormalizeUUID(proposal.ID);
-    if (inFlight.has(proposalKey)) {
-        throw new Error(
-            `Proposal '${proposal.ID}' is already being settled concurrently and cannot be settled twice.`,
-        );
-    }
-    inFlight.add(proposalKey);
-    try {
-        return await executeSettlementTx();
-    } finally {
-        inFlight.delete(proposalKey);
-    }
+    // Findings 480, 499 & 533: on SQL providers, cross-process atomicity is enforced inside the
+    // transaction by the shared row-locking SQL read (WITH (UPDLOCK, ROWLOCK) / FOR UPDATE).
+    // For non-SQL in-memory unit-test mocks lacking row locks, RunWithInMemoryProposalLock serializes.
+    return RunWithInMemoryProposalLock(
+        proposal.ID,
+        provider,
+        `Proposal '${proposal.ID}' is already being settled concurrently and cannot be settled twice.`,
+        () =>
+            RunInEntityTransaction(txProvider, async () => {
+                await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
+                const result =
+                    decision === 'Rejected'
+                        ? await settleRejected(proposal, contextUser, provider, options)
+                        : await settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+                if (!options?.SkipApprovalRequestClose) {
+                    await closeLinkedApprovalRequestInTx(proposal, decision, contextUser, provider, options);
+                }
+                return result;
+            }),
+    );
 }
 
 async function settleRejected(

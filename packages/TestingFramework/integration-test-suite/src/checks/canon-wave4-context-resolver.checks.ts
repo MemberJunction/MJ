@@ -872,9 +872,17 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 } finally {
                     if (existingSettingRow) {
                         existingSettingRow.Value = existingSettingPrevValue;
-                        await existingSettingRow.Save();
+                        if (!(await existingSettingRow.Save())) {
+                            LogError(
+                                `W4C3 cleanup: failed restoring Application Setting '${existingSettingRow.Name}' to '${existingSettingPrevValue}': ${existingSettingRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
                     } else if (createdSettingRow) {
-                        await createdSettingRow.Delete();
+                        if (!(await createdSettingRow.Delete())) {
+                            LogError(
+                                `W4C3 cleanup: failed deleting temporary Application Setting '${createdSettingRow.Name}': ${createdSettingRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
                     }
                     if (prevHostFlag === undefined) {
                         delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
@@ -1219,9 +1227,17 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
             } finally {
                 if (existingSettingRow) {
                     existingSettingRow.Value = existingSettingPrevValue;
-                    await existingSettingRow.Save();
+                    if (!(await existingSettingRow.Save())) {
+                        LogError(
+                            `W4C4 cleanup: failed restoring Application Setting '${existingSettingRow.Name}' to '${existingSettingPrevValue}': ${existingSettingRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
                 } else if (createdSettingRow) {
-                    await createdSettingRow.Delete();
+                    if (!(await createdSettingRow.Delete())) {
+                        LogError(
+                            `W4C4 cleanup: failed deleting temporary Application Setting '${createdSettingRow.Name}': ${createdSettingRow.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
                 }
                 if (prevHostFlag === undefined) {
                     delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;

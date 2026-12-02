@@ -2264,6 +2264,7 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     canonContextOptions?: {
         graphName?: string;
         graphNames?: readonly string[];
+        seeds?: ReadonlyArray<{ entityName: string; recordId: string; entityId?: string }>;
         maxDepth?: number;
         maxNodes?: number;
         includeProposed?: boolean;

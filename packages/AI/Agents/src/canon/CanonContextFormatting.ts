@@ -204,6 +204,8 @@ export interface AssembleCanonContextPromptInput {
     readonly Examples: readonly MJAIAgentExampleEntity[];
     readonly EvidenceChunks: readonly SearchResultItem[];
     readonly OpenContradictions: readonly CanonOpenContradiction[];
+    /** Optional structural subgraph Markdown (e.g. `MJ Canon` entity/FK relationships from `GraphEngine.DescribeForPrompt`). */
+    readonly StructuralSubgraphMarkdown?: string | null;
     readonly Budget: ResolvedCanonContextBudget;
     readonly IncludeSynonymsInPrompt: boolean;
     readonly InstanceInstructionsBlock?: string | null;
@@ -250,6 +252,7 @@ export function AssembleCanonContextPrompt(
     const keptEstablishedNotes: MJAIAgentNoteEntity[] = [];
     const keptChunks: SearchResultItem[] = [];
     const keptExamples: MJAIAgentExampleEntity[] = [];
+    let keptStructuralSubgraph: string | null = null;
 
     const hasInstanceBlock = Boolean(input.InstanceInstructionsBlock?.trim());
     const hasConflictNotices = (input.InstanceConstraintConflictNotices?.length ?? 0) > 0;
@@ -264,6 +267,7 @@ export function AssembleCanonContextPrompt(
             keptChunks,
             keptExamples,
             openContradictions: input.OpenContradictions,
+            structuralSubgraphMarkdown: keptStructuralSubgraph,
             includeSynonymsInPrompt: input.IncludeSynonymsInPrompt,
             instanceInstructionsBlock: input.InstanceInstructionsBlock,
             instanceConstraintConflictNotices: input.InstanceConstraintConflictNotices,
@@ -406,11 +410,31 @@ export function AssembleCanonContextPrompt(
     const droppedExamples = Math.max(0, input.Examples.length - keptExamples.length);
     const itemsDroppedForBudget = droppedConcepts + droppedNotes + droppedChunks + droppedExamples;
 
+    const rawStructural = input.StructuralSubgraphMarkdown?.trim() ?? '';
+    if (rawStructural.length > 0) {
+        keptStructuralSubgraph = rawStructural;
+        if (!fitsCharBudget()) {
+            const keptLines: string[] = [];
+            for (const line of rawStructural.split('\n')) {
+                keptLines.push(line);
+                keptStructuralSubgraph = keptLines.join('\n');
+                if (!fitsCharBudget()) {
+                    keptLines.pop();
+                    charsLimitHit = true;
+                    capsHit.add('maxTotalChars');
+                    break;
+                }
+            }
+            keptStructuralSubgraph = keptLines.length > 0 ? keptLines.join('\n') : null;
+        }
+    }
+
     const hasAnything =
         keptConcepts.length > 0 ||
         totalNotesKept > 0 ||
         keptChunks.length > 0 ||
         keptExamples.length > 0 ||
+        Boolean(keptStructuralSubgraph) ||
         hasInstanceBlock ||
         hasConflictNotices;
 
@@ -450,6 +474,7 @@ function renderCanonContextDocument(input: {
     readonly keptChunks: readonly SearchResultItem[];
     readonly keptExamples: readonly MJAIAgentExampleEntity[];
     readonly openContradictions: readonly CanonOpenContradiction[];
+    readonly structuralSubgraphMarkdown?: string | null;
     readonly includeSynonymsInPrompt: boolean;
     readonly instanceInstructionsBlock?: string | null;
     readonly instanceConstraintConflictNotices?: readonly string[];
@@ -505,6 +530,10 @@ function renderCanonContextDocument(input: {
     );
     if (conceptsBlock) {
         sections.push(conceptsBlock);
+    }
+
+    if (input.structuralSubgraphMarkdown?.trim()) {
+        sections.push(`## Graph Structure & Relationships\n${EscapeCanonContextTagText(input.structuralSubgraphMarkdown.trim())}`);
     }
 
     if (activeContradictions.length > 0) {

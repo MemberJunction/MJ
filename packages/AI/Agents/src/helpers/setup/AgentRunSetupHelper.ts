@@ -941,6 +941,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         const result = await new CanonContextResolver().Resolve({
             Question: inputText,
             GraphName: opts?.graphName, GraphNames: opts?.graphNames,
+            Seeds: opts?.seeds?.map((s) => ({ EntityName: s.entityName, RecordID: s.recordId, EntityID: s.entityId })),
             MaxDepth: opts?.maxDepth, MaxNodes: opts?.maxNodes,
             IncludeProposed: opts?.includeProposed, AsOfDate: opts?.asOfDate,
             IncludeSynonymsInPrompt: opts?.includeSynonymsInPrompt,
