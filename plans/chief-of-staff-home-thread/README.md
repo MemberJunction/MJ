@@ -1,0 +1,256 @@
+# Chief of Staff home thread, meeting notes and self-maintaining tasks
+
+**Master plan.** This file is the source of truth for the epic. The Tasks half lives in `MemberJunction/bizapps-tasks` at `plans/chief-of-staff-home-thread.md` and follows this one.
+
+| | |
+|---|---|
+| **Sponsor** | Amith Nagarajan |
+| **Status** | Ruled 2026-12-02. Phase 0 done; the factory run starts with Phase 1a. |
+| **Repos** | MJ core (this plan), `bizapps-tasks` (meetings, transcripts, task proposals, Chief of Staff skills), `bizapps-tasks-github` (read only: the evidence check) |
+| **Linked pull requests** | MJ: this plan. bizapps-tasks: the Tasks plan. bizapps-software-factory (internal): the Phase 0 report. Numbers are in the pull request descriptions. Each wave of the build then opens its own pull request into `next`, linked back to this plan's. |
+| **How it is built** | The BizApps Software Factory, on the sponsor's local instance, wave by wave (section 10) |
+
+## 1. What this epic delivers
+
+One epic that makes a person's Chief of Staff (Amith's is Pepper) feel ambient:
+
+1. **A home thread per person and agent.** Every chat, scheduled routine, event wake and inbound message on any MJ Comms channel (email, SMS and the others MJ Comms supports) for that agent lands in one conversation the person can see and change.
+2. **A meeting notes library.** Transcripts from Zoom, Teams and MJ's own capture become private notes kept as MJ Docs, browsable and searchable through scoped search.
+3. **Self-maintaining tasks.** The Chief of Staff proposes new tasks, completions and date changes from meetings, email and chat. The owner of each task sees and accepts them, or a per-person policy applies them.
+4. **A first, basic notetaker** in MJ's own apps, so transcripts do not depend on Zoom or Teams.
+5. **Row-level security enforced by the database**, on every read and write path, for every entity whose filters the database can express (section 4). This is a framework change, built once with a driver per database.
+
+**Security is the first acceptance criterion for every part.** Nothing ships until its security tests pass, and every new behaviour ships switched off until its owner turns it on.
+
+## 2. Decisions (ruled 2026-12-02)
+
+| # | Decision |
+|---|---|
+| D1 | **Native database RLS first.** Where SQL Server or PostgreSQL can enforce a filter natively, it is enforced natively. A filter the native layer cannot express is enforced in a generated view wrapper. Every filter is classified by parsing it, the result is stored on the filter and shown in the UI. Built as a generic layer with one driver per database provider (section 4). |
+| D2 | **The Phase 0 security fixes ship first**, as their own pull request (Phase 1a), ahead of the rest of the epic. |
+| D3 | **Each failing test lands in the same pull request as its fix**, never before, because MJ and bizapps-tasks are public. |
+| D4 | **Other users' message ratings** are visible only to an explicit feedback-reviewer role; everyone else sees only ratings on their own conversations. |
+| D5 | **No role reads other users' conversations or Private meetings by default**, Developer, Integration and Owner included. Support and compliance access is a separate role whose reads are logged. |
+| D6 | **The home pointer is a column on `MJ: AI Agent User Policies`**, not a new table. |
+| D7 | **Inbound channels come through MJ Comms.** Inbound SMS, email and the other channels MJ Comms supports route to the home thread through one generic seam (section 6.3). |
+| D8 | **Any attendee may process a meeting for their own private notes**; the organizer publishes shared notes. |
+| D9 | **Defaults:** ask before applying any task change until the person turns auto-apply on; private notes per person in this epic; notetaker on desktop first; delete audio after transcription; the Chief of Staff mailbox and the person's own connected mailbox, both behind settings that start off. |
+
+## 3. Phase 0: done
+
+Phase 0, the read-only code trace and security audit, was completed on 2026-12-02. Its report, six trace files and the inventory of all 268 RLS filters in MJ and the Open Apps are in the internal repository `MemberJunction/bizapps-software-factory`, folder `plans/cos-home-thread/phase-0/`. The security findings are not repeated here, because this repository is public and some are not yet fixed (D3). Phase 1a (section 5) is specified there in full, with the tests that prove each finding.
+
+Findings that shape this plan and are safe to state:
+
+- **Stored queries can read base tables**, so enforcing RLS only in base views would not cover them, or any write. Native RLS covers both (section 4).
+- **Every one of the 268 existing filters can be expressed in SQL** from a stamped user ID; 13 also need a stamped session scope (`{{ScopeResourceID}}`). The structural hazards are real: 126 filters read other `vw*` views, 6 read the view of the entity they protect, and two pairs of views form cycles.
+- **Connections:** outside a transaction each statement can run on a different pooled connection; parallel `RunViews` use several; neither `mssql` 12.7 nor `pg-pool` 3.11 resets session state when a connection is reused.
+- **One seam for agent work:** routines, every wake source, inbound email, inter-agent requests and agent-channel peer turns all go through `UserRoutineDispatcherDriver.EnsureRoutineConversation`.
+- **Missing today:** Teams, Google Meet or Graph transcript retrieval; a "meeting ended" signal; local speech-to-text; audio capture in `packages/DesktopApp`; push delivery for mentions; any server route that receives inbound messages through MJ Comms (the providers can parse them; section 6.3).
+
+## 4. Framework: row-level security enforced by the database
+
+### 4.1 What the databases support
+
+Both databases enforce row-level security natively:
+
+| | SQL Server (2016 and later, Azure SQL) | PostgreSQL (9.5 and later) |
+|---|---|---|
+| Mechanism | `CREATE SECURITY POLICY` with a predicate: an inline table-valued function `WITH SCHEMABINDING` returning a row when access is allowed | `ALTER TABLE … ENABLE ROW LEVEL SECURITY` plus `CREATE POLICY … USING (…) WITH CHECK (…)` |
+| Reads | `FILTER` predicate | `USING`, per command (`FOR SELECT`) |
+| Writes | `BLOCK` predicates: `AFTER INSERT`, `BEFORE UPDATE`, `AFTER UPDATE`, `BEFORE DELETE` | `WITH CHECK` for insert and update; `USING` for update and delete |
+| Several rules | One predicate per table and operation, so the OR across roles is composed inside the function | Permissive policies are ORed, restrictive ones ANDed: MJ's OR across roles maps directly |
+| Applies to | The table, so every view, stored procedure and query over it inherits it | The table; views inherit it when the table is `FORCE ROW LEVEL SECURITY` or the view is `security_invoker` (PostgreSQL 15 and later) |
+| Who is exempt | Nobody automatically; the predicate decides | Superusers and roles with `BYPASSRLS`; the table owner unless `FORCE ROW LEVEL SECURITY` |
+| Who the user is | `SESSION_CONTEXT(N'mj.user_id')`, set with `sp_set_session_context` | `current_setting('mj.user_id', true)`, set with `set_config(…, true)` |
+| What the predicate cannot do | Reference objects that cannot be schema-bound: non-schemabound views, other databases; it cannot sit on a view | Read the protected table itself without a `SECURITY DEFINER` helper (PostgreSQL reports infinite recursion) |
+| Known caveats | Rows can be inferred through error side channels (for example divide-by-zero in a `WHERE`); indexed views over a protected table are not allowed; change data capture is unfiltered | Functions in a query can see rows before the policy filters them unless marked `LEAKPROOF`; owners bypass unless forced |
+
+### 4.2 The design
+
+**One generic layer, a driver per database.** The generic layer lives in `@memberjunction/sql-parser` (analysis) and CodeGenLib (generation); runtime identity stamping lives in the data providers. Each database provider ships a driver implementing one interface:
+
+```ts
+interface IRowLevelSecurityEnforcementDriver {
+  /** Which layer this platform can enforce this filter in, and why. Pure, no database access. */
+  Classify(filter: RowLevelSecurityFilterInfo, entity: EntityInfo, context: RlsAnalysisContext): RlsClassification;
+  /** DDL for the native layer (predicate function + policy) for one entity and its permission rows. */
+  GenerateNativeEnforcement(entity: EntityInfo, rules: RlsEntityRules): string;
+  /** DDL for the view-layer wrapper for one entity. */
+  GenerateViewWrapper(entity: EntityInfo, rules: RlsEntityRules): string;
+  /** SQL that stamps the session identity, sent in the same batch or client as the statement. */
+  BuildIdentityStamp(identity: RlsSessionIdentity): StampedStatementParts;
+}
+```
+
+**Classification (by parsing, never by an LLM).** Each filter's text is parsed with MJ's lossless SQL reader (`SqlDocument` in `@memberjunction/sql-parser`) and the column and object references are resolved against the entity's base table and view metadata. The driver returns one of:
+
+| Layer | When |
+|---|---|
+| `Native` | Every column the filter reads exists on the base table (or an IS-A parent table, joined in the predicate); every object it reads is a base table or a function the driver can bind (schema-bound on SQL Server); it does not read its own table, or reads it only in a way the driver can express (PostgreSQL through a generated `SECURITY DEFINER` helper); all tokens map to stamped session keys. |
+| `View` | The filter reads view-only columns (denormalized names, virtual fields), reads `vw*` views that cannot be rewritten to base tables, or uses a construct the native predicate cannot hold. Enforced by a CodeGen-generated wrapper: the inner view `vwX_Unfiltered` and the public `vwX` that filters it. Rewritten references point at unfiltered objects, so filters never cascade or recurse. |
+| `Application` | The filter cannot be expressed in SQL on this platform. Enforced only by MJ's server, as today, and shown in the UI as a warning: per Amith's rule, a rule not enforced everywhere is not called RLS without saying so. Phase 0 found no filter in this class. |
+
+**What is stored.** New columns on `MJ: Row Level Security Filters`:
+
+| Column | Meaning |
+|---|---|
+| `EnforcementAnalysis` | JSON (`IRowLevelSecurityEnforcementAnalysis`): per platform, the layer, the reasons, the objects and columns read, the tokens, and the classifier version |
+| `EnforcementLayer` | `Native`, `View` or `Application`, for the platform this install runs on |
+| `EnforcementAnalyzedAt` | When the classification last ran |
+
+CodeGen re-classifies every filter on each run, and a filter save re-classifies that filter. The filter form and the entity permissions grid show the layer as a badge, with the reasons on hover; `Application` shows as a warning.
+
+**What is compiled besides the filter text.** One predicate per table and operation reproduces MJ's rules exactly:
+
+1. The **exemption**: a user holding any role that grants the operation with no filter sees every row.
+2. The **OR across roles**: `(user holds role A AND filter A) OR (user holds role B AND filter B) …`, built from `MJ: Entity Permissions`, so the generated objects are regenerated whenever permissions or filters change (CodeGen, and a permission save that marks the entity for regeneration).
+3. **Roles not stored in `__mj.UserRole`** (magic-link and anonymous sessions, impersonation): the server stamps the effective role IDs as well as the user ID (`mj.role_ids`), and the predicate reads the stamped list when present.
+4. **Session scope** (`{{ScopeResourceID}}`) and API-key acting context: stamped keys of their own.
+
+**Stamping.** The provider stamps every statement, in the same batch (SQL Server, `executeSQLCore`) or on the same client inside a transaction (PostgreSQL, `ExecuteObservedQuery`, `BeginPhysicalTransaction`, `ExecuteSQLBatch`), and always overwrites the previous value, because pooled connections keep it. The identity comes from the `contextUser` argument, with a request-scoped AsyncLocalStorage fallback for internal calls that pass none, and an explicit system stamp for background work.
+
+**Unstamped means nothing.** A protected table read without a stamped identity returns no rows. MJ's service login is never exempt. CodeGen, migrations and MetadataSync run under logins in a dedicated bypass role (`BYPASSRLS` on PostgreSQL; a role the predicate checks with `IS_MEMBER` on SQL Server). Scheduled jobs and post-commit work stamp the system user, which is exempt through its roles.
+
+**Caller SQL cannot change its identity.** `set_config`, `set_session_authorization`, `SET ROLE`, `sp_set_session_context` and similar are refused in every caller-SQL screen, on both databases.
+
+**Rollout, and what "framework-wide" means.** The layer is built once, for every entity, in this epic. What is staged is **switching it on**: it ships off, behind a setting with three values (`off`, `sensitive`, `all`) and a per-entity override. `sensitive` turns it on for the entities this epic protects (section 5.2). `all` follows once the parity harness (below) shows no difference for every other filter in MJ and the installed Open Apps. "Framework-wide later" in the Phase 0 report meant only that switch, not a second build.
+
+**Parity harness.** For every filter and every persona in a seeded world, the rows returned through the app layer alone and through the database layer alone must be identical, on both databases. It runs in CI and is the gate for each entity's switch.
+
+**Indexes.** From the parsed filter, CodeGen knows which columns each predicate filters and joins on and emits indexes where missing; the next run reads them into `MJ: Entity Indexes`.
+
+**Documentation.** The RLS guide states what turning on RLS does: the rule is enforced by the database where it can be, by a view wrapper where it cannot, and the badge says which. The cost of evaluating predicates on every query is accepted, measured and optimized, not traded away.
+
+## 5. Security phases
+
+### 5.1 Phase 1a: close the holes Phase 0 found (MJ core, one pull request)
+
+Specified in the internal Phase 0 report, findings C1 to C3 and H1 to H7, with the test for each (report section 9, part A). Application-layer fixes only, so it can ship at once (D2). It also applies D4 and D5. Each test lands with its fix (D3).
+
+### 5.2 Phase 1b: database enforcement (MJ core)
+
+Section 4, switched on (`sensitive`) for: Conversations and their children (details, detail attachments, detail artifacts, ratings, conversation artifacts, branches), Comments, Field Suggestions, Agent Channels, AI Prompt Runs, AI Agent Runs and Run Steps. bizapps-tasks turns it on for meeting notes, attendees, agenda items and transcripts in its own phase (Tasks plan).
+
+## 6. Workstream A: the home thread (MJ core)
+
+### 6.1 Data model
+
+- `MJ: AI Agent User Policies.HomeConversationID`, nullable, FK to `MJ: Conversations`. One row per agent and user already exists, for a personal instance such as Pepper or a shared agent such as Sage. The conversation must belong to that user; a user sees and changes only their own pointer.
+- `MJ: Conversation Details.SourceType` (Chat, Routine, Wake, Email, SMS, Phone, AgentChannel, InterAgent, Slack, Teams, and the other MJ Comms channels) and `SourceRecordID`, set by `RunAgentInConversation`, so the thread shows where each turn came from and the agent never mistakes a wake prompt for the person speaking.
+
+### 6.2 Routing
+
+A server helper `ResolveOrCreateHomeConversation(userId, agentId)` reads the policy (cached by `AgentUserPolicyEngine`), returns the home conversation when it is set, readable and not archived, and otherwise creates a `Global` chat conversation with `DefaultAgentID` set and records it. Writes are serialized per (user, agent). Callers:
+
+- `UserRoutineDispatcherDriver.EnsureRoutineConversation`: routines, every wake source, inbound email, inter-agent requests, agent-channel peer turns. A routine can still opt into its own thread.
+- `ManageMyAgentInstance.repinConversationToInstance`: the onboarding conversation becomes the home thread.
+- Explorer `OnStartChatWithAgent` (replacing the client-side guess), the Slack and Teams adapters (replacing the in-memory thread map), telephony sessions, and the default of `Schedule Next Agent Wake`.
+- The inbound channel seam (6.3).
+
+Agent channels stay separate shared conversations; only a peer agent's private turn moves to its owner's home thread.
+
+### 6.3 Inbound channels through MJ Comms (D7)
+
+**What exists (checked 2026-12-02).** MJ Comms has the inbound half at the provider level and nothing above it:
+
+- The provider contract has subscriptions and notification parsing: `CreateSubscription`, `RenewSubscription`, `DeleteSubscription`, `ParseNotification`, `GetSubscriptionCapabilities` (`packages/Communication/base-types/src/BaseProvider.ts`).
+- **Twilio** implements them for SMS: `CreateSubscription` points a number's `smsUrl` at a URL, and `ParseNotification` checks `X-Twilio-Signature` and returns sender, recipient and body inline (`providers/twilio/src/TwilioProvider.ts:583, 677`). It returns the message even when the signature check fails, so the caller must refuse it; media is not mapped.
+- **SendGrid** Inbound Parse delivers email inline but unsigned. **Microsoft Graph** and **Gmail** notify that mail arrived and the message is fetched by ID.
+- `MJ: Communication Logs` and `Communication Runs` have `Direction = 'Receiving'`, which nothing writes.
+- **No server route receives any of it.** The only `/comms` webhook is SendGrid's delivery-event endpoint (`packages/MJServer/src/rest/CommsWebhookHandler.ts`); the Twilio routes are voice only. Comms V2 left inbound out on purpose (`plans/comms-v2/comms-v2-high-level-design.md`, "Inbound Reply Handling").
+- **Inbound email to an agent exists beside MJ Comms**, not on it: `EmailUtilityMailboxExtension` (`packages/MessagingAdapters/src/email/`) with its own routes and secret, then `AgentWakeTriggerService.RouteInboundUtilityMailboxWake`, which maps the recipient to an Email-type `MJ: AI Bridge Agent Identities` row, the sender to an MJ user by the From address, and requires an Active policy whose `EmailChannelMode` is not Disabled.
+- **Agent identities already model phone numbers** (`IdentityType = 'PhoneNumber'`), and telephony looks numbers up that way (`agentIdentityLookup.ts`, `callerIdentity.ts`).
+- `PhoneChannelMode` has an evaluator nobody calls; `MessagingChannelMode` is checked nowhere. Outbound SMS works through the Twilio provider, but no governed agent action sends it.
+
+**What this epic adds: one inbound pipeline in MJ Comms, every channel a plug-in.**
+
+1. **Ingress.** One route, `ApiRoute('/comms/inbound/:providerKey/:credentialId')`, mounted before auth like the existing webhook route. It hands the raw request to the provider's `ParseNotification` and **refuses** anything not authenticated (a failed Twilio signature, a SendGrid post without the configured shared secret or Basic auth, a Graph or Gmail notification whose client state or token does not match). Accepted notifications go on the Comms WorkQueue, so the route returns at once and retries are safe.
+2. **Subscriptions.** A new entity, `MJ: Communication Subscriptions` (provider, credential, channel, the address or mailbox, the provider's subscription ID, expiry, status), and a scheduled job that creates and renews them through the provider contract. Graph and Gmail subscriptions expire, so renewal is required.
+3. **Normalize and record.** A WorkQueue handler turns each notification into one channel-neutral `InboundCommsMessage` (channel, provider, from, to, subject, body, attachments, provider message ID, thread or conversation key, received at), fetching the message by ID when the provider only signalled it, and writes a `MJ: Communication Logs` row with `Direction = 'Receiving'`. Deduplication is by provider message ID.
+4. **Route.** A generic `AgentWakeTriggerService.RouteInboundCommsMessageWake(message)`, which the existing email path also moves onto, so there is one implementation:
+   - **Agent:** the recipient address to an active `MJ: AI Bridge Agent Identities` row of the matching type (Email, PhoneNumber), then to the owning user's primary instance (Pepper).
+   - **Sender:** a pluggable `IInboundSenderResolver` per channel. Email: the user by address, as today. SMS: the user by a verified phone number, through Comms V2 endpoint records (`MJ: Communication Endpoints` and their principals), since `MJ: Users` has no phone field. A sender is trusted only if their address or number was verified by MJ (a code sent to it), because caller ID and From headers are easy to forge; an unverified sender goes to the agent as untrusted content, never as the owner's instruction.
+   - **Policy:** a channel-to-policy map. Email uses `EmailChannelMode`. A new `SMSChannelMode` (Disabled, ReceiveOnly, ReplyWithApproval, ReplyAutonomous; default Disabled) is added to `MJ: AI Agent User Policies`, and `MessagingChannelMode` is enforced for Slack and Teams, which ignore it today.
+   - **Land:** `ResolveOrCreateHomeConversation`, then a wake into the home thread with `SourceType` set to the channel and `SourceRecordID` to the Communication Log row.
+5. **Reply on the same channel.** A governed agent action, `Reply To Inbound Message`, that sends through the same provider and credential from the agent's address or number, checks the channel mode (Allow, Deny or RequireApproval, with an `MJ: AI Agent Requests` approval when required), and logs the send. It follows the pattern of the governed email actions in `user-scoped-communication.action.ts`.
+6. **SMS compliance.** STOP, HELP and START keywords are handled before routing (opt-out recorded on the endpoint through the Comms V2 suppression model), and outbound SMS is refused to an opted-out number. A2P 10DLC registration is an operator task, documented, not code.
+7. **Slack and Teams** keep their messaging adapters, but their thread-to-conversation map moves from memory to the home thread lookup (6.2), and they call the same policy check.
+
+**Channels in this epic:** SMS (Twilio), email (SendGrid Inbound Parse, Microsoft Graph, Gmail, and the existing utility mailbox moved onto the pipeline), Slack and Teams through their adapters. A new MJ Comms provider becomes an inbound channel by implementing the subscription and parsing methods and a sender resolver.
+
+**Acceptance.** An SMS from Amith's verified number to Pepper's number lands in his home thread labelled "SMS"; Pepper's reply goes back by SMS only when `SMSChannelMode` allows it; an SMS with a bad Twilio signature is refused; an SMS from an unknown number is never treated as Amith's instruction; STOP opts the number out; an email to Pepper's mailbox lands in the same thread labelled with its sender.
+
+### 6.4 Long-running threads
+
+- Wake and routine runs get the compaction summary plus a short tail (reuse `AssembleContextWindow` with a tail limit), not only the one wake prompt.
+- Post-turn compaction reads only the rows after its last boundary, not the whole thread.
+- Agent memory, Canon and the Tasks data carry long-term knowledge.
+
+### 6.5 UX
+
+- A "home" badge in the conversation list and header: "Your home conversation with Pepper".
+- The agent's entry (My Agents, the left rail, the avatar) opens the home thread.
+- "Make this my home conversation with Pepper" on any conversation; "Change home conversation" in the agent's settings. Changing it moves future activity only.
+- Filters inside the thread: all, only my chats, only proactive items.
+- Each turn shows its source (an email icon and sender, a routine name, a wake reason).
+
+**Acceptance.** A routine, a wake, an inbound email and an inbound SMS for Pepper all appear in Amith's home thread, labelled by source; changing the home thread redirects the next one; no user can read or set another user's home pointer.
+
+## 7. Workstream C, MJ core part: Field Suggestions
+
+- **Typed actions**, running as the user: `Suggest Field Change`, `Accept Field Suggestion`, `Reject Field Suggestion`, and `Accept Suggestion Group` / `Reject Suggestion Group`.
+- **Grouping:** a nullable `SuggestionGroupID` on `FieldSuggestion`, stamped by the server, immutable, all members on the same record. Group accept runs each member's existing accept in one transaction and refuses the whole group if any member is refused.
+- **Provenance stamped by the server:** `Source` from the caller (agent run, integration, system or person), `AIPromptRunID` checked to belong to the same run or user, the target fields immutable after create, resolution fields writable only through accept, reject and supersede.
+- **Quotes by reference:** a suggestion drawn from a meeting stores a reference to the passage, rendered only for users who can read the meeting, never the quoted text itself.
+- **Policy fields** on `MJ: AI Agent User Policies`: auto-apply for one's own tasks (off by default), a confidence threshold, and which change types may apply directly. The existing `AutoApproveAmountThreshold` is about money and is not reused.
+
+The Tasks side (extraction, evidence check, summaries) is in the Tasks plan.
+
+## 8. Workstream D: the notetaker (MJ core)
+
+- **Capture** in `packages/DesktopApp` (system audio and microphone, no bot), then the mobile app.
+- **Transcription** with speaker labels through MJ's AI providers (today MJ has cloud Whisper through OpenAI and Groq, without speaker labels; the AssemblyAI client is the voice-agent API, not a transcriber), and a local Whisper-class model chosen by an organization setting. A short benchmark of local models on typical laptops is part of the slice.
+- **Disclosure always on**: a notice posted to the meeting, which the organization cannot turn off.
+- **Audio retention** is a setting, default delete after transcription; kept audio goes through MJ Storage with its own retention period.
+- **Output:** a transcript attached to the meeting, picked up by the Tasks `MJNotetakerTranscriptSource`.
+
+**Acceptance.** A meeting captured on the desktop app produces a transcript and private notes within minutes, the notice was shown, and with the default setting no audio remains.
+
+## 9. Tests that cannot be traded away
+
+Frozen once written, run on every later slice, on SQL Server and PostgreSQL:
+
+1. For every protected entity, a user cannot read another user's rows through `RunView`, `RunViews`, a stored query over the view, a stored query over the **base table**, ad-hoc SQL, a Skip component, the generated single-record resolver, `Load()` and record-name lookup.
+2. A statement with no stamped identity reads nothing from a protected table.
+3. Interleaved requests from two users on one pool (pool size 1 and 2, both drivers) never see each other's rows.
+4. Caller SQL cannot change its identity.
+5. A user cannot insert, update or delete another user's rows through the stored procedures, and a permitted write returns its row.
+6. The parity harness: app layer and database layer return the same rows for every filter and persona.
+7. The Phase 1a tests from the Phase 0 report.
+
+## 10. How the factory runs it
+
+The factory executes a spec; it does not make design decisions. Everything it needs is ruled above.
+
+| Wave | Repo | Content | Done when |
+|---|---|---|---|
+| 1 | MJ | **Phase 1a** on its own branch from `next`, its own pull request into `next` | Every Phase 1a test passes on both databases |
+| 2 | MJ | Section 4: the analysis layer, `EnforcementAnalysis` columns, classifier, drivers, stamping, bypass role, caller-SQL blocks, parity harness, UI badges; switched `off` | Every filter in MJ and the Open Apps classified; tests 2 to 6 pass on both databases with the setting `sensitive` |
+| 3 | MJ | Phase 1b: `sensitive` set on, with the frozen tests | Test 1 passes for every entity in section 5.2 |
+| 4 | MJ | Workstream A (sections 6.1, 6.2, 6.4, 6.5) and section 7 | The section 6 acceptance minus inbound channels; suggestion actions and groups work |
+| 5 | MJ | Section 6.3, inbound channels: ingress route, subscriptions, normalization, the generic router (with the existing email path moved onto it), sender verification, `SMSChannelMode`, the governed reply action, STOP and HELP | The section 6.3 acceptance |
+| 6 | bizapps-tasks | The Tasks plan, phases T1 to T3 (after waves 3 and 4 merge) | The Tasks plan's acceptance tests |
+| 7 | MJ, then bizapps-tasks | Workstream D, then the Tasks notetaker source | Section 8 acceptance |
+
+Rules:
+
+- Schema goes first in each wave, so CodeGen produces the typed properties before code uses them. Each migration ships its PostgreSQL counterpart through the `pg-migrate-v2` skill.
+- Every new behaviour ships switched off.
+- Each wave lands on `next` with changesets.
+- A builder, a reviewer and a validator from different model families.
+- Diffs touching `migrations/`, `metadata/`, `.github/`, `package.json`, the lockfile or an auth or security folder need the sponsor's sign-off, unless a time-limited policy exception for this project says otherwise.
+
+## 11. Change log
+
+- 2026-12-02: plan drafted (Claude Docs); Phase 0 completed; decisions D1 to D9 ruled; plan moved here.
