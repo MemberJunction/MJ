@@ -171,6 +171,15 @@ class HarnessDriver extends PredictiveStudioAgentEvalDriver {
     this.SetProvider(fake.BuildProvider());
   }
 
+  /** The D5-64 session person: this harness's eval user (never the system user). */
+  protected override LookupUserByEmail(): UserInfo | undefined {
+    return MakeUser();
+  }
+
+  protected override IsSystemUser(): boolean {
+    return false;
+  }
+
   public ScriptRun(testRunId: string, payload: Record<string, unknown>): void {
     this.scriptedPayloadByTestRun.set(testRunId, payload);
   }

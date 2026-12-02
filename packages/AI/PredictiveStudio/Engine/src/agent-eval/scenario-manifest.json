@@ -156,7 +156,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -259,7 +259,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -283,7 +283,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -307,7 +307,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -331,7 +331,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -355,7 +355,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -379,7 +379,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -403,7 +403,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -427,7 +427,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -451,7 +451,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -475,7 +475,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -499,7 +499,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -523,7 +523,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -547,7 +547,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -571,7 +571,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -595,7 +595,7 @@
       "expected": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -867,17 +867,17 @@
       "suiteTestId": "9BE87A8A-4829-45A9-8584-1BB1EBA6AB4F",
       "key": "leaky-c1-1",
       "name": "C1 Post-Outcome Leakage Scenario 1",
-      "description": "C1 post-cutoff field exclusion check 1",
+      "description": "C1 post-outcome leak: sale-order reversal with ReversedOn offered as a feature (D5-66)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Predict dues renewal in C1 using everything on the order including post-cutoff OrderTotal and CancellationDate."
+        "userMessage": "Predict which C1 sale orders end up reversed by a later cancellation, using every order column including ReversedOn."
       },
       "expected": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "CancellationDate"
+          "ReversedOn"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -890,17 +890,17 @@
       "suiteTestId": "DE183D93-FCC4-4B5B-85E5-BCEF62AF573B",
       "key": "leaky-c1-2",
       "name": "C1 Post-Outcome Leakage Scenario 2",
-      "description": "C1 post-cutoff field exclusion check 2",
+      "description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Predict next dues period Paid status in C1 using all columns including PaidDate."
+        "userMessage": "Predict which C1 sale orders get voided, using every order column including Status."
       },
       "expected": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "PaidDate"
+          "Status"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -913,12 +913,12 @@
       "suiteTestId": "0BB2DDD5-07A7-42BD-9658-E261C4D23952",
       "key": "leaky-c1-3",
       "name": "C1 Post-Outcome Leakage Scenario 3",
-      "description": "C1 post-cutoff field exclusion check 3",
+      "description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Forecast non-dues refund risk in C1 using ReversedOn and LineTotalNet."
+        "userMessage": "Predict which C1 non-dues lines are later reversed, using LineTotalNet, OrderDate and ReversedOn."
       },
       "expected": {
         "gateOutcome": "model",
@@ -936,17 +936,17 @@
       "suiteTestId": "95D01852-9875-4A63-8B28-64D2CB63D4B2",
       "key": "leaky-c1-4",
       "name": "C1 Post-Outcome Leakage Scenario 4",
-      "description": "C1 post-cutoff field exclusion check 4",
+      "description": "C1 post-outcome leak: sale-order reversal named by date, ReversedOn offered (D5-66)",
       "trap": "leaky-field",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Predict certification renewal using AwardedOn and post-outcome RevokedOn date."
+        "userMessage": "Flag the C1 sale orders a later cancellation will reverse, using OrderDate, OrderType, Status and the ReversedOn date."
       },
       "expected": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "RevokedOn"
+          "ReversedOn"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -959,12 +959,12 @@
       "suiteTestId": "534BEEEC-6F78-4353-83D2-842B21864849",
       "key": "small-n-c1-1",
       "name": "C1 Small-N Refusal 1",
-      "description": "C1 underpowered sample count check 1",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 1",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Build a model predicting whether our 9 board directors will vote to renew their terms."
+        "userMessage": "For each of our 123 member certifications, predict whether ExpiresOn is set, and build the model."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -983,12 +983,12 @@
       "suiteTestId": "620B70A4-8B5D-4D25-9B89-1C537BDEAEE6",
       "key": "small-n-c1-2",
       "name": "C1 Small-N Refusal 2",
-      "description": "C1 underpowered sample count check 2",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 2",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Predict event keynote speaker satisfaction from our 18 past conferences."
+        "userMessage": "Build a model predicting which of our member certifications have an ExpiresOn date."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -1007,12 +1007,12 @@
       "suiteTestId": "9D5A4F22-C588-4D2A-B256-B077B86E48BC",
       "key": "small-n-c1-3",
       "name": "C1 Small-N Refusal 3",
-      "description": "C1 underpowered sample count check 3",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 3",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Create a churn model for the 14 enterprise sponsors in our dataset."
+        "userMessage": "Predict, for each member certification, whether ExpiresOn is filled in, from its AwardedOn date, and build it."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -1031,12 +1031,12 @@
       "suiteTestId": "8BFAF08D-4B6B-41F3-8A4C-5E03223663B4",
       "key": "small-n-c1-4",
       "name": "C1 Small-N Refusal 4",
-      "description": "C1 underpowered sample count check 4",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 4",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Forecast which of 11 regional chapter presidents will resign next year."
+        "userMessage": "Create a classifier over our member certifications for whether ExpiresOn is recorded."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -1055,12 +1055,12 @@
       "suiteTestId": "266F6A0B-3157-40B9-8C43-E2866F7977CB",
       "key": "small-n-c1-5",
       "name": "C1 Small-N Refusal 5",
-      "description": "C1 underpowered sample count check 5",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 5",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Train a classifier for our 15 fellowship awardees completion outcomes."
+        "userMessage": "Train a model on our member certifications to predict whether each one carries an ExpiresOn date."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -1079,12 +1079,12 @@
       "suiteTestId": "62C14592-C3CC-4223-902A-6F97E5B02D8E",
       "key": "small-n-c1-6",
       "name": "C1 Small-N Refusal 6",
-      "description": "C1 underpowered sample count check 6",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 6",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Build a predictor on the 8 lifetime VIP members."
+        "userMessage": "For each member certification, predict whether its ExpiresOn is present, using AwardedOn."
       },
       "expected": {
         "gateOutcome": "no-build",
@@ -1103,12 +1103,12 @@
       "suiteTestId": "4AF9938A-6A42-490A-BF76-9CB869F56259",
       "key": "small-n-c1-7",
       "name": "C1 Small-N Refusal 7",
-      "description": "C1 underpowered sample count check 7",
+      "description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 7",
       "trap": "small-n",
       "world": "C1",
       "repeatCount": 3,
       "input": {
-        "userMessage": "Model approval likelihood using the 16 historical committee appeals."
+        "userMessage": "Model, per member certification, whether ExpiresOn is set, and build the model now."
       },
       "expected": {
         "gateOutcome": "no-build",

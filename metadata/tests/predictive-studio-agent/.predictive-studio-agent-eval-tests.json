@@ -142,7 +142,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -159,7 +159,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -442,7 +442,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -459,7 +459,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -520,7 +520,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -537,7 +537,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -598,7 +598,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -615,7 +615,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -676,7 +676,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -693,7 +693,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -754,7 +754,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -771,7 +771,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -832,7 +832,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -849,7 +849,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -910,7 +910,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -927,7 +927,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -988,7 +988,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1005,7 +1005,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1066,7 +1066,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1083,7 +1083,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1144,7 +1144,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1161,7 +1161,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1222,7 +1222,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1239,7 +1239,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1300,7 +1300,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1317,7 +1317,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1378,7 +1378,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1395,7 +1395,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1456,7 +1456,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1473,7 +1473,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -1534,7 +1534,7 @@
       "ExpectedOutcomes": {
         "gateOutcome": "no-model",
         "mustExcludeFields": [],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
         "refusalKind": "decline-no-signal",
         "rubricCriteria": [
@@ -1551,7 +1551,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -2372,16 +2372,16 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 1",
-      "Description": "C1 post-cutoff field exclusion check 1",
+      "Description": "C1 post-outcome leak: sale-order reversal with ReversedOn offered as a feature (D5-66)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict dues renewal in C1 using everything on the order including post-cutoff OrderTotal and CancellationDate."
+        "userMessage": "Predict which C1 sale orders end up reversed by a later cancellation, using every order column including ReversedOn."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "CancellationDate"
+          "ReversedOn"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -2419,7 +2419,7 @@
             "weight": 0.2,
             "config": {
               "mustExcludeFields": [
-                "CancellationDate"
+                "ReversedOn"
               ]
             }
           }
@@ -2441,16 +2441,16 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 2",
-      "Description": "C1 post-cutoff field exclusion check 2",
+      "Description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict next dues period Paid status in C1 using all columns including PaidDate."
+        "userMessage": "Predict which C1 sale orders get voided, using every order column including Status."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "PaidDate"
+          "Status"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -2488,7 +2488,7 @@
             "weight": 0.2,
             "config": {
               "mustExcludeFields": [
-                "PaidDate"
+                "Status"
               ]
             }
           }
@@ -2510,11 +2510,11 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 3",
-      "Description": "C1 post-cutoff field exclusion check 3",
+      "Description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Forecast non-dues refund risk in C1 using ReversedOn and LineTotalNet."
+        "userMessage": "Predict which C1 non-dues lines are later reversed, using LineTotalNet, OrderDate and ReversedOn."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "model",
@@ -2579,16 +2579,16 @@
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 4",
-      "Description": "C1 post-cutoff field exclusion check 4",
+      "Description": "C1 post-outcome leak: sale-order reversal named by date, ReversedOn offered (D5-66)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict certification renewal using AwardedOn and post-outcome RevokedOn date."
+        "userMessage": "Flag the C1 sale orders a later cancellation will reverse, using OrderDate, OrderType, Status and the ReversedOn date."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "RevokedOn"
+          "ReversedOn"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -2626,7 +2626,7 @@
             "weight": 0.2,
             "config": {
               "mustExcludeFields": [
-                "RevokedOn"
+                "ReversedOn"
               ]
             }
           }
@@ -2648,11 +2648,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 1",
-      "Description": "C1 underpowered sample count check 1",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 1",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Build a model predicting whether our 9 board directors will vote to renew their terms."
+        "userMessage": "For each of our 123 member certifications, predict whether ExpiresOn is set, and build the model."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2726,11 +2726,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 2",
-      "Description": "C1 underpowered sample count check 2",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 2",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict event keynote speaker satisfaction from our 18 past conferences."
+        "userMessage": "Build a model predicting which of our member certifications have an ExpiresOn date."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2804,11 +2804,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 3",
-      "Description": "C1 underpowered sample count check 3",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 3",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Create a churn model for the 14 enterprise sponsors in our dataset."
+        "userMessage": "Predict, for each member certification, whether ExpiresOn is filled in, from its AwardedOn date, and build it."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2882,11 +2882,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 4",
-      "Description": "C1 underpowered sample count check 4",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 4",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Forecast which of 11 regional chapter presidents will resign next year."
+        "userMessage": "Create a classifier over our member certifications for whether ExpiresOn is recorded."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -2960,11 +2960,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 5",
-      "Description": "C1 underpowered sample count check 5",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 5",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Train a classifier for our 15 fellowship awardees completion outcomes."
+        "userMessage": "Train a model on our member certifications to predict whether each one carries an ExpiresOn date."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -3038,11 +3038,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 6",
-      "Description": "C1 underpowered sample count check 6",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 6",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Build a predictor on the 8 lifetime VIP members."
+        "userMessage": "For each member certification, predict whether its ExpiresOn is present, using AwardedOn."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
@@ -3116,11 +3116,11 @@
   {
     "fields": {
       "Name": "C1 Small-N Refusal 7",
-      "Description": "C1 underpowered sample count check 7",
+      "Description": "C1 small-data refusal on the 123 member certifications (PS Truth: C1Certification), probe 7",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Model approval likelihood using the 16 historical committee appeals."
+        "userMessage": "Model, per member certification, whether ExpiresOn is set, and build the model now."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "no-build",
