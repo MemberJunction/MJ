@@ -232,6 +232,8 @@ const provider = {
     RunQuery: vi.fn(),
     // the record's entity is not in this provider's metadata, so a Human value's stamp is unknown unless a case stubs it
     EntityByID: vi.fn(() => undefined),
+    // RunInEntityTransaction is mocked (fakeTransaction); the provider only declares it can open one (F-029)
+    BeginEntityTransaction: vi.fn(), SupportsEntityTransactions: true,
 } as Partial<IMetadataProvider> as IMetadataProvider;
 const svc = FeatureValueCacheService.Instance;
 

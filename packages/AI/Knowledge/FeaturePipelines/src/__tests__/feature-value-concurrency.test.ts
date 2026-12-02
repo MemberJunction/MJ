@@ -127,7 +127,7 @@ vi.mock('@memberjunction/core', async () => {
 });
 
 const user = { ID: 'user-1' } as Partial<UserInfo> as UserInfo;
-const provider = { GetEntityObject: vi.fn(async () => table.NewRow()), RunQuery: vi.fn() } as Partial<IMetadataProvider> as IMetadataProvider;
+const provider = { GetEntityObject: vi.fn(async () => table.NewRow()), RunQuery: vi.fn(), BeginEntityTransaction: vi.fn(), SupportsEntityTransactions: true } as Partial<IMetadataProvider> as IMetadataProvider;
 const svc = FeatureValueCacheService.Instance;
 
 function Write(recordID: string, value: string, inputHash: string): RecordFeatureValuesParams {

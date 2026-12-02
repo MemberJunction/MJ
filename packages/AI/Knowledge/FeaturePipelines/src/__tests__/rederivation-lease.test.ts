@@ -123,6 +123,8 @@ const user = { ID: 'user-1' } as Partial<UserInfo> as UserInfo;
 const provider = {
     GetEntityObject: vi.fn(async () => new FakeLeaseEntity()),
     RunQuery: vi.fn(),
+    // RunInEntityTransaction is mocked (fakeTransaction); the provider only declares it can open one (F-029)
+    BeginEntityTransaction: vi.fn(), SupportsEntityTransactions: true,
 } as Partial<IMetadataProvider> as IMetadataProvider;
 
 /** A lock-wait clock that advances without waiting (the host clock; the lease never reads it). */

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import type { EntityTransactionScope, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { MJFeatureValueEntity } from '@memberjunction/core-entities';
 import {
     FeatureValueCacheService,
@@ -154,7 +154,12 @@ const RUN = '5d3a9c12-8e4f-4b07-a6c1-0e2f7b9d4a55';
 const DAY1 = new Date('2026-11-16T00:00:00.000Z');
 const DAY2 = new Date('2026-11-17T00:00:00.000Z');
 const user = { ID: 'user-1', Email: 'test@example.com' } as Partial<UserInfo> as UserInfo;
-const provider = { GetEntityObject: vi.fn(async () => store.NewRow()), RunQuery: vi.fn(), EntityByID: vi.fn(() => undefined) } as Partial<IMetadataProvider> as IMetadataProvider;
+/** The in-memory store needs no real transaction: one that commits and rolls back nothing (F-029 requires one). */
+const IN_MEMORY_TRANSACTIONS = {
+    SupportsEntityTransactions: true,
+    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+};
+const provider = { GetEntityObject: vi.fn(async () => store.NewRow()), RunQuery: vi.fn(), EntityByID: vi.fn(() => undefined), ...IN_MEMORY_TRANSACTIONS } as Partial<IMetadataProvider> as IMetadataProvider;
 const svc = FeatureValueCacheService.Instance;
 
 /** A numeric prediction of one record. */

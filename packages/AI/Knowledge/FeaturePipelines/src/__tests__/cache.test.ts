@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FeatureValueCacheService, FeatureValueKeyError, FeatureValueSaveError } from '../cache/FeatureValueCacheService';
 import { FeatureValueKey, type FeatureValueKeyInput } from '../spec/feature-value-key';
-import type { UserInfo, IMetadataProvider, RunQueryParams, RunViewParams } from '@memberjunction/core';
+import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams } from '@memberjunction/core';
 import { FEATURE_VALUE_LOCK_QUERIES } from '../cache/feature-value-locks';
 
 /**
@@ -73,12 +73,18 @@ vi.mock('@memberjunction/core', async () => {
     };
 });
 
+/** The in-memory store needs no real transaction: one that commits and rolls back nothing (F-029 requires one). */
+const IN_MEMORY_TRANSACTIONS = {
+    SupportsEntityTransactions: true,
+    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+};
+
 /**
  * A provider exposing GetEntityObject, saved queries (the mocked RunQuery runs them) and no entity metadata (so a Human
  * value's record stamp is unknown).
  */
 function stubProvider(getEntityObject: ReturnType<typeof vi.fn>): IMetadataProvider {
-    return { GetEntityObject: getEntityObject, RunQuery: vi.fn(), EntityByID: vi.fn(() => undefined) } as Partial<IMetadataProvider> as IMetadataProvider;
+    return { GetEntityObject: getEntityObject, RunQuery: vi.fn(), EntityByID: vi.fn(() => undefined), ...IN_MEMORY_TRANSACTIONS } as Partial<IMetadataProvider> as IMetadataProvider;
 }
 
 /** The latest-value order every latest-value read shares: newest ComputedAt, ties broken by creation time, then ID. */

@@ -148,10 +148,13 @@ export class RederivationLease {
         };
     }
 
-    /** Runs `work` in one entity transaction on its own provider instance (the lock is held until it ends). */
+    /**
+     * Runs `work` in one entity transaction on its own provider instance (the lock is held until it ends).
+     * @throws FeatureValueTransactionUnsupportedError when the provider cannot open a transaction (nothing runs, F-029)
+     */
     private static async inTransaction<T>(provider: IMetadataProvider, work: (unit: IMetadataProvider) => Promise<T>): Promise<T> {
         return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
-            RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unit) ? unit : null, () => work(unit)));
+            RunInEntityTransaction(FeatureValueLocks.RequireTransactional(unit, 'the re-derivation lease'), () => work(unit)));
     }
 
     private static textOf(v: string | number | Date | null | undefined): string | null {

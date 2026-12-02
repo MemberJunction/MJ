@@ -516,10 +516,11 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     /**
      * Runs `work` in one entity transaction on its own provider instance (or, when the caller is already in a
      * transaction on `provider`, as a savepoint of it), so the locks, the close and the insert commit or roll back together.
+     * @throws FeatureValueTransactionUnsupportedError when the provider cannot open a transaction (nothing runs, F-029)
      */
     protected async InWriteUnit<T>(provider: IMetadataProvider, work: (unit: IMetadataProvider) => Promise<T>): Promise<T> {
         return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
-            RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unit) ? unit : null, () => work(unit)));
+            RunInEntityTransaction(FeatureValueLocks.RequireTransactional(unit, 'a Feature Value write'), () => work(unit)));
     }
 
     /** Each output with its Feature Value key hash. */

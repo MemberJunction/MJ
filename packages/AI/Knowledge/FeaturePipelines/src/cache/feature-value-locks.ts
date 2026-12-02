@@ -13,6 +13,7 @@
  * @module @memberjunction/feature-pipelines
  */
 import { RunQuery, type IMetadataProvider, type IRunQueryProvider, type UserInfo } from '@memberjunction/core';
+import { MetadataProviderCapabilities, type TransactionalMetadataProvider } from '@memberjunction/record-set-processor-base';
 
 /** The clock the lock wait reads and sleeps on; tests pass one that advances without waiting. */
 export interface FeatureValueLockClock {
@@ -58,6 +59,17 @@ export class FeatureValueLockUnsupportedError extends Error {
     }
 }
 
+/**
+ * The provider cannot open an entity transaction, so the locks taken in one would last only for their own statement:
+ * nothing runs (PR 4's `ProviderTransactions` rule; F-029).
+ */
+export class FeatureValueTransactionUnsupportedError extends Error {
+    constructor(public readonly Operation: string) {
+        super(`FeatureValueLocks: the provider cannot open an entity transaction, so ${Operation} cannot hold its locks; nothing was run`);
+        this.name = 'FeatureValueTransactionUnsupportedError';
+    }
+}
+
 /** Taking the open-row locks with the 30 s retry. */
 export class FeatureValueLocks {
     /** How long a lock is waited for before the record fails (mirrors PublishLocks, D4-91). */
@@ -70,6 +82,18 @@ export class FeatureValueLocks {
     /** True when a metadata provider can also run saved queries (every MJ database provider can; a test double may not). */
     public static IsRunQueryProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunQueryProvider {
         return 'RunQuery' in provider && typeof provider.RunQuery === 'function';
+    }
+
+    /**
+     * The unit provider as a transactional one, for `RunInEntityTransaction`: the locks hold only inside a transaction.
+     * @throws FeatureValueTransactionUnsupportedError when the provider cannot open one (nothing has run)
+     */
+    public static RequireTransactional(unit: IMetadataProvider, operation: string): TransactionalMetadataProvider {
+        // RunInEntityTransaction runs the work with no transaction unless both hold, so both are required here
+        if (!MetadataProviderCapabilities.IsTransactionalProvider(unit) || unit.SupportsEntityTransactions !== true) {
+            throw new FeatureValueTransactionUnsupportedError(operation);
+        }
+        return unit;
     }
 
     /**
