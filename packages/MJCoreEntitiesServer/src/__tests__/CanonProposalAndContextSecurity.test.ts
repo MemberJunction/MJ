@@ -1,0 +1,1127 @@
+/**
+ * Security unit tests for:
+ * - Findings 417, 429 & 431: Read hooks on MJ: AI Agent Learning Cycle Proposals,
+ *   MJ: AI Agent Learning Cycle Proposal Sources, and MJ: AI Agent Context Items
+ *   (batched ResolveVisibility, blanking joined concept names, paged TotalRowCount).
+ * - Finding 421: MJAIAgentLearningCycleProposalEntityServer enforcing Frozen Test #8
+ *   at the entity layer (Draft/Awaiting Approval create gate, frozen payload/targets
+ *   while Awaiting Approval, settlement-only Applied/Rejected scoped to proposal.ID).
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import {
+    DatabasePlatform,
+    DatabaseProviderBase,
+    EntityInfo,
+    GetServerSecurityPredicates,
+    IMetadataProvider,
+    ProviderConfigDataBase,
+    RunViewParams,
+    RunViewResult,
+    ServerOperationScopeManager,
+    UserInfo,
+} from '@memberjunction/core';
+import {
+    AGENT_REQUESTS_ENTITY,
+    ComputeCanonProposalClaimHash,
+    GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+    GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    GraphEngine,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+    LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    type MJGraphEntity,
+} from '@memberjunction/core-entities';
+import * as CoreModule from '@memberjunction/core';
+import {
+    AIAgentContextItemPostRunViewHook,
+    AIAgentContextItemPreRunViewHook,
+    CanonProposalPostRunViewHook,
+    CanonProposalPreRunViewHook,
+    CanonProposalSourcePostRunViewHook,
+    CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV,
+    LEARNING_CYCLE_PROPOSALS_ENTITY,
+    LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+    AI_AGENT_CONTEXT_ITEMS_ENTITY,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
+} from '../custom/CanonProposalAndContextReadSecurityHooks';
+import { MJAIAgentLearningCycleProposalEntityServer } from '../custom/MJAIAgentLearningCycleProposalEntityServer.server';
+
+const GRAPH_1 = '11111111-1111-4111-8111-111111111111';
+const CONCEPT_ALLOWED = '22222222-2222-4222-8222-222222222221';
+const CONCEPT_HIDDEN = '22222222-2222-4222-8222-222222222222';
+const CONCEPT_RETRACTED = '22222222-2222-4222-8222-222222222223';
+const GRAPHS_ENTITY_ID = '33333333-3333-4333-8333-333333333331';
+const CONCEPTS_ENTITY_ID = '33333333-3333-4333-8333-333333333332';
+const PROPOSAL_A = '44444444-4444-4444-8444-444444444441';
+const PROPOSAL_B = '44444444-4444-4444-8444-444444444442';
+const PROPOSAL_UNLINKED = '44444444-4444-4444-8444-444444444443';
+const PROPOSAL_DRAFT = '44444444-4444-4444-8444-444444444444';
+const PROPOSAL_RETRACTED = '44444444-4444-4444-8444-444444444445';
+const PROPOSER_ID = '55555555-5555-4555-8555-555555555551';
+const READER_ID = '55555555-5555-4555-8555-555555555552';
+const APPROVER_ID = '55555555-5555-4555-8555-555555555553';
+const VALID_OPEN_REQ_ID = '66666666-6666-4666-8666-666666666661';
+const CLOSED_REQ_ID = '66666666-6666-4666-8666-666666666663';
+const NON_CANON_REQ_ID = '66666666-6666-4666-8666-666666666664';
+const MISSING_REQ_ID = '66666666-6666-4666-8666-666666666665';
+
+function makeUser(id: string, type = 'User'): UserInfo {
+    return new UserInfo(undefined, {
+        ID: id,
+        Name: `User ${id}`,
+        Email: `${id}@example.com`,
+        Type: type,
+        UserRoles: [{ UserID: id, RoleID: 'role-ui', Role: 'UI' }],
+    });
+}
+
+function makeProvider(
+    proposalRows: Array<Record<string, unknown>> = [],
+    options?: { plainObjectWithoutDbBase?: boolean; dialect?: DatabasePlatform },
+): IMetadataProvider {
+    const dialect: DatabasePlatform = options?.dialect ?? 'sqlserver';
+    const ents = [
+        new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
+        new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
+        new EntityInfo({ ID: 'e-edges', Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
+        new EntityInfo({
+            ID: 'e-prop',
+            Name: LEARNING_CYCLE_PROPOSALS_ENTITY,
+            BaseTable: 'AIAgentLearningCycleProposal',
+            BaseView: 'vwAIAgentLearningCycleProposals',
+            Fields: [
+                { ID: 'fp1', EntityID: 'e-prop', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowUpdateAPI: false },
+                { ID: 'fp2', EntityID: 'e-prop', Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2, AllowUpdateAPI: true },
+                { ID: 'fp3', EntityID: 'e-prop', Name: 'ProposalType', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3, AllowUpdateAPI: true },
+                { ID: 'fp4', EntityID: 'e-prop', Name: 'Title', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true },
+                { ID: 'fp5', EntityID: 'e-prop', Name: 'Claim', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: true },
+                { ID: 'fp6', EntityID: 'e-prop', Name: 'ProposedPayload', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 6, AllowUpdateAPI: true },
+                { ID: 'fp7', EntityID: 'e-prop', Name: 'AppliedGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp8', EntityID: 'e-prop', Name: 'ApprovalRequestID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp9', EntityID: 'e-prop', Name: 'UserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 9, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp10', EntityID: 'e-prop', Name: 'ClaimHash', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 10, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp11', EntityID: 'e-prop', Name: 'ProblemKey', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 11, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp12', EntityID: 'e-prop', Name: 'PrimaryScopeEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp13', EntityID: 'e-prop', Name: 'PrimaryScopeRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fp14', EntityID: 'e-prop', Name: 'AppliedGraphEdgeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
+            ],
+        }),
+        new EntityInfo({
+            ID: 'e-psrc',
+            Name: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY,
+            BaseTable: 'AIAgentLearningCycleProposalSource',
+            BaseView: 'vwAIAgentLearningCycleProposalSources',
+            Fields: [
+                { ID: 'fs1', EntityID: 'e-psrc', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowUpdateAPI: false },
+                { ID: 'fs2', EntityID: 'e-psrc', Name: 'ProposalID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2, AllowUpdateAPI: true },
+                { ID: 'fs3', EntityID: 'e-psrc', Name: 'SourceGraphConceptID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 3, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fs4', EntityID: 'e-psrc', Name: 'SourceEntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true, AllowsNull: true },
+                { ID: 'fs5', EntityID: 'e-psrc', Name: 'SourceRecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: true, AllowsNull: true },
+            ],
+        }),
+        new EntityInfo({ ID: 'e-ctx', Name: AI_AGENT_CONTEXT_ITEMS_ENTITY, BaseTable: 'AIAgentContextItem', BaseView: 'vwAIAgentContextItems' }),
+        new EntityInfo({ ID: 'e-req', Name: AGENT_REQUESTS_ENTITY, BaseTable: 'AIAgentRequest', BaseView: 'vwAIAgentRequests' }),
+    ];
+    const requestRows = [
+        { ID: VALID_OPEN_REQ_ID, Status: 'Requested', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, RequestType: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME },
+        { ID: CLOSED_REQ_ID, Status: 'Approved', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, RequestType: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME },
+        { ID: NON_CANON_REQ_ID, Status: 'Requested', RequestTypeID: '99999999-9999-4999-8999-999999999999', RequestType: 'General Agent Question' },
+    ];
+    const baseObj = {
+        ProviderType: 'Database',
+        PlatformKey: dialect,
+        Entities: ents,
+        Authorizations: [],
+        CurrentUser: undefined,
+        Roles: [],
+        ExecuteSQL: async () => [],
+        EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+        EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+        QuoteIdentifier: (name: string) => (dialect === 'postgresql' ? `"${name}"` : `[${name}]`),
+        QuoteSchemaAndView: (schema: string, obj: string) =>
+            dialect === 'postgresql' ? `"${schema}"."${obj}"` : `[${schema}].[${obj}]`,
+        GetEntityObject: async (entityName: string) => {
+            if (entityName === 'MJ: Graph Concepts') {
+                const conceptObj = {
+                    ID: '',
+                    GraphID: '',
+                    InnerLoad: async (key: CoreModule.CompositeKey) => {
+                        const id = String(key.KeyValuePairs[0]?.Value ?? '').toLowerCase();
+                        if (id === CONCEPT_ALLOWED.toLowerCase() || id === CONCEPT_HIDDEN.toLowerCase() || id === CONCEPT_RETRACTED.toLowerCase()) {
+                            conceptObj.ID = id;
+                            conceptObj.GraphID = GRAPH_1;
+                            return true;
+                        }
+                        return false;
+                    },
+                };
+                return conceptObj;
+            }
+            throw new Error(`Unexpected GetEntityObject '${entityName}'`);
+        },
+        RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+            const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                let rows = [...proposalRows];
+                const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
+                if (idMatch) {
+                    rows = rows.filter((r) => String(r['ID']).toLowerCase() === idMatch[1].toLowerCase());
+                }
+                const hashMatch = /(?:\[ClaimHash\]|"ClaimHash") = '([^']+)'/.exec(filter);
+                if (hashMatch) {
+                    rows = rows.filter((r) => String(r['ClaimHash'] ?? '').toLowerCase() === hashMatch[1].toLowerCase());
+                }
+                if (filter.includes("[Status] = 'Rejected'") || filter.includes('"Status" = \'Rejected\'')) {
+                    rows = rows.filter((r) => r['Status'] === 'Rejected');
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
+                const rows = idMatch
+                    ? requestRows.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase())
+                    : requestRows;
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+            if (params.EntityName === 'MJ: Graph Concepts') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: CONCEPT_ALLOWED, GraphID: GRAPH_1, Status: 'Approved' },
+                        { ID: CONCEPT_HIDDEN, GraphID: GRAPH_1, Status: 'Proposed' },
+                        { ID: CONCEPT_RETRACTED, GraphID: GRAPH_1, Status: 'Deprecated' },
+                    ],
+                    RowCount: 3,
+                    TotalRowCount: 3,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        },
+    };
+    if (!options?.plainObjectWithoutDbBase) {
+        Object.setPrototypeOf(baseObj, DatabaseProviderBase.prototype);
+    }
+    return baseObj as unknown as IMetadataProvider;
+}
+
+describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 431)', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('Findings 417 & 429: drops proposals linked to Hidden concepts and restricts unlinked graph proposals to proposer or graph Approve holders', async () => {
+        const reader = makeUser(READER_ID);
+        const proposer = makeUser(PROPOSER_ID);
+        const proposalRows = [
+            {
+                ID: PROPOSAL_A,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: CONCEPT_ALLOWED,
+                AppliedGraphConcept: 'Public Concept',
+                Title: 'Public Concept Proposal',
+            },
+            {
+                ID: PROPOSAL_B,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: CONCEPT_HIDDEN,
+                AppliedGraphConcept: 'Secret Concept',
+                Title: 'Secret Concept Proposal',
+            },
+            {
+                ID: PROPOSAL_UNLINKED,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: null,
+                AppliedGraphConcept: null,
+                Title: 'Unlinked Draft Proposal',
+            },
+        ];
+        const provider = makeProvider(proposalRows);
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, provider);
+                const allowed = r.RecordID.toLowerCase() === CONCEPT_ALLOWED.toLowerCase();
+                map.set(key, {
+                    Node: r,
+                    Outcome: allowed ? 'Allowed' : 'Hidden',
+                    DecidingStep: 'Rule',
+                    Reason: allowed ? 'visible' : 'hidden',
+                });
+            }
+            return map;
+        });
+
+        // Ordinary reader: sees ONLY PROPOSAL_A (not hidden PROPOSAL_B, not unlinked PROPOSAL_UNLINKED)
+        const readerOut = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+            { Success: true, Results: proposalRows, RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect((readerOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([PROPOSAL_A]);
+
+        // Proposer: sees PROPOSAL_A AND unlinked PROPOSAL_UNLINKED, still NOT hidden PROPOSAL_B
+        const proposerOut = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+            { Success: true, Results: proposalRows, RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            proposer,
+            provider,
+        );
+        expect((proposerOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([PROPOSAL_A, PROPOSAL_UNLINKED]);
+
+        // Proposal Sources: drops source rows attached to hidden parent proposal OR hidden concept
+        const sourceRows = [
+            { ID: 'src-1', ProposalID: PROPOSAL_A, SourceGraphConceptID: CONCEPT_ALLOWED, SourceGraphConcept: 'Public Concept' },
+            { ID: 'src-2', ProposalID: PROPOSAL_A, SourceGraphConceptID: CONCEPT_HIDDEN, SourceGraphConcept: 'Secret Concept' },
+            { ID: 'src-3', ProposalID: PROPOSAL_B, SourceGraphConceptID: CONCEPT_ALLOWED, SourceGraphConcept: 'Public Concept' },
+        ];
+        const srcOut = await CanonProposalSourcePostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY, ResultType: 'simple' },
+            { Success: true, Results: sourceRows, RowCount: 3, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect((srcOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual(['src-1']);
+
+        // Context Items (Finding 429): keeps rows but blanks joined GraphConcept label unless concept resolves Allowed
+        const ctxRows = [
+            { ID: 'ctx-1', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public Concept' },
+            { ID: 'ctx-2', GraphConceptID: CONCEPT_HIDDEN, GraphConcept: 'Secret Concept' },
+        ];
+        const ctxOut = await AIAgentContextItemPostRunViewHook(
+            { EntityName: AI_AGENT_CONTEXT_ITEMS_ENTITY, ResultType: 'simple' },
+            { Success: true, Results: ctxRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        const ctxRes = ctxOut.Results as Array<Record<string, unknown>>;
+        expect(ctxRes).toHaveLength(2);
+        expect(ctxRes[0]['GraphConcept']).toBe('Public Concept');
+        expect(ctxRes[1]['GraphConcept']).toBeNull();
+    });
+
+    it('Findings 472 & 478: never passes SkipBaseRowCheck: true to ResolveVisibility, and treats Deprecated/Rejected concepts as retracted (visible to proposer & graph Approve holders with label blanked)', async () => {
+        const reader = makeUser(READER_ID);
+        const proposer = makeUser(PROPOSER_ID);
+        const approver = makeUser(APPROVER_ID);
+        const proposalRows = [
+            {
+                ID: PROPOSAL_A,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: CONCEPT_ALLOWED,
+                AppliedGraphConcept: 'Public Concept',
+            },
+            {
+                ID: PROPOSAL_RETRACTED,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: GRAPH_1,
+                AppliedGraphConceptID: CONCEPT_RETRACTED,
+                AppliedGraphConcept: 'Retracted Secret Concept',
+            },
+        ];
+        const provider = makeProvider(proposalRows);
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(async (u) => u.ID === APPROVER_ID);
+        const resolveSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, _u, opts) => {
+            // Finding 472: SkipBaseRowCheck must NEVER be true
+            expect(opts?.SkipBaseRowCheck).not.toBe(true);
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, provider);
+                map.set(key, {
+                    Node: r,
+                    Outcome: r.RecordID.toLowerCase() === CONCEPT_ALLOWED.toLowerCase() ? 'Allowed' : 'Hidden',
+                    DecidingStep: 'Rule',
+                    Reason: 'mock',
+                });
+            }
+            return map;
+        });
+
+        // Ordinary reader: sees ONLY PROPOSAL_A (retracted concept proposal dropped)
+        const readerOut = await CanonProposalPostRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+            { Success: true, Results: proposalRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            provider,
+        );
+        expect(resolveSpy).toHaveBeenCalled();
+        expect((readerOut.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual([PROPOSAL_A]);
+
+        // Proposer & graph Approve holder: BOTH see PROPOSAL_RETRACTED with AppliedGraphConcept blanked!
+        for (const privileged of [proposer, approver]) {
+            const out = await CanonProposalPostRunViewHook(
+                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, ResultType: 'simple' },
+                { Success: true, Results: proposalRows, RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                privileged,
+                provider,
+            );
+            const rows = out.Results as Array<Record<string, unknown>>;
+            expect(rows.map((r) => r['ID'])).toEqual([PROPOSAL_A, PROPOSAL_RETRACTED]);
+            expect(rows[1]['AppliedGraphConcept']).toBeNull();
+        }
+    });
+
+    it('Findings 505 & 507: batches Proposals graph permissions into ONE query per request, uses typed DatabaseProviderBase.QuoteIdentifier for PostgreSQL/SQL Server, and fails closed without QuoteIdentifier', async () => {
+        const reader = makeUser(READER_ID);
+        const G1 = '11111111-1111-4505-8505-000000000001';
+        const G2 = '11111111-1111-4505-8505-000000000002';
+        const G3 = '11111111-1111-4505-8505-000000000003';
+        const G4 = '11111111-1111-4505-8505-000000000004';
+        const G5 = '11111111-1111-4505-8505-000000000005';
+        const EDGE_RETRACTED = '22222222-2222-4505-8505-000000000099';
+
+        const ents = [
+            new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
+            new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
+            new EntityInfo({ ID: 'e-edges-505', Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
+            new EntityInfo({ ID: 'e-perms-505', Name: 'MJ: Graph Permissions', BaseTable: 'GraphPermission', BaseView: 'vwGraphPermissions' }),
+            new EntityInfo({ ID: 'e-prop-505', Name: LEARNING_CYCLE_PROPOSALS_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: 'e-ctx-505', Name: AI_AGENT_CONTEXT_ITEMS_ENTITY, BaseTable: 'AIAgentContextItem', BaseView: 'vwAIAgentContextItems' }),
+        ];
+
+        const proposalRows = [
+            {
+                ID: PROPOSAL_A,
+                UserID: PROPOSER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: G1,
+                AppliedGraphConceptID: CONCEPT_ALLOWED,
+                AppliedGraphConcept: 'Visible Concept',
+            },
+            {
+                ID: PROPOSAL_B,
+                UserID: READER_ID,
+                PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                PrimaryScopeRecordID: G1,
+                AppliedGraphEdgeID: EDGE_RETRACTED,
+                AppliedGraphConcept: 'Retracted Edge Label',
+            },
+        ];
+
+        class TestDialectProvider extends DatabaseProviderBase {
+            public permQueryCount = 0;
+            public capturedFiltersByEntity: Array<{ entity: string; filter: string }> = [];
+            private readonly _dialect: DatabasePlatform;
+            public constructor(dialect: DatabasePlatform) {
+                super();
+                this._dialect = dialect;
+            }
+            public override get ProviderType(): CoreModule.ProviderType { return CoreModule.ProviderType.Database; }
+            public override get PlatformKey(): DatabasePlatform { return this._dialect; }
+            public override get ConfigData(): ProviderConfigDataBase { return { MJCoreSchemaName: '__mj' } as ProviderConfigDataBase; }
+            public override get Entities(): EntityInfo[] { return ents; }
+            public override EntityByName(name: string): EntityInfo | undefined {
+                return ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+            }
+            public override EntityByID(id: string): EntityInfo | undefined {
+                return ents.find((e) => e.ID.toLowerCase() === id.toLowerCase());
+            }
+            public override QuoteIdentifier(name: string): string {
+                return this._dialect === 'postgresql' ? `"${name}"` : `[${name}]`;
+            }
+            public override QuoteSchemaAndView(schema: string, obj: string): string {
+                return `${this.QuoteIdentifier(schema)}.${this.QuoteIdentifier(obj)}`;
+            }
+            public override BuildParameterPlaceholder(index: number): string {
+                return this._dialect === 'postgresql' ? `$${index + 1}` : `@p${index}`;
+            }
+            protected override get UUIDFunctionPattern(): RegExp { return /^$/; }
+            protected override get DBDefaultFunctionPattern(): RegExp { return /^$/; }
+            public override async BeginTransaction(): Promise<void> {}
+            public override async CommitTransaction(): Promise<void> {}
+            public override async RollbackTransaction(): Promise<void> {}
+            public override async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
+            public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.ExtraFilter) {
+                    this.capturedFiltersByEntity.push({ entity: params.EntityName ?? '', filter: params.ExtraFilter });
+                }
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    this.permQueryCount++;
+                    const rows = [{ ID: 'gp-1', GraphID: G1, UserID: reader.ID, RoleID: null, PermissionLevel: 'Read' }];
+                    return { Success: true, Results: rows as unknown as T[], RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Concepts') {
+                    const rows = [{ ID: CONCEPT_ALLOWED, GraphID: G1, Status: 'Approved' }];
+                    return { Success: true, Results: rows as unknown as T[], RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === 'MJ: Graph Edges') {
+                    const rows = [{ ID: EDGE_RETRACTED, GraphID: G1, Status: 'Rejected', SourceEntityID: null, SourceRecordID: null, TargetEntityID: null, TargetRecordID: null }];
+                    return { Success: true, Results: rows as unknown as T[], RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
+                    return { Success: true, Results: proposalRows as unknown as T[], RowCount: proposalRows.length, TotalRowCount: proposalRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            }
+        }
+
+        vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue(
+            [G1, G2, G3, G4, G5].map((id) => ({ ID: id, Status: 'Active' }) as unknown as MJGraphEntity),
+        );
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs, _u, opts) => {
+            const prov = opts?.Provider!;
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                map.set(CoreModule.FormatVisibilityNodeKey(r, prov), {
+                    Node: r,
+                    Outcome: 'Allowed',
+                    DecidingStep: 'Rule',
+                    Reason: 'allowed',
+                });
+            }
+            return map;
+        });
+
+        // 1. PostgreSQL provider: double-quoted identifiers, ONLY ONE MJ: Graph Permissions query across PreRunView (5 graphs) + PostRunView + paged count probe!
+        const pgProv = new TestDialectProvider('postgresql');
+        const preParamsPg = await CanonProposalPreRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, MaxRows: 1, StartRow: 0, ResultType: 'simple' },
+            reader,
+            pgProv,
+        );
+        const pgPreds = GetServerSecurityPredicates(preParamsPg);
+        expect(pgPreds).toHaveLength(1);
+        expect(pgPreds[0]).toContain('"PrimaryScopeEntityID"');
+        expect(pgPreds[0]).toContain('"PrimaryScopeRecordID"');
+        expect(pgPreds[0]).toContain('"UserID"');
+        expect(pgPreds[0]).not.toContain('[');
+        expect(pgPreds[0]).not.toContain(G1);
+        expect(pgPreds[0]).toContain(G2);
+        expect(pgPreds[0]).toContain(G5);
+
+        const postPg = await CanonProposalPostRunViewHook(
+            preParamsPg,
+            { Success: true, Results: [proposalRows[0]], RowCount: 1, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            reader,
+            pgProv,
+        );
+        expect(postPg.Success).toBe(true);
+        // Both PROPOSAL_A (live allowed concept) and PROPOSAL_B (retracted edge proposed by reader) are visible -> TotalRowCount = 2!
+        expect(postPg.TotalRowCount).toBe(2);
+        // Critical Finding 505 check: 5 graphs * PreRunView + PostRunView + paged count probe -> EXACTLY 1 permission query total!
+        expect(pgProv.permQueryCount).toBe(1);
+        // Finding 528: concept & edge ID IN filters on PostgreSQL use double-quoted "ID" via QuoteIdentifier (NO [ID] brackets!)
+        const pgConceptFilters = pgProv.capturedFiltersByEntity.filter((f) => f.entity === 'MJ: Graph Concepts').map((f) => f.filter);
+        const pgEdgeFilters = pgProv.capturedFiltersByEntity.filter((f) => f.entity === 'MJ: Graph Edges').map((f) => f.filter);
+        expect(pgConceptFilters.length).toBeGreaterThan(0);
+        expect(pgEdgeFilters.length).toBeGreaterThan(0);
+        for (const flt of [...pgConceptFilters, ...pgEdgeFilters]) {
+            expect(flt).toContain('"ID" IN (');
+            expect(flt).not.toContain('[ID]');
+        }
+
+        // 2. SQL Server provider: bracket-quoted identifiers via DatabaseProviderBase.QuoteIdentifier
+        const ssProv = new TestDialectProvider('sqlserver');
+        const preParamsSs = await CanonProposalPreRunViewHook(
+            { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, MaxRows: 10, StartRow: 0, ResultType: 'simple' },
+            reader,
+            ssProv,
+        );
+        expect(GetServerSecurityPredicates(preParamsSs)[0]).toContain('[PrimaryScopeEntityID]');
+        expect(ssProv.permQueryCount).toBe(1);
+
+        // 3. Finding 507: plain provider without DatabaseProviderBase.QuoteIdentifier -> MUST fail closed with '1 = 0' (NO [col] fallback)!
+        const noDialectProv = makeProvider(proposalRows, { plainObjectWithoutDbBase: true });
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(false);
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const propFailClosed = await CanonProposalPreRunViewHook(
+                { EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY, MaxRows: 10, StartRow: 0, ResultType: 'simple' },
+                reader,
+                noDialectProv,
+            );
+            expect(GetServerSecurityPredicates(propFailClosed)).toEqual(['1 = 0']);
+
+            const ctxFailClosed = await AIAgentContextItemPreRunViewHook(
+                { EntityName: AI_AGENT_CONTEXT_ITEMS_ENTITY, MaxRows: 10, StartRow: 0, ResultType: 'simple' },
+                reader,
+                noDialectProv,
+            );
+            expect(GetServerSecurityPredicates(ctxFailClosed)).toEqual(['1 = 0']);
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
+
+    it('Finding 505: Context Items Retrieved probe is bounded (MaxRows = limit + 1), uses PostgreSQL QuoteIdentifier, and fails closed on probe error or cap overflow instead of returning 0', async () => {
+        const reader = makeUser(READER_ID);
+        const ctxEntity = new EntityInfo({ ID: 'e-ctx-505b', Name: AI_AGENT_CONTEXT_ITEMS_ENTITY, BaseTable: 'AIAgentContextItem', BaseView: 'vwAIAgentContextItems' });
+        const conceptEntity = new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' });
+        const ents = [ctxEntity, conceptEntity];
+
+        let probeResponse: RunViewResult = { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+        const capturedProbes: RunViewParams[] = [];
+
+        class PgContextProvider extends DatabaseProviderBase {
+            public override get ProviderType(): CoreModule.ProviderType { return CoreModule.ProviderType.Database; }
+            public override get PlatformKey(): DatabasePlatform { return 'postgresql'; }
+            public override get ConfigData(): ProviderConfigDataBase { return { MJCoreSchemaName: '__mj' } as ProviderConfigDataBase; }
+            public override get Entities(): EntityInfo[] { return ents; }
+            public override EntityByName(name: string): EntityInfo | undefined {
+                return ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase());
+            }
+            public override EntityByID(id: string): EntityInfo | undefined {
+                return ents.find((e) => e.ID.toLowerCase() === id.toLowerCase());
+            }
+            public override QuoteIdentifier(name: string): string { return `"${name}"`; }
+            public override QuoteSchemaAndView(schema: string, obj: string): string { return `"${schema}"."${obj}"`; }
+            public override BuildParameterPlaceholder(index: number): string { return `$${index + 1}`; }
+            protected override get UUIDFunctionPattern(): RegExp { return /^$/; }
+            protected override get DBDefaultFunctionPattern(): RegExp { return /^$/; }
+            public override async BeginTransaction(): Promise<void> {}
+            public override async CommitTransaction(): Promise<void> {}
+            public override async RollbackTransaction(): Promise<void> {}
+            public override async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
+            public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                capturedProbes.push(params);
+                return probeResponse as RunViewResult<T>;
+            }
+        }
+
+        const pgProv = new PgContextProvider();
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                map.set(CoreModule.FormatVisibilityNodeKey(r, pgProv), {
+                    Node: r,
+                    Outcome: r.RecordID.toLowerCase() === CONCEPT_ALLOWED.toLowerCase() ? 'Allowed' : 'Hidden',
+                    DecidingStep: 'Rule',
+                    Reason: 'mock',
+                });
+            }
+            return map;
+        });
+
+        const prevLimit = process.env[CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV];
+        process.env[CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV] = '2';
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const preParams = await AIAgentContextItemPreRunViewHook(
+                { EntityName: AI_AGENT_CONTEXT_ITEMS_ENTITY, MaxRows: 1, StartRow: 0, ResultType: 'simple' },
+                reader,
+                pgProv,
+            );
+            expect(GetServerSecurityPredicates(preParams)).toEqual([`("EventType" IS NULL OR "EventType" <> 'Withheld')`]);
+
+            // 1. Within cap (2 Retrieved rows: 1 allowed, 1 hidden): MaxRows is limit+1 (3), NOT IgnoreMaxRows!
+            capturedProbes.length = 0;
+            probeResponse = {
+                Success: true,
+                Results: [
+                    { ID: 'ret-1', GraphConceptID: CONCEPT_ALLOWED },
+                    { ID: 'ret-2', GraphConceptID: CONCEPT_HIDDEN },
+                ],
+                RowCount: 2,
+                TotalRowCount: 2,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const okOut = await AIAgentContextItemPostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'ctx-1', EventType: 'Injected', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public' }], RowCount: 1, TotalRowCount: 5, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                pgProv,
+            );
+            expect(okOut.Success).toBe(true);
+            expect(okOut.TotalRowCount).toBe(4); // 5 - 1 hidden Retrieved row
+            expect(capturedProbes).toHaveLength(1);
+            expect(capturedProbes[0].MaxRows).toBe(3);
+            expect(capturedProbes[0].IgnoreMaxRows).toBeUndefined();
+            expect(GetServerSecurityPredicates(capturedProbes[0])).toContain(`("EventType" = 'Retrieved' AND "GraphConceptID" IS NOT NULL)`);
+
+            // 2. Cap overflow (3 > 2 Retrieved rows) -> FAILS CLOSED (Success: false, never truncates!)
+            probeResponse = {
+                Success: true,
+                Results: [
+                    { ID: 'ret-1', GraphConceptID: CONCEPT_ALLOWED },
+                    { ID: 'ret-2', GraphConceptID: CONCEPT_ALLOWED },
+                    { ID: 'ret-3', GraphConceptID: CONCEPT_HIDDEN },
+                ],
+                RowCount: 3,
+                TotalRowCount: 3,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const overflowOut = await AIAgentContextItemPostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'ctx-1', EventType: 'Injected', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public' }], RowCount: 1, TotalRowCount: 5, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                pgProv,
+            );
+            expect(overflowOut.Success).toBe(false);
+            expect(overflowOut.Results).toEqual([]);
+            expect(overflowOut.ErrorMessage).toMatch(/maximum of 2 rows/i);
+
+            // 2b. Finding 526: provider capped below limit + 1 (1 row returned <= 2, BUT TotalRowCount = 10 > 1) -> FAILS CLOSED!
+            probeResponse = {
+                Success: true,
+                Results: [{ ID: 'ret-1', GraphConceptID: CONCEPT_ALLOWED }],
+                RowCount: 1,
+                TotalRowCount: 10,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const truncatedOut = await AIAgentContextItemPostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'ctx-1', EventType: 'Injected', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public' }], RowCount: 1, TotalRowCount: 5, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                pgProv,
+            );
+            expect(truncatedOut.Success).toBe(false);
+            expect(truncatedOut.Results).toEqual([]);
+            expect(truncatedOut.ErrorMessage).toMatch(/truncated/i);
+
+            // 3. Probe error (Success: false) -> FAILS CLOSED (Success: false, never silently returning 0!)
+            probeResponse = {
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: 'db connection dropped',
+                UserViewRunID: '',
+            };
+            const errOut = await AIAgentContextItemPostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'ctx-1', EventType: 'Injected', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public' }], RowCount: 1, TotalRowCount: 5, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                pgProv,
+            );
+            expect(errOut.Success).toBe(false);
+            expect(errOut.Results).toEqual([]);
+            expect(errOut.ErrorMessage).toContain('db connection dropped');
+        } finally {
+            errSpy.mockRestore();
+            if (prevLimit === undefined) {
+                delete process.env[CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV];
+            } else {
+                process.env[CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV] = prevLimit;
+            }
+        }
+    });
+});
+
+describe('MJAIAgentLearningCycleProposalEntityServer (Finding 421 / Frozen Test #8)', () => {
+    it('enforces create status gate, freezes payload/targets while Awaiting Approval, and restricts Applied/Rejected to exact-proposal settlement scope', async () => {
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const dev = makeUser(PROPOSER_ID);
+
+        // 1. Direct create as Applied -> REFUSED
+        const directApplied = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        directApplied.ContextCurrentUser = dev;
+        directApplied.NewRecord();
+        directApplied.Status = 'Applied';
+        expect((await directApplied.ValidateAsync()).Success).toBe(false);
+
+        // 2. Create as Awaiting Approval -> ALLOWED
+        const validCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        validCreate.ContextCurrentUser = dev;
+        validCreate.NewRecord();
+        validCreate.Status = 'Awaiting Approval';
+        expect((await validCreate.ValidateAsync()).Success).toBe(true);
+
+        // 3. Saved Awaiting Approval proposal: editing ProposedPayload or AppliedGraphConceptID -> REFUSED
+        const existing = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        existing.ContextCurrentUser = dev;
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Graph Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: null,
+        });
+        existing.ProposedPayload = '{"name":"Tampered"}';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        // Reset payload, attempt direct Applied transition outside settlement scope -> REFUSED
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            ProposalType: 'Graph Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: null,
+        });
+        existing.Status = 'Applied';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        // Settlement scope for PROPOSAL_B cannot settle PROPOSAL_A -> REFUSED
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_B,
+            },
+            async () => {
+                expect((await existing.ValidateAsync()).Success).toBe(false);
+            },
+        );
+
+        // Settlement scope narrowed to PROPOSAL_A -> ALLOWED!
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const detachRes = await existing.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
+            },
+        );
+    });
+
+    it('Findings 448, 449, 451, 455 & 463: enforces ApprovalRequestID bind scope, UserID stamping/immutability, open-request status freeze, Delete refusal, target-detach scope, and server-derived ClaimHash', async () => {
+        const REQ_1 = '66666666-6666-4666-8666-666666666661';
+        const REQ_2 = '66666666-6666-4666-8666-666666666662';
+        const provider = makeProvider();
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const proposer = makeUser(PROPOSER_ID);
+
+        // 449: Create ALWAYS stamps UserID from ContextCurrentUser.ID, ignoring spoofed caller UserID
+        const spoofedUser = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        spoofedUser.ContextCurrentUser = proposer;
+        spoofedUser.NewRecord();
+        spoofedUser.Status = 'Draft';
+        spoofedUser.UserID = READER_ID;
+        expect((await spoofedUser.ValidateAsync()).Success).toBe(true);
+        expect(spoofedUser.UserID).toBe(PROPOSER_ID);
+
+        // 448 & 501: Creating with ApprovalRequestID outside bind scope -> REFUSED; raw RunWithAuthority
+        // without the private CanonProposalLedger creation scope -> ALSO REFUSED (Finding 501)!
+        const unauthReqCreate = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        unauthReqCreate.ContextCurrentUser = proposer;
+        unauthReqCreate.NewRecord();
+        unauthReqCreate.Status = 'Awaiting Approval';
+        unauthReqCreate.ApprovalRequestID = REQ_1;
+        expect((await unauthReqCreate.ValidateAsync()).Success).toBe(false);
+
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                operationToken: REQ_1,
+            },
+            async () => {
+                expect((await unauthReqCreate.ValidateAsync()).Success).toBe(false);
+            },
+        );
+
+        // 463: Create overwrites caller-supplied ClaimHash with server-derived hash
+        const hashCheck = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        hashCheck.ContextCurrentUser = proposer;
+        hashCheck.NewRecord();
+        hashCheck.Status = 'Draft';
+        hashCheck.ProposalType = 'Create Canon Concept';
+        hashCheck.ProblemKey = 'canon:test-hash';
+        hashCheck.Claim = 'Canonical test claim';
+        hashCheck.ClaimHash = '0'.repeat(64);
+        hashCheck.PrimaryScopeEntityID = GRAPHS_ENTITY_ID;
+        hashCheck.PrimaryScopeRecordID = GRAPH_1;
+        expect((await hashCheck.ValidateAsync()).Success).toBe(true);
+        expect(hashCheck.ClaimHash).toHaveLength(64);
+        expect(hashCheck.ClaimHash).not.toBe('0'.repeat(64));
+
+        // 449: Updating UserID on a saved proposal -> REFUSED
+        const existing = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        existing.ContextCurrentUser = proposer;
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.UserID = READER_ID;
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        // 448: Reassigning ApprovalRequestID once bound -> REFUSED (even inside bind scope)
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.ApprovalRequestID = REQ_2;
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+                operationToken: REQ_2,
+            },
+            async () => {
+                expect((await existing.ValidateAsync()).Success).toBe(false);
+            },
+        );
+
+        // 451: Awaiting Approval -> Draft is REFUSED while approval request is open;
+        // Awaiting Approval -> Rolled Back allowed ONLY inside GRAPH_PROPOSAL_WITHDRAW_OPERATION
+        await existing.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Awaiting Approval',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Initial',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        existing.Status = 'Draft';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+
+        existing.Status = 'Rolled Back';
+        expect((await existing.ValidateAsync()).Success).toBe(false);
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const detachRes = await existing.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
+            },
+        );
+
+        // 451: Delete() on proposals is unconditionally refused
+        expect(await existing.Delete()).toBe(false);
+        expect(existing.LatestResult?.Message).toContain('cannot be deleted');
+
+        // 455/457: Detaching AppliedGraphConceptID -> null on an Applied historical proposal succeeds
+        // ONLY inside GRAPH_PROPOSAL_DETACH_TARGET_OPERATION
+        const appliedProposal = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        appliedProposal.ContextCurrentUser = proposer;
+        await appliedProposal.LoadFromData({
+            ID: PROPOSAL_A,
+            Status: 'Applied',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            Title: 'Applied Historical',
+            Claim: 'Claim',
+            ProblemKey: 'canon:k',
+            ClaimHash: 'a'.repeat(64),
+            ProposedPayload: '{"name":"Original"}',
+            AppliedGraphConceptID: CONCEPT_ALLOWED,
+            ApprovalRequestID: REQ_1,
+        });
+        appliedProposal.AppliedGraphConceptID = null;
+        expect((await appliedProposal.ValidateAsync()).Success).toBe(false);
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                const detachRes = await appliedProposal.ValidateAsync();
+                expect(detachRes.Errors.map((e) => `${e.Source}: ${e.Message}`)).toEqual([]);
+                expect(detachRes.Success).toBe(true);
+            },
+        );
+    });
+
+    it('Findings 478, 480, 481, 482, 494 & 496: stamps graph scope on create, verifies bound request in DB, blocks double settlement, blocks Draft D68 bypass, and freezes ProposalSource.ProposalID', async () => {
+        const proposer = makeUser(PROPOSER_ID);
+        const rejectedClaimHash = await ComputeCanonProposalClaimHash(
+            'Create Canon Concept',
+            GRAPH_1,
+            'canon:blocked-key|Blocked rejected claim',
+        );
+        const provider = makeProvider([
+            { ID: PROPOSAL_A, Status: 'Awaiting Approval', ApprovalRequestID: VALID_OPEN_REQ_ID },
+            { ID: PROPOSAL_DRAFT, Status: 'Draft', ApprovalRequestID: null },
+            { ID: '44444444-4444-4444-8444-444444444499', Status: 'Rejected', ClaimHash: rejectedClaimHash },
+        ]);
+        const meta = provider.EntityByName(LEARNING_CYCLE_PROPOSALS_ENTITY)!;
+        const srcMeta = provider.EntityByName(LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY)!;
+
+        // Finding 478: create with AppliedGraphConceptID and unset PrimaryScope -> server derives & stamps graph scope
+        const autoScoped = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        autoScoped.ContextCurrentUser = proposer;
+        autoScoped.NewRecord();
+        autoScoped.Status = 'Draft';
+        autoScoped.ProposalType = 'Create Canon Concept';
+        autoScoped.ProblemKey = 'canon:auto-scope';
+        autoScoped.Claim = 'Fresh claim';
+        autoScoped.AppliedGraphConceptID = CONCEPT_ALLOWED;
+        expect((await autoScoped.ValidateAsync()).Success).toBe(true);
+        expect(autoScoped.PrimaryScopeEntityID).toBe(GRAPHS_ENTITY_ID);
+        expect(autoScoped.PrimaryScopeRecordID).toBe(GRAPH_1);
+
+        // Finding 496: bind scope refuses non-existent, closed ('Approved'), or non-Canon request types
+        for (const badReqId of [MISSING_REQ_ID, CLOSED_REQ_ID, NON_CANON_REQ_ID]) {
+            const badBind = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            badBind.ContextCurrentUser = proposer;
+            badBind.NewRecord();
+            badBind.Status = 'Awaiting Approval';
+            badBind.ApprovalRequestID = badReqId;
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                    operationToken: badReqId,
+                },
+                async () => {
+                    expect((await badBind.ValidateAsync()).Success).toBe(false);
+                },
+            );
+        }
+
+        // Finding 480: double settlement ('Applied' -> 'Rejected', 'Applied' -> 'Applied', 'Rejected' -> 'Applied', 'Draft' -> 'Applied')
+        // is REFUSED even inside GRAPH_PROPOSAL_SETTLEMENT_OPERATION!
+        for (const [fromStatus, toStatus] of [
+            ['Applied', 'Rejected'],
+            ['Applied', 'Applied'],
+            ['Rejected', 'Applied'],
+            ['Draft', 'Applied'],
+        ] as const) {
+            const prop = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+            prop.ContextCurrentUser = proposer;
+            await prop.LoadFromData({
+                ID: PROPOSAL_A,
+                Status: fromStatus,
+                UserID: PROPOSER_ID,
+                ProposalType: 'Create Canon Concept',
+                Claim: 'C',
+                ProblemKey: 'k',
+                ClaimHash: 'a'.repeat(64),
+            });
+            prop.Status = toStatus;
+            await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [LEARNING_CYCLE_PROPOSALS_ENTITY],
+                    targetRecordId: PROPOSAL_A,
+                },
+                async () => {
+                    expect((await prop.ValidateAsync()).Success).toBe(false);
+                },
+            );
+        }
+
+        // Finding 481: D68 dodged through a Draft -> editing claim to rejected hash AND moving Draft -> Awaiting Approval is REFUSED!
+        const draftProp = new MJAIAgentLearningCycleProposalEntityServer(meta, provider);
+        draftProp.ContextCurrentUser = proposer;
+        await draftProp.LoadFromData({
+            ID: PROPOSAL_DRAFT,
+            Status: 'Draft',
+            UserID: PROPOSER_ID,
+            ProposalType: 'Create Canon Concept',
+            PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+            PrimaryScopeRecordID: GRAPH_1,
+            ProblemKey: 'canon:benign-key',
+            Claim: 'Benign initial draft claim',
+            ClaimHash: 'b'.repeat(64),
+            ApprovalRequestID: null,
+        });
+        draftProp.ProblemKey = 'canon:blocked-key';
+        draftProp.Claim = 'Blocked rejected claim';
+        draftProp.Status = 'Awaiting Approval';
+        const d68Res = await draftProp.ValidateAsync();
+        expect(d68Res.Success).toBe(false);
+        expect(d68Res.Errors.some((e) => e.Message.includes('D68 duplicate rejection'))).toBe(true);
+
+        // Findings 482 & 494: ProposalSource refuses changing ProposalID (moving out of frozen proposal into Draft)
+        // AND refuses GRAPH_PROPOSAL_DETACH_TARGET_OPERATION with an empty targetRecordId!
+        const src = new MJAIAgentLearningCycleProposalSourceEntityServer(srcMeta, provider);
+        src.ContextCurrentUser = proposer;
+        await src.LoadFromData({
+            ID: '77777777-7777-4777-8777-777777777771',
+            ProposalID: PROPOSAL_A,
+            SourceGraphConceptID: CONCEPT_ALLOWED,
+            SourceEntityID: null,
+            SourceRecordID: null,
+        });
+        src.ProposalID = PROPOSAL_DRAFT;
+        const moveRes = await src.ValidateAsync();
+        expect(moveRes.Success).toBe(false);
+        expect(moveRes.Errors.some((e) => e.Message.includes('ProposalID'))).toBe(true);
+
+        // Reset ProposalID and attempt detach with EMPTY targetRecordId -> REFUSED (494); with matching targetRecordId -> ALLOWED!
+        await src.LoadFromData({
+            ID: '77777777-7777-4777-8777-777777777771',
+            ProposalID: PROPOSAL_A,
+            SourceGraphConceptID: CONCEPT_ALLOWED,
+            SourceEntityID: null,
+            SourceRecordID: null,
+        });
+        src.SourceGraphConceptID = null;
+        src.SourceEntityID = CONCEPTS_ENTITY_ID;
+        src.SourceRecordID = CONCEPT_ALLOWED;
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY],
+                // No targetRecordId -> MUST be refused!
+            },
+            async () => {
+                expect((await src.ValidateAsync()).Success).toBe(false);
+            },
+        );
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [LEARNING_CYCLE_PROPOSAL_SOURCES_ENTITY],
+                targetRecordId: PROPOSAL_A,
+            },
+            async () => {
+                expect((await src.ValidateAsync()).Success).toBe(true);
+            },
+        );
+    });
+});

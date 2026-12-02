@@ -32,10 +32,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import type {
-    MJAIAgentEntity,
-    MJAIAgentRequestEntity,
-    MJAIAgentRequestTypeEntity,
+import {
+    WithdrawCanonGovernanceRequest,
+    type MJAIAgentEntity,
+    type MJAIAgentRequestEntity,
+    type MJAIAgentRequestTypeEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -815,11 +816,21 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 const cleanup = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
                 const loadedForDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
                 if (loadedForDelete) {
-                    const deleted = await cleanup.Delete();
-                    if (!deleted) {
-                        throw new Error(
-                            `Failed deleting test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                        );
+                    // Findings 519 (A41), 522 & 536: open Canon governance requests are never deletable directly;
+                    // withdraw through the real product WithdrawCanonGovernanceRequest function first if
+                    // the check failed while still in 'Requested' status, then reload and delete (never return from finally!).
+                    let readyToDelete = true;
+                    if (cleanup.Status === 'Requested') {
+                        await WithdrawCanonGovernanceRequest(createdRequestID, ctx.User, ctx.Provider);
+                        readyToDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
+                    }
+                    if (readyToDelete) {
+                        const deleted = await cleanup.Delete();
+                        if (!deleted) {
+                            throw new Error(
+                                `Failed deleting test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
                     }
                 }
             } catch (cleanupErr) {
