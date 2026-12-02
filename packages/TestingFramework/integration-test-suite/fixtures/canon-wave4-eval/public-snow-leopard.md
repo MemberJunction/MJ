@@ -1,8 +1,10 @@
 # Snow leopard
 
 - **Source URL:** https://en.wikipedia.org/wiki/Snow_leopard
+- **Author / Attribution:** Wikipedia contributors
 - **Retrieval Date:** 2026-12-02
 - **License:** Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0) — https://creativecommons.org/licenses/by-sa/4.0/
+- **Modification Note:** Text abridged from the source Wikipedia article for Canon Wave 4 Slice 4.4 evaluation (D51).
 - **Origin:** Public Wikipedia reference article (test material only; not seeded or published in MemberJunction).
 - **D61 Source Kind:** Public Reference Documentation
 

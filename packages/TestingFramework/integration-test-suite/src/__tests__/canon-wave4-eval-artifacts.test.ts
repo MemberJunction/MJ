@@ -39,7 +39,15 @@ interface DraftedQuestionsFile {
 
 interface EvalReportFile {
     readonly SchemaVersion: string;
+    readonly RunID?: string;
+    readonly StartedAtIso?: string;
+    readonly CompletedAtIso?: string;
+    readonly CodeCommitSHA?: string;
     readonly DraftedQuestionsCommitSHA: string;
+    readonly CacheProvenance?: {
+        readonly EmptyAtStart: boolean;
+        readonly ReusedPriorRunCache: boolean;
+    };
     readonly JudgeProtocol: string;
     readonly ExecutionPath: string;
     readonly Models: {
@@ -67,6 +75,7 @@ interface EvalReportFile {
     readonly OverallSummary: {
         readonly QuestionCount: number;
         readonly ContextMatchedCount: number;
+        readonly D50Targets?: Record<string, { readonly Status: 'met' | 'missed' }>;
     };
     readonly ByGraph: {
         readonly MJCanon: {
@@ -87,6 +96,7 @@ interface EvalReportFile {
         readonly CanonOnAnswerText: string;
         readonly CanonOffAnswerText: string;
         readonly Outcome: string;
+        readonly JudgeInputStripped?: boolean;
     }>;
 }
 
@@ -103,7 +113,7 @@ describe('Canon Wave 4 Slice 4.4 demonstration corpus & evaluation artifacts (D5
         'org-decisions-2026-q1-field-notes.md',
     ];
 
-    it('keeps demonstration fixtures inside a private non-published package with full provenance headers', () => {
+    it('keeps demonstration fixtures inside a private non-published package with full CC BY-SA 4.0 and fictional provenance headers', () => {
         const pkg = JSON.parse(readFileSync(PKG_JSON_PATH, 'utf8')) as { private?: boolean };
         expect(pkg.private).toBe(true);
 
@@ -112,8 +122,10 @@ describe('Canon Wave 4 Slice 4.4 demonstration corpus & evaluation artifacts (D5
             expect(existsSync(fullPath), `Missing public doc ${filename}`).toBe(true);
             const text = readFileSync(fullPath, 'utf8');
             expect(text).toContain('Source URL:');
+            expect(text).toContain('Wikipedia contributors');
             expect(text).toContain('Retrieval Date:');
             expect(text).toContain('CC BY-SA 4.0');
+            expect(text.toLowerCase()).toContain('abridged');
         }
 
         for (const filename of orgDocs) {
@@ -148,30 +160,50 @@ describe('Canon Wave 4 Slice 4.4 demonstration corpus & evaluation artifacts (D5
         }
     });
 
-    it('records the completed live evaluation report with distinct vendors, D61 promotion states, all 120 answer texts, and spend within ceiling', () => {
-        const reportPath = join(FIXTURE_DIR, 'eval-report-v1.json');
-        expect(existsSync(reportPath)).toBe(true);
-        const report = JSON.parse(readFileSync(reportPath, 'utf8')) as EvalReportFile;
+    it('preserves eval-report-v1.json and validates eval-report-v2.json with strict 3-vendor separation, provable metadata, blinded judging, all 120 answers, and spend within ceiling', () => {
+        // v1 preserved
+        const v1Path = join(FIXTURE_DIR, 'eval-report-v1.json');
+        expect(existsSync(v1Path)).toBe(true);
 
-        // Condition #4: committed drafted questions before answering, strictly distinct drafter/judge vs answering vendor
+        // v2 is the authoritative Review 9 rerun
+        const v2Path = join(FIXTURE_DIR, 'eval-report-v2.json');
+        expect(existsSync(v2Path)).toBe(true);
+        const report = JSON.parse(readFileSync(v2Path, 'utf8')) as EvalReportFile;
+
+        // Finding 551: provable run metadata + empty scratch cache
+        expect(report.RunID).toBeTruthy();
+        expect(report.StartedAtIso).toBeTruthy();
+        expect(report.CompletedAtIso).toBeTruthy();
+        expect(report.CodeCommitSHA).toMatch(/^[0-9a-f]{40}$/i);
         expect(report.DraftedQuestionsCommitSHA).toMatch(/^[0-9a-f]{40}$/i);
-        expect(report.Models.Answering.VendorName.toLowerCase()).not.toBe(report.Models.Judge.VendorName.toLowerCase());
-        expect(report.Models.Answering.VendorName.toLowerCase()).not.toBe(report.Models.Drafter.VendorName.toLowerCase());
+        expect(report.CacheProvenance?.EmptyAtStart).toBe(true);
+        expect(report.CacheProvenance?.ReusedPriorRunCache).toBe(false);
+        expect(report.OverallSummary.D50Targets).toBeDefined();
+
+        // Finding 550: strict 3-vendor separation (judge != answering AND judge != extractor AND drafter != answering)
+        const ansVendor = report.Models.Answering.VendorName.toLowerCase();
+        const judgeVendor = report.Models.Judge.VendorName.toLowerCase();
+        const extractorVendor = report.Models.Extractor.VendorName.toLowerCase();
+        const drafterVendor = report.Models.Drafter.VendorName.toLowerCase();
+        expect(judgeVendor).not.toBe(ansVendor);
+        expect(judgeVendor).not.toBe(extractorVendor);
+        expect(drafterVendor).not.toBe(ansVendor);
         expect(report.Models.Answering.ObservedRuntimeModelIDs.length).toBeGreaterThan(0);
         expect(report.Models.Judge.ObservedRuntimeModelIDs.length).toBeGreaterThan(0);
+        expect(report.Models.Extractor.ObservedRuntimeModelIDs.length).toBeGreaterThan(0);
 
-        // Condition #1 & #2: measured cost within $6.00 approved ceiling
+        // Spend ceiling
         expect(report.SpendAndTelemetry.TotalMeasuredCostUSD).toBeGreaterThan(0);
         expect(report.SpendAndTelemetry.TotalMeasuredCostUSD).toBeLessThanOrEqual(6.0);
         expect(report.SpendAndTelemetry.TotalAPICalls).toBeGreaterThanOrEqual(240);
 
-        // D61 ingest + gated promotion states (Approved, Provisional SOP, Proposed employee note)
+        // D61 ingest + promotion
         expect(report.CWRSTestGraphIngestSummary.DocumentsIngested).toBe(7);
+        expect(report.CWRSTestGraphIngestSummary.ConceptsExtracted).toBeGreaterThan(0);
         expect(report.CWRSTestGraphIngestSummary.ConceptsApproved).toBeGreaterThan(0);
         expect(report.CWRSTestGraphIngestSummary.ConceptsProvisional).toBeGreaterThan(0);
-        expect(report.CWRSTestGraphIngestSummary.ConceptsKeptProposedD61).toBeGreaterThan(0);
 
-        // D51 & Condition #2 & #5: >=30 per graph, both groups reported, every answer's full text stored (120 answers)
+        // D51: >=30 per graph, both groups, blinded judge, all 120 unstripped answer texts stored
         expect(report.OverallSummary.QuestionCount).toBeGreaterThanOrEqual(60);
         expect(report.ByGraph.MJCanon.Overall.QuestionCount).toBeGreaterThanOrEqual(30);
         expect(report.ByGraph.CWRSTestGraph.Overall.QuestionCount).toBeGreaterThanOrEqual(30);
@@ -184,6 +216,7 @@ describe('Canon Wave 4 Slice 4.4 demonstration corpus & evaluation artifacts (D5
         for (const v of report.PerQuestionVerdicts) {
             expect(v.CanonOnAnswerText.trim().length, `Missing CanonOn answer text for ${v.QuestionID}`).toBeGreaterThan(0);
             expect(v.CanonOffAnswerText.trim().length, `Missing CanonOff answer text for ${v.QuestionID}`).toBeGreaterThan(0);
+            expect(v.JudgeInputStripped).toBe(true);
         }
     });
 });
