@@ -357,6 +357,10 @@ packages/Angular/Explorer/explorer-core/src/lib/__tests__/lazy-module-registry.t
 packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run.component.html  (D-091 item 20)
 packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run.component.css  (D-091 item 20)
 packages/Angular/Explorer/core-entity-forms/src/lib/custom/ai-agent-run/ai-agent-run-panel-slot.dom.test.ts  (D-091 item 20)
+# Owner-batch item 21: a re-index or delete never retracted the Graph stage's evidence edges, which it writes `Proposed`
+# (IT185 DSG6; council 30st24 under the owner's shared-code ruling, 2026-12-02)
+packages/ContentPipeline/engine/src/GraphEvidenceRetractor.ts  (D-091 item 21)
+packages/ContentPipeline/engine/src/__tests__/GraphEvidenceRetractor.test.ts  (D-091 item 21)
 # B3's lease entity: TrackRecordChanges off, as PR 4's .entity-ml-scoring-runs.json (§9 D5-B3-1)
 metadata/entities/.entity-feature-pipeline-rederivation-leases.json  (D5-B3-1)
 # A4's decision log entity: CodeGen creates it, this record turns tracking off (§9 D5-A4-12, wave-3 integration)
@@ -4824,15 +4828,13 @@ Record every decision taken in §9 and, when it changes another plan's interface
   `$TURBO_ROOT$/guides/PREDICTIVE_STUDIO_GUIDE.md` (one additive line) and joins MZ's ownership block. ·
   `check:guards`' `check-turbo-root-inputs.mjs` requires it: without it turbo replays a cached pass after the guide
   changes. · Leaving the input out. Controller ruling.
-- D5-MZ-3 · 2026-12-02 · The MZ Exit's `RUN_MUTATION_TESTS=1` deterministic tier is recorded with its one red check,
-  IT185 `docs-semantic-graph.DSG6`, as a failure of `next`'s code with the evidence of §11 (MZ part 2), and does not
-  hold MZ. · DSG6 (a `RequiresMutation` check, written 2026-11-21) fails because `next`'s Canon gate
-  (`ContentPipeline/engine/src/graph/CanonEmbeddingConfig.ts`, Canon Wave 1b, 2026-11-30/12-01) fails the Graph stage
-  of every ingest on a database without Canon embedding configured, so A's re-index never retracts the old chunks'
-  evidence; the PS diff touches no file on that path, and `next`'s nightly mutation lane configures no Canon key or
-  index either. · Fixing `next`'s Canon gate or IT185's fixture in PR 5 (non-PS code, no owner item). Integrator
-  ruling under "decide, don't ask"; escalated to the controller (the Orca runtime timed out on every send, so it rides
-  the worker report) — the controller may overrule it as an owner-batch item.
+- D5-MZ-3 · 2026-12-02 · The MZ Exit's `RUN_MUTATION_TESTS=1` deterministic tier's one red check, IT185
+  `docs-semantic-graph.DSG6`, is fixed at its cause as owner-batch item 21 and does not hold MZ. · The cause was
+  `GraphEvidenceRetractor` skipping `Proposed` evidence edges (`9f0d2c50d8`), while the Graph stage writes every
+  evidence edge `Proposed`, so A's re-index never retracted its old chunks' evidence; the Canon gate first blamed here
+  only stops the Graph stage writing new edges and is not involved (DSG1–6 pass with it still failing the stage). ·
+  Recording it as `next`'s failure (the first ruling, overruled by the controller: council `30st24`, owner rule never
+  "pre-existing"); changing IT185's fixture to configure Canon (the fixture's edges are the shape the product writes).
 - D5-MZ-2 · 2026-11-28 · The guide states shipped behaviour: attack 1's budget claim is that every attempt, a failed one
   included, counts against the budget (`experiment-orchestrator.ts` `foldOutcome`), only scored attempts rank on the
   leaderboard, the budget halt (session `Paused` with `budget-maxRuns` / `budget-maxComputeCost` /
@@ -4966,6 +4968,22 @@ wave. **Item 3 ruled in 2026-11-26** under that same statement (D5-22); A2 imple
    `SetSpreadsheetWorkerIsolationRequired(false)` in `beforeAll`, the saved runner restored in `afterAll`). Isolation stays
    covered by `MJArtifactEntityServer.test.ts` (R6-1 & R7-3), `ArtifactAdversarialNextWaveServer.test.ts` (Follow-up 3)
    and `SpreadsheetEngine.test.ts` (R8-3, R9-2). File 3,529 ms → 393 ms; alone 3/3 three times, 4 concurrent copies 4/4.
+21. `packages/ContentPipeline/engine/src/GraphEvidenceRetractor.ts` (+ its test) — IT185 `docs-semantic-graph.DSG6` failed on
+   `next`'s nightly (run 46823558693, 2026-12-02) and in MZ's `RUN_MUTATION_TESTS=1` tier ("no inferred edge still points
+   at A's old chunks — expected 0, got 3"). The cause is not the Canon gate: `9f0d2c50d8` (canon-wave0, 2026-11-28) added
+   `AND [Status] <> 'Proposed'` to the retractor's evidence-edge filter, while the Graph stage writes every concept and
+   evidence edge `Proposed` (`GraphStageConceptWriter`'s `proposedStatus`, `EntityGraphOverlayStore.UpsertEdges`), so no
+   delete or re-index ever retracted what the Graph stage inferred — DSG6's fixture edges are `Inferred`/`Proposed`
+   `SourcedFrom`, the shape the Graph stage writes. Evidence on `MJ_PS_PR5_claudeint`: the re-index's `Content Pipeline —
+   Delete` and `— Delete Chunks` runs both `Completed` with their detail `Outcome: Complete` and nothing retracted; after
+   the fix DSG1–6 pass with Canon still unconfigured (every ingest still logs "Graph failed", the Canon gate's
+   `NO_CREDENTIALS`), which rules the gate out. The clause is removed (the guide's Retraction rule already names every
+   `Inferred` edge); canon-wave4's `b9dbb31786` (Finding 419 / W1B_M4, on `origin/claude/magical-dijkstra-ypi0xf`, not in
+   `next`) removes the same clause, so the two merge cleanly. The unit test's edge mock now applies each predicate the
+   retractor puts in its filter (it ignored `EdgeType` and `Status`, which is how the clause shipped green); a new test
+   retracts `Proposed` evidence edges and the concept they orphan — red before (1 failed, 10 passed), green after.
+   The Canon gate failing the Graph stage when Canon embedding is unconfigured is Canon Wave 1b's design (D64 admin
+   notice) and is left as is. Council `30st24`, under the owner's 2026-11-26 shared-code statement.
 ## 10. PR description draft
 
 **Title:** `Predictive Studio PR 5 — the agent as a drafter; Feature Pipelines as a Predictive Studio input`
@@ -6780,6 +6798,17 @@ itself is not run here (**its Status is unchanged**), and its re-runs below are 
   - `MJ_PS_PR5_claude2`: 401 runs, $1.779637.
   - `MJ_PS_PR5_claudebase`: 347 runs, $1.477669.
   - D5-66 total **$3.26**; PR cumulative ≈ **$66.25**, inside D5-12.
+- 2026-12-02 — owner-batch item 21: IT185 DSG6 fixed at its root cause — item21
+  - **Cause:** `GraphEvidenceRetractor` filtered evidence edges with `[Status] <> 'Proposed'` (`9f0d2c50d8`) while the
+    Graph stage writes every evidence edge `Proposed`; not the Canon gate (§9 item 21, D5-MZ-3 reworded).
+  - **Test first:** `GraphEvidenceRetractor.test.ts` mock applies the filter's `EdgeType`/`Status` predicates; new test
+    "retracts the Proposed evidence edges …" red before (1 failed, 10 passed), green after (11/11).
+  - **Verification:** `@memberjunction/content-pipeline` build 0 errors; `pnpm test` 56 files, 749 passed, 0 failed;
+    `check:guards` exit 0; `check:changeset` ok (package added to `ps-agent-fp-input.md`); IT185 alone with
+    `MJ_INTEGRATION_TEST=1 RUN_MUTATION_TESTS=1` on `MJ_PS_PR5_claudeint`: before red (DSG6 "expected 0, got 3"),
+    after test run `F452792A-AD26-4547-A5ED-0BD49165C4D3` 6 passed / 0 failed. LLM spend: $0 (no model call; the Canon
+    gate stops before one).
+
 ## 12. Refresh log (append-only)
 
 ### 2026-10-12 — refresh (written; precedes trigger a) — plan author (Claude Opus 5.5)
