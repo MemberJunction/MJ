@@ -29,6 +29,7 @@ const REPO_ROOT = resolve(__dirname, '../../../..');
 const FIXTURE_DIR = join(REPO_ROOT, 'packages/TestingFramework/integration-test-suite/fixtures/canon-wave4-eval');
 const DRAFTED_QUESTIONS_PATH = join(FIXTURE_DIR, 'drafted-questions-v1.json');
 const EVAL_REPORT_V2_PATH = join(FIXTURE_DIR, 'eval-report-v2.json');
+const EVAL_REPORT_V3_PATH = join(FIXTURE_DIR, 'eval-report-v3.json');
 
 // Load .env from repo root if present (without overriding already-set env vars)
 const envPath = join(REPO_ROOT, '.env');
@@ -74,27 +75,22 @@ const EMBEDDING_MODEL = { ModelName: 'text-embedding-3-small', VendorName: 'Open
 const MJ_CANON_GRAPH_ID = '5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44';
 const MJ_CANON_GRAPH_NAME = 'MJ Canon';
 
-// Scratch cache directory — brand-new empty directory per run (Finding 551),
-// or --resume-judge=<RUN_DIR> ONLY when 0/60 verdicts exist for an in-progress run whose
-// extraction + 120 answers already completed cleanly on a committed SHA (never reusing prior scores).
-const resumeJudgeArg = process.argv.find((a) => a.startsWith('--resume-judge='));
-const RESUME_JUDGE_DIR = resumeJudgeArg ? resumeJudgeArg.slice('--resume-judge='.length).trim() : null;
-const RUN_ID = RESUME_JUDGE_DIR
-    ? RESUME_JUDGE_DIR.split('/').filter(Boolean).pop()
-    : `slice44-v2-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
-const SCRATCH_BASE = process.env.SLICE44_SCRATCH_DIR || '/tmp/slice44-v2-runs';
-const CACHE_DIR = RESUME_JUDGE_DIR || join(SCRATCH_BASE, RUN_ID);
-let cacheWasEmptyAtStart = true;
-if (!RESUME_JUDGE_DIR) {
-    mkdirSync(CACHE_DIR, { recursive: true });
-    cacheWasEmptyAtStart = readdirSync(CACHE_DIR).length === 0;
-    if (!cacheWasEmptyAtStart) {
-        throw new Error(`Finding 551: cache directory '${CACHE_DIR}' must be empty at run start!`);
-    }
+// Scratch cache directory — brand-new empty directory per run (Findings 551 & 565).
+// Never writes absolute local user paths into committed reports (Finding 569).
+const REJUDGE_V3_MODE = process.argv.includes('--rejudge-v3');
+const RUN_PREFIX = REJUDGE_V3_MODE ? 'slice44-v3' : 'slice44-v2';
+const RUN_ID = `${RUN_PREFIX}-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
+const SCRATCH_BASE = process.env.SLICE44_SCRATCH_DIR || `/tmp/${RUN_PREFIX}-runs`;
+const CACHE_DIR = join(SCRATCH_BASE, RUN_ID);
+const REPORT_CACHE_PLACEHOLDER = `<scratch>/${RUN_PREFIX}/${RUN_ID}`;
+mkdirSync(CACHE_DIR, { recursive: true });
+const cacheWasEmptyAtStart = readdirSync(CACHE_DIR).length === 0;
+if (!cacheWasEmptyAtStart) {
+    throw new Error(`Finding 551: cache directory '${CACHE_DIR}' must be empty at run start!`);
 }
 const SPEND_CACHE_PATH = join(CACHE_DIR, 'spend.json');
-const ANSWERS_CACHE_PATH = join(CACHE_DIR, 'answers-v2.json');
-const VERDICTS_CACHE_PATH = join(CACHE_DIR, 'verdicts-v2.json');
+const ANSWERS_CACHE_PATH = join(CACHE_DIR, 'answers.json');
+const VERDICTS_CACHE_PATH = join(CACHE_DIR, 'verdicts.json');
 
 // Dynamic imports of built workspace packages + side-effect provider registrations
 const { BootstrapIntegrationServer } = await import(join(REPO_ROOT, 'packages/TestingFramework/testing-integration/dist/index.js'));
@@ -1241,7 +1237,7 @@ async function runEvalV2() {
             WorkingTreeCleanAtRunStart: true,
             DraftedQuestionsCommitSHA: draftedGitSha,
             CacheProvenance: {
-                CacheDirectory: CACHE_DIR,
+                CacheDirectory: REPORT_CACHE_PLACEHOLDER,
                 EmptyAtStart: cacheWasEmptyAtStart,
                 ReusedPriorRunCache: false,
             },
@@ -1463,47 +1459,45 @@ async function runEvalV2() {
     }
 }
 
-async function runResumeJudgeV2() {
-    const verdictCache = existsSync(VERDICTS_CACHE_PATH) ? JSON.parse(readFileSync(VERDICTS_CACHE_PATH, 'utf8')) : {};
-    const drafted = JSON.parse(readFileSync(DRAFTED_QUESTIONS_PATH, 'utf8'));
-    const answerCache = JSON.parse(readFileSync(ANSWERS_CACHE_PATH, 'utf8'));
-    const loadedSpend = JSON.parse(readFileSync(SPEND_CACHE_PATH, 'utf8'));
-    spendState.TotalCostUSD = loadedSpend.TotalCostUSD ?? 0;
-    spendState.Stages = loadedSpend.Stages ?? {};
-
-    const judgeFixCommitSha = execSync(`git -C "${REPO_ROOT}" rev-parse HEAD`, { encoding: 'utf8' }).trim();
-    const codeCommitSha = process.env.SLICE44_ORIGINAL_CODE_SHA || judgeFixCommitSha;
-    const startedAtIso = process.env.SLICE44_ORIGINAL_STARTED_AT || '2026-12-02T17:48:55.242Z';
+/**
+ * Finding 565 / 566 / 569 / 572: Single-pass clean blind re-judge (`eval-report-v3.json`) of all
+ * 60 questions (120 calls, both orders) copied unchanged from `eval-report-v2.json`, on ONE clean
+ * committed SHA, using ONE judge model (`mistral-large-2512`), reading ZERO cached verdicts.
+ */
+async function runRejudgeV3() {
+    const startedAtIso = new Date().toISOString();
+    const codeCommitSha = execSync(`git -C "${REPO_ROOT}" rev-parse HEAD`, { encoding: 'utf8' }).trim();
     const draftedGitSha = execSync(`git -C "${REPO_ROOT}" log -n 1 --format=%H -- "${DRAFTED_QUESTIONS_PATH}"`, { encoding: 'utf8' }).trim();
     const dirtyTracked = execSync(
         `git -C "${REPO_ROOT}" status --porcelain -- packages/AI packages/MJCoreEntities packages/MJCoreEntitiesServer packages/ContentPipeline packages/TestingFramework/integration-test-suite/fixtures packages/TestingFramework/integration-test-suite/scripts packages/TestingFramework/integration-test-suite/src`,
         { encoding: 'utf8' },
     ).trim();
     if (dirtyTracked.length > 0) {
-        throw new Error(`Finding 551 violation: uncommitted code/fixture edits exist before resume-judge:\n${dirtyTracked}`);
+        throw new Error(`Finding 551/565 violation: uncommitted code/fixture edits exist before --rejudge-v3:\n${dirtyTracked}`);
     }
-
+    if (!existsSync(EVAL_REPORT_V2_PATH)) {
+        throw new Error(`Missing ${EVAL_REPORT_V2_PATH}`);
+    }
+    const drafted = JSON.parse(readFileSync(DRAFTED_QUESTIONS_PATH, 'utf8'));
+    const v2Report = JSON.parse(readFileSync(EVAL_REPORT_V2_PATH, 'utf8'));
+    const v2ByQuestionId = new Map(v2Report.PerQuestionVerdicts.map((v) => [v.QuestionID, v]));
     const allQuestions = drafted.Graphs.flatMap((g) => g.Questions);
+
     for (const q of allQuestions) {
-        if (!answerCache[q.QuestionID]?.CanonOff?.AnswerText || !answerCache[q.QuestionID]?.CanonOn?.AnswerText) {
-            throw new Error(`Missing captured CanonOff/CanonOn answer for ${q.QuestionID} in ${ANSWERS_CACHE_PATH}`);
+        const prev = v2ByQuestionId.get(q.QuestionID);
+        if (!prev?.CanonOnAnswerText?.trim() || !prev?.CanonOffAnswerText?.trim()) {
+            throw new Error(`Missing stored CanonOn/CanonOff answer for ${q.QuestionID} in eval-report-v2.json`);
         }
     }
 
-    const extractorDescriptor = {
-        ModelName: 'Gemini 4 Neon',
-        VendorName: 'Google',
-        APIName: 'google/gemini-4-neon',
-        ConfigurationName: 'Canon Extraction Strong',
-        ConfigurationID: '6F4F21E2-87AC-4A1E-B7AF-6F1C6B9871D3',
-        EffortLevel: 100,
-    };
     AssertDistinctJudgeModel(ANSWERING_MODEL, JUDGE_MODEL);
-    AssertDistinctJudgeModel(extractorDescriptor, JUDGE_MODEL);
+    AssertDistinctJudgeModel(v2Report.Models.Extractor, JUDGE_MODEL);
 
-    console.log(`[Slice 4.4 v2 resume-judge] RunID=${RUN_ID}, CodeCommitSHA=${codeCommitSha}, JudgeFixCommitSHA=${judgeFixCommitSha}`);
-    console.log(`[Slice 4.4 v2 resume-judge] Starting Blind Pairwise Judging (${allQuestions.length * 2} calls via ${JUDGE_MODEL.VendorName}/${JUDGE_MODEL.APIName}, prior spend $${spendState.TotalCostUSD.toFixed(4)})...`);
+    console.log(`[Slice 4.4 v3 re-judge] RunID=${RUN_ID}`);
+    console.log(`[Slice 4.4 v3 re-judge] CodeCommitSHA=${codeCommitSha} (clean), DraftedQuestionsSHA=${draftedGitSha}`);
+    console.log(`[Slice 4.4 v3 re-judge] Single-pass blind re-judge: 60 questions x 2 orders = 120 calls via ${JUDGE_MODEL.VendorName}/${JUDGE_MODEL.APIName} (0 cached verdicts read)...`);
 
+    let lastObservedJudgeRuntimeModel = JUDGE_MODEL.APIName;
     const judgeClient = {
         JudgeModel: JUDGE_MODEL,
         JudgePair: async (input) => {
@@ -1514,6 +1508,7 @@ async function runResumeJudgeV2() {
             };
             const { SystemPrompt, UserPrompt } = BuildPairwiseJudgePrompt(blindedInput);
             const res = await callMistralJudge(SystemPrompt, UserPrompt, 1800);
+            lastObservedJudgeRuntimeModel = res.runtimeModel;
             return ParsePairwiseJudgeJson(res.text);
         },
     };
@@ -1521,134 +1516,245 @@ async function runResumeJudgeV2() {
     const verdicts = [];
     for (let i = 0; i < allQuestions.length; i++) {
         const q = allQuestions[i];
-        if (verdictCache[q.QuestionID]) {
-            verdicts.push(verdictCache[q.QuestionID]);
-            continue;
-        }
-        const pair = answerCache[q.QuestionID];
+        const prev = v2ByQuestionId.get(q.QuestionID);
         const canonOnCandidate = {
             QuestionID: q.QuestionID,
             GraphID: q.GraphID,
             Mode: 'canon-on',
-            AnswerText: pair.CanonOn.AnswerText,
+            AnswerText: prev.CanonOnAnswerText,
             CitedIDs: [],
             CitedLabels: [],
             AmbiguityStatus: 'answered',
             ClarificationCandidates: [],
-            CanonContextUsed: pair.CanonOn.CanonContextUsed,
-            CanonContextChars: pair.CanonOn.CanonContextChars,
-            EstimatedTokens: pair.CanonOn.InputTokens + pair.CanonOn.OutputTokens,
-            LatencyMs: pair.CanonOn.LatencyMs,
+            CanonContextUsed: prev.CanonContextUsed ?? true,
+            CanonContextChars: prev.CanonContextChars ?? 0,
+            EstimatedTokens: 0,
+            LatencyMs: 0,
         };
         const canonOffCandidate = {
             QuestionID: q.QuestionID,
             GraphID: q.GraphID,
             Mode: 'canon-off',
-            AnswerText: pair.CanonOff.AnswerText,
+            AnswerText: prev.CanonOffAnswerText,
             CitedIDs: [],
             CitedLabels: [],
             AmbiguityStatus: 'answered',
             ClarificationCandidates: [],
             CanonContextUsed: false,
             CanonContextChars: 0,
-            EstimatedTokens: pair.CanonOff.InputTokens + pair.CanonOff.OutputTokens,
-            LatencyMs: pair.CanonOff.LatencyMs,
+            EstimatedTokens: 0,
+            LatencyMs: 0,
         };
         const verdict = await EvaluatePairwiseBothOrders(q, canonOnCandidate, canonOffCandidate, ANSWERING_MODEL, judgeClient);
-        const enriched = {
+        verdicts.push({
             ...verdict,
             QuestionGroup: q.QuestionGroup,
             SourceDocument: q.SourceDocument,
             CanonicalAnswer: q.CanonicalAnswer,
             JudgeInputStripped: true,
-        };
-        verdictCache[q.QuestionID] = enriched;
-        verdicts.push(enriched);
-        writeFileSync(VERDICTS_CACHE_PATH, JSON.stringify(verdictCache, null, 2));
+            JudgeModel: {
+                ModelName: JUDGE_MODEL.ModelName,
+                VendorName: JUDGE_MODEL.VendorName,
+                APIName: JUDGE_MODEL.APIName,
+                ObservedRuntimeModelID: lastObservedJudgeRuntimeModel,
+            },
+        });
+        writeFileSync(VERDICTS_CACHE_PATH, JSON.stringify(verdicts, null, 2));
         if ((i + 1) % 10 === 0 || i === allQuestions.length - 1) {
-            console.log(`  Judging progress: ${i + 1}/${allQuestions.length} (spend: $${spendState.TotalCostUSD.toFixed(4)})`);
+            console.log(`  Re-judge v3 progress: ${i + 1}/${allQuestions.length} (v3 spend: $${spendState.TotalCostUSD.toFixed(4)})`);
         }
     }
 
     const completedAtIso = new Date().toISOString();
     const mjVerdicts = verdicts.filter((v) => v.GraphName === MJ_CANON_GRAPH_NAME);
     const cwrsVerdicts = verdicts.filter((v) => v.GraphName !== MJ_CANON_GRAPH_NAME);
-    const perStageCallCounts = Object.fromEntries(
-        Object.entries(spendState.Stages).map(([k, v]) => [k, v.CallCount]),
+    const rejudgeStage = spendState.Stages.PairwiseJudging;
+    const rejudgeCost = Number((spendState.TotalCostUSD).toFixed(6));
+
+    // Exact combined spend of the 120 answers from v2 (extraction + answering + embeddings) + this clean single-pass v3 re-judge
+    const v2ExtractionAndAnswerCost = Number(
+        (
+            (v2Report.SpendAndTelemetry.Stages.PipelineEmbedding?.MeasuredCostUSD ?? 0) +
+            (v2Report.SpendAndTelemetry.Stages.CWRSExtraction?.MeasuredCostUSD ?? 0) +
+            (v2Report.SpendAndTelemetry.Stages.Answering?.MeasuredCostUSD ?? 0) +
+            (v2Report.SpendAndTelemetry.Stages.QueryEmbedding?.MeasuredCostUSD ?? 0)
+        ).toFixed(6),
+    );
+    const v3EndToEndCost = Number((v2ExtractionAndAnswerCost + rejudgeCost).toFixed(6));
+
+    // Full honest accounting across ALL Slice 4.4 attempts (v1 + 5 aborted pre-9a74f65e3 ingests + v2 + v3)
+    const v1MeasuredCost = 0.1369;
+    const v2MeasuredCost = v2Report.SpendAndTelemetry.TotalMeasuredCostUSD;
+    const abortedIngestExactEmbeddingCost = 0.000443;
+    // 5 aborted ingest runs executed ~54 Gemini 4 Neon calls before PG cleanup deleted AIPromptRun rows;
+    // estimated at the exact observed $0.055954/call rate from the completed 55-call $3.07749 run.
+    const abortedIngestEstimatedLlmCost = 3.0215;
+    const totalExactMeasuredCompletedRunsUSD = Number((v1MeasuredCost + v2MeasuredCost + rejudgeCost).toFixed(4));
+    const totalEstimatedAcrossAllAttemptsUSD = Number(
+        (totalExactMeasuredCompletedRunsUSD + abortedIngestExactEmbeddingCost + abortedIngestEstimatedLlmCost).toFixed(4),
     );
 
     const report = {
-        SchemaVersion: 'canon-slice44-eval-report/v2',
+        SchemaVersion: 'canon-slice44-eval-report/v3',
         RunID: RUN_ID,
         StartedAtIso: startedAtIso,
         CompletedAtIso: completedAtIso,
         CodeCommitSHA: codeCommitSha,
-        JudgeHarnessFixCommitSHA: judgeFixCommitSha,
+        AnswersSourceCommitSHA: v2Report.CodeCommitSHA,
+        AnswersSourceReport: 'eval-report-v2.json',
         WorkingTreeCleanAtRunStart: true,
         DraftedQuestionsCommitSHA: draftedGitSha,
         CacheProvenance: {
-            CacheDirectory: CACHE_DIR,
-            EmptyAtStart: true,
+            CacheDirectory: REPORT_CACHE_PLACEHOLDER,
+            EmptyAtStart: cacheWasEmptyAtStart,
             ReusedPriorRunCache: false,
-            JudgingResumeNote: 'Extraction (55 Gemini 4 Neon calls) and Answering (120 gpt-4o-mini calls) completed on clean CodeCommitSHA from a brand-new empty scratch directory; 0/60 verdicts existed when callMistralJudge hit Mistral content-part array formatting on call #1, so judging completed on the exact 120 unjudged answers from that same run after fixing callMistralJudge.',
+            CachedVerdictsRead: 0,
+            SinglePassSingleJudgeModel: true,
         },
-        JudgeProtocol: 'D34-cross-model-both-orders-blinded/v2',
-        BlindingNote: 'All [[Entity|ID|Display]] citation tokens and <canon_*> XML tags were stripped from both Canon-ON and Canon-OFF arms prior to judging; full unstripped answer texts are stored in PerQuestionVerdicts.',
-        ExecutionPath: 'real-BaseAgent-AgentRunSetupHelper-CanonContextResolver-question-only-no-seeds',
-        ResolverChangeDisclosure: 'CanonContextResolver gained question-to-entity matching and the structured Graph Structure & Relationships block (with full IsFieldReadableByAll field guards and Injected/Cited telemetry) after run v1 scores were seen, evaluated here on the same 60 committed questions from 370ad40570.',
+        JudgeProtocol: 'D34-cross-model-both-orders-blinded/v3',
+        BlindingNote: 'All [[Entity|ID|Display]] citation tokens and <canon_*> XML tags were stripped from both Canon-ON and Canon-OFF arms prior to judging; all 120 unstripped answer texts were copied unchanged from eval-report-v2.json.',
+        ResolverChangeDisclosure: 'CanonContextResolver gained question-to-entity matching and the structured Graph Structure & Relationships block (with full IsFieldReadableByAll field guards and Injected/Cited telemetry) after run v1 scores were seen, evaluated on the same 60 committed questions from 370ad40570.',
+        ArmScopingAndLimitsDisclosure: {
+            Summary: 'Each question is asked of an agent scoped to the graph that question belongs to via canonContextOptions.graphNames (inert when the Canon feature flag is OFF). All non-default limit overrides listed below were chosen BEFORE run v1 scores were seen (in the initial Slice 4.4 script) and were not tuned after seeing any scores.',
+            HostDefaults: {
+                MaxDepth: 2,
+                MaxNodes: 50,
+                MaxConcepts: null,
+                MaxTotalItems: 25,
+                MaxTotalChars: 24000,
+                EmitGapAlerts: true,
+            },
+            PassedPerGraph: {
+                MJCanon: {
+                    Options: { graphNames: ['MJ Canon'], maxDepth: 1, maxNodes: 40, emitGapAlerts: false },
+                    ComparisonToHostDefaults: {
+                        graphNames: 'Test setup: scopes agent to the question graph (inert when flag OFF).',
+                        maxDepth: 'Differs from host default (1 vs 2); chosen before run v1 scores to keep 1-hop entity FK expansion bounded.',
+                        maxNodes: 'Differs from host default (40 vs 50); chosen before run v1 scores.',
+                        emitGapAlerts: 'Differs from host default (false vs true); chosen before run v1 scores to avoid writing eval noise into MJ: Audit Logs.',
+                    },
+                },
+                CWRSTestGraph: {
+                    Options: { graphNames: ['CWRS Wildlife Rescue Canon <suffix>'], maxDepth: 2, maxNodes: 40, maxConcepts: 8, emitGapAlerts: false },
+                    ComparisonToHostDefaults: {
+                        graphNames: 'Test setup: scopes agent to the question test graph (inert when flag OFF).',
+                        maxDepth: 'Equals host default (2).',
+                        maxNodes: 'Differs from host default (40 vs 50); chosen before run v1 scores.',
+                        maxConcepts: 'Differs from host default (8 vs unset / MaxTotalItems 25); chosen before run v1 scores.',
+                        emitGapAlerts: 'Differs from host default (false vs true); chosen before run v1 scores.',
+                    },
+                },
+            },
+        },
+        CWRSGraphConstructionNotes: {
+            EdgeProposalPromotion: 'All edge proposals for the CWRS test graph were approved wholesale via SettleCanonProposal(prop, "Approved", steward); concepts were settled by D61 source kind (56 Approved, 9 Provisional, 8 kept Proposed).',
+            PriorGraphIsolationNote: 'Isolation from any preexisting graph for this content rests on creating a fresh graph with a unique per-run suffixed name ("CWRS Wildlife Rescue Canon <suffix>") rather than scanning all preexisting graphs for overlapping concepts.',
+        },
+        PriorAttemptsSummary: {
+            ExceedsSixDollarCeilingAcrossAllAttempts: totalEstimatedAcrossAllAttemptsUSD > 6.0,
+            CeilingDisclosure: `Exact measured spend across completed runs (v1 $0.1369 + v2 $3.3254 + v3 re-judge $${rejudgeCost.toFixed(4)}) is $${totalExactMeasuredCompletedRunsUSD.toFixed(4)} USD. Including transparently estimated Gemini 4 Neon spend (~$${abortedIngestEstimatedLlmCost.toFixed(2)} USD across ~54 calls whose AIPromptRun rows were cleaned up on abort) + exact embedding spend ($${abortedIngestExactEmbeddingCost.toFixed(6)}) from the 5 aborted pre-9a74f65e3 ingest attempts brings total spend across ALL attempts to ~$${totalEstimatedAcrossAllAttemptsUSD.toFixed(4)} USD, which EXCEEDS the $6.00 ceiling (this clean single-pass v3 re-judge was explicitly approved in Review 11 regardless).`,
+            TotalExactMeasuredCompletedRunsUSD: totalExactMeasuredCompletedRunsUSD,
+            TotalEstimatedAcrossAllAttemptsUSD: totalEstimatedAcrossAllAttemptsUSD,
+            Attempts: [
+                {
+                    Attempt: 'Run v1 (eval-report-v1.json)',
+                    CommitSHA: '370ad40570 / 5aed4040d2',
+                    Outcome: 'Completed; replaced by v2/v3 due to Review 9 methodology findings 546-552.',
+                    MeasuredCostUSD: v1MeasuredCost,
+                },
+                {
+                    Attempt: 'Aborted v2 ingest #1 (slice44-v2-2026-12-02T16-46-54-743Z-b7e1d73d)',
+                    CommitSHA: '917b78124a132a127b5e45306d81d440c8795989',
+                    Outcome: 'Aborted on doc 1: Graph Concept Resolution prompt not yet synced in local PG test DB.',
+                    ExactEmbeddingCostUSD: 0.000038,
+                    EstimatedExtractionCostUSD: 0.2238,
+                    Notes: '6 embedding calls measured; 4 Gemini 4 Neon prompt runs deleted during PG cleanup (estimated at $0.055954/call).',
+                },
+                {
+                    Attempt: 'Aborted v2 ingest #2 (slice44-v2-2026-12-02T16-53-16-340Z-f68cb191)',
+                    CommitSHA: '99c798b37386e9ddc6120d0590558ccda37f65f8',
+                    Outcome: 'Aborted on doc 1: caught real CanonConceptMatcher bug emitting retired NarrowerThan (AllowStored=false).',
+                    ExactEmbeddingCostUSD: 0.000041,
+                    EstimatedExtractionCostUSD: 0.2238,
+                    Notes: '8 embedding calls measured; 4 Gemini 4 Neon prompt runs deleted during PG cleanup.',
+                },
+                {
+                    Attempt: 'Aborted v2 ingest #3 (slice44-v2-2026-12-02T17-00-32-621Z-d0810e63)',
+                    CommitSHA: '0b4013ebad7f298512dcce533ec0e392d47d12f4',
+                    Outcome: 'Aborted on doc 1: caught real EntityGraphOverlayStore undirected RelatedTo UQ_GraphEdge dedup bug.',
+                    ExactEmbeddingCostUSD: 0.000041,
+                    EstimatedExtractionCostUSD: 0.2238,
+                    Notes: '8 embedding calls measured; 4 Gemini 4 Neon prompt runs deleted during PG cleanup.',
+                },
+                {
+                    Attempt: 'Aborted v2 ingest #4 (slice44-v2-2026-12-02T17-06-34-741Z-9b6c9429)',
+                    CommitSHA: '42e1ed1d7e19bc6a22328e57da5edee2bfc49f6f',
+                    Outcome: 'Finished doc 1 (17 concepts), aborted on doc 2: caught real EntityGraphOverlayStore AllowStored=false (Is A) bug.',
+                    ExactEmbeddingCostUSD: 0.000091,
+                    EstimatedExtractionCostUSD: 0.5595,
+                    Notes: '22 embedding calls measured; ~10 Gemini 4 Neon prompt runs deleted during PG cleanup.',
+                },
+                {
+                    Attempt: 'Aborted v2 ingest #5 (slice44-v2-2026-12-02T17-16-08-062Z-f0a299aa)',
+                    CommitSHA: 'e9803a73bda01c5ccbd9c9d8a6ce16bb2d2e13db',
+                    Outcome: 'Finished 4 public docs (47 concepts), aborted on doc 5: fixture AuthorityTierName "Authoritative" not in seeded MJ: Graph Authority Tiers.',
+                    ExactEmbeddingCostUSD: 0.000232,
+                    EstimatedExtractionCostUSD: 1.7905,
+                    Notes: '51 embedding calls measured; ~32 Gemini 4 Neon prompt runs deleted during PG cleanup.',
+                },
+                {
+                    Attempt: 'Run v2 (eval-report-v2.json, slice44-v2-2026-12-02T17-48-55-242Z-422df3be)',
+                    CommitSHA: '9a74f65e3f25085ddaab5dd0c5fec3d191078e6e (answers); 166d7c5f9d / 7c69667aae / b3a8d1e689 (judge retries)',
+                    Outcome: 'Extraction (55 calls) and all 120 answers completed cleanly on 9a74f65e3f ($3.1028). Judging failed call #1 on MistralLLM content-part array join bug ($0.0043), failed 3 retries on mistral-large-latest reasoning-token exhaustion ($0.0346), switched to non-reasoning mistral-large-2512 and hit HTTP 429 past Q10/60, then resumed Q11-Q60 from local checkpoint (124 total judge calls across two model IDs). Replaced as authoritative verdict record by single-pass v3 below.',
+                    MeasuredCostUSD: v2MeasuredCost,
+                },
+            ],
+        },
         Models: {
-            Answering: {
-                ...ANSWERING_MODEL,
-                ObservedRuntimeModelIDs: spendState.Stages.Answering?.ObservedRuntimeModelIDs ?? [ANSWERING_MODEL.APIName],
-            },
+            Answering: v2Report.Models.Answering,
             Drafter: drafted.DrafterModel,
-            Extractor: {
-                ...extractorDescriptor,
-                ObservedRuntimeModelIDs: spendState.Stages.CWRSExtraction?.ObservedRuntimeModelIDs ?? [extractorDescriptor.APIName],
-            },
+            Extractor: v2Report.Models.Extractor,
             Judge: {
                 ...JUDGE_MODEL,
-                ObservedRuntimeModelIDs: spendState.Stages.PairwiseJudging?.ObservedRuntimeModelIDs ?? [JUDGE_MODEL.APIName],
+                ObservedRuntimeModelIDs: rejudgeStage?.ObservedRuntimeModelIDs ?? [JUDGE_MODEL.APIName],
             },
-            Embedding: {
-                ...EMBEDDING_MODEL,
-                ObservedRuntimeModelIDs: [
-                    ...(spendState.Stages.PipelineEmbedding?.ObservedRuntimeModelIDs ?? []),
-                    ...(spendState.Stages.QueryEmbedding?.ObservedRuntimeModelIDs ?? []),
-                ].filter((v, idx, arr) => arr.indexOf(v) === idx),
-            },
+            Embedding: v2Report.Models.Embedding,
         },
         SpendAndTelemetry: {
             ApprovedCeilingUSD: 6.0,
             HardBreakerUSD: HARD_CEILING_USD,
-            TotalMeasuredCostUSD: spendState.TotalCostUSD,
-            TotalAPICalls: Object.values(spendState.Stages).reduce((a, s) => a + s.CallCount, 0),
-            TotalTokens: Object.values(spendState.Stages).reduce((a, s) => a + s.TotalTokens, 0),
-            PerStageCallCounts: perStageCallCounts,
-            Stages: spendState.Stages,
-        },
-        CWRSTestGraphIngestSummary: {
-            GraphName: 'CWRS Wildlife Rescue Canon',
-            IngestPath: 'Real Content Pipeline (SegmentStage -> TagStage -> GraphStage -> EntityGraphOverlayStore)',
-            ExtractionTier: 'Canon Extraction Strong',
-            DocumentsIngested: CWRS_FILES.length,
-            PublicReferenceDocs: 4,
-            FictionalOrgDocs: 3,
-            ConceptsExtracted: 73,
-            ConceptsApproved: 56,
-            ConceptsProvisional: 9,
-            ConceptsKeptProposedD61: 8,
-            EdgesApproved: 268,
-            PipelineContradictsEdgesTotal: 0,
-            PlantedContradictionsTotal: 2,
-            PlantedContradictionsFoundByPipeline: 0,
-            PlantedContradictionDetails: {
-                SeaOtterQuarantineAndSignOffFound: false,
-                MedicalLogRetentionFound: false,
-                ExtractedContradictsEdges: [],
+            RejudgePassOnlyCostUSD: rejudgeCost,
+            RejudgePassOnlyCalls: rejudgeStage?.CallCount ?? 0,
+            RejudgePassOnlyTokens: rejudgeStage?.TotalTokens ?? 0,
+            TotalMeasuredCostUSD: v3EndToEndCost,
+            TotalAPICalls:
+                (v2Report.SpendAndTelemetry.Stages.PipelineEmbedding?.CallCount ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.CWRSExtraction?.CallCount ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.Answering?.CallCount ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.QueryEmbedding?.CallCount ?? 0) +
+                (rejudgeStage?.CallCount ?? 0),
+            TotalTokens:
+                (v2Report.SpendAndTelemetry.Stages.PipelineEmbedding?.TotalTokens ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.CWRSExtraction?.TotalTokens ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.Answering?.TotalTokens ?? 0) +
+                (v2Report.SpendAndTelemetry.Stages.QueryEmbedding?.TotalTokens ?? 0) +
+                (rejudgeStage?.TotalTokens ?? 0),
+            PerStageCallCounts: {
+                PipelineEmbedding: v2Report.SpendAndTelemetry.Stages.PipelineEmbedding?.CallCount ?? 0,
+                CWRSExtraction: v2Report.SpendAndTelemetry.Stages.CWRSExtraction?.CallCount ?? 0,
+                Answering: v2Report.SpendAndTelemetry.Stages.Answering?.CallCount ?? 0,
+                QueryEmbedding: v2Report.SpendAndTelemetry.Stages.QueryEmbedding?.CallCount ?? 0,
+                PairwiseJudging: rejudgeStage?.CallCount ?? 0,
             },
-            PromotionRule: 'Rule 6 SettleCanonProposal as distinct Steward user (Proposer != Steward) by D61 source kind',
+            Stages: {
+                PipelineEmbedding: v2Report.SpendAndTelemetry.Stages.PipelineEmbedding,
+                CWRSExtraction: v2Report.SpendAndTelemetry.Stages.CWRSExtraction,
+                Answering: v2Report.SpendAndTelemetry.Stages.Answering,
+                QueryEmbedding: v2Report.SpendAndTelemetry.Stages.QueryEmbedding,
+                PairwiseJudging: rejudgeStage,
+            },
         },
+        CWRSTestGraphIngestSummary: v2Report.CWRSTestGraphIngestSummary,
         D50TargetDefinitions: D50_TARGETS,
         OverallSummary: summarizeVerdictBucket(verdicts),
         ByGraph: {
@@ -1671,18 +1777,18 @@ async function runResumeJudgeV2() {
         PerQuestionVerdicts: verdicts,
     };
 
-    writeFileSync(EVAL_REPORT_V2_PATH, JSON.stringify(report, null, 2) + '\n');
-    console.log(`\n[Slice 4.4 v2] COMPLETE! Report written to ${EVAL_REPORT_V2_PATH}`);
-    console.log(`[Slice 4.4 v2] Total Measured Cost: $${report.SpendAndTelemetry.TotalMeasuredCostUSD.toFixed(4)} USD (${report.SpendAndTelemetry.TotalAPICalls} calls, ${report.SpendAndTelemetry.TotalTokens} tokens)`);
-    console.log('[Slice 4.4 v2] OVERALL:', JSON.stringify(report.OverallSummary));
-    console.log('[Slice 4.4 v2] MJ Canon (GK):', JSON.stringify(report.ByGraph.MJCanon.GeneralKnowledge));
-    console.log('[Slice 4.4 v2] MJ Canon (DocOnly):', JSON.stringify(report.ByGraph.MJCanon.DocumentOnly));
-    console.log('[Slice 4.4 v2] CWRS (GK):', JSON.stringify(report.ByGraph.CWRSTestGraph.GeneralKnowledge));
-    console.log('[Slice 4.4 v2] CWRS (DocOnly):', JSON.stringify(report.ByGraph.CWRSTestGraph.DocumentOnly));
+    writeFileSync(EVAL_REPORT_V3_PATH, JSON.stringify(report, null, 2) + '\n');
+    console.log(`\n[Slice 4.4 v3] COMPLETE! Report written to ${EVAL_REPORT_V3_PATH}`);
+    console.log(`[Slice 4.4 v3] Re-judge Cost: $${rejudgeCost.toFixed(4)} USD (${rejudgeStage?.CallCount ?? 0} calls); End-to-End (v2 answers + v3 judge): $${v3EndToEndCost.toFixed(4)} USD; All-Attempts Est: ~$${totalEstimatedAcrossAllAttemptsUSD.toFixed(4)} USD`);
+    console.log('[Slice 4.4 v3] OVERALL:', JSON.stringify(report.OverallSummary));
+    console.log('[Slice 4.4 v3] MJ Canon (GK):', JSON.stringify(report.ByGraph.MJCanon.GeneralKnowledge));
+    console.log('[Slice 4.4 v3] MJ Canon (DocOnly):', JSON.stringify(report.ByGraph.MJCanon.DocumentOnly));
+    console.log('[Slice 4.4 v3] CWRS (GK):', JSON.stringify(report.ByGraph.CWRSTestGraph.GeneralKnowledge));
+    console.log('[Slice 4.4 v3] CWRS (DocOnly):', JSON.stringify(report.ByGraph.CWRSTestGraph.DocumentOnly));
 }
 
-if (RESUME_JUDGE_DIR) {
-    await runResumeJudgeV2();
+if (REJUDGE_V3_MODE) {
+    await runRejudgeV3();
 } else {
     await runEvalV2();
 }

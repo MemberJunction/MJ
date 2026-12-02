@@ -1192,6 +1192,8 @@ describe('EntityGraphOverlayStore item-state persistence (Findings 144, 154, 155
         );
         expect(written).toBe(1);
         expect(saves).toHaveLength(1);
+        // Finding 567 (D38): self-loop refusal must be counted via rejectEdge rather than dropped silently
+        expect(store.RejectedEdgeCount).toBe(1);
 
         // Existing canonical row (A->B) in DB must suppress reversed candidate (B->A)
         const saves2: SaveRecord[] = [];

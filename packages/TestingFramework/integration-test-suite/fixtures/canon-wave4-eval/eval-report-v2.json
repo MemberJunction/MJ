@@ -8,7 +8,7 @@
   "WorkingTreeCleanAtRunStart": true,
   "DraftedQuestionsCommitSHA": "370ad40570cc1fad8ce5ef50154e0c24f13ee9bb",
   "CacheProvenance": {
-    "CacheDirectory": "/Users/amith/.gemini/antigravity/brain/4676a6ed-5446-493b-80b6-c79553025539/scratch/slice44-v2/slice44-v2-2026-12-02T17-48-55-242Z-422df3be",
+    "CacheDirectory": "<scratch>/slice44-v2/slice44-v2-2026-12-02T17-48-55-242Z-422df3be",
     "EmptyAtStart": true,
     "ReusedPriorRunCache": false,
     "JudgingResumeNote": "Extraction (55 Gemini 4 Neon calls) and Answering (120 gpt-4o-mini calls) completed on clean CodeCommitSHA from a brand-new empty scratch directory; 0/60 verdicts existed when callMistralJudge hit Mistral content-part array formatting on call #1, so judging completed on the exact 120 unjudged answers from that same run after fixing callMistralJudge."

@@ -9,6 +9,7 @@
  * @module @memberjunction/ai-agents
  */
 
+import { createHash } from 'node:crypto';
 import {
     LogError,
     LogWarning,
@@ -26,7 +27,7 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { ParseDocRecordLinks } from '@memberjunction/ai-core-plus';
-import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
     CanonAmbiguousTerm,
     CanonCitationRecordResult,
@@ -61,11 +62,14 @@ const ENTITY_FIELDS_ENTITY_NAME = 'MJ: Entity Fields';
 
 /**
  * Sanitizes structural subgraph edge descriptions for every principal (`runUser + audience`)
- * before prompt assembly (Finding 559):
- * - For derived entity-metadata edges (e.g., `References`, `Field Of`, `Is A`) carrying field names
- *   in `Attributes` (`FieldName` / `TargetFieldName`) or referencing `MJ: Entities` / `MJ: Entity Fields`,
- *   keeps `Description` ONLY when every principal can read the referenced entity/field metadata AND
- *   the underlying field(s) via `IsFieldReadableByAll`; otherwise leaves `Description` out (`null`).
+ * before prompt assembly (Findings 559, 568, 570):
+ * - For derived entity-metadata edges (identified by `Origin === 'Derived'`, `derived:` ID,
+ *   structured `Attributes.FieldName`/`TargetFieldName`, or `MJ: Entities` / `MJ: Entity Fields`
+ *   endpoints): uses ONLY structured `Attributes.FieldName` / `TargetFieldName` (never string-parsing
+ *   `Description` or gating on literal edge type names). Keeps `Description` ONLY when every
+ *   referenced field exists as a real field on its owner entity AND passes `IsFieldReadableByAll`
+ *   alongside `CanUserReadEntity` and `MJ: Entities.Name` / `MJ: Entity Fields.Name`; otherwise
+ *   omits `Description` (`null`) fail-closed.
  * - For stored `MJ: Graph Edges`, checks `IsFieldReadableByAll` on `MJ: Graph Edges.Description`.
  */
 export function SanitizeStructuralEdgesForPrincipals(
@@ -79,9 +83,20 @@ export function SanitizeStructuralEdgesForPrincipals(
     const canReadEntitiesName = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'Name', principals) : false;
     const entityFieldsEntity = provider.EntityByName(ENTITY_FIELDS_ENTITY_NAME);
     const canReadEntityFieldsName = entityFieldsEntity ? IsFieldReadableByAll(entityFieldsEntity, 'Name', principals) : false;
+    const entitiesById = IndexByUUID(provider.Entities ?? []);
 
-    const resolveEntity = (entityIdOrName: string): ReturnType<IMetadataProvider['EntityByID']> =>
-        provider.EntityByID?.(entityIdOrName) ?? provider.Entities?.find((e) => e.ID.toLowerCase() === entityIdOrName.toLowerCase());
+    const resolveEntity = (entityId: string): ReturnType<IMetadataProvider['EntityByID']> =>
+        provider.EntityByID?.(entityId) ?? entitiesById.Get(entityId);
+
+    const hasReadableRealField = (
+        entity: ReturnType<IMetadataProvider['EntityByID']>,
+        requestedFieldName: string,
+    ): boolean => {
+        if (!entity || !principals.every((p) => CanUserReadEntity(entity, p))) return false;
+        const matchedField = entity.Fields?.find((f) => f.Name.toLowerCase() === requestedFieldName.toLowerCase());
+        if (!matchedField) return false;
+        return IsFieldReadableByAll(entity, matchedField.Name, principals);
+    };
 
     return edges.map((edge) => {
         let description: string | null = edge.Description ?? null;
@@ -95,37 +110,14 @@ export function SanitizeStructuralEdgesForPrincipals(
             const targetFieldName = typeof attrs?.['TargetFieldName'] === 'string' && attrs['TargetFieldName'].trim() ? attrs['TargetFieldName'].trim() : null;
 
             if (isDerived || fieldName || targetFieldName || srcIsEntityMeta || tgtIsEntityMeta || srcIsFieldMeta) {
-                const isReferencesEdge = edge.TypeName.trim().toLowerCase() === 'references';
-                const inferredFieldName =
-                    fieldName ??
-                    (isReferencesEdge && srcIsEntityMeta ? description.trim() : null);
-                let allowed = canReadEntitiesName;
-                if (allowed && (inferredFieldName || targetFieldName || srcIsFieldMeta || isReferencesEdge)) {
-                    allowed = canReadEntityFieldsName;
-                }
-                if (allowed && inferredFieldName) {
+                // Finding 568: fail closed whenever a real readable field cannot be identified from structured Attributes.
+                let allowed = Boolean(canReadEntitiesName && canReadEntityFieldsName && fieldName);
+                if (allowed && fieldName) {
                     const ownerEntityId = srcIsFieldMeta ? edge.Target.RecordID : edge.Source.RecordID;
-                    const ownerEntity = resolveEntity(ownerEntityId);
-                    allowed = Boolean(
-                        ownerEntity &&
-                            principals.every((p) => CanUserReadEntity(ownerEntity, p)) &&
-                            IsFieldReadableByAll(ownerEntity, inferredFieldName, principals),
-                    );
+                    allowed = hasReadableRealField(resolveEntity(ownerEntityId), fieldName);
                 }
                 if (allowed && targetFieldName) {
-                    const targetEntity = resolveEntity(edge.Target.RecordID);
-                    allowed = Boolean(
-                        targetEntity &&
-                            principals.every((p) => CanUserReadEntity(targetEntity, p)) &&
-                            IsFieldReadableByAll(targetEntity, targetFieldName, principals),
-                    );
-                }
-                if (allowed && !fieldName && !targetFieldName && (srcIsEntityMeta || tgtIsEntityMeta)) {
-                    // Derived entity-metadata edge without structured FieldName (e.g. 'Is A'): verify both endpoints readable
-                    const srcEnt = srcIsEntityMeta ? resolveEntity(edge.Source.RecordID) : undefined;
-                    const tgtEnt = tgtIsEntityMeta ? resolveEntity(edge.Target.RecordID) : undefined;
-                    if (srcIsEntityMeta && (!srcEnt || !principals.every((p) => CanUserReadEntity(srcEnt, p)))) allowed = false;
-                    if (tgtIsEntityMeta && (!tgtEnt || !principals.every((p) => CanUserReadEntity(tgtEnt, p)))) allowed = false;
+                    allowed = hasReadableRealField(resolveEntity(edge.Target.RecordID), targetFieldName);
                 }
                 if (!allowed) {
                     description = null;
@@ -306,7 +298,11 @@ export async function PersistCanonContextItems(
             const rawEdgeId =
                 edge.ID?.trim() ||
                 `${edge.TypeName}:${edge.Source.EntityName}:${NormalizeUUID(edge.Source.RecordID)}->${edge.Target.EntityName}:${NormalizeUUID(edge.Target.RecordID)}`;
-            const recordId = rawEdgeId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH);
+            // Finding 570: hash derived edge IDs (which embed field names and can exceed 400 chars) so
+            // withheld field names never land in AIAgentContextItem.ItemRecordID and truncation cannot collide.
+            const recordId = rawEdgeId.startsWith('derived:')
+                ? `derived-sha256:${createHash('sha256').update(rawEdgeId, 'utf8').digest('hex')}`
+                : rawEdgeId.slice(0, MAX_STRUCTURAL_RECORD_ID_LENGTH);
             if (!entityId || !recordId) continue;
             const dedupKey = `${NormalizeUUID(entityId)}|${recordId.toLowerCase()}`;
             if (seenEdges.has(dedupKey)) continue;

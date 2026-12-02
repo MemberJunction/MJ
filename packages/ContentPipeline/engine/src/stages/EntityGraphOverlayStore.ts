@@ -783,7 +783,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 continue;
             }
             if (UUIDsEqual(contract.SourceEntityID, contract.TargetEntityID) && sourceRecordID.trim().toLowerCase() === targetRecordID.trim().toLowerCase()) {
-                continue; // skip self-loop (MJGraphEdgeEntityServer rejects self-loops)
+                this.rejectEdge(edge, 'self-loop edges (identical source and target) are not allowed');
+                continue;
             }
             // Canonicalize undirected edges (IsDirected === false) to match MJGraphEdgeEntityServer.Save()
             // so reversed duplicates (A<->B vs B<->A) deduplicate cleanly against both DB rows and the batch.

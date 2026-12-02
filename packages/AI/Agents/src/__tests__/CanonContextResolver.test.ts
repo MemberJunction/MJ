@@ -1538,7 +1538,7 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                             { Key: FormatGraphNodeKey(entitiesEntityId, graphsTargetId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: graphsTargetId, Label: 'MJ: Graphs', Icon: null, Description: 'Graphs table.', IsRedacted: false },
                         ],
                         Edges: [
-                            { ID: 'e-fk-graph', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'GraphID', Attributes: null, Origin: 'Derived', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassesId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: graphsTargetId } },
+                            { ID: 'derived:EntityMetadataEdgeProvider:References:e1:e2:GraphID', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'GraphID', Attributes: { FieldName: 'GraphID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassesId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: graphsTargetId } },
                         ],
                     };
                 }
@@ -1667,8 +1667,11 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
                     { Key: FormatGraphNodeKey(entitiesEntityId, ghostEntityId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: ghostEntityId, Label: 'Ghost Unresolved Entity', Icon: null, Description: 'GHOST_DESC', IsRedacted: false },
                 ],
                 Edges: [
-                    { ID: 'edge-readable-fk', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.CustomerID references Customers', Attributes: { FieldName: 'CustomerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
-                    { ID: 'edge-hidden-fk', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.SecretBrokerID references Customers', Attributes: { FieldName: 'SecretBrokerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                    { ID: 'derived:EntityMetadataEdgeProvider:References:orders:customers:CustomerID', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.CustomerID references Customers', Attributes: { FieldName: 'CustomerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                    { ID: 'derived:EntityMetadataEdgeProvider:References:orders:customers:SecretBrokerID', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.6, Description: 'Orders.SecretBrokerID references Customers', Attributes: { FieldName: 'SecretBrokerID', TargetFieldName: 'ID' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                    // Finding 568: derived edge without Attributes.FieldName AND derived edge with non-existent FieldName MUST both omit Description fail-closed!
+                    { ID: 'derived:EntityMetadataEdgeProvider:References:orders:customers:NoAttr', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.5, Description: 'UNATTRIBUTED_DESC_MUST_OMIT', Attributes: null, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
+                    { ID: 'derived:EntityMetadataEdgeProvider:References:orders:customers:Bogus', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 0.5, Description: 'NONEXISTENT_FIELD_DESC_MUST_OMIT', Attributes: { FieldName: 'NotARealField' }, Origin: 'Derived', Status: 'Approved', Confidence: null, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: ordersEntityId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: customersEntityId } },
                 ],
             });
             vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockImplementation(async (refs) => {
@@ -1698,13 +1701,20 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(res.PromptText).not.toContain('SECRET_ENTITY_DESC_MUST_NOT_LEAK');
             expect(res.PromptText).toContain('BaseTable: Order');
 
-            // 559: Readable FK description kept, hidden FK description stripped, AND both rendered edges recorded as Injected rows
+            // 559, 568 & 570: Readable FK description kept; hidden, unattributed, and non-existent field descriptions stripped;
+            // AND all 4 rendered derived edges recorded as Injected rows with hashed IDs (zero field-name leakage into ItemRecordID)
             expect(res.PromptText).toContain('Orders.CustomerID references Customers');
             expect(res.PromptText).not.toContain('SecretBrokerID');
+            expect(res.PromptText).not.toContain('UNATTRIBUTED_DESC_MUST_OMIT');
+            expect(res.PromptText).not.toContain('NONEXISTENT_FIELD_DESC_MUST_OMIT');
             const injectedEdgeIds = savedItems
                 .filter((r) => r.EventType === 'Injected' && r.ItemEntityID === graphEdgesEntityId)
-                .map((r) => r.ItemRecordID);
-            expect(injectedEdgeIds).toEqual(['edge-readable-fk', 'edge-hidden-fk']);
+                .map((r) => String(r.ItemRecordID));
+            expect(injectedEdgeIds).toHaveLength(4);
+            for (const id of injectedEdgeIds) {
+                expect(id).toMatch(/^derived-sha256:[0-9a-f]{64}$/);
+                expect(id).not.toContain('SecretBrokerID');
+            }
 
             // 558: RecordCitedContextItems marks cited structural nodes even when Concepts is empty
             const citeRes = await resolver.RecordCitedContextItems({
