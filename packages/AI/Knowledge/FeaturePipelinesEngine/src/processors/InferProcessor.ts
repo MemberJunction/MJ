@@ -15,7 +15,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { BaseEntity, type EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, Canonicalize, ComputeContentHashAsync, EscapeSQLString, ResolveMappingRef, ResolveValueMapping, SafeJSONParse } from '@memberjunction/global';
 import {
     KnowledgeHubMetadataEngine,
@@ -182,12 +182,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Runs an AI Prompt per record and returns its structured output (write-back is the wrapper's job).
- * After a version change the run re-derives only a budgeted, single-flight slice of the stale values (PR 5 owner-batch
- * item 2, D5-14, D5-21): {@link Preflight} estimates the re-derivation, stores the estimate on the run before its first
- * prompt call, takes the Record Process's re-derivation lease and picks the slice (the oldest stale values, up to
- * `maxValuesPerRun`); a stale record outside the slice is `Skipped` with no call, each call of a stale record reserves
- * its estimated cost first (`maxUsdPerRun`), the lease is renewed before each batch, and the run summary carries
- * `Rederivation`.
+ * After a version change the run re-derives only a budgeted, single-flight slice of the stale values:
+ * {@link Preflight} estimates the re-derivation, stores the estimate on the run before its first prompt call, takes the
+ * Record Process's re-derivation lease and picks the slice (the oldest stale values, up to `maxValuesPerRun`); a stale
+ * record outside the slice is `Skipped` with no call, each call of a stale record reserves its estimated cost first
+ * (`maxUsdPerRun`), the lease is renewed before each batch, the run summary carries `Rederivation`, and
+ * {@link EndRun} releases the lease.
  *
  * A pipeline whose spec sets `Escalation` computes a whole batch before recording any of it, so its batch
  * path does not call {@link ProcessRecord} once per record: an extension that overrides `ProcessRecord`
@@ -262,20 +262,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     private _challengerConfig: MJRecordProcessEntity_IRecordProcessChallengerConfig | null = null;
 
-    /** The per-run re-derivation budget (`rederivation` in the Record Process configuration; D5-14 defaults when absent). */
+    /** The per-run re-derivation budget (`rederivation` in the Record Process configuration; the defaults when absent). */
     public RederivationConfig: RederivationConfig = RederivationSlice.ConfigOf(null);
 
     /** This run's re-derivation slice, when the pipeline had stale values at {@link Preflight}. */
     private rederivation: RederivationRun | null = null;
 
-    /** The release of this run's re-derivation lease, started by {@link BuildRunSummary}. */
-    private rederivationSettled: Promise<void> = Promise.resolve();
-
     /** Each record's prompt-call cost, as its prompt result reported it (the re-derivation budget settles on it). */
     private readonly callCosts = new Map<string, number>();
 
     /**
-     * Optional WS-4.4 shadow challenger configuration read from `RecordProcess.ChallengerConfigurationObject`.
+     * Optional shadow challenger configuration read from `RecordProcess.ChallengerConfigurationObject`.
      * Only `'Infer'` challenger configurations are accepted on `InferProcessor`; a mismatched `WorkType` is logged
      * once at configuration time and ignored.
      */
@@ -481,15 +478,13 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         );
         if (this.rederivation) {
             built.ResultSummary.Rederivation = this.rederivation.Result();
-            // the run is over: stop renewing and release the lease (an unreleased lease is free once the run has ended)
-            this.rederivationSettled = this.rederivation.End();
         }
         return built;
     }
 
-    /** Resolves once this run's re-derivation lease is released (after {@link BuildRunSummary}); at once when it took none. */
-    public get RederivationSettled(): Promise<void> {
-        return this.rederivationSettled;
+    /** The run is over: stops renewing this run's re-derivation lease and releases it (a run that took none has nothing to release). */
+    public async EndRun(_context: ProcessorRunSummaryContext): Promise<void> {
+        await this.rederivation?.End();
     }
 
     /** Queues this processor's Feature Value writes for the write-back unit that wraps it ({@link WriteDeferredFeatureValues}). */
@@ -587,15 +582,15 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     }
 
     /**
-     * The re-derivation slice of a real run after a version change (PR 5 owner-batch item 2): reads the stale values,
+     * The re-derivation slice of a real run after a version change: reads the stale values,
      * estimates them, takes the lease and stores the estimate on the run's own Process Run before any prompt call. A
      * dry run, a run with no Process Run or no version, and a pipeline with nothing stale take no slice.
      * @throws Error when a read, the lease or the store fails (the run is refused before its first record)
      */
     protected async BeginRederivation(context: RecordProcessorContext, recordProcessID: string, run: PipelineRunState): Promise<void> {
         this.rederivation = null;
-        // a provider that describes no Feature Value store holds no stale value (a client provider, a partial test double)
-        const hasValueStore = typeof context.Provider?.EntityByName === 'function' && context.Provider.EntityByName('MJ: Feature Values') !== undefined;
+        // a provider that describes no Feature Value store holds no stale value
+        const hasValueStore = context.Provider.EntityByName('MJ: Feature Values') !== undefined;
         if (context.DryRun === true || !context.ProcessRunID || this.PipelineVersion === null || !hasValueStore) {
             return;
         }
@@ -941,7 +936,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      */
     public async ProcessBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, FeaturePipelineRecordResult>> {
         this.ResetBatchState();
-        // renew before each batch (D5-41): a lost lease makes no further re-derivation call
+        // renew before each batch: a lost lease makes no further re-derivation call
         await this.rederivation?.Renew();
         const admitted = records.filter((r) => !this.IsRederivationDeferred(r.RecordID));
         const results = await this.processAdmittedBatch(admitted, context);
@@ -1897,7 +1892,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     fv.Reasoning = annotations.Reasoning ?? null;
                 }
 
-                // the shadow row is a Pipeline Feature Value: saved through the write path's authorisation (PR 5 D5-30)
+                // the shadow row is a Pipeline Feature Value: saved through the write path's authorisation
                 const saved = await FeatureValueWriteAuthorisations.Save(fv);
                 if (!saved) {
                     LogError(
@@ -2091,7 +2086,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             source: 'Pipeline',
             // a superseded decision's row (no values) is history: it never takes the latest value back from the answer
             historyOnly: params.OmitValues === true,
-            // effective from the instant the input took its current value, not the computation time (PR 5 D5-21)
+            // effective from the instant the input took its current value, not the computation time
             inputAsOf: InferProcessor.InputAsOfOf(params.Record),
             contextUser: params.Context.ContextUser,
             provider: params.Context.Provider,
@@ -2101,32 +2096,35 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     }
 
     /**
-     * The instant a record's input took its current value, as the run loop read the record: its `__mj_UpdatedAt` (the
-     * field name matched case-insensitively, a Date or the text a view returns); null when the record carries none or it
-     * does not parse, so the value is effective from its computation time (PR 5 owner-batch item 1, D5-21).
+     * The input-as-of instant of a record as the run loop read it: its update timestamp (the field
+     * {@link EntityInfo.UpdatedAtFieldName} names, matched case-insensitively; a Date or the text a view returns). It is
+     * the source row's own timestamp, so an input that the mapping reads from a related row does not move it. Null when
+     * the record carries none or it does not parse, so the value is effective from its computation time.
      */
     public static InputAsOfOf(record: RecordRef): Date | null {
-        const data = InferProcessor.recordDataOf(record);
-        if (!data) {
-            return null;
-        }
-        const key = Object.keys(data).find((k) => k.toLowerCase() === '__mj_updatedat');
-        const stamp = key === undefined ? undefined : data[key];
-        if (!(stamp instanceof Date) && typeof stamp !== 'string') {
+        const stamp = InferProcessor.updatedAtOf(record.Record);
+        if (stamp === null) {
             return null;
         }
         const instant = new Date(stamp);
         return Number.isNaN(instant.getTime()) ? null : instant;
     }
 
-    /** The record's field values the run loop holds: an entity object's `GetAll()`, or the plain row. */
-    private static recordDataOf(record: RecordRef): Record<string, unknown> | null {
-        const held = record.Record;
-        if (!held || typeof held !== 'object') {
-            return null;
+    /**
+     * The update timestamp of the record the run loop holds (an entity object's field, or the plain row's), when it is a
+     * Date or text; null otherwise.
+     */
+    private static updatedAtOf(held: RecordRef['Record']): Date | string | null {
+        const fieldName = EntityInfo.UpdatedAtFieldName;
+        let stamp: RecordRef['Record'];
+        if (held instanceof BaseEntity) {
+            stamp = held.GetFieldByName(fieldName)?.Value;
+        } else if (isPlainRecord(held)) {
+            const wanted = fieldName.trim().toLowerCase();
+            const key = Object.keys(held).find((k) => k.trim().toLowerCase() === wanted);
+            stamp = key === undefined ? undefined : held[key];
         }
-        // fls-guard: read in-process to take one timestamp; nothing is handed onward
-        return held instanceof BaseEntity ? held.GetAll() : (held as Record<string, unknown>);
+        return stamp instanceof Date || typeof stamp === 'string' ? stamp : null;
     }
 
     /** Keeps a record's pre-run values: the first write's capture per feature in this batch. */
@@ -2790,11 +2788,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
         if (needsLoading.length === 0) return;
 
-        const candidateProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback to global provider when not in context
-        const provider = (candidateProvider && typeof candidateProvider.EntityByID === 'function')
-            ? candidateProvider
-            : undefined;
-        if (!provider) return;
+        const provider = context.Provider;
 
         const byEntity = new Map<string, RecordRef[]>();
         for (const r of needsLoading) {

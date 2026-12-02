@@ -18,7 +18,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { ChatResult, ModelUsage } from '@memberjunction/ai';
-import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
+import type { ProcessorRunSummaryContext, RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
     FeaturePipelineRunResults,
     FeaturePipelineVersionService,
@@ -86,7 +86,7 @@ function context(processRunID: string): RecordProcessorContext {
     return { ContextUser: USER, RecordProcessID: 'rp-1', EntityID: 'ENT-P', ProcessRunID: processRunID, Provider: provider, TriggeredBy: 'Schedule' };
 }
 
-/** One run: Preflight, the batches, the run summary, then the lease settled. */
+/** One run as the engine drives it: Preflight, the batches, the run summary, then the end-of-run hook. */
 async function runOnce(processRunID: string, records: RecordRef[], config: { maxValuesPerRun?: number; maxUsdPerRun?: number }, s: DataFeatureSpec = spec, batchSize = 25): Promise<{ Results: FeaturePipelineRecordResult[]; Summary: FeaturePipelineRunResult }> {
     const p = new InferProcessor('PROMPT-1', undefined, s, null);
     p.RederivationConfig = { maxUsdPerRun: config.maxUsdPerRun ?? 5, maxValuesPerRun: config.maxValuesPerRun ?? 10_000 };
@@ -97,8 +97,9 @@ async function runOnce(processRunID: string, records: RecordRef[], config: { max
         const batch = await p.ProcessBatch(records.slice(i, i + batchSize), ctx);
         results.push(...batch.values());
     }
-    const built = p.BuildRunSummary({ RecordProcessID: 'rp-1', Counts: { Processed: results.length, Success: results.filter((r) => r.Status === 'Succeeded').length, Error: 0, Skipped: results.filter((r) => r.Status === 'Skipped').length }, Status: 'Completed', DryRun: false, Results: results });
-    await p.RederivationSettled;
+    const ended: ProcessorRunSummaryContext = { RecordProcessID: 'rp-1', Counts: { Processed: results.length, Success: results.filter((r) => r.Status === 'Succeeded').length, Error: 0, Skipped: results.filter((r) => r.Status === 'Skipped').length }, Status: 'Completed', DryRun: false, Results: results };
+    const built = p.BuildRunSummary(ended);
+    await p.EndRun(ended);
     return { Results: results, Summary: built.ResultSummary as FeaturePipelineRunResult };
 }
 
@@ -156,6 +157,21 @@ beforeEach(() => {
     vi.spyOn(FeaturePipelineRunResults, 'StoreInterim').mockImplementation(async (processRunID: string, summary: FeaturePipelineRunResult) => {
         world.stored.push({ ProcessRunID: processRunID, Summary: summary });
         world.events.push('stored');
+    });
+});
+
+describe('the re-derivation lease is released by the end-of-run hook', () => {
+    it('BuildRunSummary keeps the lease; EndRun releases it', async () => {
+        const records = seed(3);
+        const p = new InferProcessor('PROMPT-1', undefined, spec, null);
+        const ctx = context('run-1');
+        await p.Preflight(ctx);
+        const results = [...(await p.ProcessBatch(records, ctx)).values()];
+        const ended: ProcessorRunSummaryContext = { RecordProcessID: 'rp-1', Counts: { Processed: 3, Success: 3, Error: 0, Skipped: 0 }, Status: 'Completed', DryRun: false, Results: results };
+        p.BuildRunSummary(ended);
+        expect(world.leaseHolder).toBe('run-1');
+        await p.EndRun(ended);
+        expect(world.leaseHolder).toBeNull();
     });
 });
 
