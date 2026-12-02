@@ -31,6 +31,7 @@ export type { DynamicValue, ExtractedValue } from './prop-value-extractor';
 export {
   GenerateComponentSpecDeclarations,
   TypeCheckTsxComponentSpec,
+  ResolveTsxLanguageInfo,
 } from './tsx';
 export type {
   EntityMetadataResolver,
@@ -42,6 +43,8 @@ export type {
   TsxDiagnosticCategory,
   TsxDiagnostic,
   TsxTypeCheckResult,
+  TsxTypeCheckExtensions,
+  TsxAmbientSource,
 } from './tsx';
 // Side-effect import — ensures all built-in @RegisterClass rules are registered
 // when the package is imported. The barrel pulls in component-linter, which
