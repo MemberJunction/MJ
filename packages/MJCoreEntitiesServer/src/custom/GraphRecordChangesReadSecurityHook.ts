@@ -31,7 +31,7 @@ import {
     ResolveTargetEntityNameAsync,
     StripSyntheticFieldsFromRow,
 } from './ArtifactSecurityHookHelpers';
-import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
+import { IsProtectedHookExemptUser, QuoteSqlColumnForProvider } from './ProtectedEntityReadHookHelper';
 import {
     BuildRecordChangeEntityFieldNamesSet,
     ExtractConceptEndpointsFromEdgeChangePayloads,
@@ -173,7 +173,7 @@ async function lookupLiveEdgeConceptEndpoints(
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
     const params: RunViewParams = {
         EntityName: 'MJ: Graph Edges',
-        ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        ExtraFilter: `${QuoteSqlColumnForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID', '__mj_UpdatedAt'],
         ResultType: 'simple',
     };
@@ -240,7 +240,7 @@ async function lookupLiveGraphIdsByRecordIds(
     const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
     const params: RunViewParams = {
         EntityName: entity.Name,
-        ExtraFilter: `[${pkName}] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        ExtraFilter: `${QuoteSqlColumnForProvider(provider, pkName)} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         Fields: [pkName, 'GraphID'],
         ResultType: 'simple',
     };
@@ -744,7 +744,7 @@ async function adjustCountOnlyResult(
     const entityIdList = Array.from(index.ByEntityId.Keys())
         .map((id) => `'${EscapeSQLString(id)}'`)
         .join(',');
-    const graphEntityFilter = `[EntityID] IN (${entityIdList})`;
+    const graphEntityFilter = `${QuoteSqlColumnForProvider(provider, 'EntityID')} IN (${entityIdList})`;
     const callerFilter = typeof params.ExtraFilter === 'string' && params.ExtraFilter.trim().length > 0
         ? `(${params.ExtraFilter}) AND (${graphEntityFilter})`
         : graphEntityFilter;
@@ -852,18 +852,32 @@ export async function EvaluateGraphRecordChangeQueryRows(
     try {
         const rereadById = new Map<string, Record<string, unknown>>();
         const rv = RunView.FromMetadataProvider(provider);
+        const qId = QuoteSqlColumnForProvider(provider, 'ID');
+        const chunkParams: RunViewParams[] = [];
         for (let offset = 0; offset < uniqueIds.length; offset += RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE) {
             const chunk = uniqueIds.slice(offset, offset + RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE);
-            const rereadParams: RunViewParams = {
+            chunkParams.push({
                 EntityName: RECORD_CHANGES_ENTITY_NAME,
-                ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                ExtraFilter: `${qId} IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
+            });
+        }
+        // Finding 527: dispatch all chunked authoritative re-reads in ONE batched RunViews call.
+        const rereadResults = await rv.RunViews<Record<string, unknown>>(chunkParams, contextUser);
+        if (!Array.isArray(rereadResults) || rereadResults.length !== chunkParams.length) {
+            const detail = `expected ${chunkParams.length} chunk results, got ${Array.isArray(rereadResults) ? rereadResults.length : 0}`;
+            LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunViews re-read failed; failing closed: ${detail}`);
+            return {
+                Allowed: false,
+                Rows: [],
+                RefusalReason: `Failed to verify MJ: Record Changes row visibility: ${detail}`,
             };
-            const rereadRes = await rv.RunView<Record<string, unknown>>(rereadParams, contextUser);
-            if (!rereadRes.Success || !Array.isArray(rereadRes.Results)) {
-                const detail = rereadRes.ErrorMessage || 'unknown error';
-                LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunView re-read failed; failing closed: ${detail}`);
+        }
+        for (const rereadRes of rereadResults) {
+            if (!rereadRes?.Success || !Array.isArray(rereadRes.Results)) {
+                const detail = rereadRes?.ErrorMessage || 'unknown error';
+                LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunViews re-read failed; failing closed: ${detail}`);
                 return {
                     Allowed: false,
                     Rows: [],

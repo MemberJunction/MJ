@@ -76,7 +76,11 @@ function makeUser(id: string, type = 'User'): UserInfo {
     });
 }
 
-function makeProvider(proposalRows: Array<Record<string, unknown>> = []): IMetadataProvider {
+function makeProvider(
+    proposalRows: Array<Record<string, unknown>> = [],
+    options?: { plainObjectWithoutDbBase?: boolean; dialect?: DatabasePlatform },
+): IMetadataProvider {
+    const dialect: DatabasePlatform = options?.dialect ?? 'sqlserver';
     const ents = [
         new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
         new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
@@ -124,11 +128,19 @@ function makeProvider(proposalRows: Array<Record<string, unknown>> = []): IMetad
         { ID: CLOSED_REQ_ID, Status: 'Approved', RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, RequestType: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME },
         { ID: NON_CANON_REQ_ID, Status: 'Requested', RequestTypeID: '99999999-9999-4999-8999-999999999999', RequestType: 'General Agent Question' },
     ];
-    return {
+    const baseObj = {
         ProviderType: 'Database',
+        PlatformKey: dialect,
         Entities: ents,
+        Authorizations: [],
+        CurrentUser: undefined,
+        Roles: [],
+        ExecuteSQL: async () => [],
         EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
         EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+        QuoteIdentifier: (name: string) => (dialect === 'postgresql' ? `"${name}"` : `[${name}]`),
+        QuoteSchemaAndView: (schema: string, obj: string) =>
+            dialect === 'postgresql' ? `"${schema}"."${obj}"` : `[${schema}].[${obj}]`,
         GetEntityObject: async (entityName: string) => {
             if (entityName === 'MJ: Graph Concepts') {
                 const conceptObj = {
@@ -152,21 +164,21 @@ function makeProvider(proposalRows: Array<Record<string, unknown>> = []): IMetad
             const filter = String(params.ExtraFilter ?? '');
             if (params.EntityName === LEARNING_CYCLE_PROPOSALS_ENTITY) {
                 let rows = [...proposalRows];
-                const idMatch = /\[ID\] = '([^']+)'/.exec(filter);
+                const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
                 if (idMatch) {
                     rows = rows.filter((r) => String(r['ID']).toLowerCase() === idMatch[1].toLowerCase());
                 }
-                const hashMatch = /\[ClaimHash\] = '([^']+)'/.exec(filter);
+                const hashMatch = /(?:\[ClaimHash\]|"ClaimHash") = '([^']+)'/.exec(filter);
                 if (hashMatch) {
                     rows = rows.filter((r) => String(r['ClaimHash'] ?? '').toLowerCase() === hashMatch[1].toLowerCase());
                 }
-                if (filter.includes("[Status] = 'Rejected'")) {
+                if (filter.includes("[Status] = 'Rejected'") || filter.includes('"Status" = \'Rejected\'')) {
                     rows = rows.filter((r) => r['Status'] === 'Rejected');
                 }
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             }
             if (params.EntityName === AGENT_REQUESTS_ENTITY) {
-                const idMatch = /\[ID\] = '([^']+)'/.exec(filter);
+                const idMatch = /(?:\[ID\]|"ID") = '([^']+)'/.exec(filter);
                 const rows = idMatch
                     ? requestRows.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase())
                     : requestRows;
@@ -189,7 +201,11 @@ function makeProvider(proposalRows: Array<Record<string, unknown>> = []): IMetad
             }
             return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
         },
-    } as unknown as IMetadataProvider;
+    };
+    if (!options?.plainObjectWithoutDbBase) {
+        Object.setPrototypeOf(baseObj, DatabaseProviderBase.prototype);
+    }
+    return baseObj as unknown as IMetadataProvider;
 }
 
 describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 431)', () => {
@@ -400,6 +416,7 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
 
         class TestDialectProvider extends DatabaseProviderBase {
             public permQueryCount = 0;
+            public capturedFiltersByEntity: Array<{ entity: string; filter: string }> = [];
             private readonly _dialect: DatabasePlatform;
             public constructor(dialect: DatabasePlatform) {
                 super();
@@ -431,6 +448,9 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
             public override async RollbackTransaction(): Promise<void> {}
             public override async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
             public override async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.ExtraFilter) {
+                    this.capturedFiltersByEntity.push({ entity: params.EntityName ?? '', filter: params.ExtraFilter });
+                }
                 if (params.EntityName === 'MJ: Graph Permissions') {
                     this.permQueryCount++;
                     const rows = [{ ID: 'gp-1', GraphID: G1, UserID: reader.ID, RoleID: null, PermissionLevel: 'Read' }];
@@ -496,6 +516,15 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
         expect(postPg.TotalRowCount).toBe(2);
         // Critical Finding 505 check: 5 graphs * PreRunView + PostRunView + paged count probe -> EXACTLY 1 permission query total!
         expect(pgProv.permQueryCount).toBe(1);
+        // Finding 528: concept & edge ID IN filters on PostgreSQL use double-quoted "ID" via QuoteIdentifier (NO [ID] brackets!)
+        const pgConceptFilters = pgProv.capturedFiltersByEntity.filter((f) => f.entity === 'MJ: Graph Concepts').map((f) => f.filter);
+        const pgEdgeFilters = pgProv.capturedFiltersByEntity.filter((f) => f.entity === 'MJ: Graph Edges').map((f) => f.filter);
+        expect(pgConceptFilters.length).toBeGreaterThan(0);
+        expect(pgEdgeFilters.length).toBeGreaterThan(0);
+        for (const flt of [...pgConceptFilters, ...pgEdgeFilters]) {
+            expect(flt).toContain('"ID" IN (');
+            expect(flt).not.toContain('[ID]');
+        }
 
         // 2. SQL Server provider: bracket-quoted identifiers via DatabaseProviderBase.QuoteIdentifier
         const ssProv = new TestDialectProvider('sqlserver');
@@ -508,7 +537,7 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
         expect(ssProv.permQueryCount).toBe(1);
 
         // 3. Finding 507: plain provider without DatabaseProviderBase.QuoteIdentifier -> MUST fail closed with '1 = 0' (NO [col] fallback)!
-        const noDialectProv = makeProvider(proposalRows);
+        const noDialectProv = makeProvider(proposalRows, { plainObjectWithoutDbBase: true });
         vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(false);
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -641,6 +670,26 @@ describe('Canon Proposal & Context Item Read Security Hooks (Findings 417, 429, 
             expect(overflowOut.Success).toBe(false);
             expect(overflowOut.Results).toEqual([]);
             expect(overflowOut.ErrorMessage).toMatch(/maximum of 2 rows/i);
+
+            // 2b. Finding 526: provider capped below limit + 1 (1 row returned <= 2, BUT TotalRowCount = 10 > 1) -> FAILS CLOSED!
+            probeResponse = {
+                Success: true,
+                Results: [{ ID: 'ret-1', GraphConceptID: CONCEPT_ALLOWED }],
+                RowCount: 1,
+                TotalRowCount: 10,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const truncatedOut = await AIAgentContextItemPostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'ctx-1', EventType: 'Injected', GraphConceptID: CONCEPT_ALLOWED, GraphConcept: 'Public' }], RowCount: 1, TotalRowCount: 5, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                reader,
+                pgProv,
+            );
+            expect(truncatedOut.Success).toBe(false);
+            expect(truncatedOut.Results).toEqual([]);
+            expect(truncatedOut.ErrorMessage).toMatch(/truncated/i);
 
             // 3. Probe error (Success: false) -> FAILS CLOSED (Success: false, never silently returning 0!)
             probeResponse = {

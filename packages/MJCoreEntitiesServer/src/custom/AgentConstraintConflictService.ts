@@ -49,6 +49,10 @@ const AI_AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
 
+/** Fixed non-raw save warning attached when D62 constraint conflict evaluation fails (Finding 529). */
+export const D62_CONFLICT_EVALUATION_FAILED_WARNING =
+    'Could not evaluate organizational constraint conflicts during save; check server logs for details.';
+
 const MAX_ANCESTOR_HOPS = 6; // Matches MAX_AGENT_INHERITANCE_DEPTH + 1 guard against cycles
 
 /**
@@ -182,26 +186,53 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         return [];
     }
 
-    const notified: AgentConstraintConflict[] = [];
+    // Finding 530: deduplicate owner lookups & visibility checks across multiple contradicting instances owned by the same user.
+    const eligibleCandidates: AgentConstraintConflict[] = [];
+    const distinctOwnerIds: string[] = [];
+    const seenOwners = new UUIDSet();
     for (const conflict of candidates) {
         if (!conflict.OwnerUserID) {
             continue;
         }
+        if (constraint.Kind === 'AgentNote' && constraint.UserID && !UUIDsEqual(constraint.UserID, conflict.OwnerUserID)) {
+            continue;
+        }
+        eligibleCandidates.push(conflict);
+        if (!seenOwners.Has(conflict.OwnerUserID)) {
+            seenOwners.Add(conflict.OwnerUserID);
+            distinctOwnerIds.push(conflict.OwnerUserID);
+        }
+    }
+    if (eligibleCandidates.length === 0) {
+        return [];
+    }
+
+    const ownerUsersById = await resolveOwnerUsersForVisibilityBatch(distinctOwnerIds, provider);
+    const ownerVisibilityCache = new UUIDMap<boolean>();
+    for (const ownerId of distinctOwnerIds) {
+        const ownerUser = ownerUsersById.Get(ownerId);
+        const canSee = ownerUser
+            ? constraint.Kind === 'GraphConcept'
+                ? await canOwnerSeeGraphConcept(ownerUser, constraint.ID, provider)
+                : await canOwnerSeeAgentNote(ownerUser, constraint.ID, provider)
+            : false;
+        ownerVisibilityCache.Set(ownerId, canSee);
+    }
+
+    const notified: AgentConstraintConflict[] = [];
+    for (const conflict of eligibleCandidates) {
+        const ownerId = conflict.OwnerUserID;
+        if (!ownerId) {
+            continue;
+        }
+        const canSee = ownerVisibilityCache.Get(ownerId) === true;
         let conflictToNotify = conflict;
         if (constraint.Kind === 'GraphConcept') {
-            const canSee = await canOwnerSeeGraphConcept(conflict.OwnerUserID, constraint.ID, provider);
             if (!canSee) {
                 continue;
             }
-        } else if (constraint.Kind === 'AgentNote') {
-            // A user-scoped note only applies to that user's instances.
-            if (constraint.UserID && !UUIDsEqual(constraint.UserID, conflict.OwnerUserID)) {
-                continue;
-            }
-            const canReadNote = await canOwnerSeeAgentNote(conflict.OwnerUserID, constraint.ID, provider);
-            if (!canReadNote) {
-                conflictToNotify = RedactHiddenConstraintConflict(conflict);
-            }
+        } else if (constraint.Kind === 'AgentNote' && !canSee) {
+            conflictToNotify = RedactHiddenConstraintConflict(conflict);
         }
         try {
             await RaiseDeduplicatedInstanceConstraintConflictRequest(conflictToNotify, 'ConstraintChange', readUser, provider);
@@ -309,6 +340,8 @@ async function loadApprovedConstraintsForSaveCheck(
                 SkipBaseRowCheck: false,
             });
             for (const n of applicableNotes) {
+                const text = n.Note?.trim();
+                if (!text) continue;
                 const key = FormatVisibilityNodeKey(
                     { EntityName: AI_AGENT_NOTES_ENTITY, EntityID: noteEntity.ID, RecordID: n.ID },
                     provider,
@@ -320,7 +353,7 @@ async function loadApprovedConstraintsForSaveCheck(
                     Kind: 'AgentNote',
                     ID: n.ID,
                     Title: null,
-                    Text: n.Note!.trim(),
+                    Text: text,
                     AgentID: n.AgentID ?? null,
                     UserID: n.UserID ?? null,
                 });
@@ -425,28 +458,86 @@ async function loadApprovedConstraintsForSaveCheck(
     return { Constraints: constraints, ReadableNoteIds: readableNoteIds };
 }
 
-async function resolveOwnerUserForVisibility(
-    ownerUserId: string,
+async function resolveOwnerUsersForVisibilityBatch(
+    ownerUserIds: readonly string[],
     provider: IMetadataProvider,
-): Promise<UserInfo | undefined> {
-    const cached = UserCache.Instance?.Users?.find((u) => UUIDsEqual(u.ID, ownerUserId));
-    if (cached) {
-        return cached;
+): Promise<UUIDMap<UserInfo>> {
+    const resolved = new UUIDMap<UserInfo>();
+    const missingIds: string[] = [];
+    const cachedById = IndexByUUID(UserCache.Instance?.Users ?? []);
+    for (const ownerUserId of ownerUserIds) {
+        const cached = cachedById.Get(ownerUserId);
+        if (cached) {
+            resolved.Set(ownerUserId, cached);
+        } else {
+            missingIds.push(ownerUserId);
+        }
     }
-    return loadUserInfoForVisibility(ownerUserId, provider);
+    if (missingIds.length === 0 || !provider.EntityByName?.('MJ: Users')) {
+        return resolved;
+    }
+    const sysUser = await resolveSystemUser(provider);
+    if (!sysUser) {
+        return resolved;
+    }
+    const inList = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const rv = RunView.FromMetadataProvider(provider);
+    const [uRes, rRes] = await rv.RunViews(
+        [
+            {
+                EntityName: 'MJ: Users',
+                Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
+                ExtraFilter: `[ID] IN (${inList})`,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            {
+                EntityName: 'MJ: User Roles',
+                Fields: ['UserID', 'RoleID', 'Role'],
+                ExtraFilter: `[UserID] IN (${inList})`,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+        ],
+        sysUser,
+    );
+    if (!uRes?.Success) {
+        LogError(`AgentConstraintConflictService: failed batch-loading users for visibility check: ${uRes?.ErrorMessage || 'unknown error'}`);
+        return resolved;
+    }
+    if (!rRes?.Success) {
+        LogError(`AgentConstraintConflictService: failed batch-loading roles for visibility check: ${rRes?.ErrorMessage || 'unknown error'}`);
+        return resolved;
+    }
+    const rolesByUserId = new UUIDMap<Array<{ UserID: string; RoleID: string; Role: string }>>();
+    for (const r of (rRes.Results ?? []) as Array<{ UserID: string; RoleID: string; Role: string }>) {
+        const list = rolesByUserId.Get(r.UserID) ?? [];
+        list.push(r);
+        rolesByUserId.Set(r.UserID, list);
+    }
+    for (const uRow of (uRes.Results ?? []) as Array<{ ID: string; Name: string; Email: string; Type: string; IsActive: boolean }>) {
+        resolved.Set(
+            uRow.ID,
+            new UserInfo(provider, {
+                ID: uRow.ID,
+                Name: uRow.Name,
+                Email: uRow.Email,
+                Type: uRow.Type,
+                IsActive: uRow.IsActive,
+                UserRoles: rolesByUserId.Get(uRow.ID) ?? [],
+            }),
+        );
+    }
+    return resolved;
 }
 
 async function canOwnerSeeAgentNote(
-    ownerUserId: string,
+    ownerUser: UserInfo,
     noteId: string,
     provider: IMetadataProvider,
 ): Promise<boolean> {
     const noteEntity = provider.EntityByName?.(AI_AGENT_NOTES_ENTITY);
     if (!noteEntity) {
-        return false;
-    }
-    const ownerUser = await resolveOwnerUserForVisibility(ownerUserId, provider);
-    if (!ownerUser) {
         return false;
     }
     LoadCoreVisibilityRules();
@@ -466,16 +557,12 @@ async function canOwnerSeeAgentNote(
 }
 
 async function canOwnerSeeGraphConcept(
-    ownerUserId: string,
+    ownerUser: UserInfo,
     conceptId: string,
     provider: IMetadataProvider,
 ): Promise<boolean> {
     const conceptEntity = provider.EntityByName?.(GRAPH_CONCEPTS_ENTITY);
     if (!conceptEntity) {
-        return false;
-    }
-    const ownerUser = await resolveOwnerUserForVisibility(ownerUserId, provider);
-    if (!ownerUser) {
         return false;
     }
     LoadCoreVisibilityRules();
@@ -491,59 +578,6 @@ async function canOwnerSeeGraphConcept(
     });
     const key = FormatVisibilityNodeKey(ref, provider);
     return decisions.get(key)?.Outcome === 'Allowed';
-}
-
-async function loadUserInfoForVisibility(
-    userId: string,
-    provider: IMetadataProvider,
-): Promise<UserInfo | undefined> {
-    if (!provider.EntityByName?.('MJ: Users')) {
-        return undefined;
-    }
-    const sysUser = await resolveSystemUser(provider);
-    if (!sysUser) {
-        return undefined;
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    const [uRes, rRes] = await rv.RunViews(
-        [
-            {
-                EntityName: 'MJ: Users',
-                Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
-                ExtraFilter: `[ID] = '${EscapeSQLString(userId)}'`,
-                MaxRows: 1,
-                ResultType: 'simple',
-            },
-            {
-                EntityName: 'MJ: User Roles',
-                Fields: ['UserID', 'RoleID', 'Role'],
-                ExtraFilter: `[UserID] = '${EscapeSQLString(userId)}'`,
-                ResultType: 'simple',
-            },
-        ],
-        sysUser,
-    );
-    if (!uRes?.Success) {
-        LogError(`AgentConstraintConflictService: failed loading user '${userId}' for visibility check: ${uRes?.ErrorMessage || 'unknown error'}`);
-        return undefined;
-    }
-    if (!rRes?.Success) {
-        LogError(`AgentConstraintConflictService: failed loading roles for user '${userId}' for visibility check: ${rRes?.ErrorMessage || 'unknown error'}`);
-        return undefined;
-    }
-    const uRow = uRes.Results?.[0] as { ID: string; Name: string; Email: string; Type: string; IsActive: boolean } | undefined;
-    if (!uRow) {
-        return undefined;
-    }
-    const roles = (rRes.Results ?? []) as Array<{ UserID: string; RoleID: string; Role: string }>;
-    return new UserInfo(provider, {
-        ID: uRow.ID,
-        Name: uRow.Name,
-        Email: uRow.Email,
-        Type: uRow.Type,
-        IsActive: uRow.IsActive,
-        UserRoles: roles,
-    });
 }
 
 async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {

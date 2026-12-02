@@ -78,14 +78,12 @@ import {
 } from './canon/CanonGovernanceRequestHelpers';
 
 /** Statuses that indicate a human has responded */
-const RESPONDED_STATUSES = ['Approved', 'Rejected', 'Responded'];
-/** Terminal statuses in which an Owner or system user may delete a Canon governance request (Finding 519 / A41). */
+const RESPONDED_STATUSES: readonly MJAIAgentRequestEntity['Status'][] = ['Approved', 'Rejected', 'Responded'];
+/** Terminal statuses in which an Owner or system user may delete a Canon governance request (Findings 519 & 523 / A41). */
 const TERMINAL_CANON_REQUEST_STATUSES: ReadonlySet<MJAIAgentRequestEntity['Status']> = new Set([
-    'Approved',
+    ...RESPONDED_STATUSES,
     'Canceled',
     'Expired',
-    'Rejected',
-    'Responded',
 ]);
 /** A workflow request's question: written by the task-graph dispatcher that raises it, and by nothing else. */
 const WORKFLOW_QUESTION_FIELDS = ['Request', 'ResponseSchema'];
@@ -182,7 +180,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         if (this.GetFieldByName('RequestForUserID')?.Dirty && !ServerOperationScopeManager.Instance.IsInDirectClientCrud()) {
             refuse('RequestForUserID', "A workflow step's request is reassigned only by a person's own request.");
         }
-        const storedStatus = this.GetFieldByName('Status')?.OldValue as string | null | undefined;
+        const storedStatus = this.GetFieldByName('Status')?.OldValue as MJAIAgentRequestEntity['Status'] | null | undefined;
         if (storedStatus && RESPONDED_STATUSES.includes(storedStatus)) {
             for (const field of ANSWER_FIELDS) {
                 if (this.GetFieldByName(field)?.Dirty) {

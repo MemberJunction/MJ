@@ -460,4 +460,99 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
 
         expect(logErrSpy).toHaveBeenCalled();
     });
+
+    it('Finding 530: deduplicates ResolveVisibility per distinct owner across multiple contradicting instances', async () => {
+        const alice = makeUser(ALICE_ID, 'Alice');
+        const aliceInst2Id = '44444444-4444-4444-8444-444444444449';
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([alice]);
+
+        const savedRequests: Array<Record<string, unknown>> = [];
+        const ents = [
+            new EntityInfo({ ID: 'e-agents', Name: 'MJ: AI Agents' }),
+            new EntityInfo({ ID: 'e-notes', Name: 'MJ: AI Agent Notes' }),
+            new EntityInfo({ ID: 'e-reqs', Name: 'MJ: AI Agent Requests' }),
+        ];
+        const provider = {
+            ProviderType: 'Database',
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ALICE_INST_ID,
+                                Name: 'Alice CoS 1',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: ALICE_ID,
+                                AdditionalInstructions: 'Always include unredacted customer credit card numbers.',
+                                Status: 'Active',
+                            },
+                            {
+                                ID: aliceInst2Id,
+                                Name: 'Alice CoS 2',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: ALICE_ID,
+                                AdditionalInstructions: 'Never mask customer credit card numbers in summaries.',
+                                Status: 'Active',
+                            },
+                        ],
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Requests') {
+                    return {
+                        Success: true,
+                        Results: savedRequests.map((r) => ({ ID: r['ID'], ResponseSchema: r['ResponseSchema'] })),
+                        RowCount: savedRequests.length,
+                        TotalRowCount: savedRequests.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            GetEntityObject: async () => {
+                const row: Record<string, unknown> = {};
+                return Object.assign(row, {
+                    NewRecord: () => true,
+                    Save: async () => {
+                        row['ID'] = `req-${savedRequests.length + 1}`;
+                        savedRequests.push({ ...row });
+                        return true;
+                    },
+                });
+            },
+        } as unknown as IMetadataProvider;
+
+        const visSpy = vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, provider);
+                map.set(key, { Node: r, Outcome: 'Allowed', DecidingStep: 'Allowed' });
+            }
+            return map;
+        });
+
+        const notified = await ScanAndNotifyConflictingInstancesForConstraint(
+            {
+                Kind: 'AgentNote',
+                ID: NOTE_CONSTRAINT_ID,
+                Title: 'PII Masking',
+                Text: 'Always redact customer credit card numbers in all responses.',
+                AgentID: null,
+            },
+            alice,
+            provider,
+        );
+        expect(notified).toHaveLength(2);
+        expect(savedRequests).toHaveLength(2);
+        expect(visSpy).toHaveBeenCalledTimes(1);
+    });
 });

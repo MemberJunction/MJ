@@ -18,7 +18,10 @@ import {
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { CreateProtectedEntityReadHooks } from '../custom/ProtectedEntityReadHookHelper';
+import {
+    CreateProtectedEntityReadHooks,
+    PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV,
+} from '../custom/ProtectedEntityReadHookHelper';
 
 const ENTITY_NAME = 'MJ: AI Agent Learning Cycle Proposals';
 const CALLER_ID = '11111111-1111-4444-8444-000000000001';
@@ -294,6 +297,121 @@ describe('ProtectedEntityReadHookHelper (Findings 444 & 445)', () => {
             expect(completedParams).toEqual([preParams]);
         } finally {
             errSpy.mockRestore();
+        }
+    });
+
+    it('Finding 527: defaultComputeVisibleCount bounds probe with MaxRows = limit + 1 (no IgnoreMaxRows) and fails closed on cap overflow or provider truncation', async () => {
+        const caller = makeUser(CALLER_ID, 'Caller 527');
+        const entityInfo = makeEntityInfo();
+        const capturedProbes: RunViewParams[] = [];
+        let probeResponse: RunViewResult = {
+            Success: true,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        };
+
+        const provider = {
+            ProviderType: 'Database' as const,
+            Entities: [entityInfo],
+            EntityByName: (name: string) => (name.trim().toLowerCase() === ENTITY_NAME.toLowerCase() ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === entityInfo.ID ? entityInfo : undefined),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                capturedProbes.push(params);
+                return probeResponse;
+            },
+        } as unknown as IMetadataProvider;
+
+        const bundle = CreateProtectedEntityReadHooks({
+            EntityName: ENTITY_NAME,
+            LogTag: 'TestHook527',
+            RequiredFields: () => ['ID', 'Title'],
+            EvaluateRows: async (rows) => rows.map(() => ({ Action: 'Keep' as const })),
+        });
+
+        const prevEnv = process.env[PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV];
+        process.env[PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV] = '2';
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            // 1. Within cap (2 rows <= 2): passes MaxRows = 3 and does NOT set IgnoreMaxRows
+            capturedProbes.length = 0;
+            probeResponse = {
+                Success: true,
+                Results: [
+                    { ID: 'p-1', Title: 'Row 1' },
+                    { ID: 'p-2', Title: 'Row 2' },
+                ],
+                RowCount: 2,
+                TotalRowCount: 2,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const okOut = await bundle.PostRunViewHook(
+                { EntityName: ENTITY_NAME, ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                caller,
+                provider,
+            );
+            expect(okOut.Success).toBe(true);
+            expect(okOut.TotalRowCount).toBe(2);
+            expect(capturedProbes).toHaveLength(1);
+            expect(capturedProbes[0].MaxRows).toBe(3);
+            expect(capturedProbes[0].IgnoreMaxRows).toBeUndefined();
+
+            // 2. Cap overflow (3 > 2 rows returned) -> FAILS CLOSED
+            probeResponse = {
+                Success: true,
+                Results: [
+                    { ID: 'p-1', Title: 'Row 1' },
+                    { ID: 'p-2', Title: 'Row 2' },
+                    { ID: 'p-3', Title: 'Row 3' },
+                ],
+                RowCount: 3,
+                TotalRowCount: 3,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const overflowOut = await bundle.PostRunViewHook(
+                { EntityName: ENTITY_NAME, ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 3, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                caller,
+                provider,
+            );
+            expect(overflowOut.Success).toBe(false);
+            expect(overflowOut.Results).toEqual([]);
+            expect(overflowOut.ErrorMessage).toMatch(/maximum of 2 rows/i);
+
+            // 3. Provider truncated below limit (1 row returned, TotalRowCount = 25) -> FAILS CLOSED
+            probeResponse = {
+                Success: true,
+                Results: [{ ID: 'p-1', Title: 'Row 1' }],
+                RowCount: 1,
+                TotalRowCount: 25,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            const truncatedOut = await bundle.PostRunViewHook(
+                { EntityName: ENTITY_NAME, ResultType: 'count_only' },
+                { Success: true, Results: [], RowCount: 0, TotalRowCount: 25, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                caller,
+                provider,
+            );
+            expect(truncatedOut.Success).toBe(false);
+            expect(truncatedOut.Results).toEqual([]);
+            expect(truncatedOut.ErrorMessage).toMatch(/truncated/i);
+        } finally {
+            errSpy.mockRestore();
+            if (prevEnv === undefined) {
+                delete process.env[PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV];
+            } else {
+                process.env[PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV] = prevEnv;
+            }
         }
     });
 });

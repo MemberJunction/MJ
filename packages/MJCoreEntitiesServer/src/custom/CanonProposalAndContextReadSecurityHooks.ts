@@ -184,7 +184,7 @@ async function lookupConceptsGraphIds(
     const params: RunViewParams = {
         EntityName: GRAPH_CONCEPTS_ENTITY,
         Fields: ['ID', 'GraphID', 'Status'],
-        ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
     };
@@ -216,7 +216,7 @@ async function lookupEdgesMeta(
     const params: RunViewParams = {
         EntityName: GRAPH_EDGES_ENTITY,
         Fields: ['ID', 'GraphID', 'Status', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
-        ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
     };
@@ -844,7 +844,7 @@ const proposalSourceHooks = CreateProtectedEntityReadHooks({
             const pParams: RunViewParams = {
                 EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
                 Fields: [...PROPOSAL_REQUIRED_FIELDS],
-                ExtraFilter: `[ID] IN (${parentProposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                ExtraFilter: `${quoteColForProvider(provider, 'ID')} IN (${parentProposalIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
             };
@@ -1075,7 +1075,7 @@ export class MJAIAgentLearningCycleProposalSourceEntityServer extends MJAIAgentL
         const pParams: RunViewParams = {
             EntityName: LEARNING_CYCLE_PROPOSALS_ENTITY,
             Fields: ['ID', 'Status', 'ApprovalRequestID'],
-            ExtraFilter: `[ID] = '${EscapeSQLString(effectiveProposalId)}'`,
+            ExtraFilter: `${quoteColForProvider(provider, 'ID')} = '${EscapeSQLString(effectiveProposalId)}'`,
             MaxRows: 1,
             ResultType: 'simple',
         };
@@ -1175,9 +1175,10 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
             );
         }
         const retrievedRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
-        if (retrievedRows.length > maxProbeRows) {
+        const probeTotalRowCount = typeof probeRes.TotalRowCount === 'number' ? probeRes.TotalRowCount : retrievedRows.length;
+        if (retrievedRows.length > maxProbeRows || probeTotalRowCount > retrievedRows.length) {
             throw new Error(
-                `AIAgentContextItemReadSecurityHook: Retrieved-only visible-count probe exceeded maximum of ${maxProbeRows} rows; narrow query filters to compute TotalRowCount.`,
+                `AIAgentContextItemReadSecurityHook: Retrieved-only visible-count probe exceeded maximum of ${maxProbeRows} rows or was truncated (${retrievedRows.length} returned of ${probeTotalRowCount} total); narrow query filters to compute TotalRowCount.`,
             );
         }
         if (retrievedRows.length === 0) {

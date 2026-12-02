@@ -102,6 +102,38 @@ interface PermRow {
     PermissionLevel: MJGraphPermissionEntity['PermissionLevel'];
 }
 
+function attachDatabaseProviderBase<T extends object>(obj: T, dialect: 'sqlserver' | 'postgresql' = 'sqlserver'): T {
+    Object.setPrototypeOf(obj, DatabaseProviderBase.prototype);
+    const quote = (name: string): string => (dialect === 'postgresql' ? `"${name}"` : `[${name}]`);
+    const defineIfMissing = (key: string, value: unknown): void => {
+        if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+            Object.defineProperty(obj, key, { value, configurable: true, writable: true });
+        }
+    };
+    Object.defineProperty(obj, 'QuoteIdentifier', {
+        value: quote,
+        configurable: true,
+        writable: true,
+    });
+    defineIfMissing('QuoteSchemaAndView', (schema: string, view: string) => `${quote(schema)}.${quote(view)}`);
+    defineIfMissing('Authorizations', []);
+    defineIfMissing('AuditLogTypes', []);
+    defineIfMissing('CurrentUser', undefined);
+    defineIfMissing('Roles', []);
+    defineIfMissing('ExecuteSQL', async () => []);
+    defineIfMissing('BeginTransaction', async () => {});
+    defineIfMissing('CommitTransaction', async () => {});
+    defineIfMissing('RollbackTransaction', async () => {});
+    defineIfMissing('_metadata', {
+        AllEntities: [],
+        AllAuditLogTypes: [],
+        AllAuthorizations: [],
+        AllRoles: [],
+        CurrentUser: undefined,
+    });
+    return obj;
+}
+
 function makeProvider(
     permRows: PermRow[],
     liveLinksByRecordId: Map<string, string> = new Map(),
@@ -142,11 +174,15 @@ function makeProvider(
                     }
                     return true;
                 });
+                const resultsOut =
+                    params.ResultType === 'entity_object'
+                        ? matched.map((r) => ({ ...r, Delete: async () => true }))
+                        : matched;
                 return {
                     Success: true,
-                    Results: matched,
-                    RowCount: matched.length,
-                    TotalRowCount: matched.length,
+                    Results: resultsOut,
+                    RowCount: resultsOut.length,
+                    TotalRowCount: resultsOut.length,
                     ExecutionTime: 0,
                     ErrorMessage: '',
                     UserViewRunID: '',
@@ -190,7 +226,7 @@ function makeProvider(
             providerObj as unknown as IMetadataProvider,
         ),
     ];
-    return providerObj as unknown as IMetadataProvider;
+    return attachDatabaseProviderBase(providerObj) as unknown as IMetadataProvider;
 }
 
 describe('Per-graph Approve and Use write guards (D3 / 5b / Frozen Test #6)', () => {
@@ -711,7 +747,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
     });
 
     it('Finding 373: failing MJ: Graph Permissions read fails closed in Approve, Use, Link write, and Record Changes hooks', async () => {
-        const failingProvider: IMetadataProvider = Object.assign({}, realProvider, {
+        const failingProvider: IMetadataProvider = attachDatabaseProviderBase(Object.assign({}, realProvider, {
             RunView: async (params: RunViewParams): Promise<RunViewResult> => {
                 if (params.EntityName === 'MJ: Graph Permissions') {
                     return {
@@ -726,7 +762,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 }
                 return (realProvider as unknown as { RunView: (p: RunViewParams) => Promise<RunViewResult> }).RunView(params);
             },
-        });
+        }));
         Object.assign(failingProvider, {
             RunViews: async (ps: RunViewParams[]) =>
                 Promise.all(ps.map((p) => (failingProvider as unknown as { RunView: (x: RunViewParams) => Promise<RunViewResult> }).RunView(p))),
@@ -787,7 +823,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         ];
         const byId = new Map(ents.map((e) => [e.ID.toLowerCase(), e]));
         const byName = new Map(ents.map((e) => [e.Name.toLowerCase(), e]));
-        const conceptProv = {
+        const conceptProv = attachDatabaseProviderBase({
             ProviderType: 'Database' as const,
             Entities: ents,
             Authorizations: [],
@@ -824,7 +860,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => conceptProv.RunView(p))),
-        } as unknown as IMetadataProvider;
+        }) as unknown as IMetadataProvider;
 
         const frozenRows = Object.freeze([
             Object.freeze({
@@ -1195,7 +1231,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             makeEnt(ENT_ITEMS, 'MJ: Content Items'),
             makeEnt('10000000-0000-4000-8000-0000000000e3', 'MJ: Graph Types'),
         ];
-        const edgeProv = {
+        const edgeProv = attachDatabaseProviderBase({
             ProviderType: 'Database',
             Entities: extraEntities,
             Authorizations: [],
@@ -1231,7 +1267,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => edgeProv.RunView(p))),
-        } as unknown as IMetadataProvider;
+        }) as unknown as IMetadataProvider;
 
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
@@ -1336,7 +1372,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 Roles: [{ RoleID: ROLE_DEV, Type: 'Allow' }],
             },
         ];
-        const prov = {
+        const prov = attachDatabaseProviderBase({
             ProviderType: 'Database',
             Entities: ents,
             Authorizations: auths,
@@ -1376,7 +1412,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => prov.RunView(p))),
-        } as unknown as IMetadataProvider;
+        }) as unknown as IMetadataProvider;
 
         const inputRows = [
             // Finding 400: Developer with global Graph: Approve Edges MUST get 0 rows for Hidden concept
@@ -1548,7 +1584,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         ];
 
         const rcRunViewCalls: Array<{ params: RunViewParams; user: UserInfo | undefined }> = [];
-        const prov = {
+        const prov = attachDatabaseProviderBase({
             ProviderType: 'Database',
             Entities: ents,
             Authorizations: [],
@@ -1599,7 +1635,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             RunViews: async (ps: RunViewParams[], callUser?: UserInfo) => Promise.all(ps.map((p) => prov.RunView(p, callUser))),
-        } as unknown as IMetadataProvider;
+        }) as unknown as IMetadataProvider;
 
         // Hostile Example 1: spoofed EntityID ('<non-graph entity id>' AS EntityID) targeting Graph Concepts
         rcRunViewCalls.length = 0;
@@ -1776,7 +1812,8 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         expect(validMixedRes.Rows.map((r) => r['id'])).toEqual([RC_USER_1, RC_LINK_ALLOWED]);
         expect(validMixedRes.Rows[0]['fullrecordjson']).toBe(JSON.stringify({ Name: 'Alice' }));
 
-        // Finding 498: chunked re-read splits > RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE unique UUIDs into bounded RunView chunks
+        // Findings 498, 527 & 528: chunked re-read splits > RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE unique UUIDs into
+        // bounded chunks dispatched in ONE batched RunViews call using QuoteIdentifier (verified on PostgreSQL!).
         const totalChunkRows = RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE * 2 + 25;
         const bulkStored = new Map<string, Record<string, unknown>>();
         const bulkProjected: Array<Record<string, unknown>> = [];
@@ -1792,25 +1829,37 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             bulkProjected.push({ ID: id, FullRecordJSON: '{"Tampered":true}', ExtraAlias: 'must-be-nulled' });
         }
         const chunkCalls: number[] = [];
-        const bulkProv = {
-            ...prov,
-            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
-                const matches = Array.from(String(params.ExtraFilter ?? '').matchAll(/'([0-9a-f-]{36})'/gi));
-                chunkCalls.push(matches.length);
-                const rowsOut = matches
-                    .map((m) => bulkStored.get(m[1].toLowerCase()))
-                    .filter((r): r is Record<string, unknown> => Boolean(r));
-                return {
-                    Success: true,
-                    Results: rowsOut,
-                    RowCount: rowsOut.length,
-                    TotalRowCount: rowsOut.length,
-                    ExecutionTime: 0,
-                    ErrorMessage: '',
-                    UserViewRunID: '',
-                };
+        const capturedBulkFilters: string[] = [];
+        let runViewsBatchCount = 0;
+        const handleBulkRunView = async (params: RunViewParams): Promise<RunViewResult> => {
+            const filter = String(params.ExtraFilter ?? '');
+            capturedBulkFilters.push(filter);
+            const matches = Array.from(filter.matchAll(/'([0-9a-f-]{36})'/gi));
+            chunkCalls.push(matches.length);
+            const rowsOut = matches
+                .map((m) => bulkStored.get(m[1].toLowerCase()))
+                .filter((r): r is Record<string, unknown> => Boolean(r));
+            return {
+                Success: true,
+                Results: rowsOut,
+                RowCount: rowsOut.length,
+                TotalRowCount: rowsOut.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        };
+        const bulkProv = attachDatabaseProviderBase(
+            {
+                ...prov,
+                RunView: handleBulkRunView,
+                RunViews: async (ps: RunViewParams[]): Promise<RunViewResult[]> => {
+                    runViewsBatchCount++;
+                    return Promise.all(ps.map((p) => handleBulkRunView(p)));
+                },
             },
-        } as unknown as IMetadataProvider;
+            'postgresql',
+        ) as unknown as IMetadataProvider;
 
         const chunkedRes = await EvaluateGraphRecordChangeQueryRows(
             bulkProjected,
@@ -1819,7 +1868,12 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             bulkProv,
         );
         expect(chunkedRes.Allowed).toBe(true);
+        expect(runViewsBatchCount).toBe(1);
         expect(chunkCalls).toEqual([RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE, RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE, 25]);
+        for (const flt of capturedBulkFilters) {
+            expect(flt).toContain('"ID" IN (');
+            expect(flt).not.toContain('[ID]');
+        }
         expect(chunkedRes.Rows).toHaveLength(totalChunkRows);
         expect(chunkedRes.Rows[0]['FullRecordJSON']).toBe(JSON.stringify({ Name: 'User 0' }));
         expect(chunkedRes.Rows[0]['ExtraAlias']).toBeNull();
@@ -1868,7 +1922,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
             makeEnt(ENT_ITEMS, 'MJ: Content Items'),
             makeEnt('10000000-0000-4000-8000-000000000449', 'MJ: Graph Types'),
         ];
-        const prov = {
+        const prov = attachDatabaseProviderBase({
             ProviderType: 'Database',
             Entities: ents,
             Authorizations: [],
@@ -1917,7 +1971,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                 return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => prov.RunView(p))),
-        } as unknown as IMetadataProvider;
+        }) as unknown as IMetadataProvider;
 
         // 1. Narrow Fields read MUST inject ChangedAt in PreRunView and strip it back out in PostRunView.
         const narrowParams: RunViewParams = {

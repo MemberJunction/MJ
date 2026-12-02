@@ -62,7 +62,24 @@ class RecordingEdge {
     public Attributes: string | null = null;
     public LatestResult = { CompleteMessage: '' };
 
-    public constructor(private readonly user: UserInfo, private readonly saves: SaveRecord[], private readonly idSeq: { n: number }) {}
+    public constructor(
+        private readonly user: UserInfo,
+        private readonly saves: SaveRecord[],
+        private readonly idSeq: { n: number },
+        private readonly persistedEdges?: Map<string, { ID: string; GraphID: string; Status: string }>,
+    ) {}
+
+    public async InnerLoad(key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }): Promise<boolean> {
+        const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+        const found = this.persistedEdges?.get(id);
+        if (!found) {
+            return false;
+        }
+        this.ID = found.ID;
+        this.GraphID = found.GraphID;
+        this.Status = found.Status;
+        return true;
+    }
 
     public NewRecord(): boolean {
         this.ID = `9C1E2F00-0000-4000-8000-${String(++this.idSeq.n).padStart(12, '0')}`;
@@ -76,6 +93,9 @@ class RecordingEdge {
             'MJ: Graph Edges',
             this.user,
         );
+        if (this.ID && this.persistedEdges) {
+            this.persistedEdges.set(this.ID, { ID: this.ID, GraphID: this.GraphID, Status: this.Status });
+        }
         this.saves.push({
             Origin: this.Origin,
             Status: this.Status,
@@ -149,6 +169,7 @@ function makeProvider(
     options?: { includeLedgerEntity?: boolean; captures?: LedgerCaptures },
 ): IMetadataProvider {
     const idSeq = { n: 100 };
+    const persistedEdges = new Map<string, { ID: string; GraphID: string; Status: string }>();
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
@@ -179,7 +200,23 @@ function makeProvider(
             if (entityName === PROPOSAL_LEDGER_ENTITY || entityName === PROPOSAL_SOURCE_ENTITY || entityName === 'MJ: AI Agent Requests') {
                 return makeLedgerRecord(entityName, idSeq, options?.captures) as unknown as MJGraphEdgeEntity;
             }
-            return new RecordingEdge(user, saves, idSeq) as unknown as MJGraphEdgeEntity;
+            if (entityName === 'MJ: Graph Concepts') {
+                const conceptObj: Record<string, unknown> = {
+                    ID: '',
+                    GraphID: GRAPH_ID,
+                    Status: 'Approved',
+                    InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                        const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                        if (!id) return false;
+                        conceptObj.ID = id;
+                        conceptObj.GraphID = GRAPH_ID;
+                        conceptObj.Status = 'Approved';
+                        return true;
+                    },
+                };
+                return conceptObj as unknown as MJGraphEdgeEntity;
+            }
+            return new RecordingEdge(user, saves, idSeq, persistedEdges) as unknown as MJGraphEdgeEntity;
         },
     };
     return provider as unknown as IMetadataProvider;
@@ -404,7 +441,7 @@ class RecordingConcept {
     public constructor(
         private readonly user: UserInfo,
         private readonly saves: ConceptSaveRecord[],
-        private readonly existingById: ReadonlyMap<string, ExistingConceptRow>,
+        private readonly existingById: Map<string, ExistingConceptRow>,
     ) {}
 
     public async InnerLoad(key: { GetValueByIndex(idx: number): unknown }): Promise<boolean> {
@@ -427,6 +464,13 @@ class RecordingConcept {
 
     public async Save(): Promise<boolean> {
         await Promise.resolve();
+        if (this.ID) {
+            this.existingById.set(this.ID, {
+                Name: this.Name,
+                Status: this.Status,
+                GraphID: this.GraphID || GRAPH_ID,
+            });
+        }
         this.saves.push({
             Name: this.Name,
             Status: this.Status,
@@ -450,6 +494,8 @@ function makeConceptProvider(
     },
 ): IMetadataProvider {
     const idSeq = { n: 200 };
+    const persistedConcepts = new Map<string, ExistingConceptRow>(existingById);
+    const persistedEdges = new Map<string, { ID: string; GraphID: string; Status: string }>();
     const entities = [
         { ID: ENTITY_IDS.Concepts, Name: 'MJ: Graph Concepts' },
         { ID: ENTITY_IDS.Items, Name: 'MJ: Content Items' },
@@ -499,7 +545,7 @@ function makeConceptProvider(
                 return makeLedgerRecord(entityName, idSeq, options?.captures) as unknown as MJGraphConceptEntity;
             }
             if (entityName === 'MJ: Graph Edges') {
-                const edgeRec = new RecordingEdge(user, options?.edgeSaves ?? [], idSeq);
+                const edgeRec = new RecordingEdge(user, options?.edgeSaves ?? [], idSeq, persistedEdges);
                 if (options?.failSourcedFromEdge) {
                     edgeRec.Save = async () => {
                         edgeRec.LatestResult = { CompleteMessage: 'Source chunk unreadable' };
@@ -508,7 +554,7 @@ function makeConceptProvider(
                 }
                 return edgeRec as unknown as MJGraphConceptEntity;
             }
-            return new RecordingConcept(user, saves, existingById) as unknown as MJGraphConceptEntity;
+            return new RecordingConcept(user, saves, persistedConcepts) as unknown as MJGraphConceptEntity;
         },
     };
     if (options?.txEvents) {
@@ -596,6 +642,7 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
     it('binds a new concept only to the parent ID it is given, never to a graph concept found by name (finding 104)', async () => {
         const saves: ConceptSaveRecord[] = [];
         const created: RecordingConcept[] = [];
+        const persisted = new Map<string, ExistingConceptRow>();
         const hiddenID = '9C1E2F00-0000-4000-8000-0000000000B1';
         const parentID = '9C1E2F00-0000-4000-8000-0000000000B2';
         const provider = makeConceptProvider(saves);
@@ -608,8 +655,12 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
                     : baseRunView(params),
             GetEntityObject: async (entityName: string, user: UserInfo): Promise<MJGraphConceptEntity> => {
                 if (entityName === 'MJ: Graph Concepts') {
-                    const concept = new RecordingConcept(user, saves, new Map());
-                    created.push(concept);
+                    const concept = new RecordingConcept(user, saves, persisted);
+                    const origNewRecord = concept.NewRecord.bind(concept);
+                    concept.NewRecord = () => {
+                        created.push(concept);
+                        return origNewRecord();
+                    };
                     return concept as unknown as MJGraphConceptEntity;
                 }
                 return baseGetEntityObject(entityName, user);

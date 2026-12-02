@@ -17,6 +17,7 @@
 import {
     AttachServerSecurityPredicate,
     BaseEntity,
+    DatabaseProviderBase,
     GetDataHooks,
     GetServerSecurityPredicates,
     IMetadataProvider,
@@ -117,6 +118,46 @@ export interface ProtectedEntityReadHookConfig {
      * caches keyed by `RunViewParams` never leak across reused params objects.
      */
     readonly OnRequestComplete?: (params: RunViewParams) => void;
+    /**
+     * Finding 527: optional per-entity ceiling on rows scanned by `defaultComputeVisibleCount`.
+     * Defaults to {@link ResolveProtectedEntityProbeMaxRows} (`5000` or `MJ_PROTECTED_ENTITY_PROBE_MAX_ROWS`).
+     */
+    readonly ProbeMaxRows?: number;
+}
+
+/**
+ * Default maximum number of rows scanned by `defaultComputeVisibleCount` on `count_only` or
+ * paged queries (Finding 527). Overridable via `MJ_PROTECTED_ENTITY_PROBE_MAX_ROWS`.
+ */
+export const PROTECTED_ENTITY_PROBE_MAX_ROWS = 5000;
+export const PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV = 'MJ_PROTECTED_ENTITY_PROBE_MAX_ROWS';
+
+export function ResolveProtectedEntityProbeMaxRows(): number {
+    const raw = process.env[PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        const parsed = Number.parseInt(raw.trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+            return parsed;
+        }
+        LogError(
+            `ProtectedEntityReadHookHelper: invalid ${PROTECTED_ENTITY_PROBE_MAX_ROWS_ENV} value '${raw}'; falling back to default ${PROTECTED_ENTITY_PROBE_MAX_ROWS}.`,
+        );
+    }
+    return PROTECTED_ENTITY_PROBE_MAX_ROWS;
+}
+
+/**
+ * Findings 507 & 528: quotes a SQL column identifier using the provider's typed
+ * `DatabaseProviderBase.QuoteIdentifier`. Never falls back to SQL Server brackets `[col]` and uses
+ * no structural cast; throws to fail closed if the provider does not inherit `DatabaseProviderBase`.
+ */
+export function QuoteSqlColumnForProvider(provider: IMetadataProvider, columnName: string): string {
+    if (provider instanceof DatabaseProviderBase) {
+        return provider.QuoteIdentifier(columnName);
+    }
+    throw new Error(
+        `ProtectedEntityReadHookHelper: provider lacks typed DatabaseProviderBase.QuoteIdentifier; cannot safely quote column '${columnName}'.`,
+    );
 }
 
 /** Returned hooks and helpers created by {@link CreateProtectedEntityReadHooks}. */
@@ -294,8 +335,13 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         provider: IMetadataProvider,
     ): Promise<number> => {
         const probeFields = config.ProbeFields ? config.ProbeFields(params) : config.RequiredFields(params);
-        // Finding 444: run the count probe as contextUser (NOT systemUser) so SQL RLS and caller
-        // role/API-key row filters remain enforced on Proposals, Context Items, and all protected entities.
+        const maxProbeRows =
+            typeof config.ProbeMaxRows === 'number' && Number.isFinite(config.ProbeMaxRows) && config.ProbeMaxRows > 0
+                ? config.ProbeMaxRows
+                : ResolveProtectedEntityProbeMaxRows();
+        // Findings 444 & 527: run the count probe as contextUser (NOT systemUser) so SQL RLS and caller
+        // role/API-key row filters remain enforced, bounded to `maxProbeRows + 1` so oversized probes
+        // fail closed instead of scanning unbounded result sets.
         // Adding probeParams to internalParams prevents our own PreRunView/PostRunView hooks from re-entering.
         let probeParams: RunViewParams = {
             EntityName: config.EntityName,
@@ -306,7 +352,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             ViewEntity: params.ViewEntity,
             Fields: [...probeFields],
             ResultType: 'simple',
-            IgnoreMaxRows: true,
+            MaxRows: maxProbeRows + 1,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);
@@ -317,6 +363,12 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             throw new Error(`${config.LogTag}: visible-count probe failed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
         }
         const probeRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
+        const probeTotalRowCount = typeof probeRes.TotalRowCount === 'number' ? probeRes.TotalRowCount : probeRows.length;
+        if (probeRows.length > maxProbeRows || probeTotalRowCount > probeRows.length) {
+            throw new Error(
+                `${config.LogTag}: visible-count probe exceeded maximum of ${maxProbeRows} rows or was truncated (${probeRows.length} returned of ${probeTotalRowCount} total); narrow query filters to compute TotalRowCount.`,
+            );
+        }
         if (probeRows.length === 0) {
             return 0;
         }

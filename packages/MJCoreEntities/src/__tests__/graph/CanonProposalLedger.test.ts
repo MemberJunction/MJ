@@ -11,6 +11,10 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    CANON_AUDIT_REQUEST_TYPE_ID,
+    CANON_AUDIT_REQUEST_TYPE_NAME,
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
@@ -22,12 +26,15 @@ import {
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
     PROPOSAL_LEDGER_ENTITY,
     RaiseCanonSourceRetractionReview,
     RaiseCanonSourceRetractionReviews,
     RecordCanonProposal,
+    WithdrawCanonGovernanceRequest,
+    WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import {
     SettleCanonProposal,
@@ -132,6 +139,7 @@ function makeInMemoryProvider(opts?: {
     let ledgerRunViewCount = 0;
     let lastSettlementFrameTargetId: string | undefined;
     let lastBindFrameToken: string | undefined;
+    const withdrawFrameTargetIds: Array<{ entity: string; targetRecordId?: string }> = [];
     let txCommits = 0;
     let txRollbacks = 0;
     let txDepth = 0;
@@ -208,6 +216,22 @@ function makeInMemoryProvider(opts?: {
                     if (bindFrame) {
                         lastBindFrameToken = bindFrame.operationToken;
                     }
+                    const withdrawFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                        PROPOSAL_LEDGER_ENTITY,
+                    );
+                    if (withdrawFrame) {
+                        withdrawFrameTargetIds.push({ entity: PROPOSAL_LEDGER_ENTITY, targetRecordId: withdrawFrame.targetRecordId });
+                    }
+                }
+                if (prefix === 'request') {
+                    const withdrawReqFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                        'MJ: AI Agent Requests',
+                    );
+                    if (withdrawReqFrame) {
+                        withdrawFrameTargetIds.push({ entity: 'MJ: AI Agent Requests', targetRecordId: withdrawReqFrame.targetRecordId });
+                    }
                 }
                 if (!rec.ID) {
                     rec.ID = `${prefix}-${seq++}`;
@@ -246,6 +270,12 @@ function makeInMemoryProvider(opts?: {
     const seedSkill = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
         const rec = createRecord(skills, 'skill', { ID: id, ...fields });
         skills.set(id, rec);
+        return rec;
+    };
+
+    const seedRequest = (id: string, fields: Record<string, string | number | boolean | Date | null>) => {
+        const rec = createRecord(requests, 'request', { ID: id, ...fields });
+        requests.set(id, rec);
         return rec;
     };
 
@@ -404,12 +434,17 @@ function makeInMemoryProvider(opts?: {
         seedChunk,
         seedNote,
         seedSkill,
+        seedRequest,
         getLedgerRunViewCount: () => ledgerRunViewCount,
         resetLedgerRunViewCount: () => {
             ledgerRunViewCount = 0;
         },
         getLastSettlementFrameTargetId: () => lastSettlementFrameTargetId,
         getLastBindFrameToken: () => lastBindFrameToken,
+        getWithdrawFrameTargetIds: () => [...withdrawFrameTargetIds],
+        clearWithdrawFrameTargetIds: () => {
+            withdrawFrameTargetIds.length = 0;
+        },
         getTxCounts: () => ({ commits: txCommits, rollbacks: txRollbacks }),
         setFailNextConceptSave: (v: boolean) => {
             failNextConceptSave = v;
@@ -1760,5 +1795,180 @@ describe('LearningCycleProposalMaterializer', () => {
         );
         expect(observedDuringSave).toEqual([createdReq.ID]);
         expect(GetActiveLedgerCreatedApprovalRequestID()).toBeNull();
+    });
+
+    it('Finding 522: WithdrawCanonProposal authorizes proposer/Approve/Owner, refuses others, returns false on terminal proposals, and rolls back open proposal + cancels linked request atomically', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Withdraw Concept', Status: 'Proposed', Description: 'Desc' });
+
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Withdraw Target Proposal',
+                Claim: 'Claim to withdraw',
+                Rationale: 'Test',
+                ProblemKey: 'canon:withdraw-1',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Create Canon Concept', GraphID: GRAPH_ID, ConceptID: CONCEPT_ID }),
+                },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+
+        // Unauthorized user (USE_ONLY_USER: not Owner, not proposer, no Approve) -> REFUSED!
+        await expect(
+            WithdrawCanonProposal(recorded.ProposalID, USE_ONLY_USER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw proposal/i);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Awaiting Approval');
+        expect(env.requests.get(recorded.ApprovalRequestID!)!.Status).toBe('Requested');
+
+        // Original proposer withdraws -> proposal becomes 'Rolled Back' AND linked request becomes 'Canceled' in ONE tx!
+        env.clearWithdrawFrameTargetIds();
+        const txBefore = env.getTxCounts().commits;
+        const withdrew = await WithdrawCanonProposal(recorded.ProposalID, PROPOSER_USER, env.provider);
+        expect(withdrew).toBe(true);
+        expect(env.getTxCounts().commits).toBe(txBefore + 1);
+        expect(env.proposals.get(recorded.ProposalID)!.Status).toBe('Rolled Back');
+        expect(env.requests.get(recorded.ApprovalRequestID!)!.Status).toBe('Canceled');
+        expect(env.getWithdrawFrameTargetIds()).toEqual([
+            { entity: PROPOSAL_LEDGER_ENTITY, targetRecordId: recorded.ProposalID },
+            { entity: 'MJ: AI Agent Requests', targetRecordId: recorded.ApprovalRequestID! },
+        ]);
+
+        // Second withdraw on already-terminal ('Rolled Back') proposal -> returns false idempotently
+        expect(await WithdrawCanonProposal(recorded.ProposalID, PROPOSER_USER, env.provider)).toBe(false);
+
+        // Graph Approve steward can withdraw another user's open Draft proposal
+        const draftProp = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Draft Withdraw By Steward',
+                Claim: 'Draft withdraw claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:withdraw-draft',
+                InitialStatus: 'Draft',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(await WithdrawCanonProposal(draftProp.ProposalID, APPROVE_STEWARD, env.provider)).toBe(true);
+        expect(env.proposals.get(draftProp.ProposalID)!.Status).toBe('Rolled Back');
+
+        // Already-Applied proposal returns false
+        const appliedProp = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Applied Not Withdrawable',
+                Claim: 'Applied claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:withdraw-applied',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await asHuman(() => SettleCanonProposal(appliedProp.Proposal, 'Approved', APPROVE_STEWARD, env.provider));
+        expect(await WithdrawCanonProposal(appliedProp.ProposalID, OWNER_STEWARD, env.provider)).toBe(false);
+        expect(env.proposals.get(appliedProp.ProposalID)!.Status).toBe('Applied');
+
+        // Refuses non-transactable provider
+        const nonTxEnv = makeInMemoryProvider({ supportsTransactions: false });
+        await expect(
+            WithdrawCanonProposal(recorded.ProposalID, OWNER_STEWARD, nonTxEnv.provider),
+        ).rejects.toThrow(/without an entity-transaction-capable provider/i);
+    });
+
+    it('Finding 522: WithdrawCanonGovernanceRequest cancels standalone Canon governance requests, authorizes Owner/assignee, refuses linked open-proposal requests and non-standalone types', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Gov Req Concept', Status: 'Proposed', Description: 'Desc' });
+
+        // 1. Open proposal with linked review request -> WithdrawCanonGovernanceRequest MUST refuse and point to WithdrawCanonProposal
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Linked Proposal Req',
+                Claim: 'Linked claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:gov-linked',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Create Canon Concept', GraphID: GRAPH_ID, ConceptID: CONCEPT_ID }),
+                },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            WithdrawCanonGovernanceRequest(recorded.ApprovalRequestID!, OWNER_STEWARD, env.provider),
+        ).rejects.toThrow(/WithdrawCanonProposal/);
+        expect(env.requests.get(recorded.ApprovalRequestID!)!.Status).toBe('Requested');
+
+        // 2. Standalone Canon Judged Precision Audit request: unauthorized user refused; Owner cancels; second call returns false
+        const AUDIT_REQ_ID = 'aaaa1111-1111-4111-8111-111111111111';
+        env.seedRequest(AUDIT_REQ_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
+            RequestType: CANON_AUDIT_REQUEST_TYPE_NAME,
+            RequestForUserID: null,
+            Status: 'Requested',
+        });
+        await expect(
+            WithdrawCanonGovernanceRequest(AUDIT_REQ_ID, PROPOSER_USER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+        expect(env.requests.get(AUDIT_REQ_ID)!.Status).toBe('Requested');
+
+        env.clearWithdrawFrameTargetIds();
+        expect(await WithdrawCanonGovernanceRequest(AUDIT_REQ_ID, OWNER_STEWARD, env.provider)).toBe(true);
+        expect(env.requests.get(AUDIT_REQ_ID)!.Status).toBe('Canceled');
+        expect(env.getWithdrawFrameTargetIds()).toEqual([
+            { entity: 'MJ: AI Agent Requests', targetRecordId: AUDIT_REQ_ID },
+        ]);
+        // Already non-'Requested' -> returns false
+        expect(await WithdrawCanonGovernanceRequest(AUDIT_REQ_ID, OWNER_STEWARD, env.provider)).toBe(false);
+
+        // 3. Standalone Canon Instance Constraint Conflict request addressed to USE_ONLY_USER: assignee can cancel, other non-Owner refused
+        const CONFLICT_REQ_ID = 'aaaa2222-2222-4222-8222-222222222222';
+        env.seedRequest(CONFLICT_REQ_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+            RequestType: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME,
+            RequestForUserID: USE_ONLY_USER.ID,
+            Status: 'Requested',
+        });
+        await expect(
+            WithdrawCanonGovernanceRequest(CONFLICT_REQ_ID, PROPOSER_USER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+        expect(await WithdrawCanonGovernanceRequest(CONFLICT_REQ_ID, USE_ONLY_USER, env.provider)).toBe(true);
+        expect(env.requests.get(CONFLICT_REQ_ID)!.Status).toBe('Canceled');
+
+        // 4. Non-standalone request type -> refused even for Owner
+        const ORDINARY_REQ_ID = 'aaaa3333-3333-4333-8333-333333333333';
+        env.seedRequest(ORDINARY_REQ_ID, {
+            AgentID: 'bbbb3333-3333-4333-8333-333333333333',
+            RequestTypeID: 'cccc3333-3333-4333-8333-333333333333',
+            RequestType: 'General Agent Question',
+            RequestForUserID: null,
+            Status: 'Requested',
+        });
+        await expect(
+            WithdrawCanonGovernanceRequest(ORDINARY_REQ_ID, OWNER_STEWARD, env.provider),
+        ).rejects.toThrow(/only applies to standalone Canon governance requests/i);
     });
 });

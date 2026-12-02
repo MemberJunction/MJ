@@ -31,7 +31,11 @@ import {
     ParseConstraintDisputeSchema,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { MarkAgentRequestAnsweredByProvider } from '../canon/CanonGovernanceRequestHelpers';
+import {
+    IsInHumanTaskProviderClearScope,
+    MarkAgentRequestAnsweredByProvider,
+} from '../canon/CanonGovernanceRequestHelpers';
+import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../agent-request-human-task';
 import * as AgentsPublicIndex from '../index';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import { AgentWakeTriggerService } from '../AgentWakeTriggerService';
@@ -1057,6 +1061,122 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(approverReq.ResponseByUserID).toBe(APPROVER_ID);
             expect(activeProposal.Status).toBe('Rejected');
             expect(conceptState.Status).toBe('Rejected');
+        });
+    });
+
+    describe('Wave 4 Review 7 (Findings 523 / Ruling A41 & 530): Canon governance Delete() rule & strict HumanTaskProvider clear scope', () => {
+        const NON_OWNER_USER = {
+            ID: '52525252-5252-4525-8525-525252525252',
+            Name: 'Regular User',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }],
+        } as unknown as UserInfo;
+
+        it('Finding 523 (A41): Owner deletes a terminal Canon governance request -> ALLOWED', async () => {
+            const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
+            const terminalStatuses: readonly MJAIAgentRequestEntity['Status'][] = [
+                'Approved',
+                'Rejected',
+                'Responded',
+                'Canceled',
+                'Expired',
+            ];
+            for (const status of terminalStatuses) {
+                providerDeleteSpy.mockClear();
+                const req = await makeRequest({
+                    Status: status,
+                    OldStatus: status,
+                    RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+                    OldRequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+                    ContextCurrentUser: OWNER_USER,
+                    Provider: provider,
+                });
+                expect(await req.Delete()).toBe(true);
+                expect(providerDeleteSpy).toHaveBeenCalledTimes(1);
+            }
+        });
+
+        it('Finding 523 (A41): Non-Owner deletes a terminal Canon governance request -> REFUSED', async () => {
+            const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
+            const terminalStatuses: readonly MJAIAgentRequestEntity['Status'][] = [
+                'Approved',
+                'Rejected',
+                'Responded',
+                'Canceled',
+                'Expired',
+            ];
+            for (const status of terminalStatuses) {
+                providerDeleteSpy.mockClear();
+                const req = await makeRequest({
+                    Status: status,
+                    OldStatus: status,
+                    RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+                    OldRequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+                    RequestForUserID: NON_OWNER_USER.ID,
+                    OldRequestForUserID: NON_OWNER_USER.ID,
+                    ContextCurrentUser: NON_OWNER_USER,
+                    Provider: provider,
+                });
+                expect(await req.Delete()).toBe(false);
+                expect(req.LatestResult?.Message).toContain('Only an Owner or system user may delete a terminal Canon governance request');
+                expect(providerDeleteSpy).not.toHaveBeenCalled();
+            }
+        });
+
+        it('Finding 523 (A41): Anyone (including Owner) deletes an open (Requested) Canon governance request -> REFUSED', async () => {
+            const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
+            for (const caller of [OWNER_USER, NON_OWNER_USER]) {
+                providerDeleteSpy.mockClear();
+                // Even if in-memory Status is mutated to Canceled, stored OldStatus === 'Requested' must still refuse Delete().
+                const req = await makeRequest({
+                    Status: 'Canceled',
+                    OldStatus: 'Requested',
+                    RequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+                    OldRequestTypeID: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
+                    ContextCurrentUser: caller,
+                    Provider: provider,
+                });
+                expect(await req.Delete()).toBe(false);
+                expect(req.LatestResult?.Message).toContain('Open Canon governance requests cannot be deleted');
+                expect(providerDeleteSpy).not.toHaveBeenCalled();
+            }
+        });
+
+        it('Finding 530: IsInHumanTaskProviderClearScope requires BOTH userId and targetRecordId on the active scope frame', async () => {
+            const missingUser = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    targetRecordId: REQUEST_ID,
+                },
+                async () => IsInHumanTaskProviderClearScope(REQUEST_ID, OWNER_USER),
+            );
+            expect(missingUser).toBe(false);
+
+            const missingTarget = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    userId: OWNER_USER.ID,
+                },
+                async () => IsInHumanTaskProviderClearScope(REQUEST_ID, OWNER_USER),
+            );
+            expect(missingTarget).toBe(false);
+
+            const bothBound = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    userId: OWNER_USER.ID,
+                    targetRecordId: REQUEST_ID,
+                },
+                async () => IsInHumanTaskProviderClearScope(REQUEST_ID, OWNER_USER),
+            );
+            expect(bothBound).toBe(true);
         });
     });
 });

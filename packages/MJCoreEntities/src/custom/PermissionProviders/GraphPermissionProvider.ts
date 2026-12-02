@@ -274,6 +274,8 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 ExtraFilter: extraFilter,
                 Fields: fields,
                 ResultType: 'simple',
+                // Finding 526: explicitly unbounded so users with many graph grants are never silently capped.
+                IgnoreMaxRows: true,
             },
             runViewUser
         );

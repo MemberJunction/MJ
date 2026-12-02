@@ -32,6 +32,7 @@ import {
     EscapeSQLString,
     GetGlobalObjectStore,
     NormalizeUUID,
+    SafeJSONParse,
     UUIDsEqual,
 } from '@memberjunction/global';
 import { GraphEngine } from './GraphEngine';
@@ -994,6 +995,256 @@ async function resolveProposalTargetGraphID(
         }
     }
     return candidateGraphID;
+}
+
+const TERMINAL_PROPOSAL_STATUSES: ReadonlySet<CanonProposalStatus> = new Set([
+    'Applied',
+    'Rejected',
+    'Rolled Back',
+]);
+
+const STANDALONE_CANON_GOVERNANCE_REQUEST_TYPE_IDS: readonly string[] = [
+    CANON_AUDIT_REQUEST_TYPE_ID,
+    CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+    CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+];
+
+const STANDALONE_CANON_GOVERNANCE_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
+    CANON_AUDIT_REQUEST_TYPE_NAME.toLowerCase(),
+    CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME.toLowerCase(),
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME.toLowerCase(),
+    CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME.toLowerCase(),
+]);
+
+function isOwnerOrSystemUser(user: UserInfo): boolean {
+    return user.Type?.trim().toLowerCase() === 'owner' || WellKnownUserSource.Instance.IsSystemUser(user);
+}
+
+function isStandaloneCanonGovernanceRequestType(
+    requestTypeName: string | null | undefined,
+    requestTypeID: string | null | undefined,
+): boolean {
+    if (requestTypeID && STANDALONE_CANON_GOVERNANCE_REQUEST_TYPE_IDS.some((id) => UUIDsEqual(id, requestTypeID))) {
+        return true;
+    }
+    return (
+        typeof requestTypeName === 'string' &&
+        STANDALONE_CANON_GOVERNANCE_REQUEST_TYPE_NAMES_LOWER.has(requestTypeName.trim().toLowerCase())
+    );
+}
+
+async function resolveProposalTargetGraphIDForWithdraw(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (typeof provider.GetEntityObject === 'function') {
+        if (proposal.AppliedGraphConceptID?.trim()) {
+            const concept = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', readUser);
+            if (await concept.InnerLoad(CompositeKey.FromID(proposal.AppliedGraphConceptID.trim())) && concept.GraphID) { // first-pk-ok: single PK ID
+                return concept.GraphID;
+            }
+        }
+        if (proposal.AppliedGraphEdgeID?.trim()) {
+            const edge = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', readUser);
+            if (await edge.InnerLoad(CompositeKey.FromID(proposal.AppliedGraphEdgeID.trim())) && edge.GraphID) { // first-pk-ok: single PK ID
+                return edge.GraphID;
+            }
+        }
+    }
+    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
+    if (
+        graphsEntityID &&
+        proposal.PrimaryScopeEntityID &&
+        proposal.PrimaryScopeRecordID?.trim() &&
+        UUIDsEqual(proposal.PrimaryScopeEntityID, graphsEntityID)
+    ) {
+        return proposal.PrimaryScopeRecordID.trim();
+    }
+    if (proposal.ProposedPayload?.trim()) {
+        const parsed = SafeJSONParse<ProposalJsonObject>(proposal.ProposedPayload);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const g1 = typeof parsed.graphId === 'string' && parsed.graphId.trim().length > 0 ? parsed.graphId.trim() : null;
+            const g2 = typeof parsed.graphID === 'string' && parsed.graphID.trim().length > 0 ? parsed.graphID.trim() : null;
+            return g1 ?? g2;
+        }
+    }
+    return null;
+}
+
+/**
+ * Product withdrawal path for an open Canon learning-cycle proposal (Finding 522):
+ * loads `proposalId` inside `RunInEntityTransaction`, authorizes `contextUser` (Owner, system user,
+ * original proposer `proposal.UserID`, or `Approve` permission on the target graph), returns `false`
+ * when the proposal is already terminal (`Applied`, `Rejected`, `Rolled Back`), and otherwise
+ * transitions the open proposal (`Draft` / `Awaiting Approval`) to `'Rolled Back'` under
+ * {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} AND cancels its linked open `ApprovalRequestID`
+ * (`Status = 'Canceled'`) atomically in the same transaction.
+ */
+export async function WithdrawCanonProposal(
+    proposalId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const trimmedProposalId = proposalId?.trim() ?? '';
+    if (!trimmedProposalId) {
+        throw new Error('WithdrawCanonProposal requires a non-empty proposalId.');
+    }
+    if (!contextUser?.ID) {
+        throw new Error('WithdrawCanonProposal requires an authenticated contextUser.');
+    }
+    if (!HasProposalLedgerEntity(provider) || typeof provider.GetEntityObject !== 'function') {
+        throw new Error(
+            `WithdrawCanonProposal requires '${PROPOSAL_LEDGER_ENTITY}' metadata and provider.GetEntityObject.`,
+        );
+    }
+    const txProvider = toTransactableProvider(provider);
+    if (!txProvider) {
+        throw new Error(
+            `Refusing to withdraw proposal '${trimmedProposalId}' without an entity-transaction-capable provider.`,
+        );
+    }
+
+    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    return RunInEntityTransaction(txProvider, async () => {
+        const proposal = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+            PROPOSAL_LEDGER_ENTITY,
+            adminUser,
+        );
+        if (!(await proposal.InnerLoad(CompositeKey.FromID(trimmedProposalId)))) { // first-pk-ok: single PK ID
+            throw new Error(`WithdrawCanonProposal: proposal '${trimmedProposalId}' was not found.`);
+        }
+
+        const isProposer = Boolean(proposal.UserID && UUIDsEqual(proposal.UserID, contextUser.ID));
+        let authorized = isOwnerOrSystemUser(contextUser) || isProposer;
+        if (!authorized) {
+            const targetGraphID = await resolveProposalTargetGraphIDForWithdraw(proposal, adminUser, provider);
+            if (targetGraphID) {
+                authorized = await GraphEngine.Instance.CanUserApproveGraph(contextUser, targetGraphID, provider);
+            }
+        }
+        if (!authorized) {
+            throw new Error(
+                `User '${contextUser.Name || contextUser.ID}' is not authorized to withdraw proposal '${proposal.ID}' (requires Owner, system user, original proposer, or Approve permission on the target graph).`,
+            );
+        }
+
+        if (proposal.Status != null && TERMINAL_PROPOSAL_STATUSES.has(proposal.Status)) {
+            return false;
+        }
+        if (proposal.Status !== 'Draft' && proposal.Status !== 'Awaiting Approval') {
+            throw new Error(
+                `WithdrawCanonProposal: proposal '${proposal.ID}' has status '${proposal.Status}' and cannot be withdrawn.`,
+            );
+        }
+
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: adminUser.ID,
+                targetRecordId: proposal.ID,
+            },
+            async () => {
+                proposal.Status = 'Rolled Back';
+                if (!(await proposal.Save())) {
+                    throw new Error(
+                        `WithdrawCanonProposal failed saving 'Rolled Back' on proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+
+        if (proposal.ApprovalRequestID?.trim()) {
+            await cancelOpenProposalReviewRequest(proposal, adminUser, provider);
+        }
+
+        return true;
+    });
+}
+
+/**
+ * Product withdrawal path for standalone Canon governance requests (`Canon Judged Precision Audit`,
+ * `Canon Source Retraction Review`, `Canon Instance Constraint Conflict`,
+ * `Canon Constraint Dispute Review`) (Finding 522):
+ * loads `requestId`, authorizes `contextUser` (Owner, system user, or `request.RequestForUserID`),
+ * refuses if the request is linked as `ApprovalRequestID` of an open proposal (instructing the
+ * caller to use {@link WithdrawCanonProposal}), returns `false` when already non-`'Requested'`,
+ * and cancels it (`Status = 'Canceled'`) inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION}.
+ */
+export async function WithdrawCanonGovernanceRequest(
+    requestId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const trimmedRequestId = requestId?.trim() ?? '';
+    if (!trimmedRequestId) {
+        throw new Error('WithdrawCanonGovernanceRequest requires a non-empty requestId.');
+    }
+    if (!contextUser?.ID) {
+        throw new Error('WithdrawCanonGovernanceRequest requires an authenticated contextUser.');
+    }
+    if (typeof provider.GetEntityObject !== 'function') {
+        throw new Error('WithdrawCanonGovernanceRequest requires provider.GetEntityObject.');
+    }
+
+    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    return RunInEntityTransaction(toTransactableProvider(provider), async () => {
+        const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);
+        if (!(await request.InnerLoad(CompositeKey.FromID(trimmedRequestId)))) { // first-pk-ok: single PK ID
+            throw new Error(`WithdrawCanonGovernanceRequest: request '${trimmedRequestId}' was not found.`);
+        }
+
+        const isAssignee = Boolean(
+            request.RequestForUserID && UUIDsEqual(request.RequestForUserID, contextUser.ID),
+        );
+        if (!isOwnerOrSystemUser(contextUser) && !isAssignee) {
+            throw new Error(
+                `User '${contextUser.Name || contextUser.ID}' is not authorized to withdraw Canon governance request '${request.ID}' (requires Owner, system user, or request assignee).`,
+            );
+        }
+
+        if (HasProposalLedgerEntity(provider)) {
+            const linkedProposal = await FindProposalForApprovalRequest(request.ID, adminUser, provider);
+            if (linkedProposal && !TERMINAL_PROPOSAL_STATUSES.has(linkedProposal.Status)) {
+                throw new Error(
+                    `WithdrawCanonGovernanceRequest refused for request '${request.ID}': it is linked as ApprovalRequestID of open proposal '${linkedProposal.ID}'. Call WithdrawCanonProposal('${linkedProposal.ID}', ...) instead.`,
+                );
+            }
+        }
+
+        if (!isStandaloneCanonGovernanceRequestType(request.RequestType, request.RequestTypeID)) {
+            throw new Error(
+                `WithdrawCanonGovernanceRequest only applies to standalone Canon governance requests (Canon Judged Precision Audit, Canon Source Retraction Review, Canon Instance Constraint Conflict, Canon Constraint Dispute Review); request '${request.ID}' has type '${request.RequestType ?? request.RequestTypeID ?? 'unknown'}'.`,
+            );
+        }
+
+        if (request.Status !== 'Requested') {
+            return false;
+        }
+
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [AGENT_REQUESTS_ENTITY],
+                userId: adminUser.ID,
+                targetRecordId: request.ID,
+            },
+            async () => {
+                request.Status = 'Canceled';
+                if (!(await request.Save())) {
+                    throw new Error(
+                        `WithdrawCanonGovernanceRequest failed canceling request '${request.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
+
+        return true;
+    });
 }
 
 async function cancelOpenProposalReviewRequest(

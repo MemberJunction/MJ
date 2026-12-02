@@ -29,12 +29,9 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../agent-request-human-task';
 
-/**
- * Server operation key permitting `RaiseAgentRequestThroughProvider` to clear `HumanTaskProvider`
- * from its stored value to `null` when raising an external task fails (Finding 515).
- */
-export const AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION = 'Canon.AgentRequest.ClearHumanTaskProvider';
+export { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION };
 
 /** True only inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} scoped to `requestId` (Findings 450 & 460). */
 export function IsInCanonWithdrawScope(requestId: string | null | undefined): boolean {
@@ -46,18 +43,18 @@ export function IsInCanonWithdrawScope(requestId: string | null | undefined): bo
     return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, requestId));
 }
 
-/** True only inside {@link AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION} for `requestId` & `user` (Finding 515). */
+/** True only inside {@link AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION} bound to BOTH `user.ID` and `requestId` (Findings 515 & 530). */
 export function IsInHumanTaskProviderClearScope(
     requestId: string | null | undefined,
     user: UserInfo | null | undefined,
 ): boolean {
+    if (!requestId || !user?.ID) return false;
     const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
         [AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION],
         'MJ: AI Agent Requests',
     );
-    if (!frame) return false;
-    if (frame.userId && (!user?.ID || !UUIDsEqual(frame.userId, user.ID))) return false;
-    return !frame.targetRecordId || Boolean(requestId && UUIDsEqual(frame.targetRecordId, requestId));
+    if (!frame?.userId || !frame.targetRecordId) return false;
+    return UUIDsEqual(frame.userId, user.ID) && UUIDsEqual(frame.targetRecordId, requestId);
 }
 
 /**

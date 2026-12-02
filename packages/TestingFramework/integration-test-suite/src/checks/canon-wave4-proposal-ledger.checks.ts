@@ -30,7 +30,6 @@ import {
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     FindProposalsForGraphConcept,
     FindProposalsForGraphEdge,
-    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     LoadGraphEdgeProviders,
     PROPOSAL_LEDGER_ENTITY,
@@ -38,6 +37,8 @@ import {
     RaiseCanonSourceRetractionReview,
     SaveDomainProposals,
     SettleCanonProposal,
+    WithdrawCanonGovernanceRequest,
+    WithdrawCanonProposal,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
     type MJContentItemChunkEntity,
@@ -188,10 +189,22 @@ async function deleteProposalsAndRequestsForGraph(
         { EntityName: PROPOSAL_LEDGER_ENTITY, ExtraFilter: filters.join(' OR '), ResultType: 'simple', BypassCache: true },
         ctx.User,
     );
-    const proposalIDs = (propRes.Results ?? []).map((p) => p.ID).filter((id): id is string => Boolean(id));
-    const requestIDs = (propRes.Results ?? [])
+    const propRows = propRes.Results ?? [];
+    const proposalIDs = propRows.map((p) => p.ID).filter((id): id is string => Boolean(id));
+    const requestIDs = propRows
         .map((p) => p.ApprovalRequestID)
         .filter((id): id is string => Boolean(id));
+
+    // Findings 519 (Ruling A41) & 522: withdraw every open proposal through the real product
+    // WithdrawCanonProposal path BEFORE fixture SQL cleanup so open proposals transition to
+    // 'Rolled Back' and their linked open review requests transition to 'Canceled' atomically
+    // without faking any server operation scope in test code.
+    for (const proposal of propRows) {
+        if (proposal.ID && (proposal.Status === 'Draft' || proposal.Status === 'Awaiting Approval')) {
+            await WithdrawCanonProposal(proposal.ID, ctx.User, ctx.Provider);
+        }
+    }
+
     // Proposal ledger rows and sources refuse entity Delete() (Finding 451); clean up throwaway
     // fixture rows directly via the provider SQL channel during test teardown using configured schema (Finding 494).
     const sqlProvider = ctx.Provider as {
@@ -227,27 +240,14 @@ async function deleteProposalsAndRequestsForGraph(
     for (const reqID of requestIDs) {
         const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
         if (await req.InnerLoad(CompositeKey.FromID(reqID))) {
-            // Finding 519 (Ruling A41): open ('Requested') Canon governance requests cannot be deleted
-            // directly; withdraw/cancel open requests inside GRAPH_PROPOSAL_WITHDRAW_OPERATION first,
-            // then delete the terminal request as Owner.
+            // Finding 522: any remaining standalone open Canon governance request (not already canceled
+            // by WithdrawCanonProposal above) must be withdrawn via WithdrawCanonGovernanceRequest first.
             if (req.Status === 'Requested') {
-                const canceled = await ServerOperationScopeManager.Instance.RunWithAuthority(
-                    {
-                        operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
-                        source: 'ServerEngine',
-                        allowedEntities: ['MJ: AI Agent Requests'],
-                        userId: ctx.User.ID,
-                        targetRecordId: req.ID,
-                    },
-                    async () => {
-                        req.Status = 'Canceled';
-                        return req.Save();
-                    },
-                );
-                Assert(
-                    canceled,
-                    `Finding 519 teardown: failed canceling open review request '${req.ID}': ${req.LatestResult?.CompleteMessage ?? ''}`,
-                );
+                await WithdrawCanonGovernanceRequest(req.ID, ctx.User, ctx.Provider);
+                const reloaded = await req.InnerLoad(CompositeKey.FromID(reqID));
+                if (!reloaded) {
+                    continue;
+                }
             }
             const deleted = await req.Delete();
             Assert(
@@ -292,6 +292,15 @@ async function cleanupEntities(created: readonly BaseEntity[]): Promise<void> {
 export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
     // =========================================================================
     // W4L1: Every proposer writes through ledger + Frozen Test #8 + A36
+    //
+    // Finding 525 (501): `W4L1` (along with `W4L2` and `W4L3`) is the live
+    // integration check proving `MJAIAgentLearningCycleProposalEntityServer.verifyBindApprovalRequestAsync`
+    // sees the uncommitted `MJ: AI Agent Requests` row inside the active
+    // `RunInEntityTransaction` on BOTH SQL Server and PostgreSQL: every call to
+    // `EntityGraphOverlayStore.UpsertConcept`, `UpsertEdges`, and
+    // `SaveDomainProposals` invokes `RecordCanonProposal` with `ReviewRequest`,
+    // which inserts the `MJ: AI Agent Requests` row and then saves the linked
+    // proposal with `ApprovalRequestID` in the same database transaction.
     // =========================================================================
     {
         Id: `${CANON_WAVE4_PROPOSAL_LEDGER_BUNDLE}.W4L1`,
@@ -919,14 +928,18 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const [propAfterSecondSettle] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
                 AssertEqual(propAfterSecondSettle.Status, 'Applied', 'Proposal must remain Applied after refused second settlement');
 
-                // Finding 499: live concurrent settlement against the real DB using two independent provider instances
-                // (separate physical DB connections/transactions contending on WITH (UPDLOCK, ROWLOCK) / FOR UPDATE):
-                // EXACTLY ONE succeeds and EXACTLY ONE is refused!
+                // Findings 499 & 524: live concurrent settlement against the real DB using two independent
+                // provider instances (separate physical DB connections/transactions contending on
+                // WITH (UPDLOCK, ROWLOCK) / FOR UPDATE): EXACTLY ONE succeeds, EXACTLY ONE is refused
+                // specifically with `"only proposals in 'Awaiting Approval'"`, and the graph holds
+                // EXACTLY ONE applied change afterwards. Dispose the second provider in `finally` on
+                // both SQL Server and PostgreSQL.
                 let secondProvider: IMetadataProvider | null = null;
-                let secondPgProvider: PostgreSQLDataProvider | null = null;
+                let secondDisposableProvider: { Dispose: () => Promise<void> } | null = null;
                 try {
                     if (ctx.Provider instanceof SQLServerDataProvider) {
                         const mssqlSecond = new SQLServerDataProvider();
+                        secondDisposableProvider = mssqlSecond;
                         await mssqlSecond.Config(
                             new SQLServerProviderConfigData(
                                 ctx.Provider.ConfigData.ConnectionPool,
@@ -939,8 +952,9 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                         );
                         secondProvider = mssqlSecond;
                     } else if (ctx.Provider instanceof PostgreSQLDataProvider) {
-                        secondPgProvider = new PostgreSQLDataProvider();
-                        await secondPgProvider.Config(
+                        const pgSecond = new PostgreSQLDataProvider();
+                        secondDisposableProvider = pgSecond;
+                        await pgSecond.Config(
                             new PostgreSQLProviderConfigData(
                                 ctx.Provider.ConfigData.ConnectionConfig,
                                 ctx.Schema ?? ctx.Provider.ConfigData.MJCoreSchemaName ?? '__mj',
@@ -950,7 +964,7 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                                 false,
                             ),
                         );
-                        secondProvider = secondPgProvider;
+                        secondProvider = pgSecond;
                     }
                     const concurrentProviderB = secondProvider ?? ctx.Provider;
                     const concHandleA = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
@@ -966,23 +980,53 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                     );
                     const fulfilledConc = concurrentOutcomes.filter((o) => o.status === 'fulfilled');
                     const rejectedConc = concurrentOutcomes.filter((o) => o.status === 'rejected');
-                    AssertEqual(fulfilledConc.length, 1, 'Finding 499: concurrent SettleCanonProposal calls against real DB must have EXACTLY 1 winner');
-                    AssertEqual(rejectedConc.length, 1, 'Finding 499: concurrent SettleCanonProposal calls against real DB must refuse the losing caller');
+                    AssertEqual(fulfilledConc.length, 1, 'Finding 499/524: concurrent SettleCanonProposal calls against real DB must have EXACTLY 1 winner');
+                    AssertEqual(rejectedConc.length, 1, 'Finding 499/524: concurrent SettleCanonProposal calls against real DB must refuse the losing caller');
+
+                    const loserMessage =
+                        rejectedConc[0].status === 'rejected'
+                            ? rejectedConc[0].reason instanceof Error
+                                ? rejectedConc[0].reason.message
+                                : String(rejectedConc[0].reason)
+                            : '';
+                    Assert(
+                        loserMessage.includes("only proposals in 'Awaiting Approval'"),
+                        `Finding 524: losing concurrent settlement must fail with the "only proposals in 'Awaiting Approval'" refusal, got: ${loserMessage}`,
+                    );
 
                     const winningDecision = fulfilledConc[0].status === 'fulfilled' ? fulfilledConc[0].value.Decision : null;
-                    const [concPropAfter] = await FindProposalsForGraphConcept(concurrentConceptID, ctx.User, ctx.Provider);
+                    const concProposalsAfter = await FindProposalsForGraphConcept(concurrentConceptID, ctx.User, ctx.Provider);
+                    AssertEqual(concProposalsAfter.length, 1, 'Finding 524: graph concept must have exactly 1 proposal row after concurrent settlement');
+                    const [concPropAfter] = concProposalsAfter;
                     const concConceptAfter = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
                     Assert(await concConceptAfter.InnerLoad(CompositeKey.FromID(concurrentConceptID)), 'Concurrent concept must load after settlement');
+                    const concEdgesAfterRes = await rv.RunView<MJGraphEdgeEntity>(
+                        {
+                            EntityName: 'MJ: Graph Edges',
+                            ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [SourceRecordID] = '${EscapeSQLString(concurrentConceptID)}' AND [EdgeType] = 'SourcedFrom'`,
+                            ResultType: 'simple',
+                            BypassCache: true,
+                        },
+                        ctx.User,
+                    );
+                    Assert(concEdgesAfterRes.Success && concEdgesAfterRes.Results.length === 1, 'Finding 524: concurrent concept must hold exactly 1 SourcedFrom edge');
                     if (winningDecision === 'Approved') {
-                        AssertEqual(concPropAfter.Status, 'Applied', 'Finding 499: winning Approved settlement must leave proposal Applied');
-                        AssertEqual(concConceptAfter.Status, 'Approved', 'Finding 499: winning Approved settlement must leave concept Approved');
+                        AssertEqual(concPropAfter.Status, 'Applied', 'Finding 499/524: winning Approved settlement must leave proposal Applied');
+                        Assert(concPropAfter.AppliedAt != null, 'Finding 524: winning Approved settlement must stamp AppliedAt on the single proposal');
+                        AssertEqual(concConceptAfter.Status, 'Approved', 'Finding 499/524: winning Approved settlement must leave concept Approved');
+                        Assert(concConceptAfter.ApprovedAt != null, 'Finding 524: winning Approved settlement must stamp ApprovedAt once');
+                        Assert(UUIDsEqual(concConceptAfter.ApprovedByUserID, stewardUser.ID), 'Finding 524: winning Approved settlement must record steward as ApprovedByUserID');
+                        AssertEqual(concEdgesAfterRes.Results[0].Status, 'Approved', 'Finding 524: winning Approved settlement must approve the single SourcedFrom edge');
                     } else {
-                        AssertEqual(concPropAfter.Status, 'Rejected', 'Finding 499: winning Rejected settlement must leave proposal Rejected');
-                        AssertEqual(concConceptAfter.Status, 'Rejected', 'Finding 499: winning Rejected settlement must leave concept Rejected');
+                        AssertEqual(concPropAfter.Status, 'Rejected', 'Finding 499/524: winning Rejected settlement must leave proposal Rejected');
+                        AssertEqual(concPropAfter.AppliedAt, null, 'Finding 524: winning Rejected settlement must NOT stamp AppliedAt');
+                        AssertEqual(concConceptAfter.Status, 'Rejected', 'Finding 499/524: winning Rejected settlement must leave concept Rejected');
+                        AssertEqual(concConceptAfter.ApprovedAt, null, 'Finding 524: winning Rejected settlement must NOT stamp ApprovedAt');
+                        AssertEqual(concEdgesAfterRes.Results[0].Status, 'Proposed', 'Finding 524: winning Rejected settlement must leave SourcedFrom edge unapproved (losing Approved did not apply)');
                     }
                 } finally {
-                    if (secondPgProvider) {
-                        await secondPgProvider.Dispose();
+                    if (secondDisposableProvider) {
+                        await secondDisposableProvider.Dispose();
                     }
                 }
 

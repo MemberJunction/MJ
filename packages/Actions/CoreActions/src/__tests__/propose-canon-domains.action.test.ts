@@ -54,6 +54,15 @@ function fakeProvider(saved: Array<Record<string, unknown>>, failOn?: string): R
             const row: Record<string, unknown> = { entityName };
             return Object.assign(row, {
                 NewRecord: () => true,
+                InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                    const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                    const found = saved.find((s) => s['entityName'] === entityName && String(s['ID']) === id);
+                    if (!found) {
+                        return false;
+                    }
+                    Object.assign(row, found);
+                    return true;
+                },
                 Save: async () => {
                     if (failOn && row['Name'] === failOn) {
                         return false;

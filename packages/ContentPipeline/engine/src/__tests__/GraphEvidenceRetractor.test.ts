@@ -446,6 +446,23 @@ describe('GraphEvidenceRetractor', () => {
                 return origRunView(params, u);
             },
             GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Graph Concepts') {
+                    const conceptRec: Record<string, unknown> = {
+                        ID: '',
+                        GraphID: '',
+                        Status: '',
+                        InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                            const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                            const found = w.concepts.find((c) => c.ID === id);
+                            if (!found) {
+                                return false;
+                            }
+                            Object.assign(conceptRec, found);
+                            return true;
+                        },
+                    };
+                    return conceptRec;
+                }
                 const rec: Record<string, string | number | boolean | null | (() => void) | (() => Promise<boolean>)> = {
                     ID: '',
                     NewRecord: () => undefined,
@@ -576,6 +593,23 @@ describe('GraphEvidenceRetractor', () => {
             RunViews: async (list: RunViewParams[], u: UserInfo) =>
                 Promise.all(list.map((p) => (provider as unknown as { RunView: (pp: RunViewParams, uu: UserInfo) => Promise<unknown> }).RunView(p, u))),
             GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Graph Concepts') {
+                    const conceptRec: Record<string, unknown> = {
+                        ID: '',
+                        GraphID: '',
+                        Status: '',
+                        InnerLoad: async (key: { GetValueByIndex?: (idx: number) => unknown; KeyValuePairs?: Array<{ Value: unknown }> }) => {
+                            const id = String(key.GetValueByIndex ? key.GetValueByIndex(0) : key.KeyValuePairs?.[0]?.Value ?? '');
+                            const found = w.concepts.find((c) => c.ID === id);
+                            if (!found) {
+                                return false;
+                            }
+                            Object.assign(conceptRec, found);
+                            return true;
+                        },
+                    };
+                    return conceptRec;
+                }
                 if (entityName === AGENT_REQUESTS_ENTITY) {
                     let loadedExisting = false;
                     const reqObj: Record<string, unknown> = {

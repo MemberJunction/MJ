@@ -858,19 +858,20 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
                             .filter(Boolean)
                             .join('. ') || null;
                 }
+                // Finding 530: single unified IsRootOrTemplate predicate matching BaseAIEngine & AgentPromptContextAndDiscoveryHelper.
+                const isRootOrTemplate = !baseAgentId || agent.InstantiationMode !== 'None';
+                const fallbackLayer = rawAdditional
+                    ? [{ AgentID: agent.ID, AgentName: agentName, IsRootOrTemplate: isRootOrTemplate, Instructions: rawAdditional }]
+                    : [];
                 const rawStacked =
                     typeof engine.GetStackedAdditionalInstructions === 'function'
                         ? engine.GetStackedAdditionalInstructions(agent.ID)
-                        : rawAdditional
-                          ? [{ AgentID: agent.ID, AgentName: agentName, IsRootOrTemplate: !baseAgentId || agent.InstantiationMode !== 'None', Instructions: rawAdditional }]
-                          : [];
+                        : fallbackLayer;
                 const stacked = personalSuppressed
                     ? rawStacked.filter((layer) => layer.IsRootOrTemplate)
                     : rawStacked.length > 0
                       ? rawStacked
-                      : rawAdditional
-                        ? [{ AgentID: agent.ID, AgentName: agentName, IsRootOrTemplate: !baseAgentId && agent.InstantiationMode !== 'None', Instructions: rawAdditional }]
-                        : [];
+                      : fallbackLayer;
                 if (stacked.length > 0 || persona) {
                     const effectiveAgentName = baseAgentId
                         ? agent.Name || params.UserPolicy?.DisplayNameOverride?.trim() || 'Assistant'

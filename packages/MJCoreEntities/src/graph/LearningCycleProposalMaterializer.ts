@@ -42,10 +42,12 @@ import type {
     MJGraphEdgeEntity,
 } from '../generated/entity_subclasses';
 import {
+    AGENT_REQUESTS_ENTITY,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     type CanonProposalSettlementMetadata,
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     PROPOSAL_LEDGER_ENTITY,
     type ProposalJsonObject,
     type ProposalJsonValue,
@@ -78,6 +80,13 @@ export interface ProposalSettlementResponseData {
 export interface SettleCanonProposalOptions {
     readonly ResponseData?: ProposalSettlementResponseData | null;
     readonly HumanOverruleReason?: string | null;
+    /**
+     * Internal flag set by {@link SettleProposalFromAgentRequest} when settlement is driven by
+     * `MJAIAgentRequestEntityServer.Save()`, which is already transitioning the linked approval
+     * request to a terminal status. Direct {@link SettleCanonProposal} callers leave this unset so
+     * any still-open linked approval request is closed atomically in the same transaction.
+     */
+    readonly SkipApprovalRequestClose?: boolean;
 }
 
 /** Outcome returned by {@link SettleCanonProposal} and {@link SettleProposalFromAgentRequest}. */
@@ -554,6 +563,42 @@ async function persistLedgerSettlement(
     );
 }
 
+async function closeOrphanedApprovalRequestInTx(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const requestID = proposal.ApprovalRequestID?.trim();
+    if (!requestID || typeof provider.GetEntityObject !== 'function' || !provider.EntityByName?.(AGENT_REQUESTS_ENTITY)) {
+        return;
+    }
+    const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);
+    if (!(await request.InnerLoad(CompositeKey.FromID(requestID)))) { // first-pk-ok: MJ: AI Agent Requests single PK ID
+        return;
+    }
+    if (request.Status !== 'Requested') {
+        return;
+    }
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: adminUser.ID,
+            targetRecordId: request.ID,
+        },
+        async () => {
+            request.Status = 'Canceled';
+            if (!(await request.Save())) {
+                throw new Error(
+                    `Failed closing linked approval request '${request.ID}' after direct settlement of proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        },
+    );
+}
+
 /**
  * Deterministically settles `proposal` with `decision` (`'Approved'`, `'Provisional'`, or `'Rejected'`),
  * updating both the linked target record (concept, edge, note, or skill) and the proposal ledger row
@@ -634,10 +679,14 @@ export async function SettleCanonProposal(
     const executeSettlementTx = (): Promise<ProposalSettlementResult> =>
         RunInEntityTransaction(txProvider, async () => {
             await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
-            if (decision === 'Rejected') {
-                return settleRejected(proposal, contextUser, provider, options);
+            const result =
+                decision === 'Rejected'
+                    ? await settleRejected(proposal, contextUser, provider, options)
+                    : await settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+            if (!options?.SkipApprovalRequestClose) {
+                await closeOrphanedApprovalRequestInTx(proposal, contextUser, provider);
             }
-            return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+            return result;
         });
 
     if (hasExecuteSQL(provider)) {
@@ -1255,6 +1304,7 @@ export async function SettleProposalFromAgentRequest(
         return await SettleCanonProposal(proposal, decision, contextUser, provider, {
             ResponseData: parsedData,
             HumanOverruleReason: parsedData?.humanOverruleReason ?? request.Response ?? null,
+            SkipApprovalRequestClose: true,
         });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);

@@ -9,6 +9,7 @@ import {
     EntitySaveOptions,
     IEntityDataProvider,
     IMetadataProvider,
+    LogError,
     Metadata,
     RunView,
     UserInfo,
@@ -25,7 +26,7 @@ import {
     MJAIAgentPermissionEntity,
     MJAIAgentTypeEntity,
 } from '@memberjunction/core-entities';
-import { EvaluateSaveTimeInstanceConstraintConflicts } from './AgentConstraintConflictService';
+import { D62_CONFLICT_EVALUATION_FAILED_WARNING, EvaluateSaveTimeInstanceConstraintConflicts } from './AgentConstraintConflictService';
 import {
     AGENT_ACCEPTS_SKILLS_RANK,
     AGENT_ARTIFACT_CREATION_MODE_RANK,
@@ -2614,11 +2615,14 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                     this._pendingD62SaveWarnings.push(warn);
                 }
             } catch (conflictErr: unknown) {
-                // Finding 511: save still succeeds, with an explicit warning that the conflict check could not run.
+                // Findings 511 & 529: save still succeeds; log raw exception detail and attach a fixed non-raw warning.
                 const detail = conflictErr instanceof Error ? conflictErr.message : String(conflictErr);
+                LogError(
+                    `MJAIAgentEntityServer: D62 save-time constraint conflict check failed for agent '${this.ID ?? this.Name}': ${detail}`,
+                );
                 const warn = new ValidationErrorInfo(
                     'AdditionalInstructions',
-                    `Saved as requested, but the approved Constraint conflict check could not run (${detail}).`,
+                    D62_CONFLICT_EVALUATION_FAILED_WARNING,
                     this.AdditionalInstructions,
                     ValidationErrorType.Warning,
                 );

@@ -22,6 +22,7 @@
 import {
     BaseEntity,
     CompositeKey,
+    LogError,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
@@ -37,7 +38,6 @@ import {
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
     CanonGraphEngine,
-    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     LoadGraphEdgeProviders,
     MJAIAgentContextItemEntity,
@@ -54,6 +54,7 @@ import {
     MJRoleEntity,
     MJUserEntity,
     MJUserRoleEntity,
+    WithdrawCanonGovernanceRequest,
     type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
 import { BaseAgent } from '@memberjunction/ai-agents';
@@ -144,7 +145,7 @@ async function createBaseAndPersonalInstance(
     instructions: string,
     created: BaseEntity[],
     existingBase?: MJAIAgentEntity,
-): Promise<{ BaseAgent: MJAIAgentEntity; Instance: MJAIAgentEntity }> {
+): Promise<{ BaseAgent: MJAIAgentEntity; Instance: MJAIAgentEntityExtended }> {
     let baseAgent = existingBase;
     if (!baseAgent) {
         baseAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ctx.User);
@@ -166,7 +167,7 @@ async function createBaseAndPersonalInstance(
     Assert(await perm.Save(), `Failed granting CanRun on base agent: ${perm.LatestResult?.CompleteMessage ?? ''}`);
     created.push(perm);
 
-    const inst = await ctx.Provider.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', ownerUser);
+    const inst = await ctx.Provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', ownerUser);
     inst.NewRecord();
     inst.Name = `W4I ${label} Instance ${suffix}`;
     inst.TypeID = agentTypeID;
@@ -198,11 +199,11 @@ async function grantGraphPerm(
 }
 
 /**
- * Finding 519 (Ruling A41): cleans up Canon governance requests via the entity API by first
- * canceling any open (`Requested`) request inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} and
- * then deleting the terminal request as Owner (`ctx.User`).
+ * Findings 519, 522 & 530 (Ruling A41): cleans up Canon governance requests via the real product
+ * withdrawal function (`WithdrawCanonGovernanceRequest`) for any open (`Requested`) request, then
+ * reloads and deletes the terminal request as Owner (`ctx.User`).
  */
-async function cleanupRequestsBySQL(ctx: IntegrationCheckContext, requestIDs: readonly string[]): Promise<void> {
+async function cleanupCanonRequests(ctx: IntegrationCheckContext, requestIDs: readonly string[]): Promise<void> {
     if (requestIDs.length === 0) return;
     for (const id of new Set(requestIDs)) {
         try {
@@ -211,23 +212,16 @@ async function cleanupRequestsBySQL(ctx: IntegrationCheckContext, requestIDs: re
                 continue;
             }
             if (req.Status === 'Requested') {
-                await ServerOperationScopeManager.Instance.RunWithAuthority(
-                    {
-                        operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
-                        source: 'ServerEngine',
-                        allowedEntities: ['MJ: AI Agent Requests'],
-                        userId: ctx.User.ID,
-                        targetRecordId: req.ID,
-                    },
-                    async () => {
-                        req.Status = 'Canceled';
-                        return req.Save();
-                    },
-                );
+                await WithdrawCanonGovernanceRequest(id, ctx.User, ctx.Provider);
+                if (!(await req.InnerLoad(CompositeKey.FromID(id)))) {
+                    continue;
+                }
             }
-            await req.Delete();
-        } catch {
-            // Best-effort fixture teardown
+            if (!(await req.Delete())) {
+                LogError(`W4I cleanupCanonRequests: failed deleting request ${id}: ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+        } catch (err: unknown) {
+            LogError(`W4I cleanupCanonRequests: error cleaning up request ${id}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
 }
@@ -264,9 +258,15 @@ async function cleanupEntities(
             continue;
         }
         try {
-            await created[i].Delete();
-        } catch {
-            // Best-effort fixture teardown
+            if (!(await created[i].Delete())) {
+                LogError(
+                    `W4I cleanupEntities: failed deleting ${created[i].EntityInfo.Name} (${created[i].PrimaryKey.ToString()}): ${created[i].LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        } catch (err: unknown) {
+            LogError(
+                `W4I cleanupEntities: error deleting ${created[i].EntityInfo.Name} (${created[i].PrimaryKey.ToString()}): ${err instanceof Error ? err.message : String(err)}`,
+            );
         }
     }
     // Delete RecordChange rows referencing throwaway users AFTER non-user entities are deleted
@@ -274,9 +274,15 @@ async function cleanupEntities(
     await cleanupRecordChangesForUsers(ctx, createdUserIDs);
     for (const userEntity of users) {
         try {
-            await userEntity.Delete();
-        } catch {
-            // Best-effort fixture teardown
+            if (!(await userEntity.Delete())) {
+                LogError(
+                    `W4I cleanupEntities: failed deleting user (${userEntity.PrimaryKey.ToString()}): ${userEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        } catch (err: unknown) {
+            LogError(
+                `W4I cleanupEntities: error deleting user (${userEntity.PrimaryKey.ToString()}): ${err instanceof Error ? err.message : String(err)}`,
+            );
         }
     }
 }
@@ -495,7 +501,7 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
 
                 Assert(Boolean(aliceInst.ID && bobInst.ID), 'Both instances exist');
             } finally {
-                await cleanupRequestsBySQL(ctx, requestIDsToClean);
+                await cleanupCanonRequests(ctx, requestIDsToClean);
                 await cleanupEntities(ctx, created, createdUserIDs);
             }
         },
@@ -601,7 +607,7 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
 
                 await AIEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
                 await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
-                const aliceInstExt = aliceInst as unknown as MJAIAgentEntityExtended;
+                const aliceInstExt: MJAIAgentEntityExtended = aliceInst;
 
                 const stubSearch: ISemanticConceptSearchProvider = {
                     SearchConcepts: async () => ({
@@ -611,8 +617,9 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 };
                 CanonGraphEngine.RegisterSemanticSearchProvider(stubSearch);
 
-                // 1. Finding 512 (A40): Flag OFF (legacy path) — real BaseAgent enforces owner isolation!
-                delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                // 1. Finding 512 (A40) & Finding 521: Flag OFF (legacy path) — real BaseAgent enforces owner isolation
+                //    for both foreign caller (Bob) and shared audience (Alice + Bob)!
+                process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'false';
                 const bobOffAgent = new W4I3LoopAgent();
                 const bobOffRes = await bobOffAgent.Execute({
                     agent: aliceInstExt,
@@ -643,7 +650,24 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                     'Finding 512 (A40): Flag OFF legacy path must still include Alice personal instructions for Alice',
                 );
 
-                // 2. Flag ON (unified CanonContextResolver path) — real BaseAgent as Bob (isolated) and Alice (precedence + conflict + dedup)
+                const sharedOffAgent = new W4I3LoopAgent();
+                const sharedOffRes = await sharedOffAgent.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: alice,
+                    Audience: { Mode: 'Intersection', UserIDs: [alice.ID, bob.ID] },
+                    provider: ctx.Provider,
+                });
+                if (sharedOffRes.agentRun?.ID) extraRunIds.push(sharedOffRes.agentRun.ID);
+                Assert(sharedOffRes.success, `Flag-OFF shared-audience BaseAgent run failed: ${sharedOffRes.agentRun?.ErrorMessage ?? ''}`);
+                const sharedOffPrompt = sharedOffAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
+                Assert(
+                    !sharedOffPrompt.includes(aliceSecretInstruction),
+                    'Finding 521 (A40): Flag OFF shared-audience run (Alice + Bob) MUST omit Alice personal instructions',
+                );
+
+                // 2. Flag ON (unified CanonContextResolver path) — real BaseAgent as Bob (isolated, 0 conflict requests),
+                //    shared audience (Alice + Bob, isolated), and Alice solo (precedence + conflict + dedup)
                 process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
                 const bobOnAgent = new W4I3LoopAgent();
                 const bobOnRes = await bobOnAgent.Execute({
@@ -659,6 +683,42 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 Assert(
                     !bobOnPrompt.includes(aliceSecretInstruction),
                     'D62 isolation: Flag ON real agent MUST NEVER leak Alice personal instructions to Bob',
+                );
+
+                // Finding 521: count Alice's conflict requests STRAIGHT AFTER Bob's Flag-ON run (BEFORE Alice's runs) and assert 0!
+                const ownerReqsAfterBob = await rv.RunView<MJAIAgentRequestEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Requests',
+                        ExtraFilter: `[RequestTypeID] = '${CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID}' AND [RequestForUserID] = '${EscapeSQLString(alice.ID)}'`,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    ctx.User,
+                );
+                Assert(ownerReqsAfterBob.Success, `Failed querying owner conflict requests after Bob run: ${ownerReqsAfterBob.ErrorMessage}`);
+                for (const r of ownerReqsAfterBob.Results ?? []) requestIDsToClean.push(r.ID);
+                AssertEqual(
+                    ownerReqsAfterBob.Results.length,
+                    0,
+                    'Foreign caller must not trigger instance conflict requests',
+                );
+
+                // Finding 521: shared-audience real-agent run (Alice + Bob) under Flag ON must omit Alice personal instructions
+                const sharedOnAgent = new W4I3LoopAgent();
+                const sharedOnRes = await sharedOnAgent.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: alice,
+                    Audience: { Mode: 'Intersection', UserIDs: [alice.ID, bob.ID] },
+                    provider: ctx.Provider,
+                    canonContextOptions: { graphNames: [graph.Name], emitGapAlerts: false },
+                });
+                if (sharedOnRes.agentRun?.ID) extraRunIds.push(sharedOnRes.agentRun.ID);
+                Assert(sharedOnRes.success, `Flag-ON shared-audience BaseAgent run failed: ${sharedOnRes.agentRun?.ErrorMessage ?? ''}`);
+                const sharedOnPrompt = sharedOnAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
+                Assert(
+                    !sharedOnPrompt.includes(aliceSecretInstruction),
+                    'Finding 521 (D62): Flag ON shared-audience run (Alice + Bob) MUST omit Alice personal instructions',
                 );
 
                 const aliceOnAgent1 = new W4I3LoopAgent();
@@ -771,14 +831,22 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                             { EntityName: 'MJ: AI Agent Context Items', ExtraFilter: `AgentRunID = '${EscapeSQLString(rid)}'`, ResultType: 'entity_object' },
                             ctx.User,
                         );
-                        for (const item of ci.Results ?? []) await item.Delete();
+                        for (const item of ci.Results ?? []) {
+                            if (!(await item.Delete())) {
+                                LogError(`W4I3 cleanup: failed deleting context item ${item.ID}: ${item.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                            }
+                        }
                         const runEnt = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
-                        if (await runEnt.Load(rid)) await runEnt.Delete();
-                    } catch {
-                        // Best-effort run cleanup
+                        if (await runEnt.Load(rid)) {
+                            if (!(await runEnt.Delete())) {
+                                LogError(`W4I3 cleanup: failed deleting agent run ${rid}: ${runEnt.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                            }
+                        }
+                    } catch (err: unknown) {
+                        LogError(`W4I3 cleanup: error cleaning up agent run ${rid}: ${err instanceof Error ? err.message : String(err)}`);
                     }
                 }
-                await cleanupRequestsBySQL(ctx, requestIDsToClean);
+                await cleanupCanonRequests(ctx, requestIDsToClean);
                 await cleanupEntities(ctx, created, createdUserIDs);
             }
         },

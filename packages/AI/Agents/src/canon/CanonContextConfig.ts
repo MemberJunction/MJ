@@ -73,6 +73,8 @@ function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string 
     return match?.ID;
 }
 
+const warnedInvalidIntSettings = new Set<string>();
+
 function readIntSetting(
     key: string,
     khAppId: string | undefined,
@@ -86,9 +88,14 @@ function readIntSetting(
     const trimmed = raw.trim();
     const parsed = Number(trimmed);
     if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < min) {
-        LogWarning(
-            `CanonContextConfig: invalid integer setting '${key}' = '${trimmed}' (expected integer >= ${min}); falling back to ${fallback}.`,
-        );
+        // Finding 530: deduplicate invalid-setting warnings per (key, rawValue) pair so repeated runs do not spam logs.
+        const warnKey = `${key}\0${trimmed}`;
+        if (!warnedInvalidIntSettings.has(warnKey)) {
+            warnedInvalidIntSettings.add(warnKey);
+            LogWarning(
+                `CanonContextConfig: invalid integer setting '${key}' = '${trimmed}' (expected integer >= ${min}); falling back to ${fallback}.`,
+            );
+        }
         return fallback;
     }
     return parsed;

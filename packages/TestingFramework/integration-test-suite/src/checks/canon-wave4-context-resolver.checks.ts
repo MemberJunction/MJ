@@ -913,6 +913,9 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
             const auditLogIds: string[] = [];
             const extraRunIds: string[] = [];
             let fixture: Wave4ContextFixture | null = null;
+            let existingSettingRow: MJApplicationSettingEntity | null = null;
+            let existingSettingPrevValue = '';
+            let createdSettingRow: MJApplicationSettingEntity | null = null;
 
             class W4C4LoopAgent extends BaseAgent {
                 public CapturedMessages: ChatMessage[] = [];
@@ -1098,8 +1101,36 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 ];
 
                 // 1. Flag OFF baseline run (even with useCanonContextResolver: true, which must NOT force ON per Finding 504):
-                //    assembled messages MUST equal the stored exact expectation!
+                //    keep MJ_CANON_CONTEXT_RESOLVER_ENABLED UNSET and ensure Application Setting is OFF (Finding 520).
                 delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                const khApp = (ctx.Provider.Applications ?? []).find(
+                    (a) => a.Name?.trim().toLowerCase() === 'knowledge hub',
+                );
+                const khFilter = khApp?.ID
+                    ? `ApplicationID = '${EscapeSQLString(khApp.ID)}' AND Name = '${CANON_CONTEXT_SETTING_KEYS.Enabled}'`
+                    : `ApplicationID IS NULL AND Name = '${CANON_CONTEXT_SETTING_KEYS.Enabled}'`;
+                const existingSettingRes = await rv.RunView<MJApplicationSettingEntity>(
+                    {
+                        EntityName: 'MJ: Application Settings',
+                        ExtraFilter: khFilter,
+                        ResultType: 'entity_object',
+                        MaxRows: 1,
+                    },
+                    ctx.User,
+                );
+                if (existingSettingRes.Success && existingSettingRes.Results.length > 0) {
+                    existingSettingRow = existingSettingRes.Results[0];
+                    existingSettingPrevValue = existingSettingRow.Value;
+                    if (existingSettingRow.Value.trim().toLowerCase() !== 'false') {
+                        existingSettingRow.Value = 'false';
+                        Assert(
+                            await existingSettingRow.Save(),
+                            `Failed disabling Application Setting for W4C4 baseline: ${existingSettingRow.LatestResult?.CompleteMessage}`,
+                        );
+                    }
+                }
+                await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
                 const offAgent = new W4C4LoopAgent();
                 offAgent.ResponseText = `Flag off reply citing ${citeToken}.`;
                 const offRes = await offAgent.Execute({
@@ -1117,8 +1148,32 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                     'Finding 504: Flag-OFF assembled messages (even with useCanonContextResolver=true) must equal the stored exact expectation',
                 );
 
-                // 2. Single host flag ON run: <canon_context> injected, scoped prompt part present, persona preserved, Injected + Cited DB rows persisted, BudgetStats on AgentRun.Data!
-                process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
+                // 2. Finding 520: turn the host flag ON purely via `MJ: Application Settings` (`canon.contextResolver.enabled = 'true'`
+                //    on Knowledge Hub) with `MJ_CANON_CONTEXT_RESOLVER_ENABLED` UNSET!
+                if (existingSettingRow) {
+                    existingSettingRow.Value = 'true';
+                    Assert(
+                        await existingSettingRow.Save(),
+                        `Failed enabling Application Setting for W4C4: ${existingSettingRow.LatestResult?.CompleteMessage}`,
+                    );
+                } else {
+                    createdSettingRow = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+                    createdSettingRow.NewRecord();
+                    createdSettingRow.ApplicationID = khApp?.ID ?? null;
+                    createdSettingRow.Name = CANON_CONTEXT_SETTING_KEYS.Enabled;
+                    createdSettingRow.Value = 'true';
+                    Assert(
+                        await createdSettingRow.Save(),
+                        `Failed creating Application Setting for W4C4: ${createdSettingRow.LatestResult?.CompleteMessage}`,
+                    );
+                }
+                await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                AssertEqual(
+                    await IsCanonContextResolverEnabled(ctx.User, ctx.Provider),
+                    true,
+                    'Finding 520: IsCanonContextResolverEnabled must be true via Application Setting with env var unset',
+                );
+
                 const onAgent = new W4C4LoopAgent();
                 onAgent.ResponseText = `According to ${citeToken}, retention includes expansion.`;
                 const onRes = await onAgent.Execute({
@@ -1162,11 +1217,18 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                     'Finding 486: Flag-ON agent run finalization must persist a Cited context item row in DB',
                 );
             } finally {
+                if (existingSettingRow) {
+                    existingSettingRow.Value = existingSettingPrevValue;
+                    await existingSettingRow.Save();
+                } else if (createdSettingRow) {
+                    await createdSettingRow.Delete();
+                }
                 if (prevHostFlag === undefined) {
                     delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
                 } else {
                     process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = prevHostFlag;
                 }
+                await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 CanonGraphEngine.Instance.RegisterSemanticSearchProvider(priorProvider);
                 for (const rid of extraRunIds) {
                     try {
