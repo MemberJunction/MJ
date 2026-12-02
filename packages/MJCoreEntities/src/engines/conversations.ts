@@ -4665,7 +4665,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * before it are dropped, and so is any persisted summary. A summary folds in the
      * conversation from its first message — exactly what the floor excludes — so under a
      * floor none is used, and the window is the most recent `maxTailMessages` rows at or
-     * after the floor. A row whose `__mj_CreatedAt` is missing or unreadable can't be shown
+     * after the floor (minus any orphaned leading `assistant` turns when slicing mid-exchange).
+     * A row whose `__mj_CreatedAt` is missing or unreadable can't be shown
      * to be after the floor, so it is dropped too.
      *
      * Replaced rows (`ReplacedAt` set) are always left out.
@@ -4696,7 +4697,23 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         const all = ordered.map(d => ConversationEngine.detailToContextMessage(d, attribution));
         const cap = options?.maxTailMessages;
-        return cap && all.length > cap ? all.slice(-cap) : all;
+        if (cap && all.length > cap) {
+            const sliced = all.slice(-cap);
+            // An even cap (e.g. 20) slicing an odd-length User/AI/.../User transcript lands on an
+            // orphaned assistant reply whose prompting user turn was cut off. Drop leading assistant
+            // message(s) so the window opens cleanly, unless doing so would leave only the final
+            // message (e.g. a 2-message [assistant, user] window where that assistant message is
+            // the immediate turn being replied to). Only trim when the slice opens with `assistant`
+            // so a leading `system` row is never stripped.
+            if (sliced[0]?.role === 'assistant') {
+                const firstNonAssistantIdx = sliced.findIndex(m => m.role !== 'assistant');
+                return firstNonAssistantIdx > 0 && firstNonAssistantIdx < sliced.length - 1
+                    ? sliced.slice(firstNonAssistantIdx)
+                    : sliced;
+            }
+            return sliced;
+        }
+        return all;
     }
 
     /**

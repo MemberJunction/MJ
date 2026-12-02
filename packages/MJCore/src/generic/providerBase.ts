@@ -21,7 +21,7 @@ import { LibraryInfo } from "./libraryInfo";
 import { CompositeKey } from "./compositeKey";
 import { ExplorerNavigationItem } from "./explorerNavigationItem";
 import { Metadata } from "./metadata";
-import { RunView, RunViewParams, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
+import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
 import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
@@ -2761,6 +2761,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // the browser cannot see (token defaults, server-set values), so a browser slot could go stale
         // without any row changing. The server caches it, keyed on the resolved values.
         if (!this.TrustLocalCacheCompletely && ProviderBase.carriesViewProperties(param)) {
+            return false;
+        }
+        // Finding 439: never cache or auto-cache RunViews carrying server-attached security predicates
+        // (a cached slot could otherwise survive a revoked grant on a cacheable entity).
+        if (GetServerSecurityPredicates(param).length > 0) {
             return false;
         }
         return !param.BypassCache &&
@@ -6025,6 +6030,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // count_only result would poison the entity+filter slot just like the
         // main-path variants of those bugs.
         if (!this.runViewCacheEligible(params)) return false;
+        if (GetServerSecurityPredicates(params).length > 0) return false;
         if (this.hasNarrowFieldsOverride(params)) return false;
         if (!LocalCacheManager.Instance.IsInitialized) return false;
         if (!result.Success) return false;

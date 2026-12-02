@@ -805,6 +805,79 @@ describe('ConceptAuthorityResolver + GraphEngine + CanonGraphEngine (engine-back
         expect(JSON.stringify(resolvedAsIntern)).not.toContain('Board Policy');
     });
 
+    it('Finding 574: resolves the same concept first as a permitted user and then as an FLS-denied user, returning Reference the second time across both Preload and OnDemand modes', async () => {
+        for (const loadMode of ['Preload', 'OnDemand'] as const) {
+            const edges: FakeRow[] = [
+                {
+                    ...StoredEdge(
+                        IDS.GraphCanon,
+                        EXTRA_IDS.EdgeTypeAuthoritativeFor,
+                        AUTHORITATIVE_FOR_EDGE_TYPE,
+                        NODE_SOURCE(EXTRA_IDS.SourceHandbook),
+                        NODE.Concept(EXTRA_IDS.ConceptCompetitionScoring),
+                        1.0,
+                    ),
+                    AuthorityTierID: TIER.BoardPolicy.ID,
+                },
+            ];
+            const specs = specsWithContentEntities({
+                'MJ: Graph Edges': { ReadRoles: 'all', DeniedReadFieldsByRole: { Intern: ['AuthorityTierID'] } },
+            });
+            const rows = makeAuthorityRows({ 'MJ: Graph Edges': edges });
+            rows['MJ: Graphs'] = rows['MJ: Graphs'].map((g) =>
+                g.ID === IDS.GraphCanon ? { ...g, LoadMode: loadMode } : g,
+            );
+            sharedProvider.Reset(rows, specs);
+            await GraphEngine.Instance.Config(true, analyst, sharedProvider);
+
+            // 1. Permitted user resolves first -> receives Board Policy (80)
+            const asPermitted = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
+                {
+                    ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                    Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                    GraphNameOrID: 'MJ Canon',
+                    Provider: sharedProvider,
+                },
+                analyst,
+                sharedProvider,
+            );
+            expect(asPermitted.AuthorityTier).toBe('Board Policy');
+            expect(asPermitted.Rank).toBe(80);
+            expect(asPermitted.ResolutionSource).toBe('ContentSourceEdge');
+
+            // 2. Denied user resolves the exact same concept immediately after -> MUST receive Reference (20), never Board Policy
+            const asDenied = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
+                {
+                    ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                    Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                    GraphNameOrID: 'MJ Canon',
+                    Provider: sharedProvider,
+                },
+                intern,
+                sharedProvider,
+            );
+            expect(asDenied.AuthorityTier).toBe('Reference');
+            expect(asDenied.Rank).toBe(20);
+            expect(asDenied.ResolutionSource).toBe('ContentSourceEdge');
+            expect(asDenied.QualificationLabel).toBe('Reference (for Competition Scoring)');
+            expect(JSON.stringify(asDenied)).not.toContain('Board Policy');
+
+            // 3. Permitted user resolves again -> still receives Board Policy (80)
+            const asPermittedAgain = await CanonGraphEngine.Instance.ResolveAuthorityForConcept(
+                {
+                    ConceptID: EXTRA_IDS.ConceptCompetitionScoring,
+                    Source: { ContentSourceID: EXTRA_IDS.SourceHandbook },
+                    GraphNameOrID: 'MJ Canon',
+                    Provider: sharedProvider,
+                },
+                analyst,
+                sharedProvider,
+            );
+            expect(asPermittedAgain.AuthorityTier).toBe('Board Policy');
+            expect(asPermittedAgain.Rank).toBe(80);
+        }
+    });
+
     it('CanonGraphEngine.RankSourcesForConcepts enforces D17 (edge wins higher AND lower) and hydrates ContentSource config', async () => {
         // SourceCharter default = Bylaws (100), but edge on Competition Scoring sets Reference (20) -> edge wins!
         // SourceHandbook default = Reference (20), but edge on Competition Scoring sets Board Policy (80) -> edge wins!
