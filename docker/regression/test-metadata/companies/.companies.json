@@ -5,6 +5,9 @@
       "Description": "Data consulting firm for member organizations",
       "Website": "https://www.aurora-analytics.example",
       "Domain": "aurora-analytics.example"
+    },
+    "primaryKey": {
+      "ID": "25A4B680-BB4F-5239-857E-B86B02023C8C"
     }
   },
   {
@@ -13,6 +16,9 @@
       "Description": "Regional freight and warehouse operator",
       "Website": "https://www.bluewater-logistics.example",
       "Domain": "bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "316D3253-5FCF-56AF-86F4-82E69160B93B"
     }
   },
   {
@@ -21,6 +27,9 @@
       "Description": "Maker of precision metal parts",
       "Website": "https://www.cobalt-manufacturing.example",
       "Domain": "cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "17D0FA9D-8279-5DD7-92BD-071CDBF76BAF"
     }
   },
   {
@@ -29,12 +38,18 @@
       "Description": "Publisher of trade magazines and newsletters",
       "Website": "https://www.driftwood-media.example",
       "Domain": "driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "810967FE-8D7C-5BA8-9E8A-C4B5FDDA6047"
     }
   },
   {
     "fields": {
       "Name": "Evergreen Health",
       "Description": "Network of community health clinics"
+    },
+    "primaryKey": {
+      "ID": "E38CCD4C-4E66-5F8E-BD8D-1C197F6B72EF"
     }
   }
 ]

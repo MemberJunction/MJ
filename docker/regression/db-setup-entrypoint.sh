@@ -153,6 +153,7 @@ cp -R /app/test-metadata "$TEST_METADATA_DIR"
 node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADATA_DIR" --include="tags,companies,skills,employees,users" 2>&1 || {
     echo "  WARNING: Test user metadata sync failed — the SQL setup still makes the user"
 }
+node "$SCRIPTS/fix-employee-bcmids.cjs" 2>&1
 node "$SCRIPTS/setup-test-user.cjs" 2>&1
 node "$SCRIPTS/setup-per-test-users.cjs"
 node "$SCRIPTS/setup-lane-user.cjs"
