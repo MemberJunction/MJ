@@ -16,8 +16,8 @@
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Queries&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:53.480Z",
-      "checksum": "3d638bebe254e853b7fec3e29cde74a15bee3b972774d27839c65ed2e8a7bcb7"
+      "lastModified": "2026-12-02T00:03:11.018Z",
+      "checksum": "529340d424a327e3e89f256b13ec1ca8480b9c3b0d0b766b795feb55e978e9ad"
     }
   },
   {
