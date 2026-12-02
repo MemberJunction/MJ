@@ -22,7 +22,7 @@
   flex-shrink: 0;
 }
 
-/* Registered panels (e.g. Predictive Studio's decision log) sit between the header and the tabs. They keep their
+/* Panels registered for the run's 'after-fields' slot sit between the header and the tabs. They keep their
    natural height up to 40% of the form, then scroll, so the timeline below stays usable. */
 .run-panel-slot {
   flex-shrink: 0;

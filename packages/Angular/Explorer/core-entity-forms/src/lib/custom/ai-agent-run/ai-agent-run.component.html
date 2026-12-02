@@ -153,8 +153,9 @@
       }
     </div>
 
-    <!-- Panels other packages register for MJ: AI Agent Runs (e.g. Predictive Studio's decision log, PR 5 D5-67):
-         this custom form is the view a run opens in by default, so it hosts them under the header. -->
+    <!-- Panels any package registers for MJ: AI Agent Runs in the 'after-fields' slot. This custom form is the view a
+         run opens in by default and has no field sections, so the slot renders directly under the header, above the
+         tabs. -->
     <div class="run-panel-slot">
       <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-fields" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
     </div>

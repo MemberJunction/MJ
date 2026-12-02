@@ -43,6 +43,7 @@
     "@memberjunction/ng-agent-client": "6.3.0-edge.3",
     "@memberjunction/ng-auth-services": "6.3.0-edge.3",
     "@memberjunction/ng-base-application": "6.3.0-edge.3",
+    "@memberjunction/ng-base-forms": "6.3.0-edge.3",
     "@memberjunction/ng-base-types": "6.3.0-edge.3",
     "@memberjunction/ng-bootstrap": "6.3.0-edge.3",
     "@memberjunction/ng-conversations": "6.3.0-edge.3",

@@ -19,7 +19,7 @@ import { AuthServicesModule, RedirectComponent, MJAuthBase } from '@memberjuncti
 import { MJExplorerAppModule } from '@memberjunction/ng-explorer-app';
 
 // Lazy loading infrastructure
-import { LazyModuleRegistry, LAZY_FEATURE_CONFIG, LIVEKIT_LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
+import { LazyModuleRegistry, LAZY_FEATURE_CONFIG, LAZY_FEATURE_ENTITY_INDEX, LIVEKIT_LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
 
 // Import lite class registrations manifest (excludes lazy-loaded dashboard and settings packages)
 import {CLASS_REGISTRATIONS} from '@memberjunction/ng-bootstrap-lite';
@@ -98,6 +98,7 @@ export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
       provide: APP_INITIALIZER,
       useFactory: (lazyRegistry: LazyModuleRegistry) => () => {
         lazyRegistry.RegisterBulk({ ...LAZY_FEATURE_CONFIG, ...LIVEKIT_LAZY_FEATURE_CONFIG });
+        lazyRegistry.RegisterEntityIndex(LAZY_FEATURE_ENTITY_INDEX);
         lazyRegistry.WireToClassFactory();
       },
       deps: [LazyModuleRegistry],
