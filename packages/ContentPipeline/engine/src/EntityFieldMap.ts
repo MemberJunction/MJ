@@ -6,19 +6,21 @@
  */
 
 import { WellKnownField, WorkingRecordEntity } from '@memberjunction/content-pipeline-base';
+import type { LookupEntityName } from './LookupNames.js';
 
 /** How one well-known field maps onto a column. */
 export interface FieldMapping {
     Column: string;
     /**
      * `Lookup`: the column is a foreign key but the working record carries the related row's name (a stage
-     * sees `'html'`, not a GUID). It hydrates from the view's name column and commits by name lookup.
+     * sees `'html'`, not a GUID). It hydrates from the view's name column, or from the ID when the view has no
+     * name column (an IS-A extension's), and commits by name lookup (`LookupNames`).
      */
     Kind: 'Text' | 'Date' | 'Lookup';
     /** For `Lookup`: the view's denormalized name column. */
     ReadColumn?: string;
     /** For `Lookup`: the entity the name resolves against. */
-    LookupEntity?: 'MJ: Content File Types' | 'MJ: Content Types';
+    LookupEntity?: LookupEntityName;
 }
 
 /** The field map for one entity. A field absent here does not persist on it. */

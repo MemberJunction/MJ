@@ -128,8 +128,31 @@ export class GetGraphContextAction extends BaseAction {
                         Message: 'No active graph names were provided.',
                     };
                 }
+                const provider = params.Provider ?? Metadata.Provider;
+                const graphsEntity = provider?.EntityByName('MJ: Graphs');
+                const canReadGraphsEntity = graphsEntity ? Boolean(graphsEntity.GetUserPermisions(params.ContextUser)?.CanRead) : true;
+                if (!canReadGraphsEntity) {
+                    const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+                    SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+                    SetGraphActionOutput(params, 'PromptText', '');
+                    SetGraphActionOutput(params, 'NodeCount', 0);
+                    SetGraphActionOutput(params, 'EdgeCount', 0);
+                    SetGraphActionOutput(params, 'Candidates', []);
+                    SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                    return {
+                        Success: true,
+                        ResultCode: 'ACCESS_DENIED',
+                        Resolution: 'NoAccess',
+                        Subgraph: emptySubgraph,
+                        PromptText: '',
+                        NodeCount: 0,
+                        EdgeCount: 0,
+                        Candidates: [],
+                        Message: `Caller does not have permission to read requested graph(s): ${scope.Names.join(', ')}.`,
+                    };
+                }
                 for (const name of scope.Names) {
-                    if (!GraphEngine.Instance.GetGraph(name)) {
+                    if (!(await GraphEngine.Instance.GetGraphForUser(name, params.ContextUser, undefined, params.Provider, 'Read'))) {
                         return { Success: false, ResultCode: 'GRAPH_NOT_FOUND', Message: `Graph '${name}' was not found or is not active.` };
                     }
                 }

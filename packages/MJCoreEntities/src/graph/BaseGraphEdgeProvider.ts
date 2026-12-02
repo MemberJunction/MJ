@@ -3,6 +3,7 @@ import type {
     IRunQueryProvider,
     IRunViewProvider,
     UserInfo,
+    VisibilityDecision,
 } from '@memberjunction/core';
 import { LogError, LogStatus, RunView } from '@memberjunction/core';
 import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
@@ -78,6 +79,8 @@ export interface GraphNodeView {
     EffectiveFrom?: Date | null;
     /** Inclusive effective end timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
     EffectiveTo?: Date | null;
+    /** True when unified visibility or a node policy redacted this node's text fields (Finding 392). */
+    IsRedacted?: boolean;
 }
 
 /**
@@ -156,6 +159,11 @@ export interface GraphTraversalOptions {
      * window (D16 / MJ #6998). Defaults to the current instant when omitted.
      */
     AsOfDate?: Date | string;
+    /**
+     * Optional visibility audit collector for multi-call callers (such as `CanonDocumentRenderer`
+     * or `CanonGraphExpansionService.Expand`) so all hops emit ONE consolidated audit event (Finding 374).
+     */
+    AuditCollector?: Map<string, VisibilityDecision>;
     /**
      * Path search strategy (`'HopFirst'` default BFS, or `'Weighted'` exact additive-cost Dijkstra
      * with lexicographic Canon-first ranking and physical index/row-count tie-breaking, MJ #6956).

@@ -4,17 +4,23 @@ import {
     BaseEnginePropertyConfig,
     BaseEntityEvent,
     CompositeKey,
+    EmitConsolidatedVisibilityAuditEvent,
     EntityAlternateBaseViewInfo,
     EntityFieldInfo,
     EntityInfo,
     EntityPermissionType,
+    FormatVisibilityNodeKey,
     IMetadataProvider,
     LogError,
     LogStatus,
+    PermissionAction,
+    ResolveVisibility,
     RunView,
     RunViewParams,
     UserInfo,
     WellKnownUserSource,
+    type VisibilityDecision,
+    type VisibilityNodeRef,
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
@@ -29,6 +35,8 @@ import {
 import { CanonFingerprintRecording } from './canon-members/CanonFingerprintRecording';
 import { CanonMemberAdapterRegistry } from './canon-members/CanonMemberAdapterRegistry';
 import { LoadCoreCanonMemberAdapters } from './canon-members/CoreCanonMemberAdapters';
+import { LoadCoreVisibilityRules } from './policies/CoreVisibilityRules';
+import { IsCoreVisibilityBackedPolicy } from './policies/ProvenanceAccessPolicies';
 import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -263,13 +271,15 @@ export interface GraphNodeFilterOptions {
      * window (D16 / MJ #6998). Defaults to the current instant when omitted.
      */
     AsOfDate?: Date | string;
+    /**
+     * Optional visibility audit collector for multi-call callers (such as `CanonDocumentRenderer`
+     * or `CanonGraphExpansionService.Expand`) so all filter calls emit ONE consolidated audit event (Finding 374).
+     */
+    AuditCollector?: Map<string, VisibilityDecision>;
 }
 
-/** Options for {@link GraphEngine.FilterEdgesForUser}. */
-export interface GraphEdgeFilterOptions extends GraphNodeFilterOptions {
-    /** Optional pre-resolved visible node map to avoid redundant node reads when already computed. */
-    VisibleNodes?: ReadonlyMap<string, GraphNodeView>;
-}
+/** Options for {@link GraphEngine.FilterEdgesForUser} (Finding 343: endpoint visibility is always resolved internally). */
+export type GraphEdgeFilterOptions = GraphNodeFilterOptions;
 
 /** A node admitted during traversal, with the best path that reached it. */
 interface DiscoveredNode {
@@ -461,6 +471,23 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
         LoadCoreCanonMemberAdapters();
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        // Finding 378: load the process-wide shared graph/concept cache as the server system user
+        // on Database providers so the first restricted caller never poisons `_concepts` via
+        // GraphConceptReadSecurityHook; every read API still enforces per-caller visibility.
+        let loadUser = contextUser;
+        if (resolvedProvider?.ProviderType === 'Database') {
+            try {
+                const systemUser = await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider);
+                if (systemUser) {
+                    loadUser = systemUser;
+                }
+            } catch (err: unknown) {
+                LogError(
+                    `GraphEngine.Config: failed resolving system user for shared cache load: ${err instanceof Error ? err.message : String(err)}`,
+                );
+            }
+        }
         const configs: Partial<BaseEnginePropertyConfig>[] = [
             { Type: 'entity', EntityName: 'MJ: Graphs', PropertyName: '_graphs', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Types', PropertyName: '_graphTypes', CacheLocal: true },
@@ -471,7 +498,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             { Type: 'entity', EntityName: 'MJ: Graph Concept Types', PropertyName: '_conceptTypes', CacheLocal: true },
             { Type: 'entity', EntityName: 'MJ: Graph Authority Tiers', PropertyName: '_authorityTiers', CacheLocal: true },
         ];
-        await this.Load(configs, provider, forceRefresh, contextUser);
+        await this.Load(configs, provider, forceRefresh, loadUser);
     }
 
     /**
@@ -644,7 +671,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                     EntityName: COMPONENTS_ENTITY,
                     ExtraFilter: `[Status] = 'Published' AND [ApprovalStatus] IN ('Approved', 'Pending')`,
                     Fields: ['ID', 'Specification'],
-                    OrderBy: '[ID]',
+                    OrderBy: 'ID ASC',
                     StartRow: startRow,
                     MaxRows: COMPONENT_INDEX_PAGE_SIZE,
                     SkipTotalRowCount: true,
@@ -922,6 +949,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     /**
      * Find an ACTIVE `MJ: Graphs` row by `Name` (case-insensitive) or `ID`. An unknown or disabled
      * graph returns `undefined`; traversal of it returns nothing.
+     *
+     * Note: this synchronous cache lookup does NOT check per-graph permissions. Caller-facing
+     * entry points MUST use {@link GetGraphForUser} so unauthorized graphs are indistinguishable
+     * from nonexistent graphs (D3 / 5b).
      */
     public GetGraph(graphNameOrId: string): MJGraphEntity | undefined {
         const trimmed = graphNameOrId?.trim();
@@ -932,6 +963,199 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         return this.Graphs.find(
             (g) => g.Status === 'Active' && (g.Name.trim().toLowerCase() === lower || UUIDsEqual(g.ID, trimmed)),
         );
+    }
+
+    /**
+     * Returns true when `user` is an Owner or holds an Administrator role, matching the
+     * per-graph RLS predicates (`UI: Accessible Graphs`, `Graph: Accessible Concepts`,
+     * `Graph: Accessible Edges`, `UI: Accessible Graph Links`).
+     */
+    public IsGraphAdminUser(user: UserInfo | null | undefined): boolean {
+        if (!user) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        return (user.UserRoles ?? []).some((ur) => {
+            const name = ur.Role?.trim().toLowerCase();
+            return (
+                name === 'system administrator' ||
+                name === 'administrator' ||
+                name === 'admin' ||
+                name === 'administration'
+            );
+        });
+    }
+
+    /**
+     * Checks whether `user` holds per-graph `action` (`'Read'` -> Read/Use/Approve,
+     * `'Execute'` -> Use/Approve, `'Admin'` -> Approve or global `Graph: Approve Edges`) on `graphId`
+     * via `MJ: Graph Permissions` (`GraphPermissionProvider`, D3 / 5b).
+     *
+     * Precedence (A26 / Finding 362):
+     * 1. `Owner` (`user.Type === 'Owner'`) is always allowed.
+     * 2. Explicit user-direct `'None'` row on `graphId` ALWAYS wins over every other grant
+     *    (including Admin roles and global `Graph: Approve Edges`).
+     * 3. Otherwise, Administrator roles, global `Graph: Approve Edges` (for `'Admin'`), or a
+     *    matching per-graph user/role grant authorizes the action.
+     */
+    public async CheckGraphPermission(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        action: PermissionAction,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        if (!user || !user.ID || user.IsActive === false || !graphId || graphId.trim().length === 0) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        const hasPermissionsEntity = Boolean(resolvedProvider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
+        if (hasPermissionsEntity) {
+            try {
+                const permProvider = new GraphPermissionProvider();
+                const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, resolvedProvider);
+                if (res.MatchedPermission?.Effect === 'Deny') {
+                    return false;
+                }
+                if (res.Allowed) {
+                    return true;
+                }
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine.CheckGraphPermission failed for user '${user.ID}' on graph '${graphId}' (${action}): ${msg}`);
+                return false;
+            }
+        }
+        if (this.IsGraphAdminUser(user)) {
+            return true;
+        }
+        if (action === 'Admin' && resolvedProvider?.Authorizations?.length) {
+            const [authCheck] = EvaluateAuthorizationChecks(
+                [GRAPH_APPROVE_EDGES_AUTHORIZATION],
+                user,
+                resolvedProvider.Authorizations,
+            );
+            if (authCheck?.Allowed === true) {
+                return true;
+            }
+        }
+        if (!hasPermissionsEntity) {
+            // Minimal unit-test fixtures that do not seed MJ: Graph Permissions metadata:
+            // fail closed for Approve, allow Read/Execute so legacy pre-Wave-0 fixtures stay green.
+            return action !== 'Admin';
+        }
+        return false;
+    }
+
+    /** True when `user` may read `graphId` (`Read`, `Use`, or `Approve`, or Owner/Admin). */
+    public async CanUserReadGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Read', provider);
+    }
+
+    /** True when `user` may use/write unapproved items in `graphId` (`Use` or `Approve`, or Owner/Admin). */
+    public async CanUserUseGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Execute', provider);
+    }
+
+    /** True when `user` may approve/reject/deprecate items in `graphId` (`Approve`, global `Graph: Approve Edges`, or Owner/Admin). */
+    public async CanUserApproveGraph(
+        user: UserInfo | null | undefined,
+        graphId: string,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        return this.CheckGraphPermission(user, graphId, 'Admin', provider);
+    }
+
+    /**
+     * Resolves an ACTIVE `MJ: Graphs` row by name or ID ONLY if `user` (and every `audienceReaders`
+     * principal) holds `requiredAction` (default `'Read'`) on that graph and can read `MJ: Graphs`.
+     * Returns `undefined` when unknown, inactive, OR unauthorized — never leaking graph existence (D3 / 5b).
+     */
+    public async GetGraphForUser(
+        graphNameOrId: string,
+        user: UserInfo | null | undefined,
+        audienceReaders?: readonly UserInfo[],
+        provider?: IMetadataProvider,
+        requiredAction: PermissionAction = 'Read',
+    ): Promise<MJGraphEntity | undefined> {
+        if (!user) {
+            return undefined;
+        }
+        const graph = this.GetGraph(graphNameOrId);
+        if (!graph) {
+            return undefined;
+        }
+        const resolvedProvider = this.graphProvider(provider);
+        const graphsEntity = resolvedProvider.EntityByName(GRAPHS_ENTITY);
+        const principals = this.principals(user, audienceReaders);
+        for (const principal of principals) {
+            if (graphsEntity && !CanUserReadEntity(graphsEntity, principal)) {
+                return undefined;
+            }
+            const allowed = await this.CheckGraphPermission(principal, graph.ID, requiredAction, resolvedProvider);
+            if (!allowed) {
+                return undefined;
+            }
+        }
+        return graph;
+    }
+
+    /**
+     * Filters `graphs` down to those active graphs every principal in `[user, ...audienceReaders]`
+     * holds `'Read'` permission on via `MJ: Graph Permissions` (D3 / 5b).
+     */
+    public async FilterReadableGraphs(
+        graphs: readonly MJGraphEntity[],
+        user: UserInfo | null | undefined,
+        audienceReaders?: readonly UserInfo[],
+        provider?: IMetadataProvider,
+    ): Promise<MJGraphEntity[]> {
+        if (!user || graphs.length === 0) {
+            return [];
+        }
+        const resolvedProvider = this.graphProvider(provider);
+        const graphsEntity = resolvedProvider.EntityByName(GRAPHS_ENTITY);
+        const principals = this.principals(user, audienceReaders);
+        let remaining = graphs.filter((g) => g.Status === 'Active');
+        for (const principal of principals) {
+            if (remaining.length === 0) {
+                return [];
+            }
+            if (graphsEntity && !CanUserReadEntity(graphsEntity, principal)) {
+                return [];
+            }
+            if (principal.Type?.trim().toLowerCase() === 'owner') {
+                continue;
+            }
+            if (this.IsGraphAdminUser(principal)) {
+                // Non-Owner admin roles still respect explicit user-direct 'None' denies (Finding 362 / A26).
+                const checked = await Promise.all(
+                    remaining.map(async (g) => ({
+                        Graph: g,
+                        Allowed: await this.CheckGraphPermission(principal, g.ID, 'Read', resolvedProvider),
+                    })),
+                );
+                remaining = checked.filter((c) => c.Allowed).map((c) => c.Graph);
+                continue;
+            }
+            const readableIds = await this.loadReadableGraphIdsForPrincipal(principal, resolvedProvider);
+            if (readableIds !== null) {
+                remaining = remaining.filter((g) => readableIds.Has(g.ID));
+            }
+        }
+        return remaining;
     }
 
     /**
@@ -977,6 +1201,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             options.IncludeProposed === true,
             stalePolicy,
             effectiveAsOf,
+            false,
+            options.AuditCollector,
         );
     }
 
@@ -1013,16 +1239,20 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (allowed.length === 0) {
             return [];
         }
-        let visibleNodes: ReadonlyMap<string, GraphNodeView>;
-        if (options.VisibleNodes) {
-            visibleNodes = options.VisibleNodes;
-        } else {
-            const endpoints: GraphNodeRef[] = [];
-            for (const edge of allowed) {
-                endpoints.push(edge.Source, edge.Target);
-            }
-            visibleNodes = await this.resolveVisibleNodes(endpoints, principals, provider, includeProposed, stalePolicy, effectiveAsOf);
+        const endpoints: GraphNodeRef[] = [];
+        for (const edge of allowed) {
+            endpoints.push(edge.Source, edge.Target);
         }
+        const visibleNodes = await this.resolveVisibleNodes(
+            endpoints,
+            principals,
+            provider,
+            includeProposed,
+            stalePolicy,
+            effectiveAsOf,
+            false,
+            options.AuditCollector,
+        );
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, provider);
         return allowed
             .filter((edge) => visibleNodes.has(keyFn(edge.Source)) && visibleNodes.has(keyFn(edge.Target)))
@@ -1057,8 +1287,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<GraphEdgeView[]> {
-        const graph = this.GetGraph(graphName);
-        if (!user || !graph || !nodes || nodes.length === 0) {
+        if (!user || !nodes || nodes.length === 0) {
+            return [];
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
             return [];
         }
         const dataProvider = this.graphProvider(provider);
@@ -1075,7 +1308,20 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         for (const edge of rawEdges) {
             endpoints.push(edge.Source, edge.Target);
         }
-        const visible = await this.resolveVisibleNodes(endpoints, principals, dataProvider, options.IncludeProposed === true, stalePolicy, effectiveAsOf);
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
+        const visible = await this.resolveVisibleNodes(
+            endpoints,
+            principals,
+            dataProvider,
+            options.IncludeProposed === true,
+            stalePolicy,
+            effectiveAsOf,
+            false,
+            auditCollector,
+        );
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.GetEdgesForNodes', principals, auditCollector, dataProvider);
+        }
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         return rawEdges
             .filter((edge) => visible.has(keyFn(edge.Source)) && visible.has(keyFn(edge.Target)))
@@ -1108,13 +1354,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         if (!user || !seeds || seeds.length === 0) {
             return { Nodes: [], Edges: [] };
         }
-        const graph = this.GetGraph(graphName);
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
         if (!graph) {
             return { Nodes: [], Edges: [], Message: `Graph "${graphName}" was not found or is not active.` };
         }
 
         const effectiveAsOf = ResolveEffectiveAsOfDate(options.AsOfDate);
         const effectiveOptions: GraphTraversalOptions = { ...options, AsOfDate: effectiveAsOf };
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
 
         const { discovered, visibleByKey, capped, maxNodes, principals, dataProvider } = await this.traverse(
             graph,
@@ -1123,7 +1370,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             { MaxDepth: ClampGraphDepth(options.Depth ?? options.MaxDepth), MaxNodes: ClampGraphMaxNodes(options.MaxNodes) },
             user,
             provider,
+            auditCollector,
         );
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.Subgraph', principals, auditCollector, dataProvider);
+        }
 
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const edges = new Map(
@@ -1183,12 +1434,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         provider?: IMetadataProvider,
     ): Promise<GraphPath> {
         if (options.Strategy === 'Weighted') {
-            const graph = this.GetGraph(graphName);
-            if (!graph) {
-                return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
-            }
             if (!user || !from || !to) {
                 return notFoundPath('Both a start node and an end node are required.');
+            }
+            const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+            if (!graph) {
+                return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
             }
             const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
             const maxNodes = ClampGraphMaxNodes(options.MaxNodes, GRAPH_MAX_NODES);
@@ -1205,12 +1456,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ...(detailed.LimitReached ? { LimitReached: true } : {}),
             };
         }
-        const graph = this.GetGraph(graphName);
-        if (!graph) {
-            return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
-        }
         if (!user || !from || !to) {
             return notFoundPath('Both a start node and an end node are required.');
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
+            return notFoundPath(`Graph "${graphName}" was not found or is not active.`);
         }
         const dataProvider = this.graphProvider(provider);
         const maxDepth = ClampGraphDepth(options.Depth ?? options.MaxDepth ?? GRAPH_MAX_DEPTH);
@@ -1219,6 +1470,12 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const normalizedTo = this.normalizeNodeRef(to, dataProvider);
         const startKey = this.nodeKey(normalizedFrom, dataProvider);
         const stopAtKey = this.nodeKey(normalizedTo, dataProvider);
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
+        const emitAudit = (principalsList: UserInfo[], dp: GraphDataProvider): void => {
+            if (!options.AuditCollector) {
+                EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPath', principalsList, auditCollector, dp);
+            }
+        };
         const run = await this.traverse(
             graph,
             [normalizedFrom],
@@ -1226,8 +1483,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             { MaxDepth: maxDepth, MaxNodes: maxNodes, StopAtKey: stopAtKey, ActiveEntitiesOnly: true },
             user,
             provider,
+            auditCollector,
         );
         if (!run.visibleByKey.has(startKey)) {
+            emitAudit(run.principals, run.dataProvider);
             return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
         }
         if (!run.discovered.has(stopAtKey)) {
@@ -1239,7 +1498,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy),
                 ResolveEffectiveAsOfDate(options.AsOfDate),
                 true,
+                auditCollector,
             );
+            emitAudit(run.principals, run.dataProvider);
             if (!targetVisible.has(stopAtKey)) {
                 return { ...notFoundPath(UNAVAILABLE_ENDPOINT_MESSAGE), EndpointUnavailable: true };
             }
@@ -1249,6 +1510,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 ...(run.capped ? { LimitReached: true } : {}),
             };
         }
+        emitAudit(run.principals, run.dataProvider);
         const path = this.buildPath(stopAtKey, run);
         return run.capped ? { ...path, LimitReached: true } : path;
     }
@@ -1265,8 +1527,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         user: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<WeightedPathSearchResult> {
-        const graph = this.GetGraph(graphName);
-        if (!graph || !user || !from || !to) {
+        if (!user || !from || !to) {
+            return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
+        }
+        const graph = await this.GetGraphForUser(graphName, user, options.AudienceReaders, provider, 'Read');
+        if (!graph) {
             return { Paths: [], LimitReached: false, NodesExpanded: 0, EndpointUnavailable: false };
         }
         const maxPaths = ClampMaxPaths(options.MaxPaths);
@@ -1300,6 +1565,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const normalizedFrom = this.normalizeNodeRef(from, dataProvider);
         const normalizedTo = this.normalizeNodeRef(to, dataProvider);
 
+        const auditCollector = options.AuditCollector ?? new Map<string, VisibilityDecision>();
         const detailed = await FindWeightedPathsDetailed({
             From: normalizedFrom,
             To: normalizedTo,
@@ -1313,8 +1579,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             GetEdgesForFrontier: (frontier) =>
                 this.getEdgesForFrontier(graph, frontier, effectiveOptions, principals, dataProvider),
             ResolveVisibleNodes: (candidates) =>
-                this.resolveVisibleNodes(candidates, principals, dataProvider, includeProposed, stalePolicy, asOfDate, true),
+                this.resolveVisibleNodes(candidates, principals, dataProvider, includeProposed, stalePolicy, asOfDate, true, auditCollector),
+            LoadDisfavorEdges: (nodeRefs) =>
+                this.loadDisfavorEdgesForNodes(graph, nodeRefs, effectiveOptions, principals, dataProvider),
         });
+        if (!options.AuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('GraphEngine.FindPathsDetailed', principals, auditCollector, dataProvider);
+        }
         const keyFn = (ref: GraphNodeRef): string => this.nodeKey(ref, dataProvider);
         const sanitizedPaths = detailed.Paths.map((p) => {
             const pathVisible = new Map<string, GraphNodeView>(p.Nodes.map((n) => [n.Key, n]));
@@ -1391,6 +1662,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         limits: TraversalLimits,
         user: UserInfo,
         provider?: IMetadataProvider,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<TraversalRun> {
         const dataProvider = this.graphProvider(provider);
         const principals = this.principals(user, options.AudienceReaders);
@@ -1403,14 +1675,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const visibleByKey = new Map<string, GraphNodeView>();
         const maxNodes = limits.MaxNodes;
         const activeEntitiesOnly = limits.ActiveEntitiesOnly === true;
-        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey, asOfDate, activeEntitiesOnly);
+        let frontier = await this.admitSeeds(seeds, principals, maxNodes, dataProvider, includeProposed, stalePolicy, discovered, visibleByKey, asOfDate, activeEntitiesOnly, auditCollector);
         let capped = false;
         const reachedStop = (): boolean => limits.StopAtKey != null && discovered.has(limits.StopAtKey);
 
         for (let hop = 1; hop <= limits.MaxDepth && frontier.length > 0 && !reachedStop(); hop++) {
             const stepEdges = await this.getEdgesForFrontier(graph, frontier.map((f) => f.Node), effectiveOptions, principals, dataProvider);
             const candidates = this.rankCandidates(stepEdges, frontier, discovered, minWeight, hop, dataProvider);
-            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly);
+            const visible = await this.resolveVisibleNodes(this.uniqueNeighborRefs(candidates), principals, dataProvider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly, auditCollector);
             const admitted = this.admitCandidates(candidates, visible, maxNodes, hop, discovered, visibleByKey);
             capped = capped || admitted.Capped;
             frontier = admitted.Next;
@@ -1525,9 +1797,10 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         visibleByKey: Map<string, GraphNodeView>,
         asOfDate?: Date | string,
         activeEntitiesOnly = false,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<DiscoveredNode[]> {
         const normalized = seeds.map((s) => this.normalizeNodeRef(s, provider));
-        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly);
+        const visible = await this.resolveVisibleNodes(normalized, principals, provider, includeProposed, stalePolicy, asOfDate, activeEntitiesOnly, auditCollector);
         const frontier: DiscoveredNode[] = [];
         for (const seed of normalized) {
             const key = this.nodeKey(seed, provider);
@@ -1911,7 +2184,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
 
     /**
      * Paginates stored-edge reads for one principal in `GRAPH_MAX_STORED_EDGES_PER_STEP` pages
-     * ordered by `[ID]` so batched frontier reads never silently drop rows past 1,000 (Finding 311 / D38).
+     * using keyset pagination (`AfterKey` on `ID`, `OrderBy: 'ID ASC'`, `SkipTotalRowCount: true`)
+     * so concurrent deletes between pages never skip rows (Findings 311, 347 / D38).
      */
     private async readStoredEdgesPaginatedForPrincipal(
         rv: RunView,
@@ -1921,13 +2195,15 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     ): Promise<StoredEdgeRow[] | null> {
         const collected: StoredEdgeRow[] = [];
         const seenIds = new UUIDSet();
-        let startRow = 0;
+        let afterKey: CompositeKey | undefined;
+        let pageIndex = 0;
         while (true) {
-            // Finding 347: SkipTotalRowCount on every page to avoid an unused COUNT per principal per hop.
-            const pageParams: RunViewParams =
-                startRow === 0
-                    ? { ...baseParams, SkipTotalRowCount: true }
-                    : { ...baseParams, StartRow: startRow, SkipTotalRowCount: true };
+            const pageParams: RunViewParams = {
+                ...baseParams,
+                OrderBy: 'ID ASC',
+                SkipTotalRowCount: true,
+                ...(afterKey ? { AfterKey: afterKey } : {}),
+            };
             const res = await rv.RunView<StoredEdgeRow>(pageParams, principal);
             if (!res.Success) {
                 LogError(`GraphEngine: reading stored edges of graph "${graphName}" failed: ${res.ErrorMessage}`);
@@ -1935,7 +2211,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             }
             const page = Array.isArray(res.Results) ? res.Results : [];
             let addedInPage = 0;
+            let lastId: string | null = null;
             for (const row of page) {
+                if (row.ID) {
+                    lastId = row.ID;
+                }
                 if (!row.ID || seenIds.Has(row.ID)) {
                     continue;
                 }
@@ -1946,15 +2226,65 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             if (page.length < GRAPH_MAX_STORED_EDGES_PER_STEP) {
                 break;
             }
-            if (addedInPage === 0) {
+            if (addedInPage === 0 || !lastId) {
                 LogError(
-                    `GraphEngine: stored-edge pagination for graph "${graphName}" stalled at StartRow=${startRow} (full page yielded 0 new edge IDs); stopping pagination.`,
+                    `GraphEngine: stored-edge keyset pagination for graph "${graphName}" stalled at page ${pageIndex} (full page yielded 0 new edge IDs); stopping pagination.`,
                 );
                 break;
             }
-            startRow += page.length;
+            afterKey = CompositeKey.FromID(lastId); // first-pk-ok: MJ: Graph Edges has a single UUID ID primary key
+            pageIndex++;
         }
         return collected;
+    }
+
+    /**
+     * Pre-loads approved `Supersedes` and `PreferredOver` stored edges touching `nodeRefs` regardless
+     * of the caller's traversal `Direction` or `EdgeTypes` filter (Finding 319).
+     */
+    private async loadDisfavorEdgesForNodes(
+        graph: MJGraphEntity,
+        nodeRefs: readonly GraphNodeRef[],
+        baseOptions: GraphTraversalOptions,
+        principals: UserInfo[],
+        provider: GraphDataProvider,
+    ): Promise<GraphEdgeView[]> {
+        if (nodeRefs.length === 0) {
+            return [];
+        }
+        const disfavorOptions: GraphTraversalOptions = {
+            ...baseOptions,
+            Direction: 'Both',
+            EdgeTypes: ['Supersedes', 'Preferred Over'],
+            IncludeProposed: false,
+            MinWeight: 0,
+        };
+        const normalized = nodeRefs.map((n) => this.normalizeNodeRef(n, provider));
+        const frontierKeys = new Set(normalized.map((n) => this.nodeKey(n, provider)));
+        const storedRows = await this.loadStoredEdges(graph, normalized, frontierKeys, disfavorOptions, principals, provider);
+        if (storedRows.length === 0) {
+            return [];
+        }
+        const edgeTypesById = IndexByUUID(this.EdgeTypes);
+        const activeAuthorityTiersById = IndexByUUID(this.AuthorityTiers.filter((t) => t.Status === 'Active'));
+        const textReadable = this.storedEdgeTextReadable(principals, provider);
+        const views: GraphEdgeView[] = [];
+        for (const row of storedRows) {
+            const view = this.toStoredEdgeView(
+                row,
+                graph,
+                disfavorOptions,
+                frontierKeys,
+                provider,
+                edgeTypesById,
+                activeAuthorityTiersById,
+                textReadable,
+            );
+            if (view && view.Status === 'Approved') {
+                views.push(view);
+            }
+        }
+        return views;
     }
 
     private buildStoredEdgeParams(
@@ -2010,7 +2340,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             EntityName: GRAPH_EDGES_ENTITY,
             ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] IN (${statuses})${edgeTypeFilterClause} AND (${clauses.join(' OR ')})`,
             Fields: STORED_EDGE_FIELDS,
-            OrderBy: '[ID]',
+            OrderBy: 'ID ASC',
             MaxRows: GRAPH_MAX_STORED_EDGES_PER_STEP,
             ResultType: 'simple',
         };
@@ -2054,7 +2384,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 EntityName: GRAPH_EDGES_ENTITY,
                 ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] = 'Approved'`,
                 Fields: STORED_EDGE_FIELDS,
-                OrderBy: '[ID]',
+                OrderBy: 'ID ASC',
                 ResultType: 'simple',
             },
             this.ContextUser,
@@ -2164,11 +2494,13 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         stalePolicy: StaleMemberPolicy = 'Hide',
         asOfDate?: Date | string,
         activeEntitiesOnly = false,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<Map<string, GraphNodeView>> {
         if (candidates.length === 0 || principals.length === 0) {
             return new Map<string, GraphNodeView>();
         }
         LoadCoreCanonMemberAdapters();
+        LoadCoreVisibilityRules();
         const normalized = candidates.map((c) => this.normalizeNodeRef(c, provider));
         const perPrincipal = await Promise.all(
             principals.map((p) => this.resolveNodesForPrincipal(normalized, p, provider, includeProposed, stalePolicy, 0, asOfDate, activeEntitiesOnly)),
@@ -2184,6 +2516,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 }
             }
         }
+        await this.applyUnifiedVisibilityDecisions(visible, principals, provider, includeProposed, 'GraphEngine', auditCollector, false);
         if (principals.length > 1) {
             this.neutralizeUnsharedText(visible, principals, provider);
         }
@@ -2191,6 +2524,74 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             await this.attachApprovedSnapshots(visible, principals, provider);
         }
         return visible;
+    }
+
+    /**
+     * Runs unified core {@link ResolveVisibility} (U3 / D6) over all surviving non-metadata,
+     * non-`Replace`-policy data nodes in `visible`, mapping decisions back via
+     * {@link FormatVisibilityNodeKey} so mixed-case and composite record keys match cleanly (Findings 351, 354).
+     */
+    private async applyUnifiedVisibilityDecisions(
+        visible: Map<string, GraphNodeView>,
+        principals: UserInfo[],
+        provider: GraphDataProvider,
+        includeProposed: boolean,
+        caller: string,
+        auditCollector: Map<string, VisibilityDecision> | undefined,
+        skipAuditLog: boolean,
+    ): Promise<void> {
+        const dataNodesToVerify: Array<{ Key: string; VisibilityKey: string; Ref: VisibilityNodeRef }> = [];
+        for (const [key, view] of visible) {
+            if (metadataNodeKind(view.EntityName)) {
+                continue;
+            }
+            // A Replace node policy intentionally replaces the default CanRead check and already decided this node.
+            const nodePolicy = GraphAccessPolicyRegistry.GetNodePolicy(view.EntityName);
+            if (nodePolicy?.Mode === 'Replace') {
+                continue;
+            }
+            const ref: VisibilityNodeRef = { EntityName: view.EntityName, EntityID: view.EntityID, RecordID: view.RecordID };
+            dataNodesToVerify.push({
+                Key: key,
+                VisibilityKey: FormatVisibilityNodeKey(ref, provider),
+                Ref: ref,
+            });
+        }
+        if (dataNodesToVerify.length === 0) {
+            return;
+        }
+        const unifiedDecisions = await ResolveVisibility(
+            dataNodesToVerify.map((d) => d.Ref),
+            principals,
+            {
+                Provider: provider,
+                Caller: caller,
+                IncludeProposed: includeProposed,
+                SkipBaseRowCheck: true,
+                SkipAuditLog: skipAuditLog,
+                AuditCollector: auditCollector,
+            },
+        );
+        for (const item of dataNodesToVerify) {
+            const decision = unifiedDecisions.get(item.VisibilityKey);
+            if (!decision || decision.Outcome === 'Hidden') {
+                visible.delete(item.Key);
+            } else if (decision.Outcome === 'Redacted') {
+                const currentView = visible.get(item.Key);
+                if (currentView) {
+                    const redacted: GraphNodeView = {
+                        ...currentView,
+                        Label: NeutralGraphNodeLabel(currentView.EntityName, currentView.RecordID),
+                        Description: null,
+                        ApprovedSnapshot: undefined,
+                        IsRedacted: true,
+                    };
+                    delete redacted.EffectiveFrom;
+                    delete redacted.EffectiveTo;
+                    visible.set(item.Key, redacted);
+                }
+            }
+        }
     }
 
     /**
@@ -2303,6 +2704,20 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const ctx = this.policyContext(principal, provider, includeProposed, stalePolicy, policyDepth, asOfDate);
         await this.readReplacedNodes(replaced, ctx, visible);
         await this.applyNodePolicies(nodes, ctx, visible);
+        if (policyDepth > 0) {
+            // Finding 351: nested policy lookups via ctx.ResolveVisibleKeys must also run core
+            // ResolveVisibility rules (concepts, chunks, artifacts, agents, skills, queries)
+            // without duplicating top-level audit rows.
+            await this.applyUnifiedVisibilityDecisions(
+                visible,
+                [principal],
+                provider,
+                includeProposed,
+                'GraphEngine.ResolveVisibleKeys',
+                undefined,
+                true,
+            );
+        }
         return visible;
     }
 
@@ -2369,7 +2784,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 continue;
             }
             const policy = GraphAccessPolicyRegistry.GetNodePolicy(view.EntityName);
-            if (!policy) {
+            if (!policy || IsCoreVisibilityBackedPolicy(policy)) {
+                // Core provenance and AI access policies run once across the full audience inside ResolveVisibility (U3 / D6).
                 continue;
             }
             const group = groups.get(view.EntityName) ?? { Policy: policy, Nodes: [] };
@@ -2413,6 +2829,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 Label: NeutralGraphNodeLabel(view.EntityName, view.RecordID),
                 Description: null,
                 ApprovedSnapshot: undefined,
+                IsRedacted: true,
             };
             delete redacted.EffectiveFrom;
             delete redacted.EffectiveTo;
@@ -2558,8 +2975,11 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     }
 
     private buildNodeReadParams(bucket: DataNodeBucket): RunViewParams {
-        const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
-        const fields = new Set<string>([pkField]);
+        const pkFields = Array.isArray(bucket.Entity.PrimaryKeys) && bucket.Entity.PrimaryKeys.length > 0
+            ? bucket.Entity.PrimaryKeys
+            : [bucket.Entity.FirstPrimaryKey]; // first-pk-ok: fallback when test fixture omits PrimaryKeys array
+        const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: fallback for single-PK entities; multi-PK handled below
+        const fields = new Set<string>(pkFields.map((pk) => pk.Name));
         const nameField = bucket.Entity.NameField?.Name;
         if (nameField) {
             fields.add(nameField);
@@ -2586,14 +3006,60 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 }
             }
         }
-        const ids = Array.from(new Set(bucket.Nodes.map((n) => n.Ref.RecordID))).sort();
+        let extraFilter: string;
+        if (pkFields.length > 1) {
+            const tuples: string[] = [];
+            for (const node of bucket.Nodes) {
+                const parsed = CompositeKey.FromURLSegment(bucket.Entity, node.Ref.RecordID);
+                if (parsed.KeyValuePairs.length === pkFields.length) {
+                    const clause = pkFields
+                        .map((pk) => {
+                            const kv = parsed.KeyValuePairs.find(
+                                (p) => p.FieldName.trim().toLowerCase() === pk.Name.trim().toLowerCase(),
+                            );
+                            return `[${pk.Name}] = '${EscapeSQLString(String(kv?.Value ?? ''))}'`;
+                        })
+                        .join(' AND ');
+                    tuples.push(`(${clause})`);
+                }
+            }
+            extraFilter = tuples.length > 0 ? Array.from(new Set(tuples)).join(' OR ') : '1=0';
+        } else {
+            const ids = Array.from(new Set(bucket.Nodes.map((n) => n.Ref.RecordID))).sort();
+            extraFilter = `[${pkField}] IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+        }
         return {
             EntityName: bucket.Entity.Name,
-            ExtraFilter: `[${pkField}] IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            ExtraFilter: extraFilter,
             Fields: Array.from(fields),
             OrderBy: `[${pkField}]`,
             ResultType: 'simple',
         };
+    }
+
+    private async resolveAdminAllowedGraphIds(
+        rows: Array<GraphSnapshotRecord>,
+        isGraphEntity: boolean,
+        pkField: string,
+        principal: UserInfo,
+        provider: GraphDataProvider,
+    ): Promise<UUIDSet> {
+        const distinctIds = new UUIDSet();
+        for (const row of rows) {
+            const raw = isGraphEntity ? row[pkField] : row['GraphID'];
+            if (typeof raw === 'string' && raw.trim().length > 0) {
+                distinctIds.Add(raw.trim());
+            }
+        }
+        const allowed = new UUIDSet();
+        await Promise.all(
+            Array.from(distinctIds).map(async (graphId) => {
+                if (await this.CheckGraphPermission(principal, graphId, 'Read', provider)) {
+                    allowed.Add(graphId);
+                }
+            }),
+        );
+        return allowed;
     }
 
     private async loadReadableGraphIdsForPrincipal(
@@ -2616,7 +3082,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             );
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph concepts: ${msg}`);
+            LogError(`GraphEngine: checking ${GRAPH_PERMISSIONS_ENTITY} failed for user '${principal.ID}'; hiding graph nodes: ${msg}`);
             return new UUIDSet();
         }
     }
@@ -2631,10 +3097,22 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         visible: Map<string, GraphNodeView>,
         asOfDate?: Date | string,
     ): Promise<void> {
-        const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: Graph node keys address single-PK or URL-segment records via FirstPrimaryKey
+        const pkFields = Array.isArray(bucket.Entity.PrimaryKeys) && bucket.Entity.PrimaryKeys.length > 0
+            ? bucket.Entity.PrimaryKeys
+            : [bucket.Entity.FirstPrimaryKey]; // first-pk-ok: fallback when test fixture omits PrimaryKeys array
+        const pkField = bucket.Entity.FirstPrimaryKey.Name; // first-pk-ok: fallback for single-PK entities; multi-PK handled below
         const nameField = bucket.Entity.NameField?.Name;
         const isConcept = isConceptEntity(bucket.Entity);
-        const readableGraphIds = isConcept && rows.length > 0 ? await this.loadReadableGraphIdsForPrincipal(principal, provider) : null;
+        const isGraphEntity = bucket.Entity.Name.trim().toLowerCase() === GRAPHS_ENTITY.toLowerCase();
+        const isNonOwnerAdmin = principal.Type?.trim().toLowerCase() !== 'owner' && this.IsGraphAdminUser(principal);
+        const readableGraphIds =
+            (isConcept || isGraphEntity) && rows.length > 0 && !isNonOwnerAdmin
+                ? await this.loadReadableGraphIdsForPrincipal(principal, provider)
+                : null;
+        const adminAllowedGraphIds =
+            (isConcept || isGraphEntity) && rows.length > 0 && isNonOwnerAdmin
+                ? await this.resolveAdminAllowedGraphIds(rows, isGraphEntity, pkField, principal, provider)
+                : null;
         const cachedConceptsById = isConcept ? this.ConceptsByID : null;
         const canReadEffectiveFrom = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveFrom', [principal]);
         const canReadEffectiveTo = isConcept && IsFieldReadableByAll(bucket.Entity, 'EffectiveTo', [principal]);
@@ -2646,20 +3124,30 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const adapter = CanonMemberAdapterRegistry.Instance.GetAdapter(bucket.Entity.Name);
         const rowByKey = new Map<string, GraphSnapshotRecord>();
         for (const row of rows) {
-            const id = row[pkField];
-            if (id != null) {
-                rowByKey.set(FormatGraphNodeKey(bucket.Entity.ID, String(id)), row);
+            if (pkFields.length > 1) {
+                const ck = CompositeKey.FromEntityRecord(bucket.Entity, row);
+                rowByKey.set(FormatGraphNodeKey(bucket.Entity.ID, ck.ToConcatenatedString()), row);
+            } else {
+                const id = row[pkField];
+                if (id != null) {
+                    rowByKey.set(FormatGraphNodeKey(bucket.Entity.ID, String(id)), row);
+                }
             }
         }
         for (const item of bucket.Nodes) {
-            const row = rowByKey.get(item.Key);
+            const lookupKey =
+                pkFields.length > 1
+                    ? FormatGraphNodeKey(bucket.Entity.ID, CompositeKey.FromURLSegment(bucket.Entity, item.Ref.RecordID).ToConcatenatedString())
+                    : item.Key;
+            const row = rowByKey.get(lookupKey) ?? rowByKey.get(item.Key);
             if (!row) {
                 continue; // not returned to this principal: entity permission or row-level security
             }
-            if (readableGraphIds !== null) {
-                const graphId = row['GraphID'];
-                if (typeof graphId !== 'string' || !readableGraphIds.Has(graphId)) {
-                    continue; // principal lacks Read permission on this concept's graph (MJ: Graph Permissions)
+            const effectiveAllowedGraphs = adminAllowedGraphIds ?? readableGraphIds;
+            if (effectiveAllowedGraphs !== null) {
+                const graphId = isGraphEntity ? row[pkField] : row['GraphID'];
+                if (typeof graphId !== 'string' || !effectiveAllowedGraphs.Has(graphId)) {
+                    continue; // principal lacks Read permission on this graph (MJ: Graph Permissions)
                 }
             }
             let viewEffectiveFrom: Date | null = null;

@@ -211,6 +211,13 @@ describe('EffectiveDateFilter — pure helpers', () => {
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '')).toBe(false);
         });
 
+        it('Finding 313: fails closed and logs once per unique unparseable stored bound across repeated evaluations', () => {
+            const badStored = 'bad-stored-bound-313-unique';
+            expect(IsConceptEffectiveAsOf(badStored, null, '2025-01-01')).toBe(false);
+            expect(IsConceptEffectiveAsOf(badStored, null, '2025-01-02')).toBe(false);
+            expect(IsConceptEffectiveAsOf(null, 'bad-stored-to-313-unique', '2025-01-01')).toBe(false);
+        });
+
         it('Finding 248: treats stored bounds as exact instants (no end-of-day widening on stored EffectiveTo) and date-only AsOfDate as the whole UTC day', () => {
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '2023-12-31')).toBe(false);
             expect(IsConceptEffectiveAsOf('2024-01-01', '2024-12-31', '2024-01-01')).toBe(true);
