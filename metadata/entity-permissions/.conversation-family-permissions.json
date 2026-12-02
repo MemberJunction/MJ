@@ -380,6 +380,24 @@
   {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Skills",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Skills&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T19:35:04.989Z",
+      "checksum": "f228dfddedf18508d6f75cc50a1ee27acea0cd07fc4eeb6b02cec65d0feda4c9"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Skills",
       "RoleID": "@lookup:MJ: Roles.Name=Developer",
       "Type": "Allow",
       "CanRead": false,

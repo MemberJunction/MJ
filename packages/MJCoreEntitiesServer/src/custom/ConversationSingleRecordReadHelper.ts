@@ -47,7 +47,8 @@ export async function UserCanReadConversationEntityRecord(
     provider: IMetadataProvider,
     user: UserInfo,
     entityName: string,
-    record: ConversationEntityRecordInput
+    record: ConversationEntityRecordInput,
+    options?: { allowSupportRead?: boolean }
 ): Promise<boolean> {
     const kind = ClassifyConversationEntity(provider, entityName);
     if (kind === 'none') {
@@ -100,7 +101,7 @@ export async function UserCanReadConversationEntityRecord(
             }
             candidate = found;
         }
-        return UserCanReadConversation(provider, user, candidate);
+        return UserCanReadConversation(provider, user, candidate, undefined, options);
     }
 
     let conversationId: string | null = record.ConversationID?.trim() || null;
@@ -140,7 +141,7 @@ export async function UserCanReadConversationEntityRecord(
     if (!parent) {
         return false;
     }
-    return UserCanReadConversation(provider, user, parent);
+    return UserCanReadConversation(provider, user, parent, undefined, options);
 }
 
 function asMetadataProvider(provider: IEntityDataProvider | null | undefined): IMetadataProvider | undefined {

@@ -26,6 +26,7 @@ import {
 } from '../custom/RestrictedFieldCommentClassifier';
 import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
 import { MJConversationDetailEntityServer } from '../custom/MJConversationDetailEntityServer.server';
+import { MJConversationSkillEntityServer } from '../custom/MJConversationChildEntityServers.server';
 
 function makeUser(id: string, name: string, roles: string[] = ['UI'], provider?: IMetadataProvider): UserInfo {
     return new UserInfo(provider, {
@@ -432,5 +433,63 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
         expect(auditSaved).toHaveLength(1);
         expect(auditSaved[0]['RecordID']).toBe(CONV_A_ID);
         expect(auditSaved[0]['UserID']).toBe(USER_S_ID);
+    });
+
+    it('enforces verified MagicLinkScope on anonymous widget conversation access', async () => {
+        const provider = makeProvider();
+        const guestA = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        guestA.IsMagicLinkAnonymous = true;
+        guestA.MagicLinkScope = { ResourceID: 'scope-a' };
+
+        const guestB = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        guestB.IsMagicLinkAnonymous = true;
+        guestB.MagicLinkScope = { ResourceID: 'scope-b' };
+
+        const unscoped = makeUser('55555555-5555-4555-8555-555555555555', 'Anon', ['Widget Guest']);
+        unscoped.IsMagicLinkAnonymous = true;
+
+        const convRow = {
+            ID: CONV_A_ID,
+            UserID: USER_A_ID,
+            AnchorType: null,
+            ParentID: null,
+            ExternalID: 'scope-a',
+        };
+
+        await expect(UserCanReadConversation(provider, guestA, convRow)).resolves.toBe(true);
+        await expect(UserCanReadConversation(provider, guestB, convRow)).resolves.toBe(false);
+        await expect(UserCanReadConversation(provider, unscoped, convRow)).resolves.toBe(false);
+    });
+
+    it('denies Support & Compliance when allowSupportRead is false and blocks cross-user ConversationSkill Save', async () => {
+        const provider = makeProvider();
+        const dualSupportUser = makeUser(USER_S_ID, 'SupportUI', ['UI', 'Support & Compliance']);
+
+        await expect(
+            UserCanReadConversation(
+                provider,
+                dualSupportUser,
+                { ID: CONV_A_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null },
+                undefined,
+                { allowSupportRead: false }
+            )
+        ).resolves.toBe(false);
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [{ ID: CONV_A_ID, UserID: USER_A_ID, AnchorType: null, ParentID: null }],
+            }),
+        } as unknown as RunView);
+
+        const skill = Object.create(MJConversationSkillEntityServer.prototype) as MJConversationSkillEntityServer;
+        Object.defineProperty(skill, 'ProviderToUse', { value: provider, configurable: true });
+        Object.defineProperty(skill, 'ContextCurrentUser', { value: dualSupportUser, configurable: true });
+        Object.defineProperty(skill, 'IsSaved', { value: false, configurable: true });
+        Object.defineProperty(skill, 'ID', { value: '66666666-6666-4666-8666-666666666666', configurable: true });
+        Object.defineProperty(skill, 'ConversationID', { value: CONV_A_ID, configurable: true });
+        vi.spyOn(skill, 'RegisterResultHistoryEntry').mockImplementation(() => {});
+
+        await expect(skill.Save()).resolves.toBe(false);
     });
 });

@@ -301,8 +301,10 @@ export async function UserCanReadConversation(
     provider: IMetadataProvider,
     user: UserInfo,
     row: ConversationSecurityRow,
-    batchContext?: BatchReadContext
+    batchContext?: BatchReadContext,
+    options?: { allowSupportRead?: boolean }
 ): Promise<boolean> {
+    const allowSupportRead = options?.allowSupportRead !== false;
     if (!row.ID) {
         return false;
     }
@@ -328,7 +330,7 @@ export async function UserCanReadConversation(
         if (ctx.AgentChannelIDs.has(NormalizeUUID(row.ID))) {
             return true;
         }
-        if (UserHasSupportComplianceRole(user)) {
+        if (allowSupportRead && UserHasSupportComplianceRole(user)) {
             return RecordConversationSupportReadAudit(
                 provider,
                 user,
@@ -349,12 +351,15 @@ export async function UserCanReadConversation(
             return true;
         }
     }
-    // Anonymous widget sessions isolate via DB ExternalID RLS on non-ParentID root sessions
-    if (user.IsMagicLinkAnonymous && row.ExternalID && !row.ParentID) {
-        return true;
+    // Anonymous widget sessions isolate via ExternalID matching their verified session scope
+    if (user.IsMagicLinkAnonymous && !row.ParentID) {
+        const expectedScope = user.MagicLinkScope?.ResourceID || user.AnonymousVisitorID;
+        if (expectedScope && row.ExternalID === expectedScope) {
+            return true;
+        }
     }
-    // Support & Compliance role: permitted only with an audited MJ: Audit Logs entry
-    if (UserHasSupportComplianceRole(user)) {
+    // Support & Compliance role: permitted only for read paths with an audited MJ: Audit Logs entry
+    if (allowSupportRead && UserHasSupportComplianceRole(user)) {
         return RecordConversationSupportReadAudit(
             provider,
             user,
