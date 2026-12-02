@@ -185,6 +185,11 @@ const TEX_MACRO_DEFINITION = /\\(?:[gex]?def|let|futurelet|newcommand|renewcomma
   providedIn: 'root'
 })
 export class MarkdownService {
+  /**
+   * LRU bound on cached DOMPurify-sanitized Mermaid SVGs (~10-30 KB each) so long chat
+   * sessions with many distinct diagrams stay within a few MB of browser heap while
+   * re-renders during streaming and scroll hit memory immediately.
+   */
   private static readonly MERMAID_SVG_CACHE_LIMIT = 64;
   private engine = new MarkdownEngine();
   private mermaidInitialized = false;
