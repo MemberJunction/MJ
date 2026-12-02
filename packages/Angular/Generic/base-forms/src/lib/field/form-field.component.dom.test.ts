@@ -388,8 +388,10 @@ describe('MjFormFieldComponent (DOM)', () => {
       expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
     });
 
-    it('opens auto-detected HTML (ExtendedType = null) in Source by default so template syntax is not rewritten', () => {
-      const record = makeWidget({ TemplateText: '<div><p>Hello {% if a < b %}world{% endif %}</p></div>' });
+    it('opens auto-detected HTML (ExtendedType = null) in Source by default even for a plain fragment', () => {
+      // Plain fragment with no whole-document tags, <style>, or template delimiters so this test
+      // pins the `!isExplicitHtml` rule independently of `SOURCE_DEFAULT_HTML_PATTERN`.
+      const record = makeWidget({ TemplateText: '<div><p>Hello <b>world</b></p></div>' });
       const f = render({ Record: record, FieldName: 'TemplateText', Type: 'textarea', EditMode: true });
       expect(query(f, '.stub-html-editor')).toBeNull();
       expect(query(f, '.stub-code-editor')).not.toBeNull();
