@@ -14601,6 +14601,9 @@ importers:
 
   packages/MessagingAdapters:
     dependencies:
+      '@memberjunction/actions':
+        specifier: 6.3.0-edge.2
+        version: link:../Actions/Engine
       '@memberjunction/ai':
         specifier: 6.3.0-edge.2
         version: link:../AI/Core
@@ -14628,6 +14631,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.2
         version: link:../MJCoreEntities
+      '@memberjunction/export-engine':
+        specifier: 6.3.0-edge.2
+        version: link:../MJExportEngine
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.2
         version: link:../GenericDatabaseProvider

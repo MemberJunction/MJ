@@ -9,17 +9,44 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, ChannelAccount, ConversationParameters, ConversationReference, TeamsChannelData, TeamsInfo } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, ChannelAccount, ConversationParameters, ConversationReference, FileConsentCardResponse, TeamsChannelData, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
 import { BaseMessagingAdapter, UploadableFile } from '../base/BaseMessagingAdapter.js';
+import { BuildDataArtifactCsv, CSV_FILE_TYPE_NAME, DataFile } from '../base/artifact-csv.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, DataPreview } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
 import { BuildDataTableMarkdown } from './teams-data-table.js';
+import {
+    BuildClosedFileOfferCard, BuildFileConsentCard, BuildFileInfoCard, BuildFileOfferCard, PendingTeamsClicks,
+    ReadFileConsentClick, ReadFileOfferClick, TeamsUploadInfo, UploadFileToTeams,
+} from './teams-file-consent.js';
+
+/** Rows a data file holds. MJ Explorer's export of a data artifact uses the same limit. */
+const DATA_FILE_MAX_ROWS = 100_000;
+
+/**
+ * Time a question that offers a file waits for the user's answer. An open question holds only an
+ * artifact ID and the user, so it can wait a day while the user reads the reply.
+ */
+const FILE_OFFER_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Time a finished file waits for the user to click Allow. The file is made after the user said Yes,
+ * so the click comes soon. Short, so files nobody uploads do not stay in server memory for long.
+ */
+const PENDING_FILE_TTL_MS = 15 * 60 * 1000;
+
+/** A data file the bot asked the user about, waiting for the answer. */
+interface DataFileOffer {
+    ArtifactID: string;
+    /** The user who asked for the data. The file is made with this user's permissions. */
+    ContextUser: UserInfo;
+}
 import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
 
 /** The Bot Framework `CloudAdapter` methods used to send messages the bot starts (proactive messages). */
@@ -596,6 +623,116 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         } as Partial<Activity>);
     }
 
+    /** Questions that offer a data file in 1:1 chats, waiting for the user's Yes or No. */
+    private readonly fileOffers = new PendingTeamsClicks<DataFileOffer>(FILE_OFFER_TTL_MS);
+
+    /** Finished data files, waiting for the user to click Allow or Decline on the upload card. */
+    private readonly pendingFiles = new PendingTeamsClicks<DataFile>(PENDING_FILE_TTL_MS);
+
+    /**
+     * In a 1:1 chat, asks whether the user wants all rows of the data artifact as a CSV file, when
+     * `SendDataFiles` is set. {@link HandleFileOfferClick} handles the answer.
+     */
+    protected override async SendDataFile(originalMessage: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void> {
+        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
+        if (!this.settings.SendDataFiles || !originalMessage.IsDirectMessage || !turnContext) {
+            return;
+        }
+        const offerId = this.fileOffers.Add({ ArtifactID: artifactId, ContextUser: contextUser }, originalMessage.SenderID);
+        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileOfferCard(offerId, CSV_FILE_TYPE_NAME)] } as Partial<Activity>);
+    }
+
+    /**
+     * Handles Yes or No on a question card that offers a data file. Both close the question. On Yes,
+     * makes the file in a new turn, so the webhook can answer Teams at once, then sends Teams's card
+     * that asks to upload it. {@link HandleFileConsent} handles that click. Errors are logged and never thrown.
+     */
+    public async HandleFileOfferClick(turnContext: TurnContext): Promise<void> {
+        try {
+            const click = ReadFileOfferClick(turnContext.activity.value);
+            if (!click) {
+                return;
+            }
+            // Read now: Bot Framework revokes this turn's context before the new turn runs.
+            const senderId = turnContext.activity.from?.id ?? '';
+            const offer = this.fileOffers.Take(click.OfferID, senderId);
+            if (!offer) {
+                await this.closeFileOffer(turnContext, 'This question is no longer open. Ask again to get a new file.');
+            } else if (!click.Accepted) {
+                await this.closeFileOffer(turnContext, `No ${CSV_FILE_TYPE_NAME} file.`);
+            } else {
+                await this.closeFileOffer(turnContext, `Making the ${CSV_FILE_TYPE_NAME} file…`);
+                await this.runInNewTurn(turnContext, (context) => this.offerDataFileUpload(context, offer, senderId), 'making a data file');
+            }
+        } catch (error) {
+            LogError('Teams: could not handle the answer to a data file question', undefined, error);
+        }
+    }
+
+    /** Replaces the question card with `text` and no buttons, or sends `text` when the card is unknown. */
+    private async closeFileOffer(turnContext: TurnContext, text: string): Promise<void> {
+        const cardId = turnContext.activity.replyToId;
+        if (!cardId) {
+            await turnContext.sendActivity(text);
+            return;
+        }
+        await turnContext.updateActivity({ id: cardId, type: ActivityTypes.Message, attachments: [BuildClosedFileOfferCard(text)] } as Partial<Activity>);
+    }
+
+    /** Makes the file and sends Teams's card that asks the user to allow the upload. */
+    private async offerDataFileUpload(turnContext: TurnContext, offer: DataFileOffer, senderId: string): Promise<void> {
+        const file = await this.BuildDataFile(offer.ArtifactID, offer.ContextUser);
+        if (!file) {
+            await turnContext.sendActivity(`Could not make the ${CSV_FILE_TYPE_NAME} file.`);
+            return;
+        }
+        const fileId = this.pendingFiles.Add(file, senderId);
+        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileConsentCard(file, fileId)] } as Partial<Activity>);
+    }
+
+    /** Builds the CSV file of the data artifact, with the user's permissions. */
+    protected async BuildDataFile(artifactId: string, contextUser: UserInfo): Promise<DataFile | null> {
+        return BuildDataArtifactCsv(artifactId, contextUser, DATA_FILE_MAX_ROWS);
+    }
+
+    /**
+     * Handles a click on Allow or Decline on Teams's upload card (a `fileConsent/invoke` activity). On
+     * Allow, uploads the file to the user's OneDrive and posts it in the chat. The upload runs in a
+     * new turn, so the webhook can answer Teams at once. Errors are logged and never thrown.
+     */
+    public async HandleFileConsent(turnContext: TurnContext): Promise<void> {
+        try {
+            const click = ReadFileConsentClick(turnContext.activity.value as FileConsentCardResponse | undefined);
+            if (!click) {
+                return;
+            }
+            const file = this.pendingFiles.Take(click.FileID, turnContext.activity.from?.id ?? '');
+            if (!click.Accepted) {
+                return;
+            }
+            const uploadInfo = click.UploadInfo;
+            if (!file || !uploadInfo) {
+                await turnContext.sendActivity('This file is no longer available. Ask again to get a new file.');
+                return;
+            }
+            await this.runInNewTurn(turnContext, (context) => this.uploadDataFile(context, uploadInfo, file), 'the upload of a data file');
+        } catch (error) {
+            LogError('Teams: could not handle the click on a data file card', undefined, error);
+        }
+    }
+
+    /** Uploads the file, then posts the card that opens it, or a message when the upload fails. */
+    private async uploadDataFile(turnContext: TurnContext, uploadInfo: TeamsUploadInfo, file: DataFile): Promise<void> {
+        try {
+            await UploadFileToTeams(uploadInfo, file.Data);
+        } catch (error) {
+            LogError('Teams: could not upload the data file', undefined, error);
+            await turnContext.sendActivity('Could not save the file to your OneDrive. Ask again to get a new file.');
+            return;
+        }
+        await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileInfoCard(uploadInfo)] } as Partial<Activity>);
+    }
+
     /**
      * Update the streaming progress message with the final Adaptive Card.
      * Falls back to sending a new message if the channel doesn't support updates.
@@ -857,7 +994,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             await this.runInNewTurn(turnContext, (replyContext) => this.HandleMessage({
                 ...incomingMessage,
                 RawEvent: { activity, turnContext: replyContext } as unknown as Record<string, unknown>,
-            }));
+            }), 'the agent run for a form answer');
         } catch (error) {
             LogError('Failed to handle Teams form submission:', undefined, error);
         }
@@ -866,15 +1003,16 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     /**
      * Starts `work` in a new turn on the conversation of `turnContext` and does not wait for it,
      * so the webhook can answer Teams at once. Without a bot adapter, `work` runs in this turn.
+     * `workName` names the work in the log when it fails.
      */
-    private async runInNewTurn(turnContext: TurnContext, work: (context: TurnContext) => Promise<void>): Promise<void> {
+    private async runInNewTurn(turnContext: TurnContext, work: (context: TurnContext) => Promise<void>, workName: string): Promise<void> {
         if (!this.botAdapter) {
             await work(turnContext);
             return;
         }
         const reference = TurnContext.getConversationReference(turnContext.activity);
         this.botAdapter.continueConversationAsync(this.botID, reference, work).catch((error: unknown) => {
-            LogError('Teams: the agent run for a form answer failed', undefined, error);
+            LogError(`Teams: ${workName} failed`, undefined, error);
         });
     }
 

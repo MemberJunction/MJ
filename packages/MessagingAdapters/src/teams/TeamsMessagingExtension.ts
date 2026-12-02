@@ -55,6 +55,7 @@ import {
 } from '@memberjunction/server-extensions-core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { TeamsAdapter } from './TeamsAdapter.js';
+import { IsFileOfferClick } from './teams-file-consent.js';
 import { TeamsJobAlerts } from './TeamsJobAlerts.js';
 import { TeamsNotificationForwarder } from './TeamsNotificationForwarder.js';
 import { MessagingAdapterSettings } from '../base/types.js';
@@ -166,6 +167,15 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                                     value: { status: 200 },
                                 } as Partial<import('botbuilder').Activity>);
                             }
+                        } else if (IsFileOfferClick(activityValue)) {
+                            // Yes or No on the question card that offers a data file.
+                            await adapter.HandleFileOfferClick(turnContext);
+                            if (turnContext.activity.type === ActivityTypes.Invoke) {
+                                await turnContext.sendActivity({ type: ActivityTypes.InvokeResponse, value: { status: 200 } } as Partial<Activity>);
+                            }
+                        } else if (this.isFileConsent(turnContext.activity)) {
+                            await adapter.HandleFileConsent(turnContext);
+                            await turnContext.sendActivity({ type: ActivityTypes.InvokeResponse, value: { status: 200 } } as Partial<Activity>);
                         } else if (turnContext.activity.type === ActivityTypes.Message) {
                             await adapter.RememberConversation(turnContext);
                             const incomingMessage = adapter.MapTeamsActivity(turnContext);
@@ -197,6 +207,11 @@ export class TeamsMessagingExtension extends BaseServerExtension {
                 Message: `Failed to initialize Teams extension: ${message}`
             };
         }
+    }
+
+    /** True for the invoke Teams sends when a user clicks Allow or Decline on a file consent card. */
+    private isFileConsent(activity: Activity): boolean {
+        return activity.type === ActivityTypes.Invoke && activity.name === 'fileConsent/invoke';
     }
 
     /** True for the `installationUpdate` Teams sends when a user adds or upgrades the app. */

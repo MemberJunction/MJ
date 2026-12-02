@@ -5,12 +5,13 @@
  * mention stripping, typing indicator, streaming messages, final messages,
  * and Adaptive Card formatting.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ConversationParameters, ConversationReference, TurnContext } from 'botbuilder';
 import type { UserInfo } from '@memberjunction/core';
 import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
 import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
 import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata, DataPreview } from '../base/types.js';
+import type { DataFile } from '../base/artifact-csv.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
@@ -758,6 +759,224 @@ describe('TeamsAdapter', () => {
                 textFormat: 'extendedmarkdown',
                 text: expect.stringContaining('| Action 1 |'),
             }));
+        });
+    });
+
+    describe('data files', () => {
+        const file: DataFile = {
+            FileName: 'Actions.csv',
+            Data: new TextEncoder().encode('Action,Parameters\r\nA,1\r\nB,2\r\nC,3'),
+            RowCount: 3,
+            Note: null,
+        };
+        const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+        });
+
+        /** The parts of the adapter these tests call. */
+        type FileAdapter = {
+            SendDataFile(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void>;
+            BuildDataFile(artifactId: string, contextUser: UserInfo): Promise<DataFile | null>;
+        };
+
+        async function fileAdapter(options?: TeamsAdapterOptions): Promise<{ adapter: TeamsAdapter; files: FileAdapter; build: ReturnType<typeof vi.fn> }> {
+            const adapter = await createInitializedAdapter({ SendDataFiles: true }, undefined, options);
+            const files = adapter as unknown as FileAdapter;
+            const build = vi.fn(async () => file);
+            files.BuildDataFile = build;
+            return { adapter, files, build };
+        }
+
+        function chatMessage(isDirectMessage: boolean): IncomingMessage {
+            return {
+                MessageID: 'act-1',
+                Text: 'query-builder actions with more than 7 parameters',
+                SenderID: 'user-teams-1',
+                SenderName: 'Test User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: isDirectMessage,
+                IsBotMention: !isDirectMessage,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            };
+        }
+
+        /** The attachments of every message the adapter sent, in order. */
+        function sentAttachments(): Array<Record<string, unknown>> {
+            return mocks.sendActivity.mock.calls.flatMap(([activity]) =>
+                ((activity as { attachments?: Array<Record<string, unknown>> }).attachments ?? []));
+        }
+
+        /** The Action.Submit buttons of the question card the adapter sent. */
+        function questionButtons(): Array<{ title: string; data: Record<string, string> }> {
+            const card = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.card.adaptive');
+            return (card?.content as { actions: Array<{ title: string; data: Record<string, string> }> }).actions;
+        }
+
+        /** The message Teams sends when the user clicks a button on the question card. */
+        function questionClick(answer: 'Yes' | 'No', fromId = 'user-teams-1'): TurnContext {
+            const button = questionButtons().find((b) => b.title === answer)!;
+            return createMockTurnContext({ type: 'message', text: undefined, value: button.data, replyToId: 'question-card-1', from: { id: fromId, name: 'Test User' } }) as unknown as TurnContext;
+        }
+
+        /** The ID of the pending file that the upload card carries. */
+        function uploadCardFileId(): string {
+            const card = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent');
+            return (card!.content as { acceptContext: { mjFileId: string } }).acceptContext.mjFileId;
+        }
+
+        /** The invoke Teams sends when a user clicks Allow or Decline on the upload card. */
+        function uploadClick(action: 'accept' | 'decline', fileId: string, fromId = 'user-teams-1'): TurnContext {
+            return createMockTurnContext({
+                type: 'invoke',
+                name: 'fileConsent/invoke',
+                from: { id: fromId, name: 'Test User' },
+                value: {
+                    type: 'fileUpload',
+                    action,
+                    context: { mjFileId: fileId },
+                    uploadInfo: {
+                        name: 'Actions.csv',
+                        uploadUrl: 'https://upload.example/session',
+                        contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
+                        uniqueId: 'unique-1',
+                        fileType: 'csv',
+                    },
+                },
+            }) as unknown as TurnContext;
+        }
+
+        /** Asks the question, clicks Yes, and returns the ID of the file on the upload card. */
+        async function answerYes(adapter: TeamsAdapter, files: FileAdapter): Promise<string> {
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+            await adapter.HandleFileOfferClick(questionClick('Yes'));
+            return uploadCardFileId();
+        }
+
+        it('in a 1:1 chat, first asks whether the user wants the CSV file, and builds nothing yet', async () => {
+            const { files, build } = await fileAdapter();
+
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+
+            expect(build).not.toHaveBeenCalled();
+            const card = sentAttachments()[0].content as { body: Array<{ text: string }> };
+            expect(card.body[0].text).toBe('Do you want the CSV file?');
+            expect(questionButtons().map((b) => b.title)).toEqual(['Yes', 'No']);
+        });
+
+        it('does not ask in a channel', async () => {
+            const { files } = await fileAdapter();
+
+            await files.SendDataFile(chatMessage(false), 'art-1', sender);
+
+            expect(mocks.sendActivity).not.toHaveBeenCalled();
+        });
+
+        it('on Yes, builds the file as the user who asked, closes the question and asks to upload the file with its exact size', async () => {
+            const { adapter, files, build } = await fileAdapter();
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+
+            await adapter.HandleFileOfferClick(questionClick('Yes'));
+
+            expect(build).toHaveBeenCalledWith('art-1', sender);
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'question-card-1' }));
+            const uploadCard = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent');
+            expect(uploadCard).toMatchObject({
+                name: 'Actions.csv',
+                content: { sizeInBytes: file.Data.length, description: expect.stringContaining('3 rows') },
+            });
+        });
+
+        it('makes the file after the turn of the click has ended', async () => {
+            // Bot Framework revokes a turn's context when the turn ends, before the new turn runs.
+            let newTurn: Promise<void> = Promise.resolve();
+            const botAdapter = {
+                continueConversationAsync: vi.fn((_botId: string, _reference: unknown, logic: (context: TurnContext) => Promise<void>) => {
+                    newTurn = Promise.resolve().then(() => {
+                        revoke();
+                        return logic(createMockTurnContext() as unknown as TurnContext);
+                    });
+                    return newTurn;
+                }),
+                createConversationAsync: vi.fn(),
+            };
+            const { adapter, files, build } = await fileAdapter({ BotAdapter: botAdapter });
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+            const { proxy: clickContext, revoke } = Proxy.revocable(questionClick('Yes') as object, {});
+
+            await adapter.HandleFileOfferClick(clickContext as TurnContext);
+            await newTurn.catch(() => undefined);
+
+            expect(build).toHaveBeenCalledWith('art-1', sender);
+            expect(sentAttachments().some((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')).toBe(true);
+        });
+
+        it('on No, builds no file and closes the question', async () => {
+            const { adapter, files, build } = await fileAdapter();
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+
+            await adapter.HandleFileOfferClick(questionClick('No'));
+
+            expect(build).not.toHaveBeenCalled();
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'question-card-1' }));
+        });
+
+        it('builds no file when someone other than the user who asked clicks Yes', async () => {
+            const { adapter, files, build } = await fileAdapter();
+            await files.SendDataFile(chatMessage(true), 'art-1', sender);
+
+            await adapter.HandleFileOfferClick(questionClick('Yes', 'user-teams-other'));
+
+            expect(build).not.toHaveBeenCalled();
+        });
+
+        it('on Allow, uploads the file to the upload URL and posts it in the chat', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter, files } = await fileAdapter();
+            const fileId = await answerYes(adapter, files);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(upload).toHaveBeenCalledWith('https://upload.example/session', expect.objectContaining({
+                method: 'PUT',
+                headers: expect.objectContaining({ 'Content-Range': `bytes 0-${file.Data.length - 1}/${file.Data.length}` }),
+                body: file.Data,
+            }));
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
+                attachments: [{
+                    contentType: 'application/vnd.microsoft.teams.card.file.info',
+                    contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
+                    name: 'Actions.csv',
+                    content: { uniqueId: 'unique-1', fileType: 'csv' },
+                }],
+            }));
+        });
+
+        it('uploads nothing when someone other than the user who asked clicks Allow', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter, files } = await fileAdapter();
+            const fileId = await answerYes(adapter, files);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId, 'user-teams-other'));
+
+            expect(upload).not.toHaveBeenCalled();
+        });
+
+        it('forgets the file when the user clicks Decline', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter, files } = await fileAdapter();
+            const fileId = await answerYes(adapter, files);
+
+            await adapter.HandleFileConsent(uploadClick('decline', fileId));
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(upload).not.toHaveBeenCalled();
         });
     });
 

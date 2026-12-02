@@ -5,7 +5,7 @@
  */
 
 import { DataTable, LogError, NormalizeToTables, UserInfo } from '@memberjunction/core';
-import { IsValidUUID, SafeJSONParse } from '@memberjunction/global';
+import { SafeJSONParse } from '@memberjunction/global';
 import { FirstText, LatestArtifact, LoadLatestArtifact, ResolveViewerDriverClass } from './artifact-source.js';
 import { ArtifactPreview, DataPreview } from './types.js';
 
@@ -66,44 +66,43 @@ export function DescribeDataPreviewLimits(preview: DataPreview, shownRows: numbe
     return notes.join(' ');
 }
 
-/** The preview of a data artifact: its first table, or `null` when the content holds no table. */
-function buildDataPreview(latest: LatestArtifact): DataPreview | null {
+/** The title and tables of a data artifact. */
+export interface DataArtifactContent {
+    Title: string;
+    /** The tables, at least one. */
+    Tables: DataTable[];
+}
+
+/** Reads the title and tables of a data artifact's latest version, or `null` when it holds no table. */
+export function ReadDataArtifactContent(latest: LatestArtifact): DataArtifactContent | null {
     const content = latest.Version.Content ? SafeJSONParse<Record<string, unknown>>(latest.Version.Content) : null;
     if (!content || typeof content !== 'object') {
         return null;
     }
-    const [table, ...otherTables] = NormalizeToTables(content);
-    if (!table) {
+    const tables = NormalizeToTables(content);
+    if (tables.length === 0) {
         return null;
     }
+    return { Title: FirstText(content.title, latest.Version.Name, latest.Artifact.Name) ?? 'Data', Tables: tables };
+}
+
+/** The preview of a data artifact: its first table, or `null` when the content holds no table. */
+function buildDataPreview(latest: LatestArtifact): DataPreview | null {
+    const content = ReadDataArtifactContent(latest);
+    if (!content) {
+        return null;
+    }
+    const [table, ...otherTables] = content.Tables;
     const columns = previewColumns(table);
-    const rows = table.rows.slice(0, PREVIEW_MAX_ROWS).map((row) => columns.map((column) => displayValue(row[column.Field])));
-    const order = idColumnsLast(rows, columns.length);
     return {
         Kind: 'data',
-        Title: FirstText(content.title, latest.Version.Name, latest.Artifact.Name) ?? 'Data',
+        Title: content.Title,
         TotalRowCount: table.metadata?.totalAvailableRows ?? table.metadata?.rowCount ?? table.rows.length,
         SQL: FirstText(table.metadata?.sql),
-        Columns: order.map((index) => columns[index].Name),
-        Rows: rows.map((row) => order.map((index) => row[index])),
+        Columns: columns.map((column) => column.Name),
+        Rows: table.rows.slice(0, PREVIEW_MAX_ROWS).map((row) => columns.map((column) => displayValue(row[column.Field]))),
         MoreTableCount: otherTables.length,
     };
-}
-
-/**
- * Column positions in display order: columns whose values are all IDs go last. A chat reply
- * leaves out columns from the end first, and an ID tells the reader little.
- */
-function idColumnsLast(rows: string[][], columnCount: number): number[] {
-    const positions = Array.from({ length: columnCount }, (_, index) => index);
-    const idColumns = new Set(positions.filter((index) => holdsOnlyIds(rows.map((row) => row[index]))));
-    return [...positions.filter((index) => !idColumns.has(index)), ...positions.filter((index) => idColumns.has(index))];
-}
-
-/** True when the values hold at least one ID and nothing else, empty values aside. */
-function holdsOnlyIds(values: string[]): boolean {
-    const filled = values.filter((value) => value !== '');
-    return filled.length > 0 && filled.every((value) => IsValidUUID(value));
 }
 
 /** The table's columns, or the first row's fields when the table describes no columns. */

@@ -17,6 +17,7 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
+    "@memberjunction/actions": "6.3.0-edge.2",
     "@memberjunction/ai": "6.3.0-edge.2",
     "@memberjunction/ai-agents": "6.3.0-edge.2",
     "@memberjunction/ai-core-plus": "6.3.0-edge.2",
@@ -26,6 +27,7 @@
     "@memberjunction/component-registry-client-sdk": "6.3.0-edge.2",
     "@memberjunction/core": "6.3.0-edge.2",
     "@memberjunction/core-entities": "6.3.0-edge.2",
+    "@memberjunction/export-engine": "6.3.0-edge.2",
     "@memberjunction/global": "6.3.0-edge.2",
     "@memberjunction/interactive-component-types": "6.3.0-edge.2",
     "@memberjunction/server-extensions-core": "6.3.0-edge.2",

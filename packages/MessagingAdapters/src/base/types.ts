@@ -246,6 +246,17 @@ export interface MessagingAdapterSettings {
      * @default 'Off'
      */
     ReportPreviewImages?: 'Off' | 'DirectMessages' | 'AllChats';
+
+    /**
+     * In a 1:1 chat, after a data result, ask whether the user wants all its rows as a CSV file. On
+     * Yes, the query runs again as the sender, with the checks of an ad hoc query in MJ Explorer, for
+     * up to 100,000 rows. Then Teams asks the user to allow the upload and saves the file to the
+     * user's OneDrive. The Teams app manifest must set `supportsFiles: true` on the bot. Only needed
+     * for Teams adapters.
+     *
+     * @default false
+     */
+    SendDataFiles?: boolean;
 }
 
 /**

@@ -852,6 +852,11 @@ function buildMediaElements(mediaOutputs: MediaOutput[]): Record<string, unknown
 /**
  * Assemble the final Adaptive Card JSON structure.
  */
+/** An Adaptive Card with the version and schema every MJ card uses. */
+export function BuildAdaptiveCard(body: Record<string, unknown>[], actions: Record<string, unknown>[]): Record<string, unknown> {
+    return assembleCard(body, actions);
+}
+
 function assembleCard(
     body: Record<string, unknown>[],
     actions: Record<string, unknown>[]

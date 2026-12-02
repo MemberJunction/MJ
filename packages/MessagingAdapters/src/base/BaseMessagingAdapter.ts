@@ -1879,8 +1879,9 @@ export abstract class BaseMessagingAdapter {
             }
         }
 
-        if (preview?.Kind === 'data') {
+        if (preview?.Kind === 'data' && metadata?.ArtifactId) {
             await this.postDataTable(message, preview);
+            await this.postDataFile(message, metadata.ArtifactId, contextUser);
         }
         if (report) {
             await this.sendReportPicture(message, report, contextUser);
@@ -1920,6 +1921,23 @@ export abstract class BaseMessagingAdapter {
             await this.SendDataTable(message, preview);
         } catch (error) {
             LogError('Failed to post the data table (the text reply already posted):', undefined, error);
+        }
+    }
+
+    /**
+     * Offers all rows of a data artifact as a file, after the data table. Read the rows as
+     * `contextUser`, the user who asked. The default offers no file.
+     */
+    protected async SendDataFile(_message: IncomingMessage, _artifactId: string, _contextUser: UserInfo): Promise<void> {
+        // The platform offers no file.
+    }
+
+    /** Offers the data file. Errors are logged, because the text reply has already posted. */
+    private async postDataFile(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<void> {
+        try {
+            await this.SendDataFile(message, artifactId, contextUser);
+        } catch (error) {
+            LogError('Failed to offer the data file (the text reply already posted):', undefined, error);
         }
     }
 

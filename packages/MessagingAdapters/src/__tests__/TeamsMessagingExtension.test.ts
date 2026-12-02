@@ -455,6 +455,38 @@ describe('TeamsMessagingExtension', () => {
             expect(remember).toHaveBeenCalledWith(turnContext);
         });
 
+        it('passes a click on a file consent card to the adapter and answers the invoke', async () => {
+            const consent = vi.spyOn(TeamsAdapter.prototype, 'HandleFileConsent').mockResolvedValue(undefined);
+            const handle = vi.spyOn(TeamsAdapter.prototype, 'HandleMessage').mockResolvedValue(undefined);
+
+            const turnContext = await deliverActivity({
+                type: 'invoke',
+                name: 'fileConsent/invoke',
+                value: { type: 'fileUpload', action: 'accept', context: { mjFileId: 'file-1' } },
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal' },
+            });
+
+            expect(consent).toHaveBeenCalledWith(turnContext);
+            expect(handle).not.toHaveBeenCalled();
+            expect(turnContext.sendActivity).toHaveBeenCalledWith({ type: 'invokeResponse', value: { status: 200 } });
+        });
+
+        it('passes a click on a file question card to the adapter, not to the agent', async () => {
+            const offer = vi.spyOn(TeamsAdapter.prototype, 'HandleFileOfferClick').mockResolvedValue(undefined);
+            const handle = vi.spyOn(TeamsAdapter.prototype, 'HandleMessage').mockResolvedValue(undefined);
+
+            const turnContext = await deliverActivity({
+                type: 'message',
+                value: { action: 'mj:file_offer', mj_offer: 'offer-1', mj_answer: 'yes' },
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: 'a:dm-alice', conversationType: 'personal' },
+            });
+
+            expect(offer).toHaveBeenCalledWith(turnContext);
+            expect(handle).not.toHaveBeenCalled();
+        });
+
         it('deletes the DM conversation when a user removes the app', async () => {
             const forget = vi.spyOn(TeamsAdapter.prototype, 'ForgetConversation').mockResolvedValue(undefined);
 

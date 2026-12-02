@@ -96,7 +96,7 @@ describe('LoadArtifactPreview', () => {
         expect(longValue.endsWith('…')).toBe(true);
     });
 
-    it('puts columns that hold only IDs after the other columns', async () => {
+    it('keeps the column order of the query, also for columns that hold only IDs', async () => {
         const actionId = '8AC7433E-F36B-1410-8DB6-00021F8B792E';
         state.version!.Content = JSON.stringify({
             columns: [
@@ -112,10 +112,10 @@ describe('LoadArtifactPreview', () => {
 
         const preview = await LoadArtifactPreview('art-1', sender);
 
-        expect(preview?.Columns).toEqual(['Action Name', 'Parameters', 'Action ID']);
+        expect(preview?.Columns).toEqual(['Action ID', 'Action Name', 'Parameters']);
         expect(preview?.Rows).toEqual([
-            ['HubSpot - Search Contact', '31', actionId],
-            ['HubSpot - Get Contact', '28', ''],
+            [actionId, 'HubSpot - Search Contact', '31'],
+            ['', 'HubSpot - Get Contact', '28'],
         ]);
     });
 
