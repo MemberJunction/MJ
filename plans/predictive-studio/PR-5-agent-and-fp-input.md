@@ -6829,6 +6829,7 @@ SourceAIAgentRunID run tree": 1 failed / 12 passed — `AssertionError: expected
 - 2026-12-02 — pre-push fixes: `@memberjunction/core` back in the changeset (a migration ships through it); `inferCache.test.ts` (item 1's typed provider double) on the allowlist.
 - 2026-12-02 — merged origin/next @437fb5aebe (#7114, explorer-core header app buttons; no migration, no conflict). Next: push.
 - 2026-12-02 — owner demo in MJExplorer (claudefp, W1 renewal): the Agent Requests inbox answers the plan card as `Responded` + `ResponseData.decision`, which `BuildApprovalResolver` (rule 2) and `BuildApprovalClaims.HeldApproval` refused (only `Approved`), so no UI approval could build. Fixed PS-side: `PlanApprovalAnswer.IsApproval` (Approved, or Responded + decision approve); tests red first (resolver 5, helper 10, HeldApproval 3). PS Engine 2459/2459. Re-run in the UI: approve → claim `built` → pipeline B8D1F15E… → model A56CDA17… (holdout log-loss 0.477, gate keep-simple-baseline).
+- 2026-12-02 — merged origin/next @bf2ea8314a (#7148, MJServer REST tenant context; no migration, no conflict).
 
 ## 12. Refresh log (append-only)
 
