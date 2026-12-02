@@ -13,6 +13,7 @@ export * from './DomainProposalWriter';
 export * from './GraphAccessPolicy';
 export * from './RecordRelations';
 export * from './policies/AIAccessHelpers';
+export * from './policies/CoreVisibilityRules';
 export * from './policies/ProvenanceAccessPolicies';
 export * from './providers/ForeignKeyEdgeProvider';
 export * from './providers/JoinEntityEdgeProvider';
@@ -34,6 +35,7 @@ import { LoadAlternateBaseViewEdgeProvider } from './providers/AlternateBaseView
 import { LoadSharedConceptEdgeProvider } from './providers/SharedConceptEdgeProvider';
 import { LoadU2GraphEdgeProviders } from './providers/u2Providers';
 import { LoadProvenanceAccessPolicies } from './policies/ProvenanceAccessPolicies';
+import { LoadCoreVisibilityRules } from './policies/CoreVisibilityRules';
 import { LoadCoreCanonMemberAdapters } from './canon-members';
 
 /**
@@ -42,6 +44,7 @@ import { LoadCoreCanonMemberAdapters } from './canon-members';
  */
 export function LoadGraphEdgeProviders(): void {
     LoadCoreCanonMemberAdapters();
+    LoadCoreVisibilityRules();
     LoadForeignKeyEdgeProvider();
     LoadJoinEntityEdgeProvider();
     LoadQueryEdgeProvider();

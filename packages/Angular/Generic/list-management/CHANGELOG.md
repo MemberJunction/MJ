@@ -1,5 +1,58 @@
 # @memberjunction/ng-list-management
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- bd20bab: List screens change list members with the server bulk operations, one request per action, instead of one save or delete per record in the browser.
+  - `ListManagementService.AddRecordsToLists` / `RemoveRecordsFromLists` make one `GraphQLListsClient` call per list.
+  - The List form (remove selected, add records, add from views) and the list detail screen (bulk status, move/copy, remove, add records, add from views) call `AddRecordsToList`, `RemoveRecordsFromList`, `SetRecordStatus`, `CopyRecordsToList` and `AddViewResultsToList`.
+  - New helpers `CreateListsClient`, `RunListChange`, `AddViewResultsToList`, `ListChangeApplied`, `ListChangeFailureMessage` and `RecordCountText` in `@memberjunction/ng-list-management`.
+  - After a partial move the list detail screen shows the server message, which says what was added and what stayed in the source list.
+  - The add, remove and move/copy dialogs show a busy indicator in place of a per-record progress bar.
+
+### Patch Changes
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/lists-base@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-container-directives@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

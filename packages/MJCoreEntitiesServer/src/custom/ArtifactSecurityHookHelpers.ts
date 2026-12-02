@@ -1,4 +1,5 @@
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     BaseEntityResult,
     EntityInfo,
@@ -867,6 +868,69 @@ function buildSqlArtifactReadablePredicateWithExactness(
         options.precomputedCollectionIds.size === 0
     );
 
+    // On PostgreSQL, an 8-hop nested `EXISTS (... EXISTS (...))` over `vwArtifacts` triggers
+    // thousands of LLVM JIT functions (~12-30s JIT compilation, tripping PG statement_timeout in
+    // DSLC14 / Finding 389). A single bounded `WITH RECURSIVE` CTE inside `EXISTS (...)` has
+    // identical depth-0..8 delegation semantics and runs in ~5ms with zero JIT overhead.
+    if (isPg) {
+        const walkAlias = q(`${prefix}_walk`);
+        const rootAlias = q(`${prefix}_a0`);
+        const parentAlias = q(`${prefix}_ap`);
+        const wAlias = q(`${prefix}_w`);
+        const permAlias = q(`${prefix}_perm`);
+        const caAlias = q(`${prefix}_ca`);
+        const avAlias = q(`${prefix}_av`);
+
+        const permCheck = options?.requireShareOrDelete
+            ? `(${permAlias}.${q('CanShare')} = ${bTrue} OR ${permAlias}.${q('CanDelete')} = ${bTrue})`
+            : `(${permAlias}.${q('CanRead')} = ${bTrue} OR ${permAlias}.${q('CanEdit')} = ${bTrue} OR ${permAlias}.${q('CanDelete')} = ${bTrue} OR ${permAlias}.${q('CanShare')} = ${bTrue})`;
+
+        const directBranches: string[] = [
+            `${wAlias}.${q('UserID')} = '${safeUser}'`,
+            `EXISTS (SELECT 1 FROM ${vw('vwArtifactPermissions')} ${permAlias} WHERE ${permAlias}.${q('ArtifactID')} = ${wAlias}.${q('ID')} AND ${permAlias}.${q('UserID')} = '${safeUser}' AND ${permCheck})`
+        ];
+        if (!useEmptyPrecomputedCollections) {
+            const colClause = BuildSqlCollectionReadablePredicate(
+                `${caAlias}.${q('CollectionID')}`,
+                provider,
+                user,
+                {
+                    requireShareOrDelete: options?.requireShareOrDelete,
+                    aliasPrefix: `${prefix}_c`,
+                    precomputedCollectionIds: options?.precomputedCollectionIds
+                }
+            );
+            directBranches.push(
+                `EXISTS (SELECT 1 FROM ${vw('vwCollectionArtifacts')} ${caAlias} INNER JOIN ${vw('vwArtifactVersions')} ${avAlias} ON ${caAlias}.${q('ArtifactVersionID')} = ${avAlias}.${q('ID')} WHERE ${avAlias}.${q('ArtifactID')} = ${wAlias}.${q('ID')} AND ${colClause})`
+            );
+        }
+
+        const terminalBranches: string[] = [
+            `((${wAlias}.${q('DelegateEntityID')} IS NULL OR ${wAlias}.${q('DelegateRecordID')} IS NULL) AND (${directBranches.join(' OR ')}))`
+        ];
+        const customClause = customDelegateClauseForAlias(wAlias);
+        if (customClause) {
+            terminalBranches.push(customClause);
+        }
+
+        const cteSql = safeArtifactsEntityId
+            ? `WITH RECURSIVE ${walkAlias}(${q('ID')}, ${q('UserID')}, ${q('DelegateEntityID')}, ${q('DelegateRecordID')}, ${q('_depth')}) AS (` +
+              `SELECT ${rootAlias}.${q('ID')}, ${rootAlias}.${q('UserID')}, ${rootAlias}.${q('DelegateEntityID')}, ${rootAlias}.${q('DelegateRecordID')}, 0 ` +
+              `FROM ${vw('vwArtifacts')} ${rootAlias} WHERE ${rootAlias}.${q('ID')} = ${artifactIdExpr} ` +
+              `UNION ALL ` +
+              `SELECT ${parentAlias}.${q('ID')}, ${parentAlias}.${q('UserID')}, ${parentAlias}.${q('DelegateEntityID')}, ${parentAlias}.${q('DelegateRecordID')}, ${wAlias}.${q('_depth')} + 1 ` +
+              `FROM ${walkAlias} ${wAlias} ` +
+              `INNER JOIN ${vw('vwArtifacts')} ${parentAlias} ON LOWER(CAST(${parentAlias}.${q('ID')} AS TEXT)) = LOWER(${wAlias}.${q('DelegateRecordID')}) ` +
+              `WHERE ${wAlias}.${q('_depth')} < ${MAX_SQL_ARTIFACT_DELEGATE_HOPS} AND ${wAlias}.${q('DelegateEntityID')} = '${safeArtifactsEntityId}' AND ${wAlias}.${q('DelegateRecordID')} IS NOT NULL` +
+              `) SELECT 1 FROM ${walkAlias} ${wAlias} WHERE (${terminalBranches.join(' OR ')})`
+            : `SELECT 1 FROM ${vw('vwArtifacts')} ${wAlias} WHERE ${wAlias}.${q('ID')} = ${artifactIdExpr} AND (${terminalBranches.join(' OR ')})`;
+
+        return {
+            clause: `EXISTS (${cteSql})`,
+            isExact: isExact && Boolean(safeArtifactsEntityId)
+        };
+    }
+
     const buildHopPredicate = (hop: number, innerIdMatchClause: string): string => {
         const hopPrefix = `${prefix}_h${hop}`;
         const artAlias = q(`${hopPrefix}_art`);
@@ -1185,10 +1249,7 @@ export async function PrepareScopedPreRunView(
     );
 
     if (!contextUser) {
-        updatedParams = {
-            ...updatedParams,
-            ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, '1 = 0')
-        };
+        updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
         if (updatedParams !== params && config.OriginalFieldsMap.has(params)) {
             config.OriginalFieldsMap.set(updatedParams, config.OriginalFieldsMap.get(params)!);
         }
@@ -1295,10 +1356,11 @@ export async function PrepareScopedPreRunView(
         if (clauses.length > 0) {
             const combinedClause = clauses.length === 1 ? clauses[0] : clauses.map((c) => `(${c})`).join(' AND ');
             const priorOrigFields = config.OriginalFieldsMap.get(updatedParams);
-            updatedParams = {
-                ...updatedParams,
-                ExtraFilter: AppendSqlAndFilter(updatedParams.ExtraFilter, combinedClause)
-            };
+            // Finding 427: attach server-authored security predicates through the unforgeable
+            // AttachServerSecurityPredicate Symbol channel instead of mutating caller ExtraFilter.
+            // GenericDatabaseProvider keeps ValidateUserProvidedSQLClause strictly enforced on
+            // caller ExtraFilter and ANDs server security predicates beside Row-Level Security.
+            updatedParams = AttachServerSecurityPredicate(updatedParams, combinedClause);
             if (priorOrigFields) {
                 config.OriginalFieldsMap.set(updatedParams, priorOrigFields);
             }

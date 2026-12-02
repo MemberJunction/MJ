@@ -1,5 +1,87 @@
 # @memberjunction/ng-conversations
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- f65b93e: Restore default Angular style encapsulation (`ViewEncapsulation.Emulated`) on `UserDialogComponent`, `RoleDialogComponent`, and `PermissionDialogComponent` so their `.section-header` and `.section-title` styles do not leak globally into `<head>` and turn Chat conversation list section headers dark-on-dark. Also explicitly declare typography, color, border, and zero margin on `.section-header` and `.section-title` in `ConversationListComponent` so section headers do not rely on parent inheritance.
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [2e5ff2f]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [ac297da]
+- Updated dependencies [f386d68]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [35d99bb]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-artifacts@6.3.0-edge.3
+  - @memberjunction/ng-notifications@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/ng-testing@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-code-editor@6.3.0-edge.3
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-task-graph-editor@6.3.0-edge.3
+  - @memberjunction/ng-tasks@6.3.0-edge.3
+  - @memberjunction/ng-user-routines@6.3.0-edge.3
+  - @memberjunction/conversations-runtime@6.3.0-edge.3
+  - @memberjunction/realtime-runtime@6.3.0-edge.3
+  - @memberjunction/ai-agent-client@6.3.0-edge.3
+  - @memberjunction/ng-avatar-studio@6.3.0-edge.3
+  - @memberjunction/ng-forms@6.3.0-edge.3
+  - @memberjunction/ng-realtime-channels@6.3.0-edge.3
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.3
+  - @memberjunction/ng-composer@6.3.0-edge.3
+  - @memberjunction/ng-container-directives@6.3.0-edge.3
+  - @memberjunction/ng-media-player@6.3.0-edge.3
+  - @memberjunction/ai-realtime-client@6.3.0-edge.3
+  - @memberjunction/ng-agent-client@6.3.0-edge.3
+  - @memberjunction/ng-whiteboard@6.3.0-edge.3
+  - @memberjunction/ng-realtime-media@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

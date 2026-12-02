@@ -199,7 +199,7 @@ function makeRefEdge(opts: {
     id: string;
     fromId: string;
     toId: string;
-    forwardPath: EntityReferenceAccessPath;
+    forwardPath?: EntityReferenceAccessPath;
     reversePath?: EntityReferenceAccessPath;
     targetRows?: number;
     sourceRows?: number;
@@ -210,7 +210,8 @@ function makeRefEdge(opts: {
     graphName?: string;
     origin?: GraphEdgeView['Origin'];
 }): GraphEdgeView {
-    const revPath = opts.reversePath ?? opts.forwardPath;
+    const forwardPath: EntityReferenceAccessPath = opts.forwardPath ?? 'IndexSeek';
+    const revPath: EntityReferenceAccessPath = opts.reversePath ?? forwardPath;
     return {
         ID: opts.id,
         GraphName: opts.graphName ?? 'MJ Schema',
@@ -231,12 +232,12 @@ function makeRefEdge(opts: {
             TargetStatus: 'Active',
             EstimatedCardinality: 'ManyToOne',
             ForwardAccess: {
-                AccessPath: opts.forwardPath,
+                AccessPath: forwardPath,
                 IndexName: opts.indexName ?? null,
-                IndexType: opts.forwardPath === 'TableScan' || opts.forwardPath === 'Unknown' ? null : 'BTree',
-                IsUnique: opts.forwardPath === 'PrimaryKey' || opts.forwardPath === 'UniqueIndex',
-                HasFilter: opts.forwardPath === 'FilteredIndex',
-                FilterDefinition: opts.filterDefinition ?? (opts.forwardPath === 'FilteredIndex' ? "([TenantSecret] = 'SENSITIVE-42')" : null),
+                IndexType: forwardPath === 'TableScan' || forwardPath === 'Unknown' ? null : 'BTree',
+                IsUnique: forwardPath === 'PrimaryKey' || forwardPath === 'UniqueIndex',
+                HasFilter: forwardPath === 'FilteredIndex',
+                FilterDefinition: opts.filterDefinition ?? (forwardPath === 'FilteredIndex' ? "([TenantSecret] = 'SENSITIVE-42')" : null),
                 IncludeColumns: [],
             },
             ReverseAccess: {
@@ -1013,11 +1014,11 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
             [NODE_T, 'T'],
         ]);
         const chainEdges = [
-            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B }),
-            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C }),
-            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D }),
-            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X }),
-            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T }),
+            makeRefEdge({ id: 'c1', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c2', fromId: NODE_B, toId: NODE_C, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c3', fromId: NODE_C, toId: NODE_D, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c4', fromId: NODE_D, toId: NODE_X, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'c5', fromId: NODE_X, toId: NODE_T, forwardPath: 'IndexSeek' }),
         ];
         const res = await FindWeightedPathsDetailed({
             From: refNode(NODE_A),
@@ -1056,10 +1057,10 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         // Hidden neighbors NODE_C and NODE_D are not in `nodes` (invisible), while NODE_B is visible.
         // With MaxNodes=3 (A, T, B), the 2 hidden candidates must NOT trigger LimitReached.
         const edges = [
-            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B }),
-            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C }),
-            makeRefEdge({ id: 'e-ad', fromId: NODE_A, toId: NODE_D }),
-            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T }),
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-ad', fromId: NODE_A, toId: NODE_D, forwardPath: 'IndexSeek' }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, forwardPath: 'IndexSeek' }),
         ];
         const res = await FindWeightedPathsDetailed({
             From: refNode(NODE_A),
@@ -1084,9 +1085,9 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         for (let i = 0; i < 1000; i++) {
             const id = `F0000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
             entries.push([id, `Neighbor_${i}`]);
-            edges.push(makeRefEdge({ id: `e-hub-${i}`, fromId: NODE_A, toId: id }));
+            edges.push(makeRefEdge({ id: `e-hub-${i}`, fromId: NODE_A, toId: id, forwardPath: 'IndexSeek' }));
         }
-        edges.push(makeRefEdge({ id: 'e-to-t', fromId: `F0000000-0000-4000-8000-${String(1).padStart(12, '0')}`, toId: NODE_T }));
+        edges.push(makeRefEdge({ id: 'e-to-t', fromId: `F0000000-0000-4000-8000-${String(1).padStart(12, '0')}`, toId: NODE_T, forwardPath: 'IndexSeek' }));
 
         const nodes = makeNodeMap(entries);
         const base = makeGraphCallbacks(nodes, edges);
@@ -1110,5 +1111,56 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         expect(res.NodesExpanded).toBeLessThanOrEqual(10);
         // Must resolve only endpoints (2) + bounded first batch (~10), NEVER all 1,000 hub neighbors
         expect(totalResolvedCandidates).toBeLessThanOrEqual(30);
+    });
+
+    it('Finding 319: pre-loads incoming Supersedes/PreferredOver edges via LoadDisfavorEdges even under Direction=Out', async () => {
+        const edges: GraphEdgeView[] = [
+            makeRefEdge({ id: 'e-ab', fromId: NODE_A, toId: NODE_B, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-bt', fromId: NODE_B, toId: NODE_T, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-ac', fromId: NODE_A, toId: NODE_C, forwardPath: 'IndexSeek', weight: 0.9 }),
+            makeRefEdge({ id: 'e-ct', fromId: NODE_C, toId: NODE_T, forwardPath: 'IndexSeek', weight: 0.9 }),
+        ];
+        const disfavorEdge: GraphEdgeView = {
+            ID: 'e-supersede-b',
+            GraphName: 'Schema',
+            TypeName: 'Supersedes',
+            Source: refNode(NODE_C),
+            Target: refNode(NODE_B),
+            IsDirected: true,
+            Weight: 1.0,
+            Description: 'C supersedes B',
+            Attributes: null,
+            Origin: 'Declared',
+            Status: 'Approved',
+            Confidence: null,
+        };
+        const nodes = makeNodeMap([
+            [NODE_A, 'A'],
+            [NODE_B, 'B'],
+            [NODE_C, 'C'],
+            [NODE_T, 'T'],
+        ]);
+        const base = makeGraphCallbacks(nodes, edges);
+
+        const res = await FindWeightedPathsDetailed({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 3,
+            MaxNodes: 20,
+            MaxPaths: 2,
+            MinWeight: 0,
+            Direction: 'Out',
+            NodeKey: DefaultGraphNodeKey,
+            GetEdgesForFrontier: base.GetEdgesForFrontier,
+            ResolveVisibleNodes: base.ResolveVisibleNodes,
+            LoadDisfavorEdges: async () => [disfavorEdge],
+        });
+
+        expect(res.Paths).toHaveLength(2);
+        // Path through C (not superseded) ranks ahead of path through superseded B (which moves to tier 2)!
+        expect(res.Paths[0].Nodes.map((n) => n.RecordID)).toEqual([NODE_A, NODE_C, NODE_T]);
+        expect(res.Paths[0].SemanticTier).toBe(1);
+        expect(res.Paths[1].Nodes.map((n) => n.RecordID)).toEqual([NODE_A, NODE_B, NODE_T]);
+        expect(res.Paths[1].SemanticTier).toBe(2);
     });
 });

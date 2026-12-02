@@ -1,5 +1,185 @@
 # @memberjunction/ng-dashboards
 
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 8b16556: Add central `MJ: Components` part-registry fields (`ApplicationID`, `DriverClass`, `ExecutionMode`, `Icon`, `Category`, `SupportedSurfaces`), register all 8 core `BaseDashboardPart` widgets under their owning applications in `metadata/applications/`, unify compiled and runtime discovery with user application-access filtering and `ClassFactory.GetRegistrationAsync` lazy-loading plus full `Properties` & `Events` parity for compiled parts, and upgrade Home and Dashboard Editor modals to the app-categorized Part Gallery.
+- 830ddbf: Added Card Grid Canvas support to `DashboardEditorComponent` (layout mode switcher between Golden Layout and Card Grid Canvas, full wiring of `<mj-dashboard-viewer>` Card Grid events including 2D `rowSpan` resize and `startNewRowOverrides`, inline Widget Gallery, and background View-Mode last-render thumbnail capture wired into `DashboardBrowserResourceComponent`) alongside the reusable `DashboardLayerBarComponent` for Quiet View Mode indicators, Customize-only override layer visibility, named & auto-saved layout Versions, Confirm Reset with checked-by-default snapshot protection, admin Org Default / Role Layout / placement lock management, and `MJ: Dashboard User States` persistence across all app dashboards and Home.
+- bd20bab: Server-side bulk list member operations, so a list screen sends one small request instead of one save or delete per record.
+  - `ListOperations` adds `AddRecordsToList`, `RemoveRecordsFromList`, `DuplicateList`, `CopyRecordsToList` and `SetRecordStatus`. Existing members are found with set-based lookups of at most 500 record IDs each; writes still go through `BaseEntity.Save()` / `Delete()` as the acting user.
+  - New GraphQL mutations `AddRecordsToList`, `RemoveRecordsFromList`, `DuplicateList`, `CopyRecordsToList`, `SetListRecordStatus` and `CreateListFromRecords`, with matching `GraphQLListsClient` methods.
+  - `ApplyResult.Counts` has an optional `Updated` (GraphQL `UpdatedCount`), set by `SetRecordStatus`.
+  - The removals of a list refresh or delta apply are looked up in chunks, and `Counts.Removed` counts the rows actually deleted.
+  - Explorer list screens (Lists browse, My Lists, Operations, Predictive Studio "Send to a list") duplicate lists and add list members with one bulk call, and delete a list without first deleting its members in the browser.
+  - `AddRecordsToList` takes an optional status for the new members and can save each new member's input position as its `Sequence`.
+  - `FK_ListDetail_List` has `ON DELETE CASCADE`: deleting a list removes its members in the database.
+  - After a list delete the server clears the cached `MJ: List Details` results, because the database removes the members without entity events.
+  - A move (`CopyRecordsToList` with `RemoveFromSource`) that cannot remove some records from the source says so in `Message`; a move stopped by a failed add says that nothing was removed.
+  - New integration check `lists-members-client.LC1` (IT193) runs add, move and remove over the API.
+
+- 5e2a660: Upgrade MJ Explorer's notification center to a header bell popover, add Favorites and Recent items to the Omnibar, and retire the Home Quick Access bolt FAB.
+  - **@memberjunction/ng-explorer-core**:
+    - Add `NotificationPopoverComponent` (`mj-notification-popover`) anchored under the Shell header bell with `Unread` / `All` tabs, sanitized HTML/Markdown previews, hover quick-read toggles, batched `Mark all read`, a Notification Preferences gear shortcut, and a `View all notifications` link to the full `NotificationsResource` tab.
+    - Extract shared notification clickability, navigation, and type display helpers into `notification-action.helpers.ts`, fixing clickability detection for `handoff-offer` and `meeting` / `meeting-invitation` notifications.
+    - Fix single-notification Read/Unread toggles (especially after `Mark All Read`/`Unread`) by detaching stale `TransactionGroup` references before single-record saves, reverting optimistic state if `Save()` fails, subscribing `UserNotificationsComponent` to `MJNotificationService.Notifications$`, and keeping `All` / `Unread` / `Read` filter pills stable when counts hit zero.
+    - Add a `Preferences` button to `UserNotificationsComponent` header.
+    - Surface starred user **Favorites** (dashboards, views, artifacts, records) and recently accessed items alongside recent searches/apps in `OmnibarPaletteComponent`'s empty-query state.
+  - **@memberjunction/ng-dashboards**:
+    - Retire the Home dashboard's top-right Quick Access bolt FAB and right sidebar drawer (and its `ToggleSidebar` agent tool / `SidebarOpen` context field), keeping Quiet Home focused on Pinned items and Applications. Fix `HomeDashboardComponent.UnreadNotifications` to preserve the full unread list for agent context instead of slicing to 5.
+  - **@memberjunction/ng-notifications**:
+    - Offset `#mj-toast-container` (`top: 72px`) so toast notifications sit cleanly below the 60px Explorer shell header without covering the bell or user avatar.
+    - Fix `MJNotificationService.RefreshUserNotifications()` to pass `'_userNotifications'` (matching `UserInfoEngine`'s property name instead of `'_UserNotifications'`), and wire `MJNotificationService.UpdateNotificationObservables()` to emit immediately on `Notifications$` / `UnreadCount$`.
+
+- b628e28: Every query now has an owner: `MJ: Queries` gets a required `OwnerUserID` that references `MJ: Users` and defaults to the system user. The migration fills it from the Create row in Record Changes, or the system user when none was recorded. The server sets the owner of a new query to the user saving it (a holder of `Queries: Approve` may name another owner), and only a holder may change an existing query's owner. The UI role gets Update and Delete on `MJ: Queries`, and a new row-level-security filter, "UI: Own Queries", limits its Create, Update and Delete to queries the user owns, so a user can now fix or delete their own drafts. A user who doesn't hold `Queries: Approve` can't delete a query that another query composes or that another user's list is sourced from. A change by such a user to an Approved query's definition (its SQL, template flag or external source), or to its name, category or `Reusable` flag, saves the query as Pending. `UpdateQueryExtended` replaces a query's role permissions only for a caller with Create and Delete on `MJ: Query Permissions`, and deletes the old rows as that caller. The Query Browser shows edit buttons only on queries the user may edit, and the bulk refreshes only to users whose Update no row filter narrows. New helpers: `QUERY_DEFINITION_FIELD_NAMES`, `QUERY_COMPOSITION_FIELD_NAMES`, `QUERY_OWNER_REFUSAL`, `QUERY_DELETE_IN_USE_REFUSAL` and `QUERY_PERMISSIONS_REFUSAL`.
+- 134a790: Unify MemberJunction's dashboard platform into a 1-Platform / 2-Canvas architecture (`Card Grid` + `Golden Layout`) sharing one App-categorized Part Gallery (`All`, `Data & Views`, App pills, `Custom`, with collapsed `Compiled | Runtime` Advanced filter), multi-part-type `DriverClass` + `ClassFactory.GetRegistrationAsync` rendering (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime) on both canvases, unified `<mj-dashboard-part-dialog>` (`PartInputsEditor`) with `<mj-component-config-panel>` compiled + runtime support, and unified `<mj-dashboard-properties-dialog>` (`DashboardPropertyResolver`) across both canvases with `MJ: Dashboard User States` persistence.
+
+### Patch Changes
+
+- c018b28: Fix Angular `NG0956` warnings in the Scheduling dashboard by replacing object-identity `@for` tracking expressions with stable, unique keys across Overview, Jobs, and Activity components.
+- 47eb980: Upgrade Card Grid layouts to fluid micro-grid sizing (every integer column `3..12` plus `48px` micro-row height steps from `144px` to `1152px` with `Auto` intrinsic height default and double-click reset to `Auto`), add smart beside-drop hit-testing and automatic row rebalancing (`ComputeRowRebalanceColSpans` with live preview and persistence across partial and full rows), add `SelfHeaded` support to eliminate double headers on resized Home cards, polish the mobile customization floating dock to prevent chat FAB overlap, and upgrade `HomePinnedShortcutsWidgetComponent` with `@container`-adaptive Wide/Medium/Narrow layouts, a single accessible gear menu, and an opt-in collapse toggle (off by default).
+- 13016b4: Fix Home Notifications summary widget click handling so every notification marks read with optimistic UI + shell badge synchronization and database persistence, navigates linked dashboards/records/Explorer `ResourceConfiguration` targets, and expands an inline detail panel with read-state toggle and full Notifications navigation for informational items.
+- 8078ce4: Polished Home and Card Grid dashboard UX: replaced the Pinned widget's header gear button with a clickable `Pinned` title dropdown trigger, streamlined the upper-right Home Customize button in View Mode to an icon-only `fa-gear` trigger (retaining the active override dot/badge and accessible tooltip/aria-label), and added a `Standard` / `Full Width` horizontal layout width toggle in Customize Mode persisted across Personal (`MJ: Dashboard User States` + saved versions), Org Default, and Role layers on both Home and Card Grid dashboards.
+- 149dc9c: Deliver Core Home layered Card Grid dashboard mode backed by `@memberjunction/ng-dashboard-viewer`, Gate G11 validation with fallback to compiled Angular default widgets (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), `UserInfoEngine` persistence under `HomeApp.CardGridUserOverlay`, and Reset to default cleanup while preserving all existing Home overview, switcher, pinning, query-param, and agent context flows.
+- c9251cb: Adopt standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) across Core Home KPI strip and default widgets, Dashboard Browser & Dashboard Card, and `UpdateNotificationComponent`, and fix `kbd.search-input-shortcut` Light-mode WCAG 2.1 AA contrast (`--mj-text-secondary` on `--mj-bg-surface-sunken`).
+- 3044271: Upgrade AI, Admin, SystemDiagnostics, HealthObservatory, ComponentStudio, and KnowledgeHub dashboards in `@memberjunction/ng-dashboards` to compose verified `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with semantic `--mj-*` design tokens, and add standalone `AIAgentActivityWidgetComponent` (`SupportedSurfaces: ['home', 'dashboard', 'companion']`) and `SystemHealthWidgetComponent` (`SupportedSurfaces: ['home', 'dashboard', 'tray']`) `BaseDashboardPart` widgets exported and retained via `ai-dashboards.module.ts` and `core-dashboards.module.ts`.
+- 8033099: Upgrade Core Ops dashboards (Actions, Data Explorer, Scheduling, Work Queue, Testing, API Keys, and Credentials) to compose `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`) with semantic `--mj-*` tokens, add standalone `ActionsSummaryWidgetComponent`, `DataExplorerEntitiesWidgetComponent`, and `SchedulingHealthWidgetComponent` `BaseDashboardPart` widgets with complete `WidgetDiscoveryMetadata`, and add Vitest + Playwright verification suites and Core Ops feature docs.
+- 78d5b71: Add immutable user-added widget placement helpers (`AddCardGridUserWidget`, `RemoveCardGridUserWidget`) and unified compiled + runtime widget discovery (`DiscoverPluggableWidgets`) in `@memberjunction/ng-dashboard-viewer`, and wire the Home Customize mode `+ Add Widget` catalog picker with `UserInfoEngine` (`HomeApp.CardGridUserOverlay`) persistence in `@memberjunction/ng-dashboards`.
+- Updated dependencies [574531f]
+- Updated dependencies [6f48f8e]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [acb958e]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [89a6921]
+- Updated dependencies [8b16556]
+- Updated dependencies [4a27c7b]
+- Updated dependencies [a982798]
+- Updated dependencies [f65b93e]
+- Updated dependencies [c47b85b]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [47eb980]
+- Updated dependencies [a944b44]
+- Updated dependencies [8078ce4]
+- Updated dependencies [bd20bab]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [2e5ff2f]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [839ee11]
+- Updated dependencies [ac297da]
+- Updated dependencies [ab313db]
+- Updated dependencies [fb1cc5c]
+- Updated dependencies [f386d68]
+- Updated dependencies [59ab658]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [35d99bb]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [70f63ab]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [72dbdb2]
+- Updated dependencies [c9251cb]
+- Updated dependencies [7f9fcb8]
+- Updated dependencies [78d5b71]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [134a790]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/ai-engine-base@6.3.0-edge.3
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/ng-shared@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/ng-dashboard-viewer@6.3.0-edge.3
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.3
+  - @memberjunction/ng-conversations@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-list-management@6.3.0-edge.3
+  - @memberjunction/lists-base@6.3.0-edge.3
+  - @memberjunction/ng-artifacts@6.3.0-edge.3
+  - @memberjunction/ng-notifications@6.3.0-edge.3
+  - @memberjunction/ui-primitives-core@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/ng-search@6.3.0-edge.3
+  - @memberjunction/feature-pipelines@6.3.0-edge.3
+  - @memberjunction/tag-engine-base@6.3.0-edge.3
+  - @memberjunction/api-keys-base@6.3.0-edge.3
+  - @memberjunction/ng-base-application@6.3.0-edge.3
+  - @memberjunction/ng-testing@6.3.0-edge.3
+  - @memberjunction/ng-action-gallery@6.3.0-edge.3
+  - @memberjunction/ng-actions@6.3.0-edge.3
+  - @memberjunction/ng-agent-requests@6.3.0-edge.3
+  - @memberjunction/ng-agents@6.3.0-edge.3
+  - @memberjunction/ng-ai-test-harness@6.3.0-edge.3
+  - @memberjunction/ng-archive-manager@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-brand-kits@6.3.0-edge.3
+  - @memberjunction/ng-clustering@6.3.0-edge.3
+  - @memberjunction/ng-code-editor@6.3.0-edge.3
+  - @memberjunction/ng-credentials@6.3.0-edge.3
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.3
+  - @memberjunction/ng-flow-editor@6.3.0-edge.3
+  - @memberjunction/ng-map-view@6.3.0-edge.3
+  - @memberjunction/ng-query-viewer@6.3.0-edge.3
+  - @memberjunction/ng-record-process-studio@6.3.0-edge.3
+  - @memberjunction/ng-resource-permissions@6.3.0-edge.3
+  - @memberjunction/ng-rubrics@6.3.0-edge.3
+  - @memberjunction/ng-scheduling@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-task-graph-editor@6.3.0-edge.3
+  - @memberjunction/ng-trees@6.3.0-edge.3
+  - @memberjunction/ng-user-routines@6.3.0-edge.3
+  - @memberjunction/ng-versions@6.3.0-edge.3
+  - @memberjunction/communication-types@6.3.0-edge.3
+  - @memberjunction/credentials@6.3.0-edge.3
+  - @memberjunction/integration-engine-base@6.3.0-edge.3
+  - @memberjunction/templates-base-types@6.3.0-edge.3
+  - @memberjunction/testing-engine-base@6.3.0-edge.3
+  - @memberjunction/work-queue-base@6.3.0-edge.3
+  - @memberjunction/ng-auth-services@6.3.0-edge.3
+  - @memberjunction/ng-composer@6.3.0-edge.3
+  - @memberjunction/ng-container-directives@6.3.0-edge.3
+  - @memberjunction/ng-entity-relationship-diagram@6.3.0-edge.3
+  - @memberjunction/ng-export-service@6.3.0-edge.3
+  - @memberjunction/ng-filter-builder@6.3.0-edge.3
+  - @memberjunction/ng-media-player@6.3.0-edge.3
+  - @memberjunction/record-set-processor-base@6.3.0-edge.3
+  - @memberjunction/rubrics-base@6.3.0-edge.3
+  - @memberjunction/predictive-studio-core@6.3.0-edge.3
+  - @memberjunction/ng-graph-view@6.3.0-edge.3
+  - @memberjunction/ng-tabstrip@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+  - @memberjunction/ng-word-cloud@6.3.0-edge.3
+  - @memberjunction/video-studio-core@6.3.0-edge.3
+  - @memberjunction/export-engine@6.3.0-edge.3
+  - @memberjunction/theme-engine@6.3.0-edge.3
+  - @memberjunction/work-queue-core@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes
