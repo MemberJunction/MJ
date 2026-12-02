@@ -10,6 +10,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Context Items"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:23.951Z",
+      "checksum": "f112389d1515e1f1fb90e56a8cbc73ba92367a0071a8802bad04425bf9a7f16b"
     }
   }
 ]

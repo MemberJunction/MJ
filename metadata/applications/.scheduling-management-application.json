@@ -56,12 +56,20 @@
             "type": "widget",
             "driverClass": "SchedulingHealthWidget",
             "defaultColSpan": 6,
-            "supportedSurfaces": ["home", "dashboard", "tray"],
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "tray"
+            ],
             "selfHeaded": false
           }
         },
         "primaryKey": {
           "ID": "C2ABC138-17EE-4E8A-9DAF-41E903BADE9F"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.366Z",
+          "checksum": "80314848731ae56723c9c5652533bc7eb1a0e1e951ca2456fd4733e51be0d059"
         }
       }
     ]
