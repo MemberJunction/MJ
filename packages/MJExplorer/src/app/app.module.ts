@@ -20,7 +20,6 @@ import { MJExplorerAppModule } from '@memberjunction/ng-explorer-app';
 
 // Lazy loading infrastructure
 import { LazyModuleRegistry, LAZY_FEATURE_CONFIG, LAZY_FEATURE_ENTITY_INDEX, LIVEKIT_LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
-import { LAZY_FORM_PANEL_LOADER } from '@memberjunction/ng-base-forms';
 
 // Import lite class registrations manifest (excludes lazy-loaded dashboard and settings packages)
 import {CLASS_REGISTRATIONS} from '@memberjunction/ng-bootstrap-lite';
@@ -104,9 +103,7 @@ export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
       },
       deps: [LazyModuleRegistry],
       multi: true
-    },
-    // Entity forms load the lazy chunks that register panels for their entity before they mount.
-    { provide: LAZY_FORM_PANEL_LOADER, useExisting: LazyModuleRegistry }
+    }
   ],
   bootstrap: [AppComponent, RedirectComponent],
 })

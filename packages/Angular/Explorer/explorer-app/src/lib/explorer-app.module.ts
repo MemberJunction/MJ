@@ -17,7 +17,8 @@ import { MJExplorerAppComponent } from './explorer-app.component';
 import { MJLoginSlotDirective } from './login-slot.directive';
 import { MJLoginPickerComponent, MJLoginRegionComponent } from '@memberjunction/ng-auth-services';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJ_STARTUP_VALIDATION } from '@memberjunction/ng-bootstrap/types';
-import { ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
+import { LazyModuleRegistry, ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
+import { LAZY_FORM_PANEL_LOADER } from '@memberjunction/ng-base-forms';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
 import { FeedbackModule } from '@memberjunction/ng-feedback';
 import { MJServiceWorkerModule, UpdateNotificationComponent } from '@memberjunction/ng-explorer-service-worker';
@@ -104,6 +105,11 @@ export class MJExplorerAppModule {
         {
           provide: MJ_STARTUP_VALIDATION,
           useClass: StartupValidationService
+        },
+        // Entity forms load the lazily loaded chunks that register panels for their entity before they mount.
+        {
+          provide: LAZY_FORM_PANEL_LOADER,
+          useExisting: LazyModuleRegistry
         },
         ...(swModule.providers ?? [])
       ]

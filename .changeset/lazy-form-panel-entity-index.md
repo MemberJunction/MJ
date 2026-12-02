@@ -2,6 +2,7 @@
 "@memberjunction/codegen-lib": minor
 "@memberjunction/ng-base-forms": minor
 "@memberjunction/ng-explorer-core": minor
+"@memberjunction/ng-explorer-app": minor
 "@memberjunction/ng-core-entity-forms": minor
 ---
 
