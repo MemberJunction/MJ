@@ -354,4 +354,97 @@ describe('NotificationPopoverComponent (DOM)', () => {
     const emptySetup = setupPopover([]);
     await ExpectNoAxeViolations(emptySetup.fixture);
   });
+
+  describe('focus after quick-read removes a row from the Unread filter', () => {
+    /** Lets the mocked Save resolve and the component re-render before asserting on focus. */
+    async function settle(fixture: ComponentFixture<NotificationPopoverComponent>): Promise<void> {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    function quickReadButtons(fixture: ComponentFixture<NotificationPopoverComponent>): HTMLButtonElement[] {
+      return Array.from(fixture.nativeElement.querySelectorAll('.notif-row-quick-read')) as HTMLButtonElement[];
+    }
+
+    function mainButtons(fixture: ComponentFixture<NotificationPopoverComponent>): HTMLButtonElement[] {
+      return Array.from(fixture.nativeElement.querySelectorAll('.notif-row-main')) as HTMLButtonElement[];
+    }
+
+    it('moves focus to the row that takes the removed row\'s place', async () => {
+      const first = createNotification('n-1', 'First', 'One', true);
+      const second = createNotification('n-2', 'Second', 'Two', true);
+      const { fixture } = setupPopover([first, second]);
+
+      const quick = quickReadButtons(fixture)[0];
+      quick.focus();
+      quick.click();
+      await settle(fixture);
+
+      const remaining = mainButtons(fixture);
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].getAttribute('aria-label')).toBe('Second, unread');
+      expect(document.activeElement).toBe(remaining[0]);
+    });
+
+    it('moves focus to the new last row when the last row is removed', async () => {
+      const first = createNotification('n-1', 'First', 'One', true);
+      const second = createNotification('n-2', 'Second', 'Two', true);
+      const { fixture } = setupPopover([first, second]);
+
+      const quick = quickReadButtons(fixture)[1];
+      quick.focus();
+      quick.click();
+      await settle(fixture);
+
+      const remaining = mainButtons(fixture);
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].getAttribute('aria-label')).toBe('First, unread');
+      expect(document.activeElement).toBe(remaining[0]);
+    });
+
+    it('moves focus to the pressed filter pill when the list empties', async () => {
+      const only = createNotification('n-1', 'Only', 'One', true);
+      const { fixture } = setupPopover([only]);
+
+      const quick = quickReadButtons(fixture)[0];
+      quick.focus();
+      quick.click();
+      await settle(fixture);
+
+      expect(mainButtons(fixture)).toHaveLength(0);
+      const pressedPill = fixture.nativeElement.querySelector('.pop-tab[aria-pressed="true"]') as HTMLButtonElement;
+      expect(pressedPill).not.toBeNull();
+      expect(document.activeElement).toBe(pressedPill);
+    });
+
+    it('leaves focus on the quick-read button when the row stays (All filter)', async () => {
+      const notif = createNotification('n-1', 'Alert', 'Check status', true);
+      const other = createNotification('n-2', 'Other', 'Still here', true);
+      const { fixture } = setupPopover([notif, other]);
+      (fixture.nativeElement.querySelectorAll('.pop-tab')[1] as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const quick = quickReadButtons(fixture)[0];
+      quick.focus();
+      quick.click();
+      await settle(fixture);
+
+      expect(quick.isConnected).toBe(true);
+      expect(document.activeElement).toBe(quick);
+    });
+
+    it('does not pull focus into the list when the quick-read button was not focused', async () => {
+      const first = createNotification('n-1', 'First', 'One', true);
+      const second = createNotification('n-2', 'Second', 'Two', true);
+      const { fixture } = setupPopover([first, second]);
+      const footerLink = fixture.nativeElement.querySelector('.pop-footer-link') as HTMLButtonElement;
+      footerLink.focus();
+
+      quickReadButtons(fixture)[0].click();
+      await settle(fixture);
+
+      expect(mainButtons(fixture)).toHaveLength(1);
+      expect(document.activeElement).toBe(footerLink);
+    });
+  });
 });

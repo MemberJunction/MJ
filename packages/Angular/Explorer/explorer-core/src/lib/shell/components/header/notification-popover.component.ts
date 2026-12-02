@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
   Input,
   OnChanges,
@@ -60,6 +61,7 @@ const MAX_POPOVER_ITEMS = 20;
 })
 export class NotificationPopoverComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostRef: ElementRef<HTMLElement> = inject(ElementRef);
   private readonly sharedService = inject(SharedService);
   private readonly navigationService = inject(NavigationService);
   private readonly appManager = inject(ApplicationManager);
@@ -81,6 +83,7 @@ export class NotificationPopoverComponent extends BaseAngularComponent implement
   private static nextInstanceId = 0;
 
   private initialized = false;
+  private destroyed = false;
   private userPickedTab = false;
   private readonly instanceId = NotificationPopoverComponent.nextInstanceId++;
   private notificationTypes: MJUserNotificationTypeEntity[] = [];
@@ -115,6 +118,7 @@ export class NotificationPopoverComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -152,7 +156,36 @@ export class NotificationPopoverComponent extends BaseAngularComponent implement
 
   public OnToggleReadClick(vm: NotificationPopoverVM, event: Event): void {
     event.stopPropagation();
-    void this.markSingleRead(vm.Notification, vm.Notification.Unread);
+    const button = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const rowIndex = this.VisibleItems.indexOf(vm);
+    const hadFocus = button !== null && document.activeElement === button;
+    void this.markSingleRead(vm.Notification, vm.Notification.Unread).then(() => {
+      if (button && hadFocus) {
+        this.restoreFocusAfterRowRemoval(button, rowIndex);
+      }
+    });
+  }
+
+  /**
+   * On the Unread filter, marking a row read removes it from the list and destroys the
+   * quick-read button that had focus, which would drop focus to `<body>` and take the
+   * keyboard user (and the popover's Escape handler) out of the dialog. Hand focus to the
+   * row that took its place, else the new last row, else the pressed filter pill.
+   */
+  private restoreFocusAfterRowRemoval(removedButton: HTMLElement, rowIndex: number): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.cdr.detectChanges();
+    if (removedButton.isConnected) {
+      return;
+    }
+    const host = this.hostRef.nativeElement;
+    const rows = host.querySelectorAll<HTMLElement>('.notif-row-main');
+    const target = rows.length > 0
+      ? rows[Math.min(Math.max(rowIndex, 0), rows.length - 1)]
+      : host.querySelector<HTMLElement>('.pop-tab[aria-pressed="true"]');
+    target?.focus();
   }
 
   public async OnMarkAllReadClick(): Promise<void> {
