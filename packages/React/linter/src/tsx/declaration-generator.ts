@@ -5,6 +5,7 @@ import {
   IsJsonObject,
   ResolveAllowedOperations,
   type ComponentDataRequirements,
+  type ComponentLibraryDependency,
   type ComponentEntityDataRequirement,
   type ComponentEvent,
   type ComponentEventParameter,
@@ -18,6 +19,7 @@ import {
   type SimpleEntityFieldInfo,
   type SimpleQueryFieldInfo,
 } from '@memberjunction/interactive-component-types';
+import { ResolveHostRoleProps } from './host-role-props';
 import type { DeclarationGeneratorOptions, GeneratedDeclarationsResult } from './types';
 
 interface NormalizedFieldDescriptor {
@@ -32,6 +34,8 @@ interface ResolvedEntityContract {
   InterfaceName: string;
   Fields: NormalizedFieldDescriptor[];
   HasOpenIndexFallback: boolean;
+  /** Metadata fields the spec did not declare; accessing one is a medium, not critical, finding. */
+  UndeclaredMetadataFields: string[];
 }
 
 interface ResolvedQueryContract {
@@ -267,6 +271,14 @@ function resolveEntityMetadataFields(
   return { exact, lower };
 }
 
+function findUndeclaredMetadataFields(
+  metadataLookup: ResolvedEntityMetadataLookup,
+  emittedFields: readonly NormalizedFieldDescriptor[],
+): string[] {
+  const emitted = new Set(emittedFields.map((f) => f.Name.toLowerCase()));
+  return [...metadataLookup.exact.keys()].filter((name) => !emitted.has(name.toLowerCase()));
+}
+
 function buildEntityContracts(
   entities: readonly ComponentEntityDataRequirement[],
   options: DeclarationGeneratorOptions | undefined,
@@ -338,6 +350,7 @@ function buildEntityContracts(
       InterfaceName: interfaceName,
       Fields: fields,
       HasOpenIndexFallback: hasOpenIndexFallback,
+      UndeclaredMetadataFields: findUndeclaredMetadataFields(metadataLookup, fields),
     });
   }
 
@@ -718,40 +731,11 @@ type MJRunViewCellValue = MJJsonValue | Date | undefined;
 type MJComponentCallbackFn = { bivarianceHack(...args: MJJsonValue[]): MJJsonValue | void }['bivarianceHack'];
 type MJChildPropValue = MJJsonValue | Date | MJReactNode | MJComponentCallbackFn | undefined;
 
-interface MJReactElement {
-  type: unknown;
-  props: Record<string, MJChildPropValue>;
-  key: string | number | null;
-}
-type MJReactNode = MJReactElement | string | number | boolean | null | undefined | ReadonlyArray<MJReactNode>;
-type MJComponentType<P = Record<string, MJChildPropValue>> = (props: P) => MJReactElement | null;
-
-declare namespace JSX {
-  type Element = MJReactElement;
-  type ElementType = string | ((props: never) => MJReactNode);
-  interface ElementAttributesProperty { props: {}; }
-  interface ElementChildrenAttribute { children: {}; }
-  interface IntrinsicAttributes { key?: string | number | null; }
-  interface IntrinsicElements {
-    [elemName: string]: Record<string, MJChildPropValue> & {
-      children?: MJReactNode;
-      className?: string;
-      style?: Record<string, string | number | undefined>;
-      id?: string;
-      role?: string;
-      tabIndex?: number;
-      title?: string;
-      'aria-label'?: string;
-      'aria-labelledby'?: string;
-      'aria-describedby'?: string;
-      'aria-hidden'?: boolean | 'true' | 'false';
-      'data-testid'?: string;
-      onClick?: (event: MJJsonObject) => void;
-      onChange?: (event: MJJsonObject) => void;
-      onKeyDown?: (event: MJJsonObject) => void;
-    };
-  }
-}
+// React's own types (@types/react, loaded by the checker) provide JSX, intrinsic elements,
+// events, refs and hooks. These aliases keep the MJ names used by the contract below.
+type MJReactElement = React.ReactElement;
+type MJReactNode = React.ReactNode;
+type MJComponentType<P = Record<string, MJChildPropValue>> = (props: P) => React.ReactElement | null;
 
 interface MJComponentStyles {
   readonly colors: {
@@ -1134,28 +1118,95 @@ interface UIPrimitiveRegistry {
   readonly Icon: MJComponentType<IconProps>;
 }
 
-declare const React: {
-  createElement: (type: MJComponentType<Record<string, MJChildPropValue>> | string, props?: Record<string, MJChildPropValue> | null, ...children: MJReactNode[]) => MJReactElement;
-  Fragment: MJComponentType<{ children?: MJReactNode }>;
-  useState: <S>(initialState: S | (() => S)) => [S, (value: S | ((prevState: S) => S)) => void];
-  useEffect: (effect: () => void | (() => void), deps?: readonly MJChildPropValue[]) => void;
-  useCallback: <T extends MJComponentCallbackFn>(callback: T, deps: readonly MJChildPropValue[]) => T;
-  useMemo: <T>(factory: () => T, deps: readonly MJChildPropValue[]) => T;
-  useRef: <T>(initialValue: T) => { current: T };
-  useContext: <T>(context: { _currentValue: T }) => T;
-  useLayoutEffect: (effect: () => void | (() => void), deps?: readonly MJChildPropValue[]) => void;
-};
 declare const useState: typeof React.useState;
 declare const useEffect: typeof React.useEffect;
 declare const useCallback: typeof React.useCallback;
 declare const useMemo: typeof React.useMemo;
 declare const useRef: typeof React.useRef;
 declare const useContext: typeof React.useContext;
+declare const useReducer: typeof React.useReducer;
 declare const useLayoutEffect: typeof React.useLayoutEffect;
-declare const unwrapLibraryComponent: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>, componentName: string) => T;
-declare const unwrapLibraryComponents: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>, ...componentNames: string[]) => Record<string, T>;
-declare const unwrapAllLibraryComponents: <T = Record<string, MJChildPropValue>>(library: Record<string, MJChildPropValue>) => Record<string, T>;
-declare const libraries: Record<string, Record<string, MJChildPropValue>>;`;
+/**
+ * Loose type for a third-party library global (spec.libraries[].globalVariable, ReactDOM,
+ * runtime library helpers) that has no caller-supplied typings. It is deliberately \`any\`:
+ * a library API (callable, constructible, JSX components, nested namespaces) cannot be described
+ * with the MJ JSON types, and rejecting every library use would block every real component.
+ * Type checking stops at this boundary; pass TsxTypeCheckOptions.libraryDeclarations to restore it.
+ */
+type MJUntypedLibrary = any;
+declare const ReactDOM: MJUntypedLibrary;
+declare const unwrapLibraryComponent: <T = MJUntypedLibrary>(library: MJUntypedLibrary, componentName: string) => T;
+declare const unwrapLibraryComponents: <T = MJUntypedLibrary>(library: MJUntypedLibrary, ...componentNames: string[]) => Record<string, T>;
+declare const unwrapAllLibraryComponents: <T = MJUntypedLibrary>(library: MJUntypedLibrary) => Record<string, T>;
+declare const unwrapComponent: typeof unwrapLibraryComponent;
+declare const unwrapComponents: typeof unwrapLibraryComponents;
+declare const unwrapAllComponents: typeof unwrapAllLibraryComponents;
+declare const libraries: Record<string, MJUntypedLibrary>;`;
+}
+
+/** Globals the runtime scope or the prelude already defines; a library may not redeclare one. */
+const RESERVED_RUNTIME_GLOBALS = new Set<string>([
+  'React', 'ReactDOM', 'useState', 'useEffect', 'useCallback', 'useMemo', 'useRef', 'useContext',
+  'useReducer', 'useLayoutEffect', 'libraries', 'styles', 'console', 'components',
+  'unwrapLibraryComponent', 'unwrapLibraryComponents', 'unwrapAllLibraryComponents',
+  'unwrapComponent', 'unwrapComponents', 'unwrapAllComponents',
+]);
+
+const IDENTIFIER_PATTERN = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+interface LibraryDeclarationsResult {
+  declarations: string;
+  globals: string[];
+}
+
+function findLibraryTypings(
+  library: ComponentLibraryDependency,
+  libraryDeclarations: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (!libraryDeclarations) {
+    return undefined;
+  }
+  return libraryDeclarations[library.name] ?? libraryDeclarations[library.globalVariable];
+}
+
+function describeLibraryGlobalProblem(globalName: string, declared: ReadonlySet<string>): string | undefined {
+  if (!IDENTIFIER_PATTERN.test(globalName)) {
+    return 'is not a valid identifier';
+  }
+  if (RESERVED_RUNTIME_GLOBALS.has(globalName)) {
+    return 'is already defined by the component runtime';
+  }
+  return declared.has(globalName) ? 'is declared by more than one library' : undefined;
+}
+
+/**
+ * Declares each `spec.libraries[].globalVariable` as an ambient global: with the caller's real
+ * typings when `libraryDeclarations` has them, otherwise as {@link MJUntypedLibrary} plus a warning.
+ */
+function emitLibraryDeclarations(
+  libraries: readonly ComponentLibraryDependency[] | undefined,
+  options: DeclarationGeneratorOptions | undefined,
+  warnings: string[],
+): LibraryDeclarationsResult {
+  const lines: string[] = [];
+  const globals = new Set<string>();
+  for (const library of libraries ?? []) {
+    const globalName = typeof library.globalVariable === 'string' ? library.globalVariable.trim() : '';
+    const problem = describeLibraryGlobalProblem(globalName, globals);
+    if (problem) {
+      warnings.push(`Library "${library.name}" global "${globalName}" ${problem}; not declared for type checking.`);
+      continue;
+    }
+    globals.add(globalName);
+    const typings = findLibraryTypings(library, options?.libraryDeclarations);
+    if (typings !== undefined) {
+      lines.push(`// Caller-supplied typings for library "${library.name}"`, typings);
+    } else {
+      warnings.push(`Library "${library.name}" (global "${globalName}") has no typings; type checking stops at the library boundary.`);
+      lines.push(`declare const ${globalName}: MJUntypedLibrary;`);
+    }
+  }
+  return { declarations: lines.join('\n'), globals: [...globals] };
 }
 
 function emitEntityDeclarations(entities: readonly ResolvedEntityContract[]): string {
@@ -1208,27 +1259,68 @@ function emitQueryDeclarations(queries: readonly ResolvedQueryContract[]): strin
   return blocks.join('\n\n');
 }
 
+const RUN_VIEW_COMMON_PARAMS =
+  "ExtraFilter?: string; OrderBy?: string; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only'";
+
+/**
+ * `RunView` / `RunViews` members. With declared entities, `EntityName` is the literal entity name,
+ * `Fields` narrows `Results` to the requested columns (`Pick`), and `RunViews` types each entry
+ * of the batch from its own `EntityName` and `Fields`.
+ */
+function buildRunViewMembers(entities: readonly ResolvedEntityContract[]): string[] {
+  if (entities.length === 0) {
+    return [
+      `  RunView(params: { EntityName: string; Fields?: readonly string[]; ${RUN_VIEW_COMMON_PARAMS} }): Promise<MJRunViewResult<Record<string, MJRunViewCellValue>>>;`,
+      `  RunViews(paramsArray: ReadonlyArray<{ EntityName: string; Fields?: readonly string[]; ${RUN_VIEW_COMMON_PARAMS} }>): Promise<Array<MJRunViewResult<Record<string, MJRunViewCellValue>>>>;`,
+    ];
+  }
+  const members: string[] = [];
+  for (const entity of entities) {
+    const name = escapeStringLiteral(entity.EntityName);
+    const row = entity.InterfaceName;
+    members.push(
+      `  RunView(params: { EntityName: '${name}'; ${RUN_VIEW_COMMON_PARAMS} }): Promise<MJRunViewResult<${row}>>;`,
+      `  RunView<const F extends readonly (keyof ${row} & string)[]>(params: { EntityName: '${name}'; Fields: F; ${RUN_VIEW_COMMON_PARAMS} }): Promise<MJRunViewResult<Pick<${row}, F[number]>>>;`,
+    );
+  }
+  members.push(
+    '  RunViews<const P extends readonly MJRunViewsEntry[]>(paramsArray: P): Promise<{ -readonly [K in keyof P]: MJRunViewResult<MJRunViewsRow<P[K]>> }>;',
+  );
+  return members;
+}
+
+/** Entity-name → row lookup types backing the typed `RunViews` signature. */
+function buildEntityLookupTypes(entities: readonly ResolvedEntityContract[]): string {
+  if (entities.length === 0) {
+    return '';
+  }
+  const mapEntries = entities.map((e) => `  '${escapeStringLiteral(e.EntityName)}': ${e.InterfaceName};`);
+  return `interface MJEntityRowMap {
+${mapEntries.join('\n')}
+}
+type MJRunViewsEntry = { [N in keyof MJEntityRowMap]: { EntityName: N; Fields?: readonly (keyof MJEntityRowMap[N] & string)[]; ${RUN_VIEW_COMMON_PARAMS} } }[keyof MJEntityRowMap];
+type MJRunViewsRow<P> = P extends { EntityName: infer N extends keyof MJEntityRowMap }
+  ? (P extends { Fields: readonly (infer F)[] } ? Pick<MJEntityRowMap[N], F & keyof MJEntityRowMap[N]> : MJEntityRowMap[N])
+  : never;`;
+}
+
+/** `utilities.md.GetEntityObject` overloads: typed fields for declared entities, members only otherwise. */
+function buildGetEntityObjectMembers(entities: readonly ResolvedEntityContract[]): string[] {
+  const members = entities.map(
+    (e) => `  GetEntityObject(entityName: '${escapeStringLiteral(e.EntityName)}'): Promise<${e.InterfaceName} & MJEntityObjectMembers>;`,
+  );
+  members.push('  GetEntityObject(entityName: string): Promise<MJEntityObjectMembers>;');
+  return members;
+}
+
 function emitUtilitiesDeclarations(
   entities: readonly ResolvedEntityContract[],
   queries: readonly ResolvedQueryContract[],
   operations: readonly ComponentOperationDataRequirement[],
   usedNames: Set<string>,
 ): string {
-  const rvOverloads: string[] = [];
-  if (entities.length === 0) {
-    rvOverloads.push(
-      `  RunView(params: { EntityName: string; ExtraFilter?: string; OrderBy?: string; Fields?: readonly string[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }): Promise<MJRunViewResult<Record<string, MJRunViewCellValue>>>;`,
-    );
-  } else {
-    for (const entity of entities) {
-      rvOverloads.push(
-        `  RunView(params: { EntityName: '${escapeStringLiteral(entity.EntityName)}'; ExtraFilter?: string; OrderBy?: string; Fields?: readonly (keyof ${entity.InterfaceName} & string)[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }): Promise<MJRunViewResult<${entity.InterfaceName}>>;`,
-      );
-    }
-  }
-  rvOverloads.push(
-    `  RunViews(paramsArray: ReadonlyArray<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; Fields?: readonly string[]; MaxRows?: number; StartRow?: number; ResultType?: 'simple' | 'entity_object' | 'count_only' }>): Promise<Array<MJRunViewResult<Record<string, MJRunViewCellValue>>>>;`,
-  );
+  const rvOverloads = buildRunViewMembers(entities);
+  const entityTypes = buildEntityLookupTypes(entities);
 
   const rqOverloads: string[] = [];
   if (queries.length === 0) {
@@ -1274,8 +1366,27 @@ function emitUtilitiesDeclarations(
   }
 
   const opInterfacesBlock = opInterfaces.length > 0 ? `${opInterfaces.join('\n')}\n\n` : '';
+  const entityTypesBlock = entityTypes.length > 0 ? `${entityTypes}\n\n` : '';
 
-  return `${opInterfacesBlock}interface MJComponentRunView {
+  return `${opInterfacesBlock}${entityTypesBlock}interface MJEntityObjectMembers {
+  Save(): Promise<boolean>;
+  Delete(): Promise<boolean>;
+  Load(primaryKey: MJCompositeKey): Promise<boolean>;
+  NewRecord(): boolean;
+  GetAll(): Record<string, MJRunViewCellValue>;
+  Get(fieldName: string): MJRunViewCellValue;
+  Set(fieldName: string, value: MJRunViewCellValue): void;
+  readonly Dirty: boolean;
+  readonly IsSaved: boolean;
+  readonly LatestResult?: { readonly Success?: boolean; readonly Message?: string; readonly CompleteMessage?: string } | null;
+}
+
+interface MJComponentMetadata {
+  readonly Entities: ReadonlyArray<{ readonly Name: string; readonly Fields: ReadonlyArray<{ readonly Name: string; readonly Type: string; readonly AllowsNull: boolean }> }>;
+${buildGetEntityObjectMembers(entities).join('\n')}
+}
+
+interface MJComponentRunView {
 ${rvOverloads.join('\n')}
 }
 
@@ -1288,15 +1399,14 @@ ${opOverloads.join('\n')}
 }
 
 interface MJComponentUtilities {
-  readonly md: {
-    readonly Entities: ReadonlyArray<{ readonly Name: string; readonly Fields: ReadonlyArray<{ readonly Name: string; readonly Type: string; readonly AllowsNull: boolean }> }>;
-  };
+  readonly md: MJComponentMetadata;
   readonly rv: MJComponentRunView;
   readonly rq: MJComponentRunQuery;
   readonly ops: MJComponentRemoteOperations;
   readonly ai?: {
     ExecutePrompt: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Result?: MJJsonValue; ErrorMessage?: string }>;
     EmbedText: (params: Record<string, MJJsonValue>) => Promise<{ Result: number[] }>;
+    Decide?: (params: { State: string | Record<string, MJJsonValue>; Questions: Record<string, Record<string, MJJsonValue>>; PromptName?: string; TimeoutMS?: number }) => Promise<{ Success: boolean; ErrorMessage?: string; Answers: Record<string, Record<string, MJJsonValue>>; ModelName?: string; ResolvedModel?: string; ExecutionTimeMs?: number }>;
   };
   readonly search?: {
     Search: (params: Record<string, MJJsonValue>) => Promise<{ Success: boolean; Results: Array<Record<string, MJJsonValue>>; TotalCount: number }>;
@@ -1405,6 +1515,10 @@ function emitRootPropsInterface(
   propMap.set('callbacks', { required: true, type: 'MJComponentCallbacks' });
   propMap.set('primitives', { required: true, type: 'UIPrimitiveRegistry' });
   propMap.set('components', { required: true, type: componentsMapType });
+  const hostRoleProps = ResolveHostRoleProps(spec);
+  for (const [name, declaration] of hostRoleProps) {
+    propMap.set(name, declaration);
+  }
 
   if (Array.isArray(spec.properties)) {
     const seenSpecProps = new Set<string>();
@@ -1416,7 +1530,7 @@ function emitRootPropsInterface(
       }
       seenSpecProps.add(prop.name);
 
-      if (RESERVED_HOST_PROP_NAMES.has(prop.name)) {
+      if (RESERVED_HOST_PROP_NAMES.has(prop.name) || hostRoleProps.has(prop.name)) {
         warnings.push(
           `Property "${prop.name}" collides with reserved host prop; keeping host contract.`,
         );
@@ -1523,6 +1637,13 @@ export function GenerateComponentSpecDeclarations(
     'MJComponentRunQuery',
     'MJComponentRemoteOperations',
     'MJComponentUtilities',
+    'MJComponentMetadata',
+    'MJEntityObjectMembers',
+    'MJEntityRowMap',
+    'MJRunViewsEntry',
+    'MJRunViewsRow',
+    'MJUntypedLibrary',
+    'MJOpenAxis',
     'UIPrimitiveRegistry',
     'SurfaceProps',
     'RowProps',
@@ -1568,9 +1689,12 @@ export function GenerateComponentSpecDeclarations(
     warnings,
   );
 
+  const libraryResult = emitLibraryDeclarations(spec.libraries, options, warnings);
+
   const sections = [
     '// Generated by @memberjunction/react-linter (S1-TSX declaration generator)',
     emitBaseRuntimePrelude(),
+    libraryResult.declarations,
     typeDefResult.declarations,
     emitEntityDeclarations(entities),
     emitQueryDeclarations(queries),
@@ -1592,5 +1716,9 @@ export function GenerateComponentSpecDeclarations(
     dependencyInterfaces: dependencies.map((d) => d.PropsInterfaceName),
     operationKeys: operations.map((o) => o.operationKey),
     warnings,
+    undeclaredEntityFields: Object.fromEntries(
+      entities.filter((e) => e.UndeclaredMetadataFields.length > 0).map((e) => [e.InterfaceName, e.UndeclaredMetadataFields]),
+    ),
+    libraryGlobals: libraryResult.globals,
   };
 }

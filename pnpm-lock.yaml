@@ -15421,6 +15421,9 @@ importers:
       '@memberjunction/sql-parser':
         specifier: 6.3.0-edge.3
         version: link:../../SQLParser
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
