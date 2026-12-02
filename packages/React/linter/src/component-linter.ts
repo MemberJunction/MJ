@@ -9,8 +9,6 @@ const traverse = (((_traverse as TraverseModule).default) ?? _traverse) as typeo
 import {
   ComponentSpec,
   ComponentQueryDataRequirement,
-  IsComponentLanguage,
-  ResolveComponentLanguage,
   SimpleEntityFieldInfo,
 } from '@memberjunction/interactive-component-types';
 import type { EntityFieldInfo } from '@memberjunction/core';
@@ -25,7 +23,7 @@ import { SemanticValidator } from './schema-validation';
 import { TypeCompatibilityRule, LintContext as TypeRuleLintContext } from './type-rules/type-compatibility-rule';
 import { ComponentPropRule, type LintContext as PropRuleLintContext } from './schema-validation/component-prop-rule';
 import { BaseLintRule } from './lint-rule';
-import { TypeCheckTsxComponentSpec } from './tsx/tsx-type-checker';
+import { ResolveTsxLanguageInfo, TypeCheckTsxComponentSpec } from './tsx/tsx-type-checker';
 import { MJGlobal } from '@memberjunction/global';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import { GetDialect } from '@memberjunction/sql-dialect';
@@ -64,11 +62,7 @@ function isTsxComponentSpec(componentSpec?: ComponentSpec): boolean {
   if (!componentSpec || typeof componentSpec !== 'object') {
     return false;
   }
-  const codeLang = Reflect.get(componentSpec, 'codeLanguage');
-  if (IsComponentLanguage(codeLang)) {
-    return codeLang === 'tsx';
-  }
-  return ResolveComponentLanguage(componentSpec) === 'tsx';
+  return ResolveTsxLanguageInfo(componentSpec).isTsx;
 }
 
 export interface LintResult {
@@ -293,6 +287,7 @@ export class ComponentLinter {
           entityMetadata: options?.entityMetadata,
           entityMetadataResolver: options?.entityMetadataResolver,
           componentResolver: options?.componentResolver,
+          ...options?.tsxTypeCheck,
         });
         violations.push(...tsxResult.violations);
         tsxContractHash = tsxResult.contractHash;

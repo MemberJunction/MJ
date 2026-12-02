@@ -24,6 +24,7 @@
  *     privacy, edit re-sync, `Delete()` cleanup, failure isolation, grounding sync, and empty warning.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { BaseEntity, IMetadataProvider, IRunViewProvider, LogStatus, RunView, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type SummarizeResult } from '@memberjunction/ai';
@@ -632,17 +633,43 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                 const observedQueries: Array<{ EntityName: string; ExtraFilter: string; IgnoreMaxRows: boolean }> = [];
                 const formatFilter = (filter: RunViewParams['ExtraFilter']): string => (typeof filter === 'string' ? filter : filter ? JSON.stringify(filter) : '');
                 const baseRunViewProvider = ctx.Provider as IMetadataProvider & IRunViewProvider;
-                const spyingProvider = Object.create(baseRunViewProvider) as IMetadataProvider & IRunViewProvider;
-                spyingProvider.RunView = async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
-                    observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
-                    return baseRunViewProvider.RunView<T>(params, contextUser);
-                };
-                spyingProvider.RunViews = async (paramsList: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> => {
-                    for (const params of paramsList) {
+                // Finding 467 & 474: spy directly on baseRunViewProvider (so ambient entity transactions
+                // keep `this === baseRunViewProvider` instead of splitting tx state across an Object.create
+                // child wrapper) AND gate recording via AsyncLocalStorage so parallel checks are never observed.
+                const spyScope = new AsyncLocalStorage<boolean>();
+                const origRunView = baseRunViewProvider.RunView.bind(baseRunViewProvider);
+                const origRunViews = baseRunViewProvider.RunViews.bind(baseRunViewProvider);
+                const hadOwnRunView = Object.prototype.hasOwnProperty.call(baseRunViewProvider, 'RunView');
+                const hadOwnRunViews = Object.prototype.hasOwnProperty.call(baseRunViewProvider, 'RunViews');
+                const savedOwnRunView = baseRunViewProvider.RunView;
+                const savedOwnRunViews = baseRunViewProvider.RunViews;
+                baseRunViewProvider.RunView = async <T>(params: RunViewParams, contextUser?: UserInfo): Promise<RunViewResult<T>> => {
+                    if (spyScope.getStore() === true) {
                         observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
                     }
-                    return baseRunViewProvider.RunViews(paramsList, contextUser);
+                    return origRunView<T>(params, contextUser);
                 };
+                baseRunViewProvider.RunViews = async (paramsList: RunViewParams[], contextUser?: UserInfo): Promise<RunViewResult[]> => {
+                    if (spyScope.getStore() === true) {
+                        for (const params of paramsList) {
+                            observedQueries.push({ EntityName: params.EntityName ?? '', ExtraFilter: formatFilter(params.ExtraFilter), IgnoreMaxRows: params.IgnoreMaxRows === true });
+                        }
+                    }
+                    return origRunViews(paramsList, contextUser);
+                };
+                const spyingProvider = baseRunViewProvider;
+                cleanups.push(async () => {
+                    if (hadOwnRunView) {
+                        baseRunViewProvider.RunView = savedOwnRunView;
+                    } else {
+                        delete (baseRunViewProvider as Partial<IRunViewProvider>).RunView;
+                    }
+                    if (hadOwnRunViews) {
+                        baseRunViewProvider.RunViews = savedOwnRunViews;
+                    } else {
+                        delete (baseRunViewProvider as Partial<IRunViewProvider>).RunViews;
+                    }
+                });
 
                 const chunkVec = new DeterministicHashEmbedding().EmbedTextSync(fixture.Chunks[0].Text ?? '');
                 const store = new EntityGraphOverlayStore();
@@ -660,9 +687,11 @@ export const CanonWave1bVectorChecks: NamedCheck[] = [
                     ExtractSection: async () => ({ Concepts: [ModelConcept(`Targeted Concept ${s}`)], Edges: [ModelSourcedFromSection(`Targeted Concept ${s}`)], ModelResolved: true, CostUSD: 0.002 }),
                 };
 
-                const outcome = await (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
-                    BuildWorkingRecord(fixture, []),
-                    BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'full-canon' }, { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor }, spyingProvider),
+                const outcome = await spyScope.run(true, () =>
+                    (BasePipelineStage.Resolve(GRAPH_STAGE) as GraphStage).Run(
+                        BuildWorkingRecord(fixture, []),
+                        BuildLiveStageContext(ctx, { Enabled: true, GraphID: fixture.Graph.ID, GroundingMode: 'full-canon' }, { GraphOverlayStore: store, CanonVectorAdapter: harness.Adapter, ModelExtractor: extractor }, spyingProvider),
+                    ),
                 );
                 AssertEqual(outcome.Status, 'Complete', `GraphStage should complete: ${outcome.Message ?? ''}`);
 
