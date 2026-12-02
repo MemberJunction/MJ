@@ -190,9 +190,10 @@ function makeProvider(
     const rowsFor = (params: RunViewParams): unknown[] => {
         if (params.EntityName === 'MJ: Graph Edge Types') {
             return [
-                { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null, IsDirected: true },
-                { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null, IsDirected: true },
-                { ID: EDGE_TYPE_IDS.RelatedTo, Name: 'Related To', GraphID: null, IsDirected: false },
+                { ID: EDGE_TYPE_IDS.SourcedFrom, Name: 'Sourced From', GraphID: null, IsDirected: true, AllowStored: true },
+                { ID: EDGE_TYPE_IDS.Measures, Name: 'Measures', GraphID: null, IsDirected: true, AllowStored: true },
+                { ID: EDGE_TYPE_IDS.RelatedTo, Name: 'Related To', GraphID: null, IsDirected: false, AllowStored: true },
+                { ID: '9C1E2F00-0000-4000-8000-0000000000F4', Name: 'Is A', GraphID: null, IsDirected: true, AllowStored: false },
             ];
         }
         if (params.EntityName === 'MJ: Graph Edges') {
@@ -1215,5 +1216,21 @@ describe('EntityGraphOverlayStore item-state persistence (Findings 144, 154, 155
         );
         expect(written2).toBe(0);
         expect(saves2).toHaveLength(0);
+
+        // Provider-only edge type (AllowStored = false, e.g. 'Is A') must be excluded from LoadEdgeTypeRules and rejected without calling Save()
+        const rules = await store.LoadEdgeTypeRules(GRAPH_ID, runUser, provider);
+        expect(rules.some((r) => r.EdgeTypeName === 'Is A')).toBe(false);
+        expect(rules.some((r) => r.EdgeTypeName === 'Related To')).toBe(true);
+        const saves3: SaveRecord[] = [];
+        const written3 = await new EntityGraphOverlayStore().UpsertEdges(
+            GRAPH_ID,
+            CONCEPT_A,
+            [{ EdgeTypeName: 'Is A', SourceEntityName: 'MJ: Graph Concepts', SourceRecordID: CONCEPT_A, TargetEntityName: 'MJ: Graph Concepts', TargetRecordID: CONCEPT_B, Weight: 0.7, Confidence: 0.8, Description: 'provider-only' }],
+            'Proposed',
+            runUser,
+            makeProvider(saves3, [], [], { knownConcepts: new Map([[CONCEPT_A, { GraphID: GRAPH_ID, Status: 'Proposed' }], [CONCEPT_B, { GraphID: GRAPH_ID, Status: 'Proposed' }]]) }),
+        );
+        expect(written3).toBe(0);
+        expect(saves3).toHaveLength(0);
     });
 });

@@ -142,7 +142,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
     private graphTypeByGraphIDCache = new UUIDMap<GraphTypeDescriptor | null>();
     private graphReadableByGraphIDCache = new UUIDMap<boolean>();
     private graphReadableByTargetsCache = new Map<string, boolean>();
-    private allEdgeTypeRows: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>> = [];
+    private allEdgeTypeRows: Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>> = [];
     private edgeTypesByNameByGraphCache = new UUIDMap<Map<string, string>>();
     private edgeTypeRulesByGraphCache = new UUIDMap<GraphExtractionEdgeTypeRule[]>();
     private edgeTypeEndpoints: GraphEdgeEndpointRule[] = [];
@@ -929,6 +929,10 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         if (!edgeTypeID) {
             return `edge type '${edge.EdgeTypeName}' has no MJ: Graph Edge Types row`;
         }
+        const edgeTypeRow = this.allEdgeTypeRows.find((r) => UUIDsEqual(r.ID, edgeTypeID));
+        if (edgeTypeRow?.AllowStored === false) {
+            return `edge type '${edge.EdgeTypeName}' is provider-only (AllowStored = false) and cannot be persisted`;
+        }
         const sourceEntity = provider.EntityByName(edge.SourceEntityName);
         const targetEntity = provider.EntityByName(edge.TargetEntityName);
         if (!sourceEntity || !targetEntity) {
@@ -997,6 +1001,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
         }
         const rules: GraphExtractionEdgeTypeRule[] = [];
         for (const row of this.allEdgeTypeRows) {
+            if (row.AllowStored === false) {
+                continue; // provider-only / retired edge types cannot be persisted in MJ: Graph Edges
+            }
             if (row.GraphID && !UUIDsEqual(row.GraphID, graphID)) {
                 continue;
             }
@@ -1182,7 +1189,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             const rv = RunView.FromMetadataProvider(provider);
             const [types, endpoints] = await rv.RunViews(
                 [
-                    { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID', 'IsDirected'], ResultType: 'simple' },
+                    { EntityName: 'MJ: Graph Edge Types', Fields: ['ID', 'Name', 'GraphID', 'IsDirected', 'AllowStored'], ResultType: 'simple' },
                     { EntityName: 'MJ: Graph Edge Type Endpoints', Fields: ['EdgeTypeID', 'Side', 'EntityID'], ResultType: 'simple' },
                 ],
                 contextUser,
@@ -1197,7 +1204,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                 LogError(message);
                 throw new Error(message);
             }
-            this.allEdgeTypeRows = (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected'>>;
+            this.allEdgeTypeRows = (types.Results ?? []) as Array<Pick<MJGraphEdgeTypeEntity, 'ID' | 'Name' | 'GraphID' | 'IsDirected' | 'AllowStored'>>;
             this.edgeTypeEndpoints = (endpoints.Results ?? []) as GraphEdgeEndpointRule[];
             this.edgeTypesLoaded = true;
         }
