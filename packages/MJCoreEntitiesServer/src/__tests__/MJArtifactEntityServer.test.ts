@@ -15,6 +15,7 @@ import {
 import {
     AppendSqlAndFilter,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
+    BuildUuidInScopeClause,
     BuildSqlArtifactReadablePredicate,
     BuildSqlArtifactReadablePredicateAsync,
     BuildSqlArtifactVersionIdReadablePredicate,
@@ -1558,5 +1559,11 @@ describe('MJArtifactEntityServer (B2 delegate takeover guard + C2 live permissio
         expect(pred).toContain('< 8');
         // Flat CTE instead of 8 nested EXISTS over vwArtifacts (prevents PG LLVM JIT explosion)
         expect((pred.match(/vwArtifacts/g) ?? []).length).toBe(2);
+
+        // Finding 440: bare IdColumnName passed to BuildUuidInScopeClause is quoted per platform
+        const pgIn = BuildUuidInScopeClause('CollectionID', new Set(['11111111-1111-4111-8111-111111111111']), pgProvider);
+        expect(pgIn).toBe(`"CollectionID" IN ('11111111-1111-4111-8111-111111111111')`);
+        const mssqlIn = BuildUuidInScopeClause('CollectionID', new Set(['11111111-1111-4111-8111-111111111111']), undefined);
+        expect(mssqlIn).toBe(`[CollectionID] IN ('11111111-1111-4111-8111-111111111111')`);
     });
 });

@@ -339,6 +339,50 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT212 - Canon Wave 4: Search Scope Graphs Lane and ExplainScope (Slice 4.1 / U4 / D8)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "4BCB97AC-21F8-491B-9FCA-E2E4B3DF5E65"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT213 - Canon Wave 4: Proposal Ledger, Materializer, D43 Retraction and Frozen Test #8 (Slice 4.2)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "ED5045D5-FF01-4D50-933A-C2849BD33680"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT214 - Canon Wave 4: CanonContextResolver, Citations, Context Items, D44 Answerability and Frozen Test #7 (Slice 4.3)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "908EB2C3-1A88-4A19-94E7-E809FC43644A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT215 - Canon Wave 4: Agent Instance Instructions, Persona Precedence and D62 Conflict Routing (Slice 4.5)",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8C680B52-D8A3-438F-9170-1579D458EEC9"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT193 - List Member Mutations (client transport)",
             "Sequence": 70,
             "Status": "Active"
@@ -2066,7 +2110,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT212 - Messaging Adapters Security and Routing",
+            "TestID": "@lookup:MJ: Tests.Name=IT216 - Messaging Adapters Security and Routing",
             "Sequence": 49,
             "Status": "Active"
           },

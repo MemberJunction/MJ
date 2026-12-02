@@ -486,6 +486,30 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
         expect(rows[3]['FutureSecretNotes']).toBeNull();
         expect(rows[3]['Parent']).toBeNull();
         expect(rows[3]['Status']).toBe('Proposed');
+
+        // Review 3 non-blocking: when ParentID IS requested, Hidden parent blanks BOTH Parent and ParentID,
+        // while Redacted parent blanks Parent only and keeps ParentID.
+        const outWithParentId = await GraphConceptPostRunViewHook(
+            { EntityName: 'MJ: Graph Concepts', ResultType: 'simple' },
+            {
+                Success: true,
+                Results: Object.freeze(rawRows.map((r) => Object.freeze({ ...r }))) as unknown[],
+                RowCount: rawRows.length,
+                TotalRowCount: rawRows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            },
+            reader,
+            provider,
+        );
+        const rowsWithPid = outWithParentId.Results as Array<Record<string, unknown>>;
+        expect(rowsWithPid[0]['Parent']).toBeNull();
+        expect(rowsWithPid[0]['ParentID']).toBeNull();
+        expect(rowsWithPid[1]['Parent']).toBeNull();
+        expect(rowsWithPid[1]['ParentID']).toBe(CONCEPT_REDACTED_ID);
+        expect(rowsWithPid[2]['Parent']).toBe('Public Parent Name');
+        expect(rowsWithPid[2]['ParentID']).toBe(CONCEPT_ALLOWED_ID);
         const serialized = JSON.stringify(rows);
         expect(serialized).not.toContain('Top Secret Parent Name');
         expect(serialized).not.toContain('Mixed Secret Parent Name');

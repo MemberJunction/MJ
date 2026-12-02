@@ -443,25 +443,29 @@ export function BuildUuidInScopeClause(
     if (quotedIds.length === 0) {
         return '1 = 0';
     }
+    // Finding 440: quote bare column identifiers using the active platform helper so PostgreSQL
+    // preserves mixed-case column names (e.g. "CollectionID") when spliced directly into WHERE.
+    const { isPg, q } = sqlPlatformHelpers(provider);
+    const trimmedCol = columnName.trim();
+    const colExpr = /^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedCol) ? q(trimmedCol) : columnName;
     if (quotedIds.length <= MAX_SQL_SCOPED_IN_IDS) {
         const chunks = ChunkUuidList(quotedIds, SQL_IN_CHUNK_SIZE);
         if (chunks.length === 1) {
-            return `${columnName} IN (${chunks[0].join(',')})`;
+            return `${colExpr} IN (${chunks[0].join(',')})`;
         }
-        return `(${chunks.map((c) => `${columnName} IN (${c.join(',')})`).join(' OR ')})`;
+        return `(${chunks.map((c) => `${colExpr} IN (${c.join(',')})`).join(' OR ')})`;
     }
     if (quotedIds.length > MAX_SQL_SET_BASED_IDS) {
         return null;
     }
     // Set-based predicate for large workspaces (5,001..50,000 IDs) avoiding SQL Server 8623 literal-list overflow (`R7-4`)
-    const { isPg } = sqlPlatformHelpers(provider);
     if (isPg) {
         const normalizedLower = validRawIds.map((id) => id.toLowerCase());
         const jsonPayload = EscapeSQLString(JSON.stringify(normalizedLower));
-        return `LOWER(CAST(${columnName} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
+        return `LOWER(CAST(${colExpr} AS TEXT)) IN (SELECT elem FROM jsonb_array_elements_text('${jsonPayload}'::jsonb) AS elem)`;
     }
     const csvPayload = EscapeSQLString(validRawIds.join(','));
-    return `${columnName} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
+    return `${colExpr} IN (SELECT [value] FROM STRING_SPLIT(CAST('${csvPayload}' AS NVARCHAR(MAX)), N','))`;
 }
 
 export type CollectionIdSetCache = Map<'readable' | 'shareOrDelete', Promise<Set<string> | null>>;
