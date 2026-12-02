@@ -49,6 +49,14 @@ describe('buildWWWAuthenticateHeader()', () => {
         expect(header).toContain('error_description="Token \\"abc\\" is invalid"');
     });
 
+    it('should escape backslashes before quotes in error_description', () => {
+        const header = buildWWWAuthenticateHeader({
+            error: 'invalid_token',
+            errorDescription: 'path C:\\x\\ "y"',
+        });
+        expect(header).toContain('error_description="path C:\\\\x\\\\ \\"y\\""');
+    });
+
     it('should use custom resourceMetadataUrl', () => {
         const header = buildWWWAuthenticateHeader({
             resourceMetadataUrl: 'https://api.example.com',
