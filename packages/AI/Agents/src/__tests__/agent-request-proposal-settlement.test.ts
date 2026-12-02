@@ -4,8 +4,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-    BaseEntityResult,
+    BaseEntity,
     CompositeKey,
+    EntityInfo,
     ServerOperationScopeManager,
     type AuthorizationInfo,
     type IMetadataProvider,
@@ -37,17 +38,96 @@ import { AgentWakeTriggerService } from '../AgentWakeTriggerService';
 
 const GRAPH_ID = '10101010-1010-4010-8010-101010101010';
 const PROPOSER_USER_ID = '77777777-7777-4777-8777-777777777777';
-const OWNER_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward', Type: 'Owner', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+const TEST_UI_ROLE_ID = 'aaaa0000-0000-4000-8000-000000000001';
+const OWNER_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Steward', Type: 'Owner', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
 const REQUEST_ID = '22222222-2222-4222-8222-222222222222';
 const PROPOSAL_ID = '33333333-3333-4333-8333-333333333333';
 const CONCEPT_ID = '44444444-4444-4444-8444-444444444444';
 const REGULAR_AGENT_ID = '99999999-9999-4999-8999-999999999999';
 const REGULAR_REQUEST_TYPE_ID = '88888888-8888-4888-8888-888888888888';
+const AGENT_REQUESTS_ENTITY_ID = 'ffff6666-6666-4666-8666-666666666666';
 
 const asHuman = <T>(fn: () => Promise<T>): Promise<T> =>
     ServerOperationScopeManager.Instance.RunInClientCrudBoundary(fn);
 
-function makeRequest(overrides: {
+function buildAgentRequestEntityInfo(): EntityInfo {
+    return new EntityInfo({
+        ID: AGENT_REQUESTS_ENTITY_ID,
+        Name: 'MJ: AI Agent Requests',
+        BaseTable: 'AIAgentRequest',
+        BaseView: 'vwAIAgentRequests',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+        EntityPermissions: [
+            { RoleID: TEST_UI_ROLE_ID, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: true },
+        ],
+        Fields: [
+            { ID: 'f1', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, AllowUpdateAPI: false, AllowsNull: false },
+            { ID: 'f2', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'AgentID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'f3', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Agent', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3, AllowUpdateAPI: false, IsVirtual: true, AllowsNull: true },
+            { ID: 'f4', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'RequestTypeID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 4, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f5', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'RequestType', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 5, AllowUpdateAPI: false, IsVirtual: true, AllowsNull: true },
+            { ID: 'f6', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 6, AllowUpdateAPI: true, AllowsNull: false },
+            { ID: 'f7', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Request', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 7, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f8', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'RequestForUserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 8, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f9', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'OriginatingAgentRunID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 9, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f10', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ResumingAgentRunID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 10, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f11', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'OriginatingTaskID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 11, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f12', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'HumanTaskProvider', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 12, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f13', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'HumanTaskExternalReference', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 13, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f14', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ResponseByUserID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 14, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f15', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Response', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 15, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f16', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Comments', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 16, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f17', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ResponseSchema', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f18', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ResponseData', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 18, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f19', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'RequestedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 19, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f20', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'RespondedAt', Type: 'datetimeoffset', IsPrimaryKey: false, Sequence: 20, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f21', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'ResponseSource', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 21, AllowUpdateAPI: true, AllowsNull: true },
+            { ID: 'f22', EntityID: AGENT_REQUESTS_ENTITY_ID, Name: 'Priority', Type: 'int', IsPrimaryKey: false, Sequence: 22, AllowUpdateAPI: true, AllowsNull: true },
+        ],
+    });
+}
+
+const AGENT_REQUEST_ENTITY_INFO = buildAgentRequestEntityInfo();
+
+let providerSaveSpy: ReturnType<typeof vi.fn>;
+let providerDeleteSpy: ReturnType<typeof vi.fn>;
+
+function attachRealProviderPersistence(provider: IMetadataProvider): IMetadataProvider {
+    const p = provider as unknown as Record<string, unknown>;
+    if (!Array.isArray(p.Entities)) {
+        p.Entities = [AGENT_REQUEST_ENTITY_INFO];
+    }
+    if (typeof p.GetEntityObject !== 'function') {
+        p.GetEntityObject = async (entityName: string) => {
+            throw new Error(`Unexpected GetEntityObject('${entityName}')`);
+        };
+    }
+    if (typeof p.RunViews !== 'function' && typeof p.RunView === 'function') {
+        const rvFn = p.RunView as (params: RunViewParams, user?: UserInfo) => Promise<unknown>;
+        p.RunViews = async (paramsList: RunViewParams[], user?: UserInfo) =>
+            Promise.all(paramsList.map((params) => rvFn(params, user)));
+    }
+    if (typeof p.Save !== 'function') {
+        p.Save = async (entity: BaseEntity) => {
+            providerSaveSpy(entity);
+            return entity.GetAll();
+        };
+    }
+    if (typeof p.Delete !== 'function') {
+        p.Delete = async (entity: BaseEntity) => {
+            providerDeleteSpy(entity);
+            return true;
+        };
+    }
+    if (!p.ProviderType) {
+        p.ProviderType = 'Database';
+    }
+    return provider;
+}
+
+async function makeRequest(overrides: {
     Status: MJAIAgentRequestEntity['Status'];
     OldStatus?: MJAIAgentRequestEntity['Status'] | null;
     IsSaved?: boolean;
@@ -71,11 +151,9 @@ function makeRequest(overrides: {
     OldHumanTaskProvider?: string | null;
     ContextCurrentUser?: UserInfo | null;
     Provider: IMetadataProvider;
-}): MJAIAgentRequestEntityServer {
-    const req = Object.create(MJAIAgentRequestEntityServer.prototype) as MJAIAgentRequestEntityServer & {
-        GetFieldByName: (name: string) => { OldValue: string | null; Value: string | null; Dirty: boolean };
-    };
-    const history: BaseEntityResult[] = [];
+}): Promise<MJAIAgentRequestEntityServer> {
+    const provider = attachRealProviderPersistence(overrides.Provider);
+    const req = new MJAIAgentRequestEntityServer(AGENT_REQUEST_ENTITY_INFO, provider);
     const agentId = overrides.AgentID ?? CANON_REVIEWER_AGENT_ID;
     const reqTypeId = overrides.RequestTypeID !== undefined ? overrides.RequestTypeID : LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID;
     const reqText = overrides.Request !== undefined ? overrides.Request : 'Canon proposal review required.';
@@ -90,52 +168,74 @@ function makeRequest(overrides: {
     const oldRespSchema = overrides.OldResponseSchema !== undefined ? overrides.OldResponseSchema : respSchema;
     const humanTaskProv = overrides.HumanTaskProvider ?? null;
     const oldHumanTaskProv = overrides.OldHumanTaskProvider !== undefined ? overrides.OldHumanTaskProvider : humanTaskProv;
+    const user = overrides.ContextCurrentUser !== undefined ? overrides.ContextCurrentUser : OWNER_USER;
+    req.ContextCurrentUser = user ?? undefined;
 
-    Object.defineProperties(req, {
-        ID: { value: REQUEST_ID, writable: true, configurable: true },
-        Status: { value: overrides.Status, writable: true, configurable: true },
-        IsSaved: { value: isSaved, writable: true, configurable: true },
-        AgentID: { value: agentId, writable: true, configurable: true },
-        Agent: { value: overrides.Agent !== undefined ? overrides.Agent : 'Canon Reviewer', writable: true, configurable: true },
-        RequestTypeID: { value: reqTypeId, writable: true, configurable: true },
-        RequestType: { value: overrides.RequestType !== undefined ? overrides.RequestType : null, writable: true, configurable: true },
-        Request: { value: reqText, writable: true, configurable: true },
-        RequestForUserID: { value: reqForUser, writable: true, configurable: true },
-        OriginatingAgentRunID: { value: overrides.OriginatingAgentRunID ?? null, writable: true, configurable: true },
-        ResumingAgentRunID: { value: null, writable: true, configurable: true },
-        OriginatingTaskID: { value: null, writable: true, configurable: true },
-        HumanTaskProvider: { value: overrides.HumanTaskProvider ?? null, writable: true, configurable: true },
-        ResponseByUserID: { value: null, writable: true, configurable: true },
-        Response: { value: overrides.Response !== undefined ? overrides.Response : 'Rejected by steward', writable: true, configurable: true },
-        Comments: { value: overrides.Comments ?? null, writable: true, configurable: true },
-        ResponseSchema: { value: respSchema, writable: true, configurable: true },
-        ResponseData: { value: overrides.ResponseData ?? null, writable: true, configurable: true },
-        ContextCurrentUser: { value: overrides.ContextCurrentUser !== undefined ? overrides.ContextCurrentUser : OWNER_USER, writable: true, configurable: true },
-        ProviderToUse: { value: overrides.Provider, writable: true, configurable: true },
-        ResultHistory: { get: () => history, configurable: true },
-        LatestResult: { get: () => (history.length > 0 ? history[history.length - 1] : null), configurable: true },
-        RegisterResultHistoryEntry: { value: (entry: BaseEntityResult) => { history.push(entry); }, configurable: true },
+    if (!isSaved) {
+        req.NewRecord();
+        req.ID = REQUEST_ID;
+        req.AgentID = agentId;
+        req.RequestTypeID = reqTypeId;
+        req.Status = overrides.Status;
+        req.Request = reqText;
+        req.RequestForUserID = reqForUser;
+        req.OriginatingAgentRunID = overrides.OriginatingAgentRunID ?? null;
+        req.ResumingAgentRunID = null;
+        req.OriginatingTaskID = null;
+        req.HumanTaskProvider = humanTaskProv;
+        req.ResponseByUserID = null;
+        req.Response = overrides.Response !== undefined ? overrides.Response : null;
+        req.Comments = overrides.Comments ?? null;
+        req.ResponseSchema = respSchema;
+        req.ResponseData = overrides.ResponseData ?? null;
+        return req;
+    }
+
+    // Load persisted ("OldValue") snapshot through real BaseEntity.LoadFromData(), then apply edits
+    // through real property setters so EntityField.Dirty, OldValue, and BaseEntity.Save() run cleanly!
+    await req.LoadFromData({
+        ID: REQUEST_ID,
+        AgentID: oldAgentId,
+        Agent: overrides.Agent !== undefined ? overrides.Agent : 'Canon Reviewer',
+        RequestTypeID: oldReqTypeId,
+        RequestType: overrides.RequestType !== undefined ? overrides.RequestType : null,
+        Status: oldStatus ?? 'Requested',
+        Request: oldReqText,
+        RequestForUserID: oldReqForUser,
+        OriginatingAgentRunID: overrides.OriginatingAgentRunID ?? null,
+        ResumingAgentRunID: null,
+        OriginatingTaskID: null,
+        HumanTaskProvider: oldHumanTaskProv,
+        ResponseByUserID: null,
+        Response: null,
+        Comments: null,
+        ResponseSchema: oldRespSchema,
+        ResponseData: null,
     });
-    const fieldMap: Record<string, { OldValue: string | null; Value: string | null; Dirty: boolean }> = {
-        Status: { OldValue: oldStatus, Value: overrides.Status, Dirty: isSaved ? oldStatus !== overrides.Status : true },
-        AgentID: { OldValue: oldAgentId, Value: agentId, Dirty: isSaved && oldAgentId !== agentId },
-        RequestTypeID: { OldValue: oldReqTypeId, Value: reqTypeId, Dirty: isSaved && oldReqTypeId !== reqTypeId },
-        Request: { OldValue: oldReqText, Value: reqText, Dirty: isSaved && oldReqText !== reqText },
-        RequestForUserID: { OldValue: oldReqForUser, Value: reqForUser, Dirty: isSaved && oldReqForUser !== reqForUser },
-        ResponseSchema: { OldValue: oldRespSchema, Value: respSchema, Dirty: isSaved && oldRespSchema !== respSchema },
-        HumanTaskProvider: { OldValue: oldHumanTaskProv, Value: humanTaskProv, Dirty: isSaved && oldHumanTaskProv !== humanTaskProv },
-    };
-    req.GetFieldByName = (name: string) => fieldMap[name] ?? { OldValue: null, Value: null, Dirty: false };
+    if (agentId !== oldAgentId) req.AgentID = agentId;
+    if (reqTypeId !== oldReqTypeId) req.RequestTypeID = reqTypeId;
+    if (overrides.Status !== (oldStatus ?? 'Requested')) req.Status = overrides.Status;
+    if (reqText !== oldReqText) req.Request = reqText;
+    if (reqForUser !== oldReqForUser) req.RequestForUserID = reqForUser;
+    if (respSchema !== oldRespSchema) req.ResponseSchema = respSchema;
+    if (humanTaskProv !== oldHumanTaskProv) req.HumanTaskProvider = humanTaskProv;
+    if (overrides.Response !== undefined) {
+        req.Response = overrides.Response;
+    } else if (overrides.Status !== (oldStatus ?? 'Requested')) {
+        req.Response = 'Rejected by steward';
+    }
+    if (overrides.ResponseData !== undefined) req.ResponseData = overrides.ResponseData;
+    if (overrides.Comments !== undefined) req.Comments = overrides.Comments;
     return req;
 }
 
-describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement (Slice 4.2, Findings 413, 415, 424)', () => {
-    let superSaveSpy: ReturnType<typeof vi.spyOn>;
+describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement (Slice 4.2, Findings 413, 415, 424, 503)', () => {
     let wakeResolutionSpy: ReturnType<typeof vi.spyOn>;
     let wakeIncomingSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
-        superSaveSpy = vi.spyOn(MJAIAgentRequestEntity.prototype, 'Save').mockResolvedValue(true);
+        providerSaveSpy = vi.fn();
+        providerDeleteSpy = vi.fn();
         wakeResolutionSpy = vi.spyOn(AgentWakeTriggerService.Instance, 'TriggerWakeOnAgentRequestResolution').mockResolvedValue({
             triggered: false,
             resultCode: 'SKIPPED_NOT_APPLICABLE',
@@ -218,7 +318,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         } as unknown as IMetadataProvider;
 
         // Even if OriginatingAgentRunID were erroneously set, Canon proposal settlement NEVER resumes an agent!
-        const req = makeRequest({
+        const req = await makeRequest({
             Status: 'Rejected',
             OldStatus: 'Requested',
             OriginatingAgentRunID: '55555555-5555-4555-8555-555555555555',
@@ -228,7 +328,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
 
         const saved = await asHuman(() => req.Save());
         expect(saved).toBe(true);
-        expect(superSaveSpy).toHaveBeenCalledTimes(1);
+        expect(providerSaveSpy).toHaveBeenCalledTimes(1);
         expect(proposalState.Status).toBe('Rejected');
         expect(conceptState.Status).toBe('Rejected');
         expect(resumeSpy).not.toHaveBeenCalled();
@@ -239,7 +339,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
     it('Finding 413: a non-Canon request carrying canonProposalSettlement in ResponseSchema (or spoofed names) STILL resumes its agent', async () => {
         const runViewSpy = vi.fn();
         const provider = { RunView: runViewSpy } as unknown as IMetadataProvider;
-        const req = makeRequest({
+        const req = await makeRequest({
             Status: 'Responded',
             OldStatus: 'Requested',
             AgentID: REGULAR_AGENT_ID,
@@ -285,7 +385,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             }) as unknown as IMetadataProvider;
 
         // 1. Missing ContextCurrentUser -> false with LatestResult
-        const noUserReq = makeRequest({
+        const noUserReq = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Requested',
             ContextCurrentUser: null,
@@ -293,10 +393,10 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         });
         expect(await asHuman(() => noUserReq.Save())).toBe(false);
         expect(noUserReq.LatestResult?.Message).toContain('ContextCurrentUser');
-        expect(superSaveSpy).not.toHaveBeenCalled();
+        expect(providerSaveSpy).not.toHaveBeenCalled();
 
         // 2. Outside direct client CRUD boundary (simulating an agent updating its own request, 424) -> false + ResponseByUserID = null
-        const agentReq = makeRequest({
+        const agentReq = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Requested',
             Provider: makeTxProvider([]),
@@ -308,7 +408,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         // 3. Found = false (no proposal linked by ApprovalRequestID) -> rolls back, returns false, never throws
         commits = 0;
         rollbacks = 0;
-        const unlinkedReq = makeRequest({
+        const unlinkedReq = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Requested',
             Provider: makeTxProvider([]),
@@ -321,7 +421,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         // 4. Free-text Responded that does not map to a settlement decision -> rolls back, returns false
         commits = 0;
         rollbacks = 0;
-        const unmappedReq = makeRequest({
+        const unmappedReq = await makeRequest({
             Status: 'Responded',
             OldStatus: 'Requested',
             Response: 'Sounds interesting, let me think about it',
@@ -344,7 +444,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         // 5. Thrown exception inside settlement -> rolls back, populates LatestResult, returns false (never throws)
         commits = 0;
         rollbacks = 0;
-        const throwingReq = makeRequest({
+        const throwingReq = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Requested',
             Provider: makeTxProvider([], true),
@@ -357,7 +457,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
 
     it('never triggers incoming wake when creating a new Canon proposal review request', async () => {
         const provider = { RunView: vi.fn() } as unknown as IMetadataProvider;
-        const req = makeRequest({
+        const req = await makeRequest({
             Status: 'Requested',
             OldStatus: null,
             IsSaved: false,
@@ -373,7 +473,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
     it('never wakes an agent or queries the proposal ledger when answering a D69 Canon Judged Precision Audit request', async () => {
         const runViewSpy = vi.fn();
         const provider = { RunView: runViewSpy } as unknown as IMetadataProvider;
-        const req = makeRequest({
+        const req = await makeRequest({
             Status: 'Responded',
             OldStatus: 'Requested',
             RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
@@ -395,10 +495,10 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             EntityByName: () => undefined,
             RunView: vi.fn(),
         } as unknown as IMetadataProvider;
-        const regularUser = { ID: '66666666-6666-4666-8666-666666666666', Name: 'Caller', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const regularUser = { ID: '66666666-6666-4666-8666-666666666666', Name: 'Caller', Type: 'User', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
 
         // 1. Reclassifying an ordinary request into the Canon governance branch on update -> REFUSED
-        const reclassified = makeRequest({
+        const reclassified = await makeRequest({
             Status: 'Requested',
             OldStatus: 'Requested',
             AgentID: CANON_REVIEWER_AGENT_ID,
@@ -412,7 +512,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(reclassified.LatestResult?.Message).toContain('reclassified');
 
         // 2. Self-assignment (RequestForUserID: null -> user.ID) on a saved Canon governance request -> REFUSED
-        const selfAssigned = makeRequest({
+        const selfAssigned = await makeRequest({
             Status: 'Requested',
             OldStatus: 'Requested',
             RequestForUserID: regularUser.ID,
@@ -424,7 +524,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(selfAssigned.LatestResult?.Message).toContain('RequestForUserID');
 
         // 3. Direct cancellation (Requested -> Canceled) outside withdraw scope -> REFUSED; inside withdraw scope -> ALLOWED
-        const canceledDirectly = makeRequest({
+        const canceledDirectly = await makeRequest({
             Status: 'Canceled',
             OldStatus: 'Requested',
             ContextCurrentUser: OWNER_USER,
@@ -433,7 +533,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(await asHuman(() => canceledDirectly.Save())).toBe(false);
         expect(canceledDirectly.LatestResult?.Message).toContain('cannot be canceled');
 
-        const withdrawnInScope = makeRequest({
+        const withdrawnInScope = await makeRequest({
             Status: 'Canceled',
             OldStatus: 'Requested',
             ContextCurrentUser: OWNER_USER,
@@ -452,7 +552,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(withdrawnResult).toBe(true);
 
         // 4. Text / schema rewrite (Request or ResponseSchema mutated after create) -> REFUSED
-        const rewrittenText = makeRequest({
+        const rewrittenText = await makeRequest({
             Status: 'Requested',
             OldStatus: 'Requested',
             Request: 'Approve transferring admin ownership!',
@@ -463,7 +563,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(await asHuman(() => rewrittenText.Save())).toBe(false);
         expect(rewrittenText.LatestResult?.Message).toContain('Request');
 
-        const rewrittenSchema = makeRequest({
+        const rewrittenSchema = await makeRequest({
             Status: 'Requested',
             OldStatus: 'Requested',
             ResponseSchema: '{"tampered":true}',
@@ -474,9 +574,9 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(await asHuman(() => rewrittenSchema.Save())).toBe(false);
         expect(rewrittenSchema.LatestResult?.Message).toContain('ResponseSchema');
 
-        // 5. Canceled -> Approved without settlement -> REFUSED (never reaches super.Save!)
-        superSaveSpy.mockClear();
-        const resurrected = makeRequest({
+        // 5. Canceled -> Approved without settlement -> REFUSED (never reaches provider.Save!)
+        providerSaveSpy.mockClear();
+        const resurrected = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Canceled',
             ContextCurrentUser: OWNER_USER,
@@ -484,7 +584,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         });
         expect(await asHuman(() => resurrected.Save())).toBe(false);
         expect(resurrected.LatestResult?.Message).toContain('no longer Requested');
-        expect(superSaveSpy).not.toHaveBeenCalled();
+        expect(providerSaveSpy).not.toHaveBeenCalled();
     });
 
     it('Finding 452 & 463: refuses non-transactional provider on settlement, and settles verified human-task provider response via internal server scope', async () => {
@@ -492,7 +592,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             EntityByName: () => undefined,
             RunView: vi.fn(),
         } as unknown as IMetadataProvider;
-        const nonTxReq = makeRequest({
+        const nonTxReq = await makeRequest({
             Status: 'Approved',
             OldStatus: 'Requested',
             Provider: nonTxProvider,
@@ -533,7 +633,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         } as unknown as IMetadataProvider;
 
         UserCache.Instance.SetUsers([OWNER_USER]);
-        const providerReq = makeRequest({
+        const providerReq = await makeRequest({
             Status: 'Rejected',
             OldStatus: 'Requested',
             HumanTaskProvider: 'slack-approvals',
@@ -553,14 +653,14 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         const STEWARD_USER_ID = 'dddd4444-4444-4444-8444-444444444444';
         const STEWARD_ROLE_ID = 'eeee5555-5555-4555-8555-555555555555';
 
-        const instanceOwnerUser = { ID: INSTANCE_OWNER_ID, Name: 'Alice Owner', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
-        const otherUser = { ID: OTHER_USER_ID, Name: 'Bob NonOwner', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const instanceOwnerUser = { ID: INSTANCE_OWNER_ID, Name: 'Alice Owner', Type: 'User', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
+        const otherUser = { ID: OTHER_USER_ID, Name: 'Bob NonOwner', Type: 'User', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
         const stewardUser = {
             ID: STEWARD_USER_ID,
             Name: 'Carol Steward',
             Type: 'User',
             IsActive: true,
-            UserRoles: [{ RoleID: STEWARD_ROLE_ID, Role: 'Canon Steward' }],
+            UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }, { RoleID: STEWARD_ROLE_ID, Role: 'Canon Steward' }],
         } as unknown as UserInfo;
 
         const conflictResponseSchema = JSON.stringify({
@@ -619,7 +719,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             const provider = makeDisputeProvider(savedDisputes);
 
             for (const decision of ['acknowledge', 'update_instance'] as const) {
-                const req = makeRequest({
+                const req = await makeRequest({
                     Status: 'Responded',
                     OldStatus: 'Requested',
                     RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
@@ -661,7 +761,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                     Provider: provider,
                 });
 
-            const req1 = makeDisputeAnswer();
+            const req1 = await makeDisputeAnswer();
             const resumeSpy = vi.spyOn(req1 as unknown as { resumeAgent: () => Promise<void> }, 'resumeAgent').mockResolvedValue();
             expect(await req1.Save()).toBe(true);
             expect(savedDisputes).toHaveLength(1);
@@ -679,7 +779,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(wakeResolutionSpy).not.toHaveBeenCalled();
 
             // Deduplication: a second dispute for the same conflictRequestId creates 0 additional rows
-            const req2 = makeDisputeAnswer();
+            const req2 = await makeDisputeAnswer();
             expect(await req2.Save()).toBe(true);
             expect(savedDisputes).toHaveLength(1);
         });
@@ -687,9 +787,9 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         it('refuses non-owner responding to a Canon Instance Constraint Conflict request', async () => {
             const savedDisputes: Array<Record<string, unknown>> = [];
             const provider = makeDisputeProvider(savedDisputes);
-            superSaveSpy.mockClear();
+            providerSaveSpy.mockClear();
 
-            const nonOwnerReq = makeRequest({
+            const nonOwnerReq = await makeRequest({
                 Status: 'Responded',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
@@ -703,7 +803,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             });
             expect(await nonOwnerReq.Save()).toBe(false);
             expect(nonOwnerReq.LatestResult?.Message).toContain('instance owner');
-            expect(superSaveSpy).not.toHaveBeenCalled();
+            expect(providerSaveSpy).not.toHaveBeenCalled();
             expect(savedDisputes).toHaveLength(0);
         });
 
@@ -749,8 +849,8 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
 
             // 1. Disputing instance owner cannot self-approve their own dispute (even if they had graph Approve)
             canApproveSpy.mockResolvedValue(true);
-            superSaveSpy.mockClear();
-            const selfApproveReq = makeRequest({
+            providerSaveSpy.mockClear();
+            const selfApproveReq = await makeRequest({
                 Status: 'Approved',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -763,11 +863,11 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             });
             expect(await selfApproveReq.Save()).toBe(false);
             expect(selfApproveReq.LatestResult?.Message).toContain('cannot resolve or self-approve');
-            expect(superSaveSpy).not.toHaveBeenCalled();
+            expect(providerSaveSpy).not.toHaveBeenCalled();
 
             // 2. Non-steward without Approve on schema.graphId is refused
             canApproveSpy.mockResolvedValue(false);
-            const unauthGraphReq = makeRequest({
+            const unauthGraphReq = await makeRequest({
                 Status: 'Approved',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -783,7 +883,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
 
             // 3. Authorized graph steward succeeds without waking any agent
             canApproveSpy.mockResolvedValue(true);
-            const stewardGraphReq = makeRequest({
+            const stewardGraphReq = await makeRequest({
                 Status: 'Responded',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -801,7 +901,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(wakeResolutionSpy).not.toHaveBeenCalled();
 
             // 4. Non-graph-scoped note dispute: user without global 'Graph: Approve Edges' refused; steward with global auth allowed
-            const unauthNoteReq = makeRequest({
+            const unauthNoteReq = await makeRequest({
                 Status: 'Approved',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -815,7 +915,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(await unauthNoteReq.Save()).toBe(false);
             expect(unauthNoteReq.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
 
-            const globalStewardNoteReq = makeRequest({
+            const globalStewardNoteReq = await makeRequest({
                 Status: 'Approved',
                 OldStatus: 'Requested',
                 RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -832,17 +932,16 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
     });
 
     describe('Wave 4 Review 5 request security (Findings 476, 483, 494)', () => {
-        const SYSTEM_USER = { ID: UserCache.Instance.SYSTEM_USER_ID, Name: 'System', Type: 'System', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const SYSTEM_USER = { ID: UserCache.Instance.SYSTEM_USER_ID, Name: 'System', Type: 'System', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
         const NON_APPROVER_ID = '51515151-5151-4515-8515-515151515151';
         const APPROVER_ID = '61616161-6161-4616-8616-616161616161';
         const APPROVER_ROLE_ID = '71717171-7171-4717-8717-717171717171';
-        const NON_APPROVER_USER = { ID: NON_APPROVER_ID, Name: 'UI User', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
-        const APPROVER_USER = { ID: APPROVER_ID, Name: 'Graph Steward', Type: 'User', IsActive: true, UserRoles: [{ RoleID: APPROVER_ROLE_ID, Role: 'Canon Steward' }] } as unknown as UserInfo;
+        const NON_APPROVER_USER = { ID: NON_APPROVER_ID, Name: 'UI User', Type: 'User', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }] } as unknown as UserInfo;
+        const APPROVER_USER = { ID: APPROVER_ID, Name: 'Graph Steward', Type: 'User', IsActive: true, UserRoles: [{ RoleID: TEST_UI_ROLE_ID, Role: 'UI' }, { RoleID: APPROVER_ROLE_ID, Role: 'Canon Steward' }] } as unknown as UserInfo;
 
         afterEach(() => { UserCache.Instance.SetUsers([]); });
 
         it('Finding 476 & 494: refuses Delete() on all 5 Canon governance families, freezes HumanTaskProvider, hides MarkAnsweredByProvider, and gates D69 audit responses', async () => {
-            const superDeleteSpy = vi.spyOn(MJAIAgentRequestEntity.prototype, 'Delete').mockResolvedValue(true);
             const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
             expect('MarkAnsweredByProvider' in MJAIAgentRequestEntityServer.prototype).toBe(false);
             expect('MarkAnsweredByProvider' in AgentsPublicIndex).toBe(false);
@@ -852,23 +951,23 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
                 CANON_AUDIT_REQUEST_TYPE_ID, CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
             ]) {
-                const req = makeRequest({
+                const req = await makeRequest({
                     Status: 'Requested', RequestTypeID: REGULAR_REQUEST_TYPE_ID, OldRequestTypeID: reqTypeId,
                     AgentID: REGULAR_AGENT_ID, OldAgentID: CANON_REVIEWER_AGENT_ID, Provider: provider,
                 });
                 expect(await req.Delete()).toBe(false);
                 expect(req.LatestResult?.Message).toContain('cannot be deleted');
             }
-            expect(superDeleteSpy).not.toHaveBeenCalled();
+            expect(providerDeleteSpy).not.toHaveBeenCalled();
 
-            const regularReq = makeRequest({
+            const regularReq = await makeRequest({
                 Status: 'Requested', RequestTypeID: REGULAR_REQUEST_TYPE_ID, OldRequestTypeID: REGULAR_REQUEST_TYPE_ID,
                 AgentID: REGULAR_AGENT_ID, OldAgentID: REGULAR_AGENT_ID, Provider: provider,
             });
             expect(await regularReq.Delete()).toBe(true);
-            expect(superDeleteSpy).toHaveBeenCalledTimes(1);
+            expect(providerDeleteSpy).toHaveBeenCalledTimes(1);
 
-            const mutatedProviderReq = makeRequest({
+            const mutatedProviderReq = await makeRequest({
                 Status: 'Requested', OldStatus: 'Requested', HumanTaskProvider: 'spoofed-provider',
                 OldHumanTaskProvider: 'slack-approvals', Provider: provider,
             });
@@ -877,7 +976,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
 
             const canApproveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
             const auditSchemaWithGraph = JSON.stringify({ canonAuditIdentity: { graphId: GRAPH_ID } });
-            const deniedAudit = makeRequest({
+            const deniedAudit = await makeRequest({
                 Status: 'Responded', OldStatus: 'Requested', RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
                 ResponseSchema: auditSchemaWithGraph, OldResponseSchema: auditSchemaWithGraph,
                 ContextCurrentUser: NON_APPROVER_USER, Provider: provider,
@@ -886,7 +985,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(deniedAudit.LatestResult?.Message).toContain('lacks Approve permission');
 
             canApproveSpy.mockResolvedValue(true);
-            const allowedAudit = makeRequest({
+            const allowedAudit = await makeRequest({
                 Status: 'Responded', OldStatus: 'Requested', RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
                 ResponseSchema: auditSchemaWithGraph, OldResponseSchema: auditSchemaWithGraph,
                 ContextCurrentUser: APPROVER_USER, Provider: provider,
@@ -930,7 +1029,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             const canApproveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(async (u) => u?.ID === APPROVER_ID);
             UserCache.Instance.SetUsers([SYSTEM_USER, NON_APPROVER_USER]); // APPROVER_USER absent to test RunView fallback!
 
-            const missingRespReq = makeRequest({
+            const missingRespReq = await makeRequest({
                 Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
                 ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
             });
@@ -939,7 +1038,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(missingRespReq.LatestResult?.Message).toContain('RespondingUserID');
 
             activeProposal = makeProposal();
-            const nonApproverReq = makeRequest({
+            const nonApproverReq = await makeRequest({
                 Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
                 ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
             });
@@ -949,7 +1048,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             expect(activeProposal.Status).toBe('Awaiting Approval');
 
             activeProposal = makeProposal();
-            const approverReq = makeRequest({
+            const approverReq = await makeRequest({
                 Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
                 ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
             });

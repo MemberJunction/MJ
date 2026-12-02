@@ -29,6 +29,7 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
+    LogError,
     RunView,
     ServerOperationScopeManager,
     ValidationErrorInfo,
@@ -36,14 +37,16 @@ import {
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
     ComputeCanonProposalClaimHash,
+    GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    GraphEngine,
     HasRejectedProposalWithClaimHash,
     IsCanonProposalSettlementRequestType,
     MJAIAgentLearningCycleProposalEntity,
@@ -67,6 +70,13 @@ const ALLOWED_CREATE_STATUSES: ReadonlySet<string> = new Set(['Draft', 'Awaiting
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Applied', 'Rejected', 'Rolled Back']);
 const SETTLEMENT_ONLY_STATUSES: ReadonlySet<string> = new Set(['Applied', 'Rejected']);
 const DETACHABLE_TARGET_FIELDS: ReadonlySet<string> = new Set(['AppliedGraphConceptID', 'AppliedGraphEdgeID']);
+const RETRACTED_CONCEPT_STATUSES: ReadonlySet<MJGraphConceptEntity['Status']> = new Set(['Deprecated', 'Rejected']);
+const RETRACTED_EDGE_STATUSES: ReadonlySet<MJGraphEdgeEntity['Status']> = new Set(['Rejected']);
+
+interface TargetGraphResolution {
+    readonly graphId: string | null;
+    readonly error: ValidationErrorInfo | null;
+}
 
 /**
  * Business fields frozen while a proposal is `'Awaiting Approval'` / has an open `ApprovalRequestID`
@@ -277,14 +287,17 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         }
 
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        const derivedGraphId = await this.deriveServerTargetGraphIdAsync();
+        const graphResolution = await this.resolveAndValidateTargetGraphIdAsync();
+        if (graphResolution.error) {
+            errors.push(graphResolution.error);
+            return errors;
+        }
+        const derivedGraphId = graphResolution.graphId;
 
-        // Finding 478: if PrimaryScopeEntityID/PrimaryScopeRecordID wasn't set on create but a graph
-        // concept or edge is targeted, derive and stamp the graph scope on the server so graph Approve
-        // holders never lose visibility if the concept/edge is later deleted or retracted.
+        // Findings 478 & 500: stamp PrimaryScopeEntityID/PrimaryScopeRecordID from the authoritative
+        // graph ID when unset so graph Approve holders never lose visibility if the target is later deleted/retracted.
         if (
             derivedGraphId &&
-            (this.AppliedGraphConceptID || this.AppliedGraphEdgeID) &&
             (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)
         ) {
             const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
@@ -328,23 +341,44 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             }
         }
 
-        // Finding 463: Caller-supplied ClaimHash edits are refused (server re-derives ClaimHash below
-        // when Draft claim fields change, Finding 481).
+        const statusField = this.GetFieldByName('Status');
+        const storedStatus = statusField?.Dirty
+            ? ((statusField.OldValue as ProposalStatus | null | undefined) ?? null)
+            : ((statusField?.OldValue as ProposalStatus | null | undefined) ?? this.Status ?? null);
+        const nextStatus = this.Status;
+        const statusChanged = Boolean(statusField?.Dirty) && storedStatus !== nextStatus;
+
+        // Findings 463 & 508: Caller-supplied ClaimHash edits are refused, EXCEPT on a Draft update
+        // where this.ClaimHash already equals the server-recomputed hash (e.g. a second ValidateAsync()
+        // call during Save() after the first validation pass wrote the recomputed ClaimHash).
+        let cachedGraphResolution: TargetGraphResolution | null = null;
         const claimHashField = this.GetFieldByName('ClaimHash');
         if (claimHashField?.Dirty && claimHashField.OldValue !== this.ClaimHash) {
-            errors.push(
-                new ValidationErrorInfo(
-                    'ClaimHash',
-                    'ClaimHash on MJ: AI Agent Learning Cycle Proposals is server-derived and cannot be modified directly.',
-                    this.ClaimHash,
-                    ValidationErrorType.Failure,
-                ),
-            );
-            return errors;
+            let matchesRecomputedDraftHash = false;
+            if (storedStatus === 'Draft' && !inSettlement && !inWithdraw && !inDetachTarget) {
+                cachedGraphResolution = await this.resolveAndValidateTargetGraphIdAsync();
+                if (!cachedGraphResolution.error) {
+                    const expectedHash = await this.computeCanonicalClaimHashAsync(cachedGraphResolution.graphId);
+                    if (expectedHash !== null && this.ClaimHash === expectedHash) {
+                        matchesRecomputedDraftHash = true;
+                    }
+                }
+            }
+            if (!matchesRecomputedDraftHash) {
+                errors.push(
+                    new ValidationErrorInfo(
+                        'ClaimHash',
+                        'ClaimHash on MJ: AI Agent Learning Cycle Proposals is server-derived and cannot be modified directly.',
+                        this.ClaimHash,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                return errors;
+            }
         }
 
-        // Findings 448 & 496: ApprovalRequestID may ONLY transition from null -> existing open Canon
-        // review request ID inside the bind scope; once bound, it can never be reassigned or cleared.
+        // Findings 448, 496 & 501: ApprovalRequestID may ONLY transition from null -> existing open Canon
+        // review request ID created by the ledger in this tx scope; once bound, never reassigned or cleared.
         const approvalReqField = this.GetFieldByName('ApprovalRequestID');
         if (approvalReqField?.Dirty) {
             const oldReqId = typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
@@ -378,13 +412,6 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         if (inDetachTarget && this.isPureTargetDetachUpdate()) {
             return errors;
         }
-
-        const statusField = this.GetFieldByName('Status');
-        const storedStatus = statusField?.Dirty
-            ? ((statusField.OldValue as ProposalStatus | null | undefined) ?? null)
-            : ((statusField?.OldValue as ProposalStatus | null | undefined) ?? this.Status ?? null);
-        const nextStatus = this.Status;
-        const statusChanged = Boolean(statusField?.Dirty) && storedStatus !== nextStatus;
 
         const storedApprovalReqId = approvalReqField?.Dirty
             ? (typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0 ? approvalReqField.OldValue : null)
@@ -500,9 +527,16 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return errors;
         }
 
-        // Finding 481 (D68 via Draft): whenever ANY claim field is dirty OR status leaves 'Draft',
-        // re-derive ClaimHash on the server and re-run HasRejectedProposalWithClaimHash so a Draft
-        // can never dodge D68 deduplication by mutating its claim before entering Awaiting Approval.
+        // Findings 481 & 500: on Draft updates, enforce the exact same authoritative target-graph /
+        // PrimaryScope* / Use-permission rule whenever scope, target, or payload fields change, AND
+        // re-derive ClaimHash + D68 deduplication whenever claim fields change or status leaves 'Draft'.
+        const scopeOrTargetDirty = [
+            'PrimaryScopeEntityID',
+            'PrimaryScopeRecordID',
+            'AppliedGraphConceptID',
+            'AppliedGraphEdgeID',
+            'ProposedPayload',
+        ].some((f) => this.GetFieldByName(f)?.Dirty === true);
         const claimFieldDirty = [
             'ProposalType',
             'ProblemKey',
@@ -513,25 +547,47 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             'AppliedGraphEdgeID',
         ].some((f) => this.GetFieldByName(f)?.Dirty === true);
         const leavingDraft = storedStatus === 'Draft' && statusChanged && nextStatus !== 'Draft';
-        if ((claimFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
-            const derivedGraphId = await this.deriveServerTargetGraphIdAsync();
-            const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
-            if (claimHashError) {
-                errors.push(claimHashError);
+        if ((scopeOrTargetDirty || claimFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
+            const graphResolution = cachedGraphResolution ?? (await this.resolveAndValidateTargetGraphIdAsync());
+            if (graphResolution.error) {
+                errors.push(graphResolution.error);
+                return errors;
+            }
+            const derivedGraphId = graphResolution.graphId;
+            if (derivedGraphId && (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)) {
+                const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+                const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
+                if (graphsEntityId && this.GetFieldByName('PrimaryScopeEntityID') && this.GetFieldByName('PrimaryScopeRecordID')) {
+                    this.PrimaryScopeEntityID = graphsEntityId;
+                    this.PrimaryScopeRecordID = derivedGraphId;
+                }
+            }
+            if (claimFieldDirty || leavingDraft) {
+                const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
+                if (claimHashError) {
+                    errors.push(claimHashError);
+                }
             }
         }
 
         return errors;
     }
 
-    private async recomputeClaimHashAndCheckD68Async(derivedGraphId: string | null): Promise<ValidationErrorInfo | null> {
+    private async computeCanonicalClaimHashAsync(derivedGraphId: string | null): Promise<string | null> {
         const proposalType = this.ProposalType;
         const problemKey = this.ProblemKey?.trim() ?? '';
         const claim = this.Claim?.trim() ?? '';
         if (!proposalType || (problemKey.length === 0 && claim.length === 0)) {
             return null;
         }
-        const computedHash = await ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
+        return ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
+    }
+
+    private async recomputeClaimHashAndCheckD68Async(derivedGraphId: string | null): Promise<ValidationErrorInfo | null> {
+        const computedHash = await this.computeCanonicalClaimHashAsync(derivedGraphId);
+        if (!computedHash) {
+            return null;
+        }
         if (this.GetFieldByName('ClaimHash')) {
             this.ClaimHash = computedHash;
         }
@@ -551,10 +607,20 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     }
 
     /**
-     * Finding 496: verifies that `approvalRequestId` references an existing `MJ: AI Agent Requests`
-     * row in `'Requested'` status carrying a Canon proposal review request type.
+     * Findings 496 & 501: verifies that `approvalRequestId` matches the exact request ID created
+     * by the Canon proposal ledger in the active transaction scope AND references an existing
+     * `MJ: AI Agent Requests` row in `'Requested'` status carrying a Canon proposal review request type.
      */
     private async verifyBindApprovalRequestAsync(approvalRequestId: string): Promise<ValidationErrorInfo | null> {
+        const expectedRequestId = GetActiveLedgerCreatedApprovalRequestID();
+        if (!expectedRequestId || !UUIDsEqual(approvalRequestId, expectedRequestId)) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                `ApprovalRequestID '${approvalRequestId}' does not match the review request created by the Canon proposal ledger in this transaction scope.`,
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (!provider) {
             return new ValidationErrorInfo(
@@ -568,7 +634,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         if (!readUser) {
             try {
                 readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
-            } catch {
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(
+                    `MJAIAgentLearningCycleProposalEntityServer.verifyBindApprovalRequestAsync: failed resolving system user: ${msg}`,
+                );
                 readUser = null;
             }
         }
@@ -638,33 +708,177 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         return detachedAtLeastOne;
     }
 
-    private async deriveServerTargetGraphIdAsync(): Promise<string | null> {
+    private extractPayloadGraphId(): string | null {
+        if (!this.ProposedPayload || this.ProposedPayload.trim().length === 0) {
+            return null;
+        }
+        const parsed = SafeJSONParse<Record<string, string | number | boolean | null | undefined>>(this.ProposedPayload);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return null;
+        }
+        const g1 = typeof parsed.graphId === 'string' && parsed.graphId.trim().length > 0 ? parsed.graphId.trim() : null;
+        const g2 = typeof parsed.graphID === 'string' && parsed.graphID.trim().length > 0 ? parsed.graphID.trim() : null;
+        return g1 ?? g2;
+    }
+
+    /**
+     * Finding 500: loads target concept (`AppliedGraphConceptID`) or edge (`AppliedGraphEdgeID`) FIRST
+     * so its stored `GraphID` is authoritative, treats retracted targets (`Deprecated`/`Rejected` concepts,
+     * `Rejected` edges) as gone, refuses any mismatch against `PrimaryScope*` or `ProposedPayload.graphId`,
+     * and for new graph proposals without a target row verifies the proposer holds `Use` permission on the graph.
+     */
+    private async resolveAndValidateTargetGraphIdAsync(): Promise<TargetGraphResolution> {
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-        const readUser = UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser;
-        if (provider && readUser) {
-            if (this.AppliedGraphConceptID && typeof provider.GetEntityObject === 'function') {
+        const readUser = UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser ?? null;
+        const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
+        const scopeGraphId =
+            graphsEntityId &&
+            this.PrimaryScopeEntityID &&
+            this.PrimaryScopeRecordID &&
+            UUIDsEqual(this.PrimaryScopeEntityID, graphsEntityId) &&
+            this.PrimaryScopeRecordID.trim().length > 0
+                ? this.PrimaryScopeRecordID.trim()
+                : null;
+        const payloadGraphId = this.extractPayloadGraphId();
+
+        const hasTargetConcept = Boolean(this.AppliedGraphConceptID && this.AppliedGraphConceptID.trim().length > 0);
+        const hasTargetEdge = Boolean(this.AppliedGraphEdgeID && this.AppliedGraphEdgeID.trim().length > 0);
+
+        if (hasTargetConcept || hasTargetEdge) {
+            if (!provider || !readUser || typeof provider.GetEntityObject !== 'function') {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        hasTargetConcept ? 'AppliedGraphConceptID' : 'AppliedGraphEdgeID',
+                        'Unable to verify target concept/edge GraphID without a metadata provider and user context.',
+                        hasTargetConcept ? this.AppliedGraphConceptID : this.AppliedGraphEdgeID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            let conceptGraphId: string | null = null;
+            let edgeGraphId: string | null = null;
+
+            if (hasTargetConcept) {
+                const conceptId = this.AppliedGraphConceptID!.trim();
                 const concept = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', readUser);
-                if (await concept.InnerLoad(CompositeKey.FromID(this.AppliedGraphConceptID))) { // first-pk-ok: single PK ID
-                    return concept.GraphID ?? null;
+                const loaded = await concept.InnerLoad(CompositeKey.FromID(conceptId)); // first-pk-ok: single PK ID
+                if (!loaded || !concept.GraphID || (concept.Status != null && RETRACTED_CONCEPT_STATUSES.has(concept.Status))) {
+                    return {
+                        graphId: null,
+                        error: new ValidationErrorInfo(
+                            'AppliedGraphConceptID',
+                            `Target concept '${conceptId}' could not be loaded, is unscoped, or is retracted.`,
+                            this.AppliedGraphConceptID,
+                            ValidationErrorType.Failure,
+                        ),
+                    };
                 }
+                conceptGraphId = concept.GraphID;
             }
-            if (this.AppliedGraphEdgeID && typeof provider.GetEntityObject === 'function') {
+            if (hasTargetEdge) {
+                const edgeId = this.AppliedGraphEdgeID!.trim();
                 const edge = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', readUser);
-                if (await edge.InnerLoad(CompositeKey.FromID(this.AppliedGraphEdgeID))) { // first-pk-ok: single PK ID
-                    return edge.GraphID ?? null;
+                const loaded = await edge.InnerLoad(CompositeKey.FromID(edgeId)); // first-pk-ok: single PK ID
+                if (!loaded || !edge.GraphID || (edge.Status != null && RETRACTED_EDGE_STATUSES.has(edge.Status))) {
+                    return {
+                        graphId: null,
+                        error: new ValidationErrorInfo(
+                            'AppliedGraphEdgeID',
+                            `Target edge '${edgeId}' could not be loaded, is unscoped, or is retracted.`,
+                            this.AppliedGraphEdgeID,
+                            ValidationErrorType.Failure,
+                        ),
+                    };
                 }
+                edgeGraphId = edge.GraphID;
             }
-            const graphsEntityId = provider.EntityByName?.('MJ: Graphs')?.ID;
-            if (
-                graphsEntityId &&
-                this.PrimaryScopeEntityID &&
-                this.PrimaryScopeRecordID &&
-                UUIDsEqual(this.PrimaryScopeEntityID, graphsEntityId)
-            ) {
-                return this.PrimaryScopeRecordID;
+            if (conceptGraphId && edgeGraphId && !UUIDsEqual(conceptGraphId, edgeGraphId)) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'AppliedGraphEdgeID',
+                        `Target concept graph '${conceptGraphId}' conflicts with target edge graph '${edgeGraphId}'.`,
+                        this.AppliedGraphEdgeID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            const authoritativeGraphId = conceptGraphId ?? edgeGraphId!;
+            if (graphsEntityId && this.PrimaryScopeEntityID && !UUIDsEqual(this.PrimaryScopeEntityID, graphsEntityId)) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'PrimaryScopeEntityID',
+                        `PrimaryScopeEntityID '${this.PrimaryScopeEntityID}' must target MJ: Graphs when referencing a graph concept or edge.`,
+                        this.PrimaryScopeEntityID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            if (scopeGraphId && !UUIDsEqual(scopeGraphId, authoritativeGraphId)) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'PrimaryScopeRecordID',
+                        `PrimaryScopeRecordID '${scopeGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
+                        this.PrimaryScopeRecordID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            if (payloadGraphId && !UUIDsEqual(payloadGraphId, authoritativeGraphId)) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'ProposedPayload',
+                        `ProposedPayload graphId '${payloadGraphId}' does not match the target record's authoritative graph '${authoritativeGraphId}'.`,
+                        this.ProposedPayload,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            return { graphId: authoritativeGraphId, error: null };
+        }
+
+        if (scopeGraphId && payloadGraphId && !UUIDsEqual(scopeGraphId, payloadGraphId)) {
+            return {
+                graphId: null,
+                error: new ValidationErrorInfo(
+                    'PrimaryScopeRecordID',
+                    `PrimaryScopeRecordID '${scopeGraphId}' conflicts with ProposedPayload graphId '${payloadGraphId}'.`,
+                    this.PrimaryScopeRecordID,
+                    ValidationErrorType.Failure,
+                ),
+            };
+        }
+        const candidateGraphId = scopeGraphId ?? payloadGraphId ?? null;
+        if (candidateGraphId) {
+            if (!provider || !this.ContextCurrentUser) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'PrimaryScopeRecordID',
+                        'Unable to verify proposer Use permission on target graph without provider and user context.',
+                        this.PrimaryScopeRecordID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
+            }
+            const canUse = await GraphEngine.Instance.CanUserUseGraph(this.ContextCurrentUser, candidateGraphId, provider);
+            if (!canUse) {
+                return {
+                    graphId: null,
+                    error: new ValidationErrorInfo(
+                        'PrimaryScopeRecordID',
+                        `User '${this.ContextCurrentUser.Name || this.ContextCurrentUser.ID}' lacks Use permission on graph '${candidateGraphId}'.`,
+                        this.PrimaryScopeRecordID,
+                        ValidationErrorType.Failure,
+                    ),
+                };
             }
         }
-        return null;
+        return { graphId: candidateGraphId, error: null };
     }
 
     private refuseOperation(type: BaseEntityResult['Type'], message: string): false {

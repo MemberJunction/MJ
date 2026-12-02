@@ -106,6 +106,17 @@ export interface ProtectedEntityReadHookConfig {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ) => Promise<string | null>;
+    /**
+     * Finding 505: optional lifecycle callback invoked whenever `PreRunView` clones `params`
+     * (e.g., via `AttachServerSecurityPredicate`), allowing per-request caches keyed by
+     * `RunViewParams` to transfer to the cloned params object.
+     */
+    readonly OnParamsCloned?: (previousParams: RunViewParams, nextParams: RunViewParams) => void;
+    /**
+     * Finding 505: optional cleanup callback invoked at the end of `PostRunView` so per-request
+     * caches keyed by `RunViewParams` never leak across reused params objects.
+     */
+    readonly OnRequestComplete?: (params: RunViewParams) => void;
 }
 
 /** Returned hooks and helpers created by {@link CreateProtectedEntityReadHooks}. */
@@ -303,8 +314,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         internalParams.add(probeParams);
         const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, contextUser);
         if (!probeRes.Success) {
-            LogError(`${config.LogTag}: visible-count probe failed; failing closed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
-            return 0;
+            throw new Error(`${config.LogTag}: visible-count probe failed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
         }
         const probeRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
         if (probeRows.length === 0) {
@@ -312,8 +322,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         }
         const decisions = await config.EvaluateRows(probeRows, params, contextUser, provider);
         if (decisions.length !== probeRows.length) {
-            LogError(`${config.LogTag}: evaluator length mismatch during visible-count probe; failing closed.`);
-            return 0;
+            throw new Error(
+                `${config.LogTag}: evaluator length mismatch during visible-count probe (${decisions.length} vs ${probeRows.length}).`,
+            );
         }
         let visible = 0;
         for (const d of decisions) {
@@ -353,13 +364,21 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             try {
                 const sqlPredicate = await config.BuildSqlSecurityPredicate(updatedParams, contextUser, provider);
                 if (sqlPredicate && sqlPredicate.trim().length > 0) {
-                    updatedParams = AttachServerSecurityPredicate(updatedParams, sqlPredicate);
+                    const nextParams = AttachServerSecurityPredicate(updatedParams, sqlPredicate);
+                    if (nextParams !== updatedParams) {
+                        config.OnParamsCloned?.(updatedParams, nextParams);
+                        updatedParams = nextParams;
+                    }
                 }
             } catch (err: unknown) {
                 LogError(
                     `${config.LogTag}: BuildSqlSecurityPredicate failed; failing closed with 1 = 0: ${err instanceof Error ? err.message : String(err)}`,
                 );
-                updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
+                const nextParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
+                if (nextParams !== updatedParams) {
+                    config.OnParamsCloned?.(updatedParams, nextParams);
+                    updatedParams = nextParams;
+                }
             }
         }
         if (!Array.isArray(updatedParams.Fields) || updatedParams.Fields.length === 0 || updatedParams.ResultType === 'count_only') {
@@ -483,7 +502,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
             LogError(`${config.LogTag} failed; failing closed: ${msg}`);
-            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+            return { ...results, Success: false, ErrorMessage: msg, Results: [], RowCount: 0, TotalRowCount: 0 };
+        } finally {
+            config.OnRequestComplete?.(params);
         }
     };
 

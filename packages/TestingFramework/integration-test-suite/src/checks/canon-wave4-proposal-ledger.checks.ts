@@ -23,19 +23,21 @@
  * @module @memberjunction/integration-test-suite
  */
 
-import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     FindProposalsForGraphConcept,
     FindProposalsForGraphEdge,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     LoadGraphEdgeProviders,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
     RaiseCanonSourceRetractionReview,
     SaveDomainProposals,
+    SettleCanonProposal,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentRequestEntity,
     type MJContentItemChunkEntity,
@@ -48,6 +50,8 @@ import {
     type MJUserEntity,
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { ActionEngineServer } from '@memberjunction/actions';
 import {
     EntityGraphOverlayStore,
@@ -223,7 +227,33 @@ async function deleteProposalsAndRequestsForGraph(
     for (const reqID of requestIDs) {
         const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
         if (await req.InnerLoad(CompositeKey.FromID(reqID))) {
-            await req.Delete();
+            // Finding 519 (Ruling A41): open ('Requested') Canon governance requests cannot be deleted
+            // directly; withdraw/cancel open requests inside GRAPH_PROPOSAL_WITHDRAW_OPERATION first,
+            // then delete the terminal request as Owner.
+            if (req.Status === 'Requested') {
+                const canceled = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: ['MJ: AI Agent Requests'],
+                        userId: ctx.User.ID,
+                        targetRecordId: req.ID,
+                    },
+                    async () => {
+                        req.Status = 'Canceled';
+                        return req.Save();
+                    },
+                );
+                Assert(
+                    canceled,
+                    `Finding 519 teardown: failed canceling open review request '${req.ID}': ${req.LatestResult?.CompleteMessage ?? ''}`,
+                );
+            }
+            const deleted = await req.Delete();
+            Assert(
+                deleted,
+                `Finding 519 teardown: failed deleting terminal review request '${req.ID}' (status='${req.Status}'): ${req.LatestResult?.CompleteMessage ?? ''}`,
+            );
         }
     }
 }
@@ -699,6 +729,51 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 Assert(await approveConceptRef.InnerLoad(CompositeKey.FromID(approveConceptID)), 'Approve concept must load');
                 created.push(approveConceptRef);
 
+                // Finding 503: non-Owner WITH Approve on the graph who proposes a concept must ALSO be
+                // refused when attempting to approve their own proposal!
+                const stewardSelfConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Steward Self Proposed ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Proposed by non-Owner steward with Approve',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Steward Self Proposed' }],
+                    },
+                    'Proposed',
+                    stewardUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(stewardSelfConceptID);
+                const stewardSelfConceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await stewardSelfConceptRef.InnerLoad(CompositeKey.FromID(stewardSelfConceptID)), 'Steward self-proposed concept must load');
+                created.push(stewardSelfConceptRef);
+
+                // Finding 499: dedicated concept for live concurrent settlement across two independent DB connections
+                const concurrentConceptID = await overlayStore.UpsertConcept(
+                    graph.ID,
+                    {
+                        Name: `Concurrent Settle ${suffix}`,
+                        ConceptType: 'Term',
+                        AuthorityTier: null,
+                        Confidence: 0.9,
+                        Description: 'Target for live concurrent settlement check',
+                        Specification: '',
+                        Synonyms: [],
+                        Citations: [{ ContentItemID: item.ID, ChunkID: chunk.ID, AuthorityTier: null, Excerpt: 'Concurrent Settle' }],
+                    },
+                    'Proposed',
+                    proposerUser,
+                    ctx.Provider,
+                );
+                conceptIDs.push(concurrentConceptID);
+                const concurrentConceptRef = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await concurrentConceptRef.InnerLoad(CompositeKey.FromID(concurrentConceptID)), 'Concurrent settle concept must load');
+                created.push(concurrentConceptRef);
+
                 const allEdgesRes = await rv.RunView<MJGraphEdgeEntity>(
                     { EntityName: 'MJ: Graph Edges', ExtraFilter: `[GraphID] = '${EscapeSQLString(graph.ID)}'`, ResultType: 'entity_object', BypassCache: true },
                     ctx.User,
@@ -710,7 +785,15 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
 
                 const [rejectProp] = await FindProposalsForGraphConcept(rejectConceptID, ctx.User, ctx.Provider);
                 const [approveProp] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
-                Assert(Boolean(rejectProp?.ApprovalRequestID && approveProp?.ApprovalRequestID), 'Both concepts must have linked proposals and review requests from proposer');
+                const [stewardSelfProp] = await FindProposalsForGraphConcept(stewardSelfConceptID, ctx.User, ctx.Provider);
+                const [concurrentProp] = await FindProposalsForGraphConcept(concurrentConceptID, ctx.User, ctx.Provider);
+                Assert(Boolean(rejectProp?.ApprovalRequestID && approveProp?.ApprovalRequestID && stewardSelfProp?.ApprovalRequestID && concurrentProp?.ApprovalRequestID), 'All concepts must have linked proposals and review requests from proposer');
+
+                // Finding 503: capture a stale 'Awaiting Approval' handle BEFORE the first settlement so we can
+                // verify SettleCanonProposal's own DB status guard refuses a direct second call even with a stale handle.
+                const staleApprovePropHandle = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                Assert(await staleApprovePropHandle.InnerLoad(CompositeKey.FromID(approveProp.ID)), 'Stale approve proposal handle must load');
+                AssertEqual(staleApprovePropHandle.Status, 'Awaiting Approval', 'Stale handle must start Awaiting Approval');
 
                 // Finding 424: attempting to settle OUTSIDE RunInClientCrudBoundary must be refused and return false
                 const nonClientReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
@@ -725,6 +808,18 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 selfReq.Status = 'Approved';
                 const selfSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => selfReq.Save());
                 AssertEqual(selfSaved, false, 'Finding 416: proposer must NEVER be allowed to settle their own proposal');
+
+                // Finding 503: non-Owner WITH Approve permission who proposed a concept must ALSO be refused self-approval!
+                const stewardSelfReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await stewardSelfReq.InnerLoad(CompositeKey.FromID(stewardSelfProp.ApprovalRequestID!)), 'Steward self-proposed request must load for steward');
+                stewardSelfReq.Status = 'Approved';
+                const stewardSelfSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => stewardSelfReq.Save());
+                AssertEqual(stewardSelfSaved, false, 'Finding 503: non-Owner holding Approve on the graph must STILL be refused from approving their own proposal');
+                const [stewardSelfPropAfter] = await FindProposalsForGraphConcept(stewardSelfConceptID, ctx.User, ctx.Provider);
+                AssertEqual(stewardSelfPropAfter.Status, 'Awaiting Approval', 'Finding 503: steward self-proposed proposal must remain Awaiting Approval after refusal');
+                const stewardSelfConceptAfter = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                Assert(await stewardSelfConceptAfter.InnerLoad(CompositeKey.FromID(stewardSelfConceptID)), 'Steward self-proposed concept must still exist');
+                AssertEqual(stewardSelfConceptAfter.Status, 'Proposed', 'Finding 503: steward self-proposed concept must remain Proposed after refusal');
 
                 // Finding 477: non-Owner without Approve (Read only) attempting to approve must be refused
                 const noApproveReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', readerOnlyUser);
@@ -792,14 +887,104 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 AssertEqual(reloadedApproveProp.Status, 'Applied', 'Proposal status must transition to Applied');
                 Assert(reloadedApproveProp.AppliedAt != null, 'Proposal AppliedAt must be stamped');
 
-                // Findings 477 & 480: attempting a second settlement on the already-Applied proposal/request must be refused!
+                // Findings 477, 480 & 503: attempting a second settlement on the already-Applied proposal/request must be refused!
                 const secondSettleReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
                 Assert(await secondSettleReq.InnerLoad(CompositeKey.FromID(approveProp.ApprovalRequestID!)), 'Already-approved request must load for double-settle check');
                 secondSettleReq.Status = 'Rejected';
                 const secondSettleSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => secondSettleReq.Save());
                 AssertEqual(secondSettleSaved, false, 'Findings 477 & 480: second settlement of an already-Applied proposal request must be refused');
+
+                // Finding 503: call SettleCanonProposal DIRECTLY a second time (both on the reloaded Applied proposal AND
+                // on the stale pre-captured Awaiting Approval handle!) to prove the proposal status guard + SQL lock itself refuses!
+                let directReloadedRefused = false;
+                try {
+                    await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        SettleCanonProposal(reloadedApproveProp, 'Rejected', stewardUser, ctx.Provider),
+                    );
+                } catch (err) {
+                    directReloadedRefused = String(err).includes("only proposals in 'Awaiting Approval' status may be settled");
+                }
+                Assert(directReloadedRefused, 'Finding 503: direct SettleCanonProposal on already-Applied proposal must be refused by proposal status guard');
+
+                let directStaleRefused = false;
+                try {
+                    await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        SettleCanonProposal(staleApprovePropHandle, 'Rejected', stewardUser, ctx.Provider),
+                    );
+                } catch (err) {
+                    directStaleRefused = String(err).includes("only proposals in 'Awaiting Approval' status may be settled");
+                }
+                Assert(directStaleRefused, 'Finding 503: direct SettleCanonProposal with stale Awaiting Approval handle must be refused by locked DB status read');
+
                 const [propAfterSecondSettle] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
                 AssertEqual(propAfterSecondSettle.Status, 'Applied', 'Proposal must remain Applied after refused second settlement');
+
+                // Finding 499: live concurrent settlement against the real DB using two independent provider instances
+                // (separate physical DB connections/transactions contending on WITH (UPDLOCK, ROWLOCK) / FOR UPDATE):
+                // EXACTLY ONE succeeds and EXACTLY ONE is refused!
+                let secondProvider: IMetadataProvider | null = null;
+                let secondPgProvider: PostgreSQLDataProvider | null = null;
+                try {
+                    if (ctx.Provider instanceof SQLServerDataProvider) {
+                        const mssqlSecond = new SQLServerDataProvider();
+                        await mssqlSecond.Config(
+                            new SQLServerProviderConfigData(
+                                ctx.Provider.ConfigData.ConnectionPool,
+                                ctx.Schema ?? ctx.Provider.ConfigData.MJCoreSchemaName ?? '__mj',
+                                0,
+                                undefined,
+                                undefined,
+                                false,
+                            ),
+                        );
+                        secondProvider = mssqlSecond;
+                    } else if (ctx.Provider instanceof PostgreSQLDataProvider) {
+                        secondPgProvider = new PostgreSQLDataProvider();
+                        await secondPgProvider.Config(
+                            new PostgreSQLProviderConfigData(
+                                ctx.Provider.ConfigData.ConnectionConfig,
+                                ctx.Schema ?? ctx.Provider.ConfigData.MJCoreSchemaName ?? '__mj',
+                                0,
+                                undefined,
+                                undefined,
+                                false,
+                            ),
+                        );
+                        secondProvider = secondPgProvider;
+                    }
+                    const concurrentProviderB = secondProvider ?? ctx.Provider;
+                    const concHandleA = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                    Assert(await concHandleA.InnerLoad(CompositeKey.FromID(concurrentProp.ID)), 'Concurrent proposal handle A must load');
+                    const concHandleB = await concurrentProviderB.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, stewardUser);
+                    Assert(await concHandleB.InnerLoad(CompositeKey.FromID(concurrentProp.ID)), 'Concurrent proposal handle B must load');
+
+                    const concurrentOutcomes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+                        Promise.allSettled([
+                            SettleCanonProposal(concHandleA, 'Approved', stewardUser, ctx.Provider),
+                            SettleCanonProposal(concHandleB, 'Rejected', stewardUser, concurrentProviderB),
+                        ]),
+                    );
+                    const fulfilledConc = concurrentOutcomes.filter((o) => o.status === 'fulfilled');
+                    const rejectedConc = concurrentOutcomes.filter((o) => o.status === 'rejected');
+                    AssertEqual(fulfilledConc.length, 1, 'Finding 499: concurrent SettleCanonProposal calls against real DB must have EXACTLY 1 winner');
+                    AssertEqual(rejectedConc.length, 1, 'Finding 499: concurrent SettleCanonProposal calls against real DB must refuse the losing caller');
+
+                    const winningDecision = fulfilledConc[0].status === 'fulfilled' ? fulfilledConc[0].value.Decision : null;
+                    const [concPropAfter] = await FindProposalsForGraphConcept(concurrentConceptID, ctx.User, ctx.Provider);
+                    const concConceptAfter = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                    Assert(await concConceptAfter.InnerLoad(CompositeKey.FromID(concurrentConceptID)), 'Concurrent concept must load after settlement');
+                    if (winningDecision === 'Approved') {
+                        AssertEqual(concPropAfter.Status, 'Applied', 'Finding 499: winning Approved settlement must leave proposal Applied');
+                        AssertEqual(concConceptAfter.Status, 'Approved', 'Finding 499: winning Approved settlement must leave concept Approved');
+                    } else {
+                        AssertEqual(concPropAfter.Status, 'Rejected', 'Finding 499: winning Rejected settlement must leave proposal Rejected');
+                        AssertEqual(concConceptAfter.Status, 'Rejected', 'Finding 499: winning Rejected settlement must leave concept Rejected');
+                    }
+                } finally {
+                    if (secondPgProvider) {
+                        await secondPgProvider.Dispose();
+                    }
+                }
 
                 // Verify ZERO agent runs or wake routines were spawned
                 const runsAfter = await rv.RunView<{ ID: string }>(

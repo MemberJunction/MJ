@@ -677,7 +677,9 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
             expect(saveCalls).toHaveLength(1);
         });
         expect(saveCalls[0].userId).toBe(systemUser.ID);
+        // Finding 506 / A33: marker write MUST preserve legacy `graphNames` in place (retire fallback without erasing config).
         expect(JSON.parse(saveCalls[0].config!)).toEqual({
+            graphNames: ['Legacy Graph'],
             minWeight: 0.4,
             [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true,
         });

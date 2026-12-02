@@ -815,6 +815,17 @@ async function checkD69AuditRequestDbLifecycle(ctx: IntegrationCheckContext): Pr
                 const cleanup = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
                 const loadedForDelete = await cleanup.InnerLoad(CompositeKey.FromID(createdRequestID)); // first-pk-ok: single PK ID
                 if (loadedForDelete) {
+                    // Finding 519 (A41): open Canon governance requests are never deletable; cancel through
+                    // the governance workflow first if the check failed while still in 'Requested' status.
+                    if (cleanup.Status === 'Requested') {
+                        cleanup.Status = 'Canceled';
+                        const canceled = await cleanup.Save();
+                        if (!canceled) {
+                            throw new Error(
+                                `Failed canceling open test D69 MJ: AI Agent Requests row '${createdRequestID}': ${cleanup.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                            );
+                        }
+                    }
                     const deleted = await cleanup.Delete();
                     if (!deleted) {
                         throw new Error(

@@ -194,17 +194,24 @@ export class MJAIAgentNoteEntityServer extends MJAIAgentNoteEntity {
             //     scan active personal agent instances and notify contradicting owners first (0 stewards).
             if (shouldScanD62Constraint && this.Note?.trim()) {
                 const mdProvider = IsMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-                await ScanAndNotifyConflictingInstancesForConstraint(
-                    {
-                        Kind: 'AgentNote',
-                        ID: this.ID,
-                        Title: null,
-                        Text: this.Note.trim(),
-                        AgentID: this.AgentID ?? null,
-                    },
-                    this.ContextCurrentUser,
-                    mdProvider,
-                );
+                try {
+                    await ScanAndNotifyConflictingInstancesForConstraint(
+                        {
+                            Kind: 'AgentNote',
+                            ID: this.ID,
+                            Title: null,
+                            Text: this.Note.trim(),
+                            AgentID: this.AgentID ?? null,
+                            UserID: this.UserID ?? null,
+                        },
+                        this.ContextCurrentUser,
+                        mdProvider,
+                    );
+                } catch (scanErr: unknown) {
+                    LogError(
+                        `MJAIAgentNoteEntityServer: D62 constraint conflict scan failed after saving note '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
+                    );
+                }
             }
 
             // 3. Sync the in-memory vector service with the just-persisted Status.

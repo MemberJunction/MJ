@@ -42,14 +42,13 @@
  * already been answered.
  */
 
-import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityDeleteOptions, EntitySaveOptions, LogError, LogStatus, LogWarning, Metadata, IMetadataProvider, RunInEntityTransaction, ServerOperationScopeManager, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
-    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     IsCanonProposalSettlementRequestTypeID,
     IsCanonReviewerAgentID,
     IsNonWakingCanonRequestTypeID,
@@ -70,13 +69,24 @@ import {
     AuthorizeCanonAuditResponse,
     AuthorizeConstraintDisputeResponse,
     ConsumeAgentRequestProviderAnswer,
+    IsInCanonWithdrawScope,
+    IsInHumanTaskProviderClearScope,
     IsOwnerOrSystemUser,
     ParseOwnerConflictDecision,
     ResolveCanonGovernanceResponderUser,
+    ResolveMetadataProvider,
 } from './canon/CanonGovernanceRequestHelpers';
 
 /** Statuses that indicate a human has responded */
 const RESPONDED_STATUSES = ['Approved', 'Rejected', 'Responded'];
+/** Terminal statuses in which an Owner or system user may delete a Canon governance request (Finding 519 / A41). */
+const TERMINAL_CANON_REQUEST_STATUSES: ReadonlySet<MJAIAgentRequestEntity['Status']> = new Set([
+    'Approved',
+    'Canceled',
+    'Expired',
+    'Rejected',
+    'Responded',
+]);
 /** A workflow request's question: written by the task-graph dispatcher that raises it, and by nothing else. */
 const WORKFLOW_QUESTION_FIELDS = ['Request', 'ResponseSchema'];
 /** A request's answer: fixed for a workflow request once it is given. */
@@ -244,18 +254,6 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         return this.canonGovernanceFamily() !== 'none';
     }
 
-    /** True only inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} scoped to this exact request ID (Findings 450 & 460). */
-    private inCanonWithdrawScope(): boolean {
-        if (!this.ID) {
-            return false;
-        }
-        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
-            [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
-            'MJ: AI Agent Requests',
-        );
-        return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, this.ID));
-    }
-
     /**
      * Enforces Finding 450 invariants on Canon governance requests:
      * 1. An ordinary saved request can NEVER be reclassified into a Canon governance request on update.
@@ -296,7 +294,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return;
         }
 
-        // Saved Canon governance request: freeze RequestTypeID, AgentID, Request, ResponseSchema, RequestForUserID.
+        // Saved Canon governance request: freeze RequestTypeID, AgentID, Request, ResponseSchema, RequestForUserID, HumanTaskProvider.
         for (const fieldName of CANON_GOVERNANCE_FROZEN_FIELDS) {
             const field = this.GetFieldByName(fieldName);
             if (field?.Dirty) {
@@ -307,7 +305,10 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
                     typeof nextVal === 'string' &&
                     (fieldName === 'RequestTypeID' || fieldName === 'AgentID' || fieldName === 'RequestForUserID') &&
                     UUIDsEqual(oldVal, nextVal);
-                if (!sameUuid && oldVal !== nextVal) {
+                // Finding 515: allow clearing HumanTaskProvider from stored value to null inside server recovery scope.
+                const allowedProviderClear =
+                    fieldName === 'HumanTaskProvider' && oldVal != null && nextVal === null && IsInHumanTaskProviderClearScope(this.ID, this.ContextCurrentUser);
+                if (!sameUuid && !allowedProviderClear && oldVal !== nextVal) {
                     refuse(fieldName, `${fieldName} on a Canon governance request is frozen after creation.`);
                 }
             }
@@ -331,7 +332,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
 
         if (statusChanged) {
             if (this.Status === 'Canceled') {
-                if (!this.inCanonWithdrawScope()) {
+                if (!IsInCanonWithdrawScope(this.ID)) {
                     refuse('Status', 'Canon governance requests cannot be canceled directly; withdraw through the server proposal withdrawal scope.');
                 }
             } else if (!RESPONDED_STATUSES.includes(this.Status)) {
@@ -398,17 +399,29 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
     }
 
     /**
-     * Refuses deleting ANY Canon governance request (proposal settlement, source retraction, audit,
-     * instance constraint conflict, or constraint dispute — classified strictly from stored `OldValue`;
-     * Finding 476). Governance requests must be resolved or withdrawn, never deleted.
+     * Guards deleting ANY Canon governance request (classified strictly from stored `OldValue`;
+     * Findings 476 & 519 / Ruling A41):
+     * - Open (`Requested`) requests are NEVER deletable (must be resolved or withdrawn first).
+     * - Terminal requests (`Approved`, `Canceled`, `Expired`, `Rejected`, `Responded`, read from
+     *   stored `OldValue`) may be deleted ONLY by an Owner or system user.
      */
     override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (this.isNonWakingCanonGovernanceRequest()) {
-            this.recordSettlementSaveFailure(
-                'Canon governance requests cannot be deleted; resolve or withdraw them through the governance workflow.',
-                'delete',
-            );
-            return false;
+            const storedStatus = this.storedStringField('Status') as MJAIAgentRequestEntity['Status'] | null;
+            if (!storedStatus || !TERMINAL_CANON_REQUEST_STATUSES.has(storedStatus)) {
+                this.recordSettlementSaveFailure(
+                    'Open Canon governance requests cannot be deleted; resolve or withdraw them to a terminal status first.',
+                    'delete',
+                );
+                return false;
+            }
+            if (!IsOwnerOrSystemUser(this.ContextCurrentUser)) {
+                this.recordSettlementSaveFailure(
+                    'Only an Owner or system user may delete a terminal Canon governance request.',
+                    'delete',
+                );
+                return false;
+            }
         }
         return super.Delete(options);
     }
@@ -445,7 +458,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return false;
         }
 
-        const md = this.ProviderToUse as unknown as IMetadataProvider;
+        const md = ResolveMetadataProvider(this.ProviderToUse);
 
         // Finding 483: when a registered human-task provider answers ANY Canon governance request,
         // authorize strictly against `providerAnswer.RespondingUserID` (NEVER falling back to
@@ -495,7 +508,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
                 md && 'SupportsEntityTransactions' in md && 'BeginEntityTransaction' in md
                     ? (md as Parameters<typeof RunInEntityTransaction>[0])
                     : undefined;
-            if (!txProvider) {
+            if (!md || !txProvider) {
                 this.recordSettlementSaveFailure(
                     `Refusing to settle Canon proposal review request '${this.ID}' without an entity-transaction-capable provider.`,
                 );
@@ -543,34 +556,19 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             return true;
         }
 
-        // Family B (Slice 4.5 / D62): Canon Instance Constraint Conflict (owner-first request).
-        if (canonFamily === 'instance_constraint_conflict' && wasRequested && isNowResponded) {
-            return this.saveInstanceConstraintConflictResponse(options, answeredByProvider, governanceActingUser, md);
-        }
-
-        // Family C (Slice 4.5 / D62): Canon Constraint Dispute Review (steward escalation request).
-        if (canonFamily === 'constraint_dispute' && wasRequested && isNowResponded) {
-            const authError = await AuthorizeConstraintDisputeResponse(
-                this.ID,
-                this.storedStringField('ResponseSchema'),
-                governanceActingUser,
-                md,
-            );
-            if (authError) {
-                this.recordSettlementSaveFailure(authError);
+        // Families B/C/D (Slices 4.5 & D69 / Finding 476): require metadata provider & family authorization.
+        if (wasRequested && isNowResponded && (canonFamily === 'instance_constraint_conflict' || canonFamily === 'constraint_dispute' || canonFamily === 'audit')) {
+            if (!md) {
+                this.recordSettlementSaveFailure(`Cannot resolve Canon governance request '${this.ID}' without a metadata provider.`);
                 return false;
             }
-        }
-
-        // Family D (D69 / Finding 476): Canon Judged Precision Audit — requires Approve on target graph,
-        // Owner/System, or global 'Graph: Approve Edges' when no graphId is present.
-        if (canonFamily === 'audit' && wasRequested && isNowResponded) {
-            const authError = await AuthorizeCanonAuditResponse(
-                this.ID,
-                this.storedStringField('ResponseSchema'),
-                governanceActingUser,
-                md,
-            );
+            if (canonFamily === 'instance_constraint_conflict') {
+                return this.saveInstanceConstraintConflictResponse(options, answeredByProvider, governanceActingUser, md);
+            }
+            const authError =
+                canonFamily === 'constraint_dispute'
+                    ? await AuthorizeConstraintDisputeResponse(this.ID, this.storedStringField('ResponseSchema'), governanceActingUser, md)
+                    : await AuthorizeCanonAuditResponse(this.ID, this.storedStringField('ResponseSchema'), governanceActingUser, md);
             if (authError) {
                 this.recordSettlementSaveFailure(authError);
                 return false;
@@ -731,6 +729,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         const key = this.HumanTaskProvider;
         const contextUser = this.ContextCurrentUser;
         const humanProvider = key ? ResolveHumanTaskProvider(key) : null;
+        const md = ResolveMetadataProvider(this.ProviderToUse) ?? Metadata.Provider;
         if (!humanProvider || !contextUser) {
             LogError(`Agent request ${this.ID} was answered, but its human-task provider "${key}" could not be told to withdraw its copy (${humanProvider ? 'no context user' : 'not registered'})`);
             return;
@@ -740,7 +739,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             Reason: 'completed-elsewhere',
             ExternalReference: this.HumanTaskExternalReference,
             ContextUser: contextUser,
-            Provider: this.ProviderToUse as unknown as IMetadataProvider,
+            Provider: md,
         }).catch(error => {
             LogError(`Human-task provider "${key}" failed to withdraw its copy of agent request ${this.ID}: ${(error as Error).message}`, undefined, error);
         });
@@ -758,7 +757,11 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         }
 
         // Load the originating agent run to get AgentID and ConversationID
-        const md = this.ProviderToUse as unknown as IMetadataProvider;
+        const md = ResolveMetadataProvider(this.ProviderToUse);
+        if (!md) {
+            LogError(`Cannot resume agent for request ${this.ID}: provider is not a metadata provider`);
+            return;
+        }
         const originatingRun = await md.GetEntityObject<MJAIAgentRunEntity>(
             'MJ: AI Agent Runs',
             contextUser
@@ -972,7 +975,8 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         if (!this.ResponseSchema) return null;
         try {
             return JSON.parse(this.ResponseSchema) as AgentResponseForm;
-        } catch {
+        } catch (err: unknown) {
+            LogWarning(`MJAIAgentRequestEntityServer: invalid ResponseSchema JSON on request ${this.ID}: ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
     }

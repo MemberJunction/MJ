@@ -16,8 +16,10 @@ import {
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     ComputeCanonProposalClaimHash,
     ComputeMonotonicSourceTrustCeiling,
+    CreateProposalReviewRequest,
     FindProposalForApprovalRequest,
     FormatNeutralProposalReviewRequestText,
+    GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
@@ -475,6 +477,7 @@ describe('CanonProposalLedger', () => {
 
     it('records proposal, exclusive-arc sources, and unassigned neutral review request in one transaction (Findings 414, 416, 417)', async () => {
         const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Secret Concept Name', Status: 'Proposed', Description: 'Annual Dues' });
         const requestText = FormatNeutralProposalReviewRequestText({
             ProposalType: 'Create Canon Concept',
             GraphID: GRAPH_ID,
@@ -565,6 +568,8 @@ describe('CanonProposalLedger', () => {
 
     it('D43 batched RaiseCanonSourceRetractionReviews uses 1 open-proposal query, omits concept name from request text/title (417), and deduplicates (426)', async () => {
         const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Classified Secret Policy', Status: 'Approved', Description: 'Policy' });
+        env.seedConcept(CONCEPT_ID_2, { GraphID: GRAPH_ID, Name: 'Another Hidden Term', Status: 'Approved', Description: 'Term' });
         env.resetLedgerRunViewCount();
         const firstBatch = await RaiseCanonSourceRetractionReviews(
             [
@@ -1441,5 +1446,319 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(rejected).toHaveLength(1);
         expect(concEnv.proposals.get(concProp.ProposalID)!.Status).toBe('Applied');
         expect(concEnv.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
+    });
+
+    it('Finding 499: executes row-locking SQL read (WITH (UPDLOCK, ROWLOCK) on SQL Server, FOR UPDATE on PostgreSQL) and fails closed on non-Awaiting Approval, empty, or SQL error', async () => {
+        const VALID_PROPOSAL_UUID = '99991111-1111-4111-8111-111111111111';
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const env = makeInMemoryProvider();
+            env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Locked Concept', Status: 'Proposed', Description: 'Desc' });
+            const recorded = await RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    Title: `Locked Settle ${platform}`,
+                    Claim: `Claim ${platform}`,
+                    Rationale: 'Test',
+                    ProblemKey: `canon:lock-${platform}`,
+                    AppliedGraphConceptID: CONCEPT_ID,
+                    ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            );
+            // Move proposal record under a real UUID key so IsValidUUID passes on the SQL path
+            const stored = env.proposals.get(recorded.ProposalID)!;
+            env.proposals.delete(recorded.ProposalID);
+            stored.ID = VALID_PROPOSAL_UUID;
+            env.proposals.set(VALID_PROPOSAL_UUID, stored);
+            recorded.Proposal.ID = VALID_PROPOSAL_UUID;
+
+            const capturedQueries: Array<{ sql: string; params?: unknown[] }> = [];
+            let sqlMode: 'ok' | 'already-applied' | 'empty' | 'throw' = 'ok';
+
+            const sqlProvider = Object.assign(Object.create(env.provider), {
+                PlatformKey: platform,
+                ConfigData: { MJCoreSchemaName: 'custom_mj' },
+                QuoteIdentifier: (name: string) => (platform === 'postgresql' ? `"${name}"` : `[${name}]`),
+                BuildParameterPlaceholder: (idx: number) => (platform === 'postgresql' ? `$${idx + 1}` : `@p${idx}`),
+                ExecuteSQL: async (sql: string, params?: unknown[]) => {
+                    capturedQueries.push({ sql, params });
+                    if (sqlMode === 'throw') {
+                        throw new Error('Lock timeout exceeded');
+                    }
+                    if (sqlMode === 'empty') {
+                        return [];
+                    }
+                    if (sqlMode === 'already-applied') {
+                        return [{ ID: VALID_PROPOSAL_UUID, Status: 'Applied' }];
+                    }
+                    return [{ ID: VALID_PROPOSAL_UUID, Status: env.proposals.get(VALID_PROPOSAL_UUID)?.Status ?? 'Awaiting Approval' }];
+                },
+            }) as IMetadataProvider;
+
+            // 1. SQL failure -> fails closed
+            sqlMode = 'throw';
+            await expect(
+                asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, sqlProvider)),
+            ).rejects.toThrow(/Failed locking proposal/);
+
+            // 2. Empty lock result -> fails closed
+            sqlMode = 'empty';
+            await expect(
+                asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, sqlProvider)),
+            ).rejects.toThrow(/could not be locked or was not found/);
+
+            // 3. Stored status already Applied -> refused before concept mutation
+            sqlMode = 'already-applied';
+            await expect(
+                asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, sqlProvider)),
+            ).rejects.toThrow(/only proposals in 'Awaiting Approval' status may be settled/);
+            expect(env.concepts.get(CONCEPT_ID)!.Status).toBe('Proposed');
+
+            // 4. Stored status Awaiting Approval -> locks and settles cleanly with exact platform SQL
+            sqlMode = 'ok';
+            capturedQueries.length = 0;
+            const settled = await asHuman(() => SettleCanonProposal(recorded.Proposal, 'Approved', APPROVE_STEWARD, sqlProvider));
+            expect(settled.Settled).toBe(true);
+            expect(capturedQueries).toHaveLength(1);
+            expect(capturedQueries[0].params).toEqual([VALID_PROPOSAL_UUID]);
+            if (platform === 'postgresql') {
+                expect(capturedQueries[0].sql).toContain('"custom_mj"."AIAgentLearningCycleProposal"');
+                expect(capturedQueries[0].sql).toContain('$1 FOR UPDATE');
+            } else {
+                expect(capturedQueries[0].sql).toContain('[custom_mj].[AIAgentLearningCycleProposal]');
+                expect(capturedQueries[0].sql).toContain('WITH (UPDLOCK, ROWLOCK)');
+                expect(capturedQueries[0].sql).toContain('@p0');
+            }
+        }
+    });
+
+    it('Finding 500: loads target concept/edge first, refuses caller/scope/payload graph mismatch, treats retracted edges/concepts as gone, and requires Use on payload graph for new concepts', async () => {
+        const OTHER_GRAPH_ID = '11111111-1111-4111-8111-222222222222';
+        const READ_ONLY_USER = {
+            ID: '55555555-5555-4555-8555-555555555559',
+            Name: 'Read Only User',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const env = makeInMemoryProvider({
+            graphPermissions: [
+                { ID: 'gp-1', GraphID: GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+                { ID: 'gp-2', GraphID: OTHER_GRAPH_ID, UserID: PROPOSER_USER.ID, RoleID: null, PermissionLevel: 'Use' },
+                { ID: 'gp-3', GraphID: GRAPH_ID, UserID: READ_ONLY_USER.ID, RoleID: null, PermissionLevel: 'Read' },
+            ],
+        });
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Real Concept', Status: 'Proposed', Description: 'Desc' });
+        env.seedEdge(EDGE_ID, { GraphID: GRAPH_ID, Status: 'Proposed' });
+
+        // 1. Caller GraphID differs from concept's real GraphID -> REFUSED
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: OTHER_GRAPH_ID,
+                    Title: 'Spoofed GraphID',
+                    Claim: 'Spoofed graph claim',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:spoof-graph-id',
+                    AppliedGraphConceptID: CONCEPT_ID,
+                    ProposedPayload: { conceptId: CONCEPT_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/does not match target record's authoritative graph/);
+
+        // 2. PrimaryScopeRecordID differs from concept's real GraphID -> REFUSED
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    PrimaryScopeEntityID: GRAPHS_ENTITY_ID,
+                    PrimaryScopeRecordID: OTHER_GRAPH_ID,
+                    Title: 'Spoofed Scope Graph',
+                    Claim: 'Spoofed scope claim',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:spoof-scope-graph',
+                    AppliedGraphConceptID: CONCEPT_ID,
+                    ProposedPayload: { conceptId: CONCEPT_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/PrimaryScopeRecordID .* does not match target record's authoritative graph/);
+
+        // 3. ProposedPayload.graphId differs from edge's real GraphID -> REFUSED
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Graph Edge',
+                    SamplerStrategy: 'DBAutoDoc',
+                    Title: 'Spoofed Payload Edge Graph',
+                    Claim: 'Spoofed edge payload claim',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:spoof-edge-payload',
+                    AppliedGraphEdgeID: EDGE_ID,
+                    ProposedPayload: { graphId: OTHER_GRAPH_ID, edgeId: EDGE_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/ProposedPayload graphId .* does not match target record's authoritative graph/);
+
+        // 4. Retracted edge (Status = 'Rejected') and retracted concept (Status = 'Deprecated') treated as gone -> REFUSED
+        const RETRACTED_EDGE_ID = '33333333-3333-4333-8333-999999999999';
+        const RETRACTED_CONCEPT_ID = '22222222-2222-4222-8222-999999999999';
+        env.seedEdge(RETRACTED_EDGE_ID, { GraphID: GRAPH_ID, Status: 'Rejected' });
+        env.seedConcept(RETRACTED_CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Gone', Status: 'Deprecated' });
+
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Graph Edge',
+                    SamplerStrategy: 'DBAutoDoc',
+                    GraphID: GRAPH_ID,
+                    Title: 'Retracted Edge',
+                    Claim: 'Retracted edge claim',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:retracted-edge',
+                    AppliedGraphEdgeID: RETRACTED_EDGE_ID,
+                    ProposedPayload: { graphId: GRAPH_ID, edgeId: RETRACTED_EDGE_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/is retracted/);
+
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Revise Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    GraphID: GRAPH_ID,
+                    Title: 'Retracted Concept',
+                    Claim: 'Retracted concept claim',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:retracted-concept',
+                    AppliedGraphConceptID: RETRACTED_CONCEPT_ID,
+                    ProposedPayload: { graphId: GRAPH_ID, conceptId: RETRACTED_CONCEPT_ID },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/is retracted/);
+
+        // 5. Brand-new concept proposal (no target row yet): user with only Read (no Use) is REFUSED; user with Use SUCCEEDS
+        await expect(
+            RecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: 'Document Extraction',
+                    Title: 'No Use Permission Concept',
+                    Claim: 'Brand new concept claim without Use',
+                    Rationale: 'Test',
+                    ProblemKey: 'canon:new-no-use',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Unauthorized New Concept' },
+                },
+                READ_ONLY_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/lacks Use permission/);
+
+        const allowedNew = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                Title: 'Allowed New Concept',
+                Claim: 'Brand new concept claim with Use',
+                Rationale: 'Test',
+                ProblemKey: 'canon:new-with-use',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Authorized New Concept' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(env.proposals.get(allowedNew.ProposalID)!.PrimaryScopeRecordID).toBe(GRAPH_ID);
+    });
+
+    it('Finding 501: records ledger-created ApprovalRequestID on the active scope during RecordCanonProposal & CreateProposalReviewRequest and clears it afterwards', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Scoped Request Concept', Status: 'Proposed', Description: 'Desc' });
+        expect(GetActiveLedgerCreatedApprovalRequestID()).toBeNull();
+
+        const observedDuringSave: Array<string | null> = [];
+        const origGetEntityObject = env.provider.GetEntityObject.bind(env.provider);
+        const observingProvider = Object.assign(Object.create(env.provider), {
+            GetEntityObject: async (entityName: string, user?: UserInfo) => {
+                const rec = (await origGetEntityObject(entityName, user)) as unknown as MockRecord;
+                if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                    const origSave = rec.Save;
+                    rec.Save = async () => {
+                        observedDuringSave.push(GetActiveLedgerCreatedApprovalRequestID());
+                        return origSave();
+                    };
+                }
+                return rec;
+            },
+        }) as IMetadataProvider;
+
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Scope Bound Request',
+                Claim: 'Scope bound claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:scope-bound-req',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Create Canon Concept', GraphID: GRAPH_ID, ConceptID: CONCEPT_ID }),
+                },
+            },
+            PROPOSER_USER,
+            observingProvider,
+        );
+        expect(observedDuringSave).toEqual([recorded.ApprovalRequestID]);
+        expect(GetActiveLedgerCreatedApprovalRequestID()).toBeNull();
+
+        // CreateProposalReviewRequest also binds the created request ID in the active scope
+        observedDuringSave.length = 0;
+        const draftProp = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Draft Then Request',
+                Claim: 'Draft then request claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:draft-then-req',
+                InitialStatus: 'Draft',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            observingProvider,
+        );
+        observedDuringSave.length = 0;
+        const createdReq = await CreateProposalReviewRequest(
+            draftProp.Proposal,
+            GRAPH_ID,
+            {
+                RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Create Canon Concept', GraphID: GRAPH_ID, ConceptID: CONCEPT_ID }),
+            },
+            PROPOSER_USER,
+            observingProvider,
+        );
+        expect(observedDuringSave).toEqual([createdReq.ID]);
+        expect(GetActiveLedgerCreatedApprovalRequestID()).toBeNull();
     });
 });

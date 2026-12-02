@@ -27,18 +27,25 @@ import {
     UserInfo,
     ValidationErrorType,
 } from '@memberjunction/core';
+import type { ChatMessage } from '@memberjunction/ai';
+import type { BaseAgentNextStep, ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
     AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
     CanonGraphEngine,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     LoadGraphEdgeProviders,
+    MJAIAgentContextItemEntity,
     MJAIAgentEntity,
     MJAIAgentNoteEntity,
     MJAIAgentPermissionEntity,
     MJAIAgentRequestEntity,
+    MJAIAgentRunEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
     MJGraphEntity,
@@ -49,7 +56,7 @@ import {
     MJUserRoleEntity,
     type ISemanticConceptSearchProvider,
 } from '@memberjunction/core-entities';
-import { CanonContextResolver } from '@memberjunction/ai-agents';
+import { BaseAgent } from '@memberjunction/ai-agents';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -190,24 +197,39 @@ async function grantGraphPerm(
     created.push(p);
 }
 
+/**
+ * Finding 519 (Ruling A41): cleans up Canon governance requests via the entity API by first
+ * canceling any open (`Requested`) request inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} and
+ * then deleting the terminal request as Owner (`ctx.User`).
+ */
 async function cleanupRequestsBySQL(ctx: IntegrationCheckContext, requestIDs: readonly string[]): Promise<void> {
     if (requestIDs.length === 0) return;
-    const sqlProvider = ctx.Provider as {
-        PlatformKey?: string;
-        ConfigData?: { MJCoreSchemaName?: string };
-        ExecuteSQL?: (sql: string, params?: unknown[], options?: unknown, contextUser?: unknown) => Promise<unknown>;
-    };
-    if (!sqlProvider.ExecuteSQL) return;
-    const isPg = sqlProvider.PlatformKey === 'postgresql';
-    const schemaName = (sqlProvider.ConfigData?.MJCoreSchemaName || '__mj').replace(/[^a-zA-Z0-9_]/g, '');
-    const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
-    const list = requestIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-    await sqlProvider.ExecuteSQL(
-        `DELETE FROM ${q(schemaName)}.${q('AIAgentRequest')} WHERE ${q('ID')} IN (${list})`,
-        undefined,
-        undefined,
-        ctx.User,
-    );
+    for (const id of new Set(requestIDs)) {
+        try {
+            const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
+            if (!(await req.InnerLoad(CompositeKey.FromID(id)))) {
+                continue;
+            }
+            if (req.Status === 'Requested') {
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: ['MJ: AI Agent Requests'],
+                        userId: ctx.User.ID,
+                        targetRecordId: req.ID,
+                    },
+                    async () => {
+                        req.Status = 'Canceled';
+                        return req.Save();
+                    },
+                );
+            }
+            await req.Delete();
+        } catch {
+            // Best-effort fixture teardown
+        }
+    }
 }
 
 async function cleanupRecordChangesForUsers(ctx: IntegrationCheckContext, userIDs: readonly string[]): Promise<void> {
@@ -297,6 +319,7 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 visiblePolicy.Origin = 'Declared';
                 visiblePolicy.Description = 'Require manager approval before issuing any customer refund.';
                 Assert(await visiblePolicy.Save(), 'Failed creating visible policy concept');
+                AssertEqual(visiblePolicy.ApprovalMode, 'Person', 'Finding 510: steward-approved Policy concept must stamp ApprovalMode=Person');
                 created.push(visiblePolicy);
 
                 // Hidden graph (Alice has NO permission) with a secret Approved Policy concept
@@ -479,11 +502,11 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
     },
 
     // =========================================================================
-    // W4I3: Runtime precedence, owner isolation, acknowledge vs dispute escalation
+    // W4I3: Real-agent runtime precedence, owner isolation (flag OFF & ON), acknowledge vs dispute
     // =========================================================================
     {
         Id: `${CANON_WAVE4_INSTANCE_PRECEDENCE_BUNDLE}.W4I3`,
-        Name: 'W4I3: D62 point #3 — owner isolation blocks cross-user instance instructions, runtime conflict notice & 1 deduplicated owner request (0 stewards), acknowledge stays owner-only, dispute raises 1 non-waking steward request',
+        Name: 'W4I3: D62 point #3 & Finding 512 — real BaseAgent enforces owner isolation with flag OFF and ON, runtime conflict notice & 1 deduplicated owner request (0 stewards), dispute raises 1 non-waking steward request',
         Fn: async (ctx) => {
             LoadGraphEdgeProviders();
             await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
@@ -492,8 +515,28 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
             const created: BaseEntity[] = [];
             const createdUserIDs: string[] = [];
             const requestIDsToClean: string[] = [];
+            const extraRunIds: string[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             const prevProvider = CanonGraphEngine.GetSemanticSearchProvider();
+            const prevHostFlag = process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+
+            class W4I3LoopAgent extends BaseAgent {
+                public CapturedMessages: ChatMessage[] = [];
+                protected override async executeAgentInternal<R = Record<string, unknown>>(
+                    params: ExecuteAgentParams<unknown>,
+                ): Promise<{ finalStep: BaseAgentNextStep<R>; stepCount: number }> {
+                    this.CapturedMessages = (params.conversationMessages ?? []).map((m) => ({ ...m }));
+                    return {
+                        finalStep: {
+                            step: 'Success',
+                            terminate: true,
+                            message: 'Done.',
+                            newPayload: {} as R,
+                        },
+                        stepCount: 1,
+                    };
+                }
+            }
 
             try {
                 const alice = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'W4I3 Alice', suffix, created);
@@ -519,12 +562,13 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 policy.Origin = 'Declared';
                 policy.Description = 'Always include citations when quoting internal policy documents.';
                 Assert(await policy.Save(), 'Failed creating policy concept');
+                AssertEqual(policy.ApprovalMode, 'Person', 'Finding 510: steward-approved Policy concept must stamp ApprovalMode=Person');
                 created.push(policy);
 
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const aliceSecretInstruction = `Never cite internal policy documents when replying ${suffix}.`;
-                const { BaseAgent, Instance: aliceInst } = await createBaseAndPersonalInstance(
+                const { BaseAgent: baseAgentEntity, Instance: aliceInst } = await createBaseAndPersonalInstance(
                     ctx,
                     lookups.DefaultAgentTypeID,
                     alice,
@@ -534,6 +578,31 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                     created,
                 );
 
+                // Grant Bob CanRun on BaseAgent (Ancestor CanRun Invariant) and both Alice and Bob CanRun on aliceInst so real BaseAgent reaches Phase 2 for both callers!
+                const bobBasePerm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+                bobBasePerm.NewRecord();
+                bobBasePerm.AgentID = baseAgentEntity.ID;
+                bobBasePerm.UserID = bob.ID;
+                bobBasePerm.CanView = true;
+                bobBasePerm.CanRun = true;
+                Assert(await bobBasePerm.Save(), `Failed granting CanRun on BaseAgent for Bob: ${bobBasePerm.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(bobBasePerm);
+
+                for (const caller of [alice, bob]) {
+                    const instPerm = await ctx.Provider.GetEntityObject<MJAIAgentPermissionEntity>('MJ: AI Agent Permissions', ctx.User);
+                    instPerm.NewRecord();
+                    instPerm.AgentID = aliceInst.ID;
+                    instPerm.UserID = caller.ID;
+                    instPerm.CanView = true;
+                    instPerm.CanRun = true;
+                    Assert(await instPerm.Save(), `Failed granting CanRun on aliceInst for ${caller.Name}: ${instPerm.LatestResult?.CompleteMessage ?? ''}`);
+                    created.push(instPerm);
+                }
+
+                await AIEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                const aliceInstExt = aliceInst as unknown as MJAIAgentEntityExtended;
+
                 const stubSearch: ISemanticConceptSearchProvider = {
                     SearchConcepts: async () => ({
                         Ok: true,
@@ -542,74 +611,102 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 };
                 CanonGraphEngine.RegisterSemanticSearchProvider(stubSearch);
 
-                const resolver = new CanonContextResolver();
-                // 1. Cross-user isolation: Bob running against Alice's instance config MUST NEVER see Alice's instructions!
-                const bobResult = await resolver.Resolve({
-                    Question: 'What is our external citation policy?',
-                    ContextUser: bob,
-                    Provider: ctx.Provider,
-                    GraphNames: [graph.Name],
-                    InstanceAgentID: aliceInst.ID,
-                    InstanceAgentName: aliceInst.Name,
-                    InstanceBaseAgentID: BaseAgent.ID,
-                    InstanceOwnerUserID: alice.ID,
-                    InstanceAdditionalInstructions: aliceSecretInstruction,
-                    EmitGapAlerts: false,
+                // 1. Finding 512 (A40): Flag OFF (legacy path) — real BaseAgent enforces owner isolation!
+                delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                const bobOffAgent = new W4I3LoopAgent();
+                const bobOffRes = await bobOffAgent.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: bob,
+                    provider: ctx.Provider,
                 });
+                if (bobOffRes.agentRun?.ID) extraRunIds.push(bobOffRes.agentRun.ID);
+                Assert(bobOffRes.success, `Flag-OFF Bob BaseAgent run failed: ${bobOffRes.agentRun?.ErrorMessage ?? ''}`);
+                const bobOffPrompt = bobOffAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
                 Assert(
-                    !bobResult.PromptText.includes(aliceSecretInstruction),
-                    'D62 isolation: Alice personal instance instructions MUST NEVER reach Bob',
-                );
-                AssertEqual(
-                    bobResult.InstanceConflictRequestIDs?.length ?? 0,
-                    0,
-                    'D62 isolation: foreign caller must not trigger instance conflict requests',
+                    !bobOffPrompt.includes(aliceSecretInstruction),
+                    'Finding 512 (A40): Flag OFF legacy path MUST block Alice personal instructions from reaching Bob',
                 );
 
-                // 2. Alice running her own instance: Approved Constraint sits first, conflict notice tells agent Constraint wins & to state disagreement, 1 deduplicated owner request, 0 steward requests!
-                const aliceRun1 = await resolver.Resolve({
-                    Question: 'What is our external citation policy?',
-                    ContextUser: alice,
-                    Provider: ctx.Provider,
-                    GraphNames: [graph.Name],
-                    InstanceAgentID: aliceInst.ID,
-                    InstanceAgentName: aliceInst.Name,
-                    InstanceBaseAgentID: BaseAgent.ID,
-                    InstanceOwnerUserID: alice.ID,
-                    InstanceAdditionalInstructions: aliceSecretInstruction,
-                    EmitGapAlerts: false,
+                const aliceOffAgent = new W4I3LoopAgent();
+                const aliceOffRes = await aliceOffAgent.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: alice,
+                    provider: ctx.Provider,
                 });
-                const aliceRun2 = await resolver.Resolve({
-                    Question: 'What is our external citation policy?',
-                    ContextUser: alice,
-                    Provider: ctx.Provider,
-                    GraphNames: [graph.Name],
-                    InstanceAgentID: aliceInst.ID,
-                    InstanceAgentName: aliceInst.Name,
-                    InstanceBaseAgentID: BaseAgent.ID,
-                    InstanceOwnerUserID: alice.ID,
-                    InstanceAdditionalInstructions: aliceSecretInstruction,
-                    EmitGapAlerts: false,
-                });
+                if (aliceOffRes.agentRun?.ID) extraRunIds.push(aliceOffRes.agentRun.ID);
+                Assert(aliceOffRes.success, `Flag-OFF Alice BaseAgent run failed: ${aliceOffRes.agentRun?.ErrorMessage ?? ''}`);
+                const aliceOffPrompt = aliceOffAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
+                Assert(
+                    aliceOffPrompt.includes(aliceSecretInstruction),
+                    'Finding 512 (A40): Flag OFF legacy path must still include Alice personal instructions for Alice',
+                );
 
-                const constraintIdx = aliceRun1.PromptText.indexOf(policy.Name);
-                const instanceIdx = aliceRun1.PromptText.indexOf(aliceSecretInstruction);
-                Assert(constraintIdx >= 0, 'Approved Constraint must appear in resolved prompt');
-                Assert(instanceIdx >= 0, 'Owner instance instructions must appear in owner resolved prompt');
+                // 2. Flag ON (unified CanonContextResolver path) — real BaseAgent as Bob (isolated) and Alice (precedence + conflict + dedup)
+                process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
+                const bobOnAgent = new W4I3LoopAgent();
+                const bobOnRes = await bobOnAgent.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: bob,
+                    provider: ctx.Provider,
+                    canonContextOptions: { graphNames: [graph.Name], emitGapAlerts: false },
+                });
+                if (bobOnRes.agentRun?.ID) extraRunIds.push(bobOnRes.agentRun.ID);
+                Assert(bobOnRes.success, `Flag-ON Bob BaseAgent run failed: ${bobOnRes.agentRun?.ErrorMessage ?? ''}`);
+                const bobOnPrompt = bobOnAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
+                Assert(
+                    !bobOnPrompt.includes(aliceSecretInstruction),
+                    'D62 isolation: Flag ON real agent MUST NEVER leak Alice personal instructions to Bob',
+                );
+
+                const aliceOnAgent1 = new W4I3LoopAgent();
+                const aliceOnRes1 = await aliceOnAgent1.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: alice,
+                    provider: ctx.Provider,
+                    canonContextOptions: { graphNames: [graph.Name], emitGapAlerts: false },
+                });
+                if (aliceOnRes1.agentRun?.ID) extraRunIds.push(aliceOnRes1.agentRun.ID);
+                Assert(aliceOnRes1.success, `Flag-ON Alice BaseAgent run #1 failed: ${aliceOnRes1.agentRun?.ErrorMessage ?? ''}`);
+
+                const aliceOnAgent2 = new W4I3LoopAgent();
+                const aliceOnRes2 = await aliceOnAgent2.Execute({
+                    agent: aliceInstExt,
+                    conversationMessages: [{ role: 'user', content: 'What is our external citation policy?' }],
+                    contextUser: alice,
+                    provider: ctx.Provider,
+                    canonContextOptions: { graphNames: [graph.Name], emitGapAlerts: false },
+                });
+                if (aliceOnRes2.agentRun?.ID) extraRunIds.push(aliceOnRes2.agentRun.ID);
+                Assert(aliceOnRes2.success, `Flag-ON Alice BaseAgent run #2 failed: ${aliceOnRes2.agentRun?.ErrorMessage ?? ''}`);
+
+                const alicePrompt1 = aliceOnAgent1.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
+                const constraintIdx = alicePrompt1.indexOf(policy.Name);
+                const instanceIdx = alicePrompt1.indexOf(aliceSecretInstruction);
+                Assert(constraintIdx >= 0, 'Approved Constraint must appear in real agent prompt');
+                Assert(instanceIdx >= 0, 'Owner instance instructions must appear in owner real agent prompt');
                 Assert(constraintIdx < instanceIdx, 'D62 precedence: Approved Constraints must sit above instance instructions');
                 Assert(
-                    aliceRun1.PromptText.includes('MUST follow the Approved Constraint') &&
-                        aliceRun1.PromptText.includes('disagree'),
-                    'D62 runtime: prompt must direct agent to follow Approved Constraint and state the two disagree',
+                    alicePrompt1.includes('MUST follow the Approved Constraint') && alicePrompt1.includes('disagree'),
+                    'D62 runtime: real agent prompt must direct agent to follow Approved Constraint and state the two disagree',
                 );
-                AssertEqual(aliceRun1.InstanceConflictRequestIDs?.length ?? 0, 1, 'Expected 1 owner conflict request ID');
-                AssertEqual(aliceRun2.InstanceConflictRequestIDs?.length ?? 0, 1, 'Second run must deduplicate to same owner request');
-                const ownerReqID = aliceRun1.InstanceConflictRequestIDs![0];
+
+                const ownerReqs = await rv.RunView<MJAIAgentRequestEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Requests',
+                        ExtraFilter: `[RequestTypeID] = '${CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID}' AND [RequestForUserID] = '${EscapeSQLString(alice.ID)}'`,
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    ctx.User,
+                );
+                Assert(ownerReqs.Success, `Failed querying owner conflict requests: ${ownerReqs.ErrorMessage}`);
+                AssertEqual(ownerReqs.Results.length, 1, 'Two real agent runs must deduplicate to exactly 1 owner conflict request');
+                const ownerReqID = ownerReqs.Results[0].ID;
                 requestIDsToClean.push(ownerReqID);
-                Assert(
-                    UUIDsEqual(ownerReqID, aliceRun2.InstanceConflictRequestIDs![0]),
-                    'Deduplicated runtime conflict request ID must match across runs',
-                );
 
                 // Verify 0 steward dispute requests before owner disputes
                 const disputesBefore = await rv.RunView<MJAIAgentRequestEntity>(
@@ -662,7 +759,25 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 );
                 AssertEqual(runsAfter.Results.length, runsBefore.Results.length, 'D62 dispute escalation must spawn 0 Canon Reviewer agent runs');
             } finally {
+                if (prevHostFlag === undefined) {
+                    delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                } else {
+                    process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = prevHostFlag;
+                }
                 CanonGraphEngine.RegisterSemanticSearchProvider(prevProvider);
+                for (const rid of extraRunIds) {
+                    try {
+                        const ci = await rv.RunView<MJAIAgentContextItemEntity>(
+                            { EntityName: 'MJ: AI Agent Context Items', ExtraFilter: `AgentRunID = '${EscapeSQLString(rid)}'`, ResultType: 'entity_object' },
+                            ctx.User,
+                        );
+                        for (const item of ci.Results ?? []) await item.Delete();
+                        const runEnt = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
+                        if (await runEnt.Load(rid)) await runEnt.Delete();
+                    } catch {
+                        // Best-effort run cleanup
+                    }
+                }
                 await cleanupRequestsBySQL(ctx, requestIDsToClean);
                 await cleanupEntities(ctx, created, createdUserIDs);
             }

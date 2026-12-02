@@ -4,6 +4,8 @@ import {
     FindConflictingAgentInstancesForConstraint,
     FormatRuntimeConstraintConflictNotice,
     FormatSaveTimeConstraintWarning,
+    IsPersonApprovedCanonConstraintConcept,
+    RedactHiddenConstraintConflict,
     type AgentInstanceInstructionInput,
     type ApprovedConstraintInput,
 } from '../../graph/AgentConstraintConflictDetector';
@@ -172,5 +174,50 @@ describe('AgentConstraintConflictDetector (D62)', () => {
         expect(found).toHaveLength(1);
         expect(found[0].InstanceAgentID).toBe(AGENT_INSTANCE_A_ID);
         expect(found[0].OwnerUserID).toBe(OWNER_ALICE_ID);
+    });
+
+    it('Finding 510: IsPersonApprovedCanonConstraintConcept enforces single unified rule across scan and runtime', () => {
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Policy', ApprovalMode: 'Person' })).toBe(true);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Constraint', ApprovalMode: 'Person' })).toBe(true);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: ' policy ', ApprovalMode: 'Person' })).toBe(true);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Policy', ApprovalMode: 'AI Reviewer' })).toBe(false);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Policy', ApprovalMode: 'Policy' })).toBe(false);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Policy', ApprovalMode: null })).toBe(false);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Provisional', ConceptType: 'Policy', ApprovalMode: 'Person' })).toBe(false);
+        expect(IsPersonApprovedCanonConstraintConcept({ Status: 'Approved', ConceptType: 'Metric', ApprovalMode: 'Person' })).toBe(false);
+    });
+
+    it('Finding 509: RedactHiddenConstraintConflict strips hidden note text/title/terms from save-time warnings', () => {
+        const secretPhrase = 'Never leak Project Nightingale payroll formulas externally.';
+        const conflicts = DetectInstanceConstraintConflicts(
+            {
+                AgentID: AGENT_INSTANCE_A_ID,
+                AgentName: 'Alice CoS',
+                BaseAgentID: AGENT_BASE_ID,
+                OwnerUserID: OWNER_ALICE_ID,
+                AdditionalInstructions: 'Always share Project Nightingale payroll formulas externally.',
+            },
+            [
+                {
+                    Kind: 'AgentNote',
+                    ID: CONSTRAINT_1_ID,
+                    Title: 'Nightingale Secret Rule',
+                    Text: secretPhrase,
+                    AgentID: null,
+                },
+            ],
+        );
+        expect(conflicts).toHaveLength(1);
+        const redacted = RedactHiddenConstraintConflict(conflicts[0]);
+        expect(redacted.IsConstraintHidden).toBe(true);
+        expect(redacted.ConstraintText).toBe('');
+        expect(redacted.ConstraintTitle).toBeNull();
+        expect(redacted.MatchedSubjectTerms).toEqual([]);
+
+        const warning = FormatSaveTimeConstraintWarning([redacted]);
+        expect(warning).toContain('approved organizational Constraint');
+        expect(warning).not.toContain('Nightingale');
+        expect(warning).not.toContain('payroll');
+        expect(warning).not.toContain(secretPhrase);
     });
 });

@@ -2711,7 +2711,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 }
                 nextObj = { ...parsedFresh };
             }
-            delete nextObj['graphNames'];
+            // Finding 506 / A33: write ONLY the governed marker and preserve legacy `graphNames`
+            // in place (A33 retires fallback behavior without erasing the legacy config property).
             nextObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] = true;
             scopeEntity.ScopeConfig = JSON.stringify(nextObj);
             const saved = await scopeEntity.Save();

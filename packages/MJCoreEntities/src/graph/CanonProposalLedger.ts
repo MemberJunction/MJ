@@ -30,9 +30,11 @@ import {
 import {
     ComputeContentHashAsync,
     EscapeSQLString,
+    GetGlobalObjectStore,
     NormalizeUUID,
     UUIDsEqual,
 } from '@memberjunction/global';
+import { GraphEngine } from './GraphEngine';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
@@ -104,6 +106,75 @@ export const GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION = 'Canon.LearningCy
  * human-task provider answers a Canon review request (Finding 463; replaces exported boolean bypass).
  */
 export const GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.HumanTaskProviderAnswer';
+
+/**
+ * Private, unexported scope key & global-store nonce registry recording the exact `ApprovalRequestID`
+ * created by `RecordCanonProposal` / `CreateProposalReviewRequest` inside the active transaction scope
+ * (Finding 501). Runs on `ServerOperationScopeManager` (Node `AsyncLocalStorage`-backed, browser-safe)
+ * so concurrent transactions stay isolated and callers cannot forge a bind scope for an unrelated request.
+ */
+const LEDGER_CREATED_APPROVAL_REQUEST_SCOPE_KEY = '__MJ_INTERNAL_CANON_LEDGER_CREATED_APPROVAL_REQUEST__';
+const GLOBAL_KEY_LEDGER_CREATED_REQUEST_NONCES = '___MJ_CANON_LEDGER_CREATED_REQUEST_NONCES___';
+let ledgerNonceCounter = 0;
+
+function getLedgerCreatedRequestMap(): Map<string, string> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_LEDGER_CREATED_REQUEST_NONCES];
+        if (existing instanceof Map) {
+            return existing as Map<string, string>;
+        }
+        const created = new Map<string, string>();
+        store[GLOBAL_KEY_LEDGER_CREATED_REQUEST_NONCES] = created;
+        return created;
+    }
+    return new Map<string, string>();
+}
+
+async function runWithLedgerCreatedApprovalRequestScope<T>(
+    requestID: string,
+    userId: string,
+    fn: () => Promise<T>,
+): Promise<T> {
+    const nonce = `canon-req-${++ledgerNonceCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const registry = getLedgerCreatedRequestMap();
+    registry.set(nonce, requestID);
+    try {
+        return await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: LEDGER_CREATED_APPROVAL_REQUEST_SCOPE_KEY,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId,
+                operationToken: nonce,
+            },
+            fn,
+        );
+    } finally {
+        registry.delete(nonce);
+    }
+}
+
+/**
+ * Returns the `ApprovalRequestID` recorded by the Canon proposal ledger in the active
+ * async transaction scope, or `null` when no ledger-created request is bound in this scope
+ * (Finding 501). Read-only: only `RecordCanonProposal` and `CreateProposalReviewRequest`
+ * may establish this scope.
+ */
+export function GetActiveLedgerCreatedApprovalRequestID(): string | null {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [LEDGER_CREATED_APPROVAL_REQUEST_SCOPE_KEY],
+        PROPOSAL_LEDGER_ENTITY,
+    );
+    const nonce = frame?.operationToken;
+    if (!nonce) {
+        return null;
+    }
+    return getLedgerCreatedRequestMap().get(nonce) ?? null;
+}
+
+const RETRACTED_CONCEPT_STATUSES: ReadonlySet<MJGraphConceptEntity['Status']> = new Set(['Deprecated', 'Rejected']);
+const RETRACTED_EDGE_STATUSES: ReadonlySet<MJGraphEdgeEntity['Status']> = new Set(['Rejected']);
 
 const NON_WAKING_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME.toLowerCase(),
@@ -551,18 +622,20 @@ export async function RecordCanonProposal(
         proposal.AppliedEntityID = input.AppliedEntityID ?? null;
         proposal.AppliedRecordID = input.AppliedRecordID ?? null;
 
-        // Finding 448: stamping ApprovalRequestID on create requires the server-only bind scope
-        // carrying the exact request ID created in this transaction.
+        // Findings 448 & 501: stamping ApprovalRequestID on create requires BOTH the server-only bind scope
+        // AND the private ledger-created-request scope carrying the exact request ID created in this tx.
         const saved = approvalRequestID
-            ? await ServerOperationScopeManager.Instance.RunWithAuthority(
-                  {
-                      operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
-                      source: 'ServerEngine',
-                      allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                      userId: contextUser.ID,
-                      operationToken: approvalRequestID,
-                  },
-                  () => proposal.Save(),
+            ? await runWithLedgerCreatedApprovalRequestScope(approvalRequestID, contextUser.ID, () =>
+                  ServerOperationScopeManager.Instance.RunWithAuthority(
+                      {
+                          operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                          source: 'ServerEngine',
+                          allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                          userId: contextUser.ID,
+                          operationToken: approvalRequestID,
+                      },
+                      () => proposal.Save(),
+                  ),
               )
             : await proposal.Save();
         if (!saved) {
@@ -658,16 +731,18 @@ export async function CreateProposalReviewRequest(
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
         const request = await createNonWakingProposalReviewRequest(options, contextUser, provider);
         proposal.ApprovalRequestID = request.ID;
-        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                userId: contextUser.ID,
-                targetRecordId: proposal.ID,
-                operationToken: request.ID,
-            },
-            () => proposal.Save(),
+        const saved = await runWithLedgerCreatedApprovalRequestScope(request.ID, contextUser.ID, () =>
+            ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                    userId: contextUser.ID,
+                    targetRecordId: proposal.ID,
+                    operationToken: request.ID,
+                },
+                () => proposal.Save(),
+            ),
         );
         if (!saved) {
             const msg = `CreateProposalReviewRequest failed linking request '${request.ID}' to proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`;
@@ -807,44 +882,118 @@ async function resolveProposalTargetGraphID(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<string | null> {
-    if (input.GraphID && input.GraphID.trim().length > 0) {
-        return input.GraphID.trim();
-    }
-    if (
+    const callerGraphID = input.GraphID?.trim() || null;
+    const scopeGraphID =
         graphsEntityID &&
         input.PrimaryScopeEntityID &&
         input.PrimaryScopeRecordID &&
         UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID) &&
         input.PrimaryScopeRecordID.trim().length > 0
-    ) {
-        return input.PrimaryScopeRecordID.trim();
-    }
-    const payloadGraphId =
+            ? input.PrimaryScopeRecordID.trim()
+            : null;
+    const payloadGraphID =
         (typeof input.ProposedPayload.graphId === 'string' && input.ProposedPayload.graphId.trim().length > 0
             ? input.ProposedPayload.graphId.trim()
             : null) ??
         (typeof input.ProposedPayload.graphID === 'string' && input.ProposedPayload.graphID.trim().length > 0
             ? input.ProposedPayload.graphID.trim()
             : null);
-    if (payloadGraphId) {
-        return payloadGraphId;
-    }
-    if (typeof provider.GetEntityObject === 'function') {
+
+    // Finding 500: ALWAYS load the target concept or edge FIRST so its real GraphID is authoritative,
+    // treat retracted concepts/edges as gone, and refuse whenever caller GraphID, PrimaryScope*, or
+    // ProposedPayload.graphId disagrees.
+    const hasTargetConcept = Boolean(input.AppliedGraphConceptID && input.AppliedGraphConceptID.trim().length > 0);
+    const hasTargetEdge = Boolean(input.AppliedGraphEdgeID && input.AppliedGraphEdgeID.trim().length > 0);
+
+    if (hasTargetConcept || hasTargetEdge) {
+        if (typeof provider.GetEntityObject !== 'function') {
+            throw new Error(
+                'RecordCanonProposal cannot verify target concept/edge GraphID without provider.GetEntityObject.',
+            );
+        }
         const readUser = (await resolveSystemUser(provider)) ?? contextUser;
-        if (input.AppliedGraphConceptID) {
+        let conceptGraphID: string | null = null;
+        let edgeGraphID: string | null = null;
+
+        if (hasTargetConcept) {
+            const conceptID = input.AppliedGraphConceptID!.trim();
             const concept = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', readUser);
-            if (await concept.InnerLoad(CompositeKey.FromID(input.AppliedGraphConceptID))) { // first-pk-ok: single PK ID
-                return concept.GraphID ?? null;
+            const loaded = await concept.InnerLoad(CompositeKey.FromID(conceptID)); // first-pk-ok: single PK ID
+            if (!loaded || !concept.GraphID || (concept.Status != null && RETRACTED_CONCEPT_STATUSES.has(concept.Status))) {
+                throw new Error(
+                    `RecordCanonProposal refused: target concept '${conceptID}' could not be loaded, is unscoped, or is retracted.`,
+                );
             }
+            conceptGraphID = concept.GraphID;
         }
-        if (input.AppliedGraphEdgeID) {
+        if (hasTargetEdge) {
+            const edgeID = input.AppliedGraphEdgeID!.trim();
             const edge = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', readUser);
-            if (await edge.InnerLoad(CompositeKey.FromID(input.AppliedGraphEdgeID))) { // first-pk-ok: single PK ID
-                return edge.GraphID ?? null;
+            const loaded = await edge.InnerLoad(CompositeKey.FromID(edgeID)); // first-pk-ok: single PK ID
+            if (!loaded || !edge.GraphID || (edge.Status != null && RETRACTED_EDGE_STATUSES.has(edge.Status))) {
+                throw new Error(
+                    `RecordCanonProposal refused: target edge '${edgeID}' could not be loaded, is unscoped, or is retracted.`,
+                );
             }
+            edgeGraphID = edge.GraphID;
+        }
+        if (conceptGraphID && edgeGraphID && !UUIDsEqual(conceptGraphID, edgeGraphID)) {
+            throw new Error(
+                `RecordCanonProposal refused: target concept graph '${conceptGraphID}' conflicts with target edge graph '${edgeGraphID}'.`,
+            );
+        }
+        const authoritativeGraphID = conceptGraphID ?? edgeGraphID;
+        if (!authoritativeGraphID) {
+            throw new Error('RecordCanonProposal refused: target concept/edge has no authoritative GraphID.');
+        }
+
+        if (
+            graphsEntityID &&
+            input.PrimaryScopeEntityID &&
+            !UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID)
+        ) {
+            throw new Error(
+                `RecordCanonProposal refused: PrimaryScopeEntityID '${input.PrimaryScopeEntityID}' must target MJ: Graphs when referencing a graph concept or edge.`,
+            );
+        }
+        if (callerGraphID && !UUIDsEqual(callerGraphID, authoritativeGraphID)) {
+            throw new Error(
+                `RecordCanonProposal refused: caller GraphID '${callerGraphID}' does not match target record's authoritative graph '${authoritativeGraphID}'.`,
+            );
+        }
+        if (scopeGraphID && !UUIDsEqual(scopeGraphID, authoritativeGraphID)) {
+            throw new Error(
+                `RecordCanonProposal refused: PrimaryScopeRecordID '${scopeGraphID}' does not match target record's authoritative graph '${authoritativeGraphID}'.`,
+            );
+        }
+        if (payloadGraphID && !UUIDsEqual(payloadGraphID, authoritativeGraphID)) {
+            throw new Error(
+                `RecordCanonProposal refused: ProposedPayload graphId '${payloadGraphID}' does not match target record's authoritative graph '${authoritativeGraphID}'.`,
+            );
+        }
+        return authoritativeGraphID;
+    }
+
+    // No target concept/edge row yet (e.g. brand-new concept proposal): all caller-supplied graph IDs
+    // must agree, and the proposer MUST hold Use permission on that graph (Finding 500).
+    const supplied = [callerGraphID, scopeGraphID, payloadGraphID].filter((g): g is string => Boolean(g));
+    for (let i = 1; i < supplied.length; i++) {
+        if (!UUIDsEqual(supplied[0], supplied[i])) {
+            throw new Error(
+                `RecordCanonProposal refused: conflicting graph IDs supplied ('${supplied[0]}' vs '${supplied[i]}').`,
+            );
         }
     }
-    return null;
+    const candidateGraphID = supplied[0] ?? null;
+    if (candidateGraphID) {
+        const canUse = await GraphEngine.Instance.CanUserUseGraph(contextUser, candidateGraphID, provider);
+        if (!canUse) {
+            throw new Error(
+                `RecordCanonProposal refused: user '${contextUser.Name || contextUser.ID}' lacks Use permission on graph '${candidateGraphID}'.`,
+            );
+        }
+    }
+    return candidateGraphID;
 }
 
 async function cancelOpenProposalReviewRequest(

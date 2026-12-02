@@ -2590,22 +2590,35 @@ export class MJAIAgentEntityServer extends MJAIAgentEntityExtended {
                     hops++;
                 }
             }
-            const conflicts = await EvaluateSaveTimeInstanceConstraintConflicts(
-                {
-                    AgentID: this.ID ?? '',
-                    AgentName: this.Name ?? '',
-                    BaseAgentID: this.BaseAgentID,
-                    OwnerUserID: this.OwnerUserID ?? user?.ID ?? null,
-                    AdditionalInstructions: this.AdditionalInstructions,
-                },
-                ancestorIds,
-                user,
-                this.ProviderToUse,
-            );
-            if (conflicts.length > 0) {
+            try {
+                const conflicts = await EvaluateSaveTimeInstanceConstraintConflicts(
+                    {
+                        AgentID: this.ID ?? '',
+                        AgentName: this.Name ?? '',
+                        BaseAgentID: this.BaseAgentID,
+                        OwnerUserID: this.OwnerUserID ?? user?.ID ?? null,
+                        AdditionalInstructions: this.AdditionalInstructions,
+                    },
+                    ancestorIds,
+                    user,
+                    this.ProviderToUse,
+                );
+                if (conflicts.length > 0) {
+                    const warn = new ValidationErrorInfo(
+                        'AdditionalInstructions',
+                        FormatSaveTimeConstraintWarning(conflicts),
+                        this.AdditionalInstructions,
+                        ValidationErrorType.Warning,
+                    );
+                    result.Errors.push(warn);
+                    this._pendingD62SaveWarnings.push(warn);
+                }
+            } catch (conflictErr: unknown) {
+                // Finding 511: save still succeeds, with an explicit warning that the conflict check could not run.
+                const detail = conflictErr instanceof Error ? conflictErr.message : String(conflictErr);
                 const warn = new ValidationErrorInfo(
                     'AdditionalInstructions',
-                    FormatSaveTimeConstraintWarning(conflicts),
+                    `Saved as requested, but the approved Constraint conflict check could not run (${detail}).`,
                     this.AdditionalInstructions,
                     ValidationErrorType.Warning,
                 );

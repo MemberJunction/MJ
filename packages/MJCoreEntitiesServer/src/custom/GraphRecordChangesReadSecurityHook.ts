@@ -19,7 +19,7 @@ import {
     type RecordChangeQueryRowFilterResult,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphEngine,
     GraphPermissionProvider,
@@ -33,6 +33,7 @@ import {
 } from './ArtifactSecurityHookHelpers';
 import { IsProtectedHookExemptUser } from './ProtectedEntityReadHookHelper';
 import {
+    BuildRecordChangeEntityFieldNamesSet,
     ExtractConceptEndpointsFromEdgeChangePayloads,
     ExtractGraphIdsFromRecordChangePayloads,
     ExtractParentIdsFromConceptChangePayloads,
@@ -42,6 +43,7 @@ import {
     REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
     RedactRecordChangeRowByAllowList,
     SanitizeGraphRecordChangeQueryRow,
+    SanitizeNonGraphRecordChangeQueryRow,
     StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
 
@@ -785,17 +787,29 @@ function extractNonEmptyRowId(row: Record<string, unknown>): string | null {
 }
 
 /**
- * Saved-query row filter for `MJ: Record Changes` (Findings 428, 442 & 469 / A39):
- * - Step 1: Every row MUST carry a non-empty Record Changes `ID`. If ANY row lacks `ID`
- *   (including aggregate queries returning no `ID`), refuses the query.
- * - Step 2: Re-reads those unique `ID`s from `MJ: Record Changes` in ONE batched `RunView` as
- *   `contextUser` (never system user, never marked internal) so the standard `PostRunView` hook
- *   enforces graph visibility, redaction, and parent-stripping. Drops any row whose `ID` does not
- *   come back from that re-read.
- * - Step 3: For every row whose re-read `EntityID` is a graph-scoped entity, projects ONLY
- *   allow-listed columns taken from the authoritative re-read row and sets every other projected
- *   column (e.g. `JSON_VALUE(FullRecordJSON, '$.Parent') AS P`) to `null`. Non-graph entity rows
- *   pass through unchanged.
+ * Maximum number of unique `MJ: Record Changes` IDs included in a single authoritative
+ * `RunView` re-read chunk during saved-query row filtering (Finding 498 / A39).
+ *
+ * Rationale: keeping each SQL `IN (...)` clause at or below 500 GUID literals (~20 KB) avoids
+ * SQL Server / PostgreSQL statement-size and query-plan compilation cliffs while bounding
+ * round-trips (at most 10 chunks for the 5,000-row query ceiling).
+ */
+export const RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE = 500;
+
+/**
+ * Saved-query row filter for `MJ: Record Changes` (Findings 428, 442, 469 & 498 / A39):
+ * - Step 1: Every row MUST carry a valid UUID Record Changes `ID` (`IsValidUUID`). If ANY row
+ *   lacks `ID` or carries a non-UUID `ID` (including aggregates), refuses the query before any re-read.
+ * - Step 2: Re-reads those unique `ID`s from `MJ: Record Changes` in chunked `RunView` calls
+ *   ({@link RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE} IDs per chunk) as `contextUser` (never system
+ *   user, never marked internal) so `PostRunView` enforces graph visibility, redaction, and
+ *   parent-stripping. Drops any row whose `ID` does not come back from that re-read.
+ * - Step 3: Rebuilds EVERY surviving row from its authoritative re-read row (NEVER pushes raw
+ *   `rows[idx]`):
+ *   - Graph-scoped entity rows keep the stricter allow-list from `rereadRow` and null all other columns.
+ *   - Non-graph entity rows take values from `rereadRow` for columns matching an `MJ: Record Changes`
+ *     entity field and null every other projected/aliased/computed column (blocking spoofed-ID and
+ *     self-join payload smuggling).
  */
 export async function EvaluateGraphRecordChangeQueryRows(
     rows: readonly Record<string, unknown>[],
@@ -819,12 +833,12 @@ export async function EvaluateGraphRecordChangeQueryRows(
     const seenLowerIds = new Set<string>();
     for (const row of rows) {
         const id = row != null && typeof row === 'object' ? extractNonEmptyRowId(row) : null;
-        if (!id) {
+        if (!id || !IsValidUUID(id)) {
             return {
                 Allowed: false,
                 Rows: [],
                 RefusalReason:
-                    'Saved queries over MJ: Record Changes for non-Owner callers require a non-empty ID column on every row and do not permit aggregates.',
+                    'Saved queries over MJ: Record Changes for non-Owner callers require a valid UUID ID column on every row and do not permit aggregates.',
             };
         }
         rowIds.push(id);
@@ -836,37 +850,40 @@ export async function EvaluateGraphRecordChangeQueryRows(
     }
 
     try {
-        const rereadParams: RunViewParams = {
-            EntityName: RECORD_CHANGES_ENTITY_NAME,
-            ExtraFilter: `[ID] IN (${uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        };
-        const rereadRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
-            rereadParams,
-            contextUser,
-        );
-        if (!rereadRes.Success || !Array.isArray(rereadRes.Results)) {
-            const detail = rereadRes.ErrorMessage || 'unknown error';
-            LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunView re-read failed; failing closed: ${detail}`);
-            return {
-                Allowed: false,
-                Rows: [],
-                RefusalReason: `Failed to verify MJ: Record Changes row visibility: ${detail}`,
-            };
-        }
-
         const rereadById = new Map<string, Record<string, unknown>>();
-        for (const rec of rereadRes.Results) {
-            if (!rec || typeof rec !== 'object') {
-                continue;
+        const rv = RunView.FromMetadataProvider(provider);
+        for (let offset = 0; offset < uniqueIds.length; offset += RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE) {
+            const chunk = uniqueIds.slice(offset, offset + RECORD_CHANGE_QUERY_REREAD_CHUNK_SIZE);
+            const rereadParams: RunViewParams = {
+                EntityName: RECORD_CHANGES_ENTITY_NAME,
+                ExtraFilter: `[ID] IN (${chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            };
+            const rereadRes = await rv.RunView<Record<string, unknown>>(rereadParams, contextUser);
+            if (!rereadRes.Success || !Array.isArray(rereadRes.Results)) {
+                const detail = rereadRes.ErrorMessage || 'unknown error';
+                LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunView re-read failed; failing closed: ${detail}`);
+                return {
+                    Allowed: false,
+                    Rows: [],
+                    RefusalReason: `Failed to verify MJ: Record Changes row visibility: ${detail}`,
+                };
             }
-            const id = extractNonEmptyRowId(rec);
-            if (id) {
-                rereadById.set(id.toLowerCase(), rec);
+            for (const rec of rereadRes.Results) {
+                if (!rec || typeof rec !== 'object') {
+                    continue;
+                }
+                const id = extractNonEmptyRowId(rec);
+                if (id) {
+                    rereadById.set(id.toLowerCase(), rec);
+                }
             }
         }
 
+        const recordChangeFieldsLower = BuildRecordChangeEntityFieldNamesSet(
+            provider.EntityByName(RECORD_CHANGES_ENTITY_NAME),
+        );
         const filtered: Record<string, unknown>[] = [];
         for (let idx = 0; idx < rows.length; idx++) {
             const rereadRow = rereadById.get(rowIds[idx].toLowerCase());
@@ -881,7 +898,7 @@ export async function EvaluateGraphRecordChangeQueryRows(
             if (index.ByEntityId.Has(rereadEntityId)) {
                 filtered.push(SanitizeGraphRecordChangeQueryRow(rows[idx], rereadRow));
             } else {
-                filtered.push(rows[idx]);
+                filtered.push(SanitizeNonGraphRecordChangeQueryRow(rows[idx], rereadRow, recordChangeFieldsLower));
             }
         }
         return { Allowed: true, Rows: filtered };

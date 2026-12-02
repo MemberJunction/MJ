@@ -67,7 +67,7 @@ export interface PipelineExecutorOptions {
      * hands them to the expansion service, which admits a node only when every one of them may see it.
      */
     audienceReaders?: readonly UserInfo[];
-    /** Feature flag opting `graphExpand` stages into `CanonContextResolver` (default `false`). */
+    /** Optional opt-out (`false`) disabling `CanonContextResolver` for `graphExpand` stages (cannot force ON when host flag is OFF). */
     useCanonContextResolver?: boolean;
 }
 
@@ -351,19 +351,22 @@ export class PipelineExecutor {
         const seedInput = this.extractSeedInput(cfg.seedSource, current, scope);
         const effectiveUser = this.contextUser;
 
-        const explicitCanonOverride = cfg.useCanonContextResolver ?? this.useCanonContextResolver;
+        // Findings 504 & 513: stage/executor `useCanonContextResolver` may ONLY opt OUT (`false`),
+        // never force CanonContextResolver ON when the single host flag is OFF.
+        const explicitlyOptedOut = cfg.useCanonContextResolver === false || this.useCanonContextResolver === false;
         const canonConfig = effectiveUser ? await ResolveCanonContextConfig(effectiveUser, this.provider) : null;
-        const useCanonResolver = effectiveUser
-            ? await IsCanonContextResolverEnabled(effectiveUser, this.provider, explicitCanonOverride)
-            : false;
-        if (useCanonResolver && effectiveUser) {
+        const useCanonResolver =
+            effectiveUser && !explicitlyOptedOut
+                ? await IsCanonContextResolverEnabled(effectiveUser, this.provider)
+                : false;
+        if (useCanonResolver && effectiveUser && canonConfig) {
             return await this.runGraphExpandViaCanonContextResolver(
                 cfg,
                 seedInput,
                 current,
                 scope,
                 effectiveUser,
-                canonConfig!.PipelineDefaultMaxNodes,
+                canonConfig.PipelineDefaultMaxNodes,
             );
         }
 

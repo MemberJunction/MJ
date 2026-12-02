@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
 
 vi.mock('sql-formatter', () => ({
@@ -441,7 +442,14 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
                 { ID: 'f-rc2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
                 { ID: 'f-rc3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
             ],
-            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
         });
         provider.SeedEntities([...provider.Entities, rcEntity]);
 
@@ -484,7 +492,14 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
                 { ID: 'f-rc443-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
                 { ID: 'f-rc443-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
             ],
-            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
         });
         provider.SeedEntities([...provider.Entities, rcEntity]);
 
@@ -595,7 +610,14 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
                 { ID: 'f-rc471-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
                 { ID: 'f-rc471-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
             ],
-            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
         });
         provider.SeedEntities([...provider.Entities, rcEntity]);
 
@@ -642,6 +664,84 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
             expect(executedSqls.some((s) => /COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(s))).toBe(false);
         } finally {
             RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
+
+    it('Finding 506 (D38): bounds non-exempt vwRecordChanges full-memory loads by fetching limit+1 rows and refuses (never truncates) when exceeded', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DC';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc506-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc506-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc506-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: [...rows],
+        }));
+
+        const prevLimit = process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+        process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV] = '3';
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            const fourRows = [
+                { ID: '00000000-0000-4000-8000-000000000501', EntityID: USERS_ID, RecordID: 'rec-u-1' },
+                { ID: '00000000-0000-4000-8000-000000000502', EntityID: USERS_ID, RecordID: 'rec-u-2' },
+                { ID: '00000000-0000-4000-8000-000000000503', EntityID: USERS_ID, RecordID: 'rec-u-3' },
+                { ID: '00000000-0000-4000-8000-000000000504', EntityID: USERS_ID, RecordID: 'rec-u-4' },
+            ];
+            const executedSqls: string[] = [];
+            const execSpy = vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                executedSqls.push(executedSql);
+                return fourRows as never;
+            });
+
+            // 1. Non-exempt user returning limit + 1 (4 > 3) rows -> REFUSED (never truncated!), SQL wrapped with TOP 4!
+            const refused = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(refused.Success).toBe(false);
+            expect(refused.Results).toEqual([]);
+            expect(refused.ErrorMessage).toMatch(/maximum of 3 rows/i);
+            expect(executedSqls.some((s) => /\bTOP\s+4\b/i.test(s))).toBe(true);
+
+            // 2. Non-exempt user returning exactly limit (3 <= 3) rows -> ALLOWED!
+            execSpy.mockResolvedValue(fourRows.slice(0, 3) as never);
+            const atLimit = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(atLimit.Success).toBe(true);
+            expect(atLimit.RowCount).toBe(2);
+            expect(atLimit.TotalRowCount).toBe(3);
+
+            // 3. Owner is exempt from the filtered Record Changes ceiling and executes normally
+            execSpy.mockResolvedValue(fourRows as never);
+            const ownerAllowed = await provider.Run({ QueryID: 'q-1' }, ownerUser);
+            expect(ownerAllowed.Success).toBe(true);
+            expect(ownerAllowed.RowCount).toBe(4);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+            if (prevLimit === undefined) {
+                delete process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+            } else {
+                process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV] = prevLimit;
+            }
         }
     });
 });

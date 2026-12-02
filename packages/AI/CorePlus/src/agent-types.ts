@@ -2251,10 +2251,10 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
 
     /**
-     * Optional per-run override for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / U5).
-     * When omitted (`undefined`), the single host setting `canon.contextResolver.enabled`
-     * (Knowledge Hub application setting or `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**)
-     * governs whether `CanonContextResolver` is active across all routes.
+     * Optional per-run opt-out for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / Findings 485 & 504).
+     * May ONLY turn the resolver OFF (`false`); setting `true` or omitting it defers to the single
+     * host setting `canon.contextResolver.enabled` (Knowledge Hub application setting or
+     * `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**).
      */
     useCanonContextResolver?: boolean;
 

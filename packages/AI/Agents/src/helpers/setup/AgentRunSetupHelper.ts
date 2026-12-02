@@ -482,15 +482,18 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             const memoryStagedMessages: ChatMessage[] = [];
             const ragStagedMessages: ChatMessage[] = [];
             const discoveryStagedMessages: ChatMessage[] = [];
-            // Finding 485: read the single host flag (default OFF) unless explicitly overridden in code params.
+            // Findings 485 & 504: read the single host flag (default OFF); `params.useCanonContextResolver`
+            // may ONLY opt OUT (`false`), never force the resolver ON when the host flag is OFF.
             // Finding 495 note: when CanonContextResolver is enabled, it replaces the legacy Phase-2
             // InjectContextMemory, InjectPreExecutionRAG, and InjectAgentPersonaAndInstructions paths;
             // subclass overrides of those three hooks are intentionally bypassed in unified Canon mode.
-            const useCanonResolver = await IsCanonContextResolverEnabled(
-                params.contextUser,
-                params.provider ?? ctx.ActiveProvider,
-                params.useCanonContextResolver
-            );
+            const useCanonResolver =
+                params.useCanonContextResolver === false
+                    ? false
+                    : await IsCanonContextResolverEnabled(
+                          params.contextUser,
+                          params.provider ?? ctx.ActiveProvider
+                      );
 
             const [config, , , , , stoppedRunContinuation, , openConsults] = await Promise.all([
                 ctx.Hooks.LoadAgentConfiguration(params.agent),

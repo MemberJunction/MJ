@@ -6954,6 +6954,53 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
 
+    /**
+     * Maximum number of rows loaded into memory when executing a saved query over `MJ: Record Changes`
+     * for a non-Owner, non-system caller (Finding 506 / D38).
+     *
+     * Rationale: non-exempt `MJ: Record Changes` saved queries bypass SQL-level paging so every row
+     * can be authoritatively re-read and filtered without leaking hidden-row counts across pages
+     * (Finding 471). Bounding the load at 5,000 rows (`limit + 1` fetched) prevents unbounded memory
+     * growth and oversized re-read batches while accommodating typical audit-history queries. Queries
+     * exceeding the ceiling are REFUSED rather than truncated (D38).
+     *
+     * Overridable via `MJ_RECORD_CHANGES_QUERY_MAX_ROWS` (positive integer).
+     */
+    public static readonly RECORD_CHANGES_QUERY_MAX_ROWS = 5000;
+    public static readonly RECORD_CHANGES_QUERY_MAX_ROWS_ENV = 'MJ_RECORD_CHANGES_QUERY_MAX_ROWS';
+
+    public static ResolveRecordChangesQueryMaxRows(): number {
+        const raw = process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+            const parsed = Number.parseInt(raw.trim(), 10);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return parsed;
+            }
+            LogError(
+                `GenericDatabaseProvider: invalid ${GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV} value '${raw}'; falling back to default ${GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS}.`,
+            );
+        }
+        return GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS;
+    }
+
+    private enforceRecordChangesRowCeiling(
+        rows: readonly Record<string, unknown>[],
+        maxRows: number,
+        requestedLabel: string,
+        query: MJQueryEntityExtended,
+        contextUser?: UserInfo,
+    ): void {
+        if (rows.length > maxRows) {
+            const user = contextUser || this.CurrentUser;
+            if (user) {
+                this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Record Changes'] });
+            }
+            throw new Error(
+                `Query '${requestedLabel}' exceeds the maximum of ${maxRows} rows permitted for filtered MJ: Record Changes queries. Narrow the query filters and try again.`,
+            );
+        }
+    }
+
     private isRunQueryRestrictedProtectedEntity(entityName: string): boolean {
         return (
             this.IsPostRunViewProtectedEntity(entityName) &&
@@ -8180,8 +8227,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         rows = this.filterQueryRows(rows, columnFilter);
                         matTotalRowCount = countResult?.[0]?.TotalRowCount != null ? Number(countResult[0].TotalRowCount) : rows.length;
                     } else {
-                        const timing = await this.executeQueryWithTiming(materializedSQL, contextUser, matPlan.parameters);
+                        const rcMaxRows = isFilteredRecordChangesQuery
+                            ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
+                            : null;
+                        const matExecSQL =
+                            rcMaxRows != null
+                                ? QueryPagingEngine.WrapWithMaxRows(
+                                      materializedSQL,
+                                      rcMaxRows + 1,
+                                      this.PlatformKey as DatabasePlatform,
+                                  )
+                                : materializedSQL;
+                        const timing = await this.executeQueryWithTiming(matExecSQL, contextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
+                        if (rcMaxRows != null) {
+                            this.enforceRecordChangesRowCeiling(timing.result, rcMaxRows, requestedLabel, query, contextUser);
+                        }
                         const filteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
                             query,
                             finalSQL,
@@ -8289,9 +8350,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     ? Number(countResult[0].TotalRowCount)
                     : paginatedResult.length;
             } else {
+                const rcMaxRows = isFilteredRecordChangesQuery
+                    ? GenericDatabaseProvider.ResolveRecordChangesQueryMaxRows()
+                    : null;
                 // Check full-result cache before executing
                 const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
                 if (cachedResult) {
+                    if (rcMaxRows != null) {
+                        this.enforceRecordChangesRowCeiling(cachedResult.Results, rcMaxRows, requestedLabel, query, contextUser);
+                    }
                     const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
                         query,
                         finalSQL,
@@ -8314,9 +8381,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
                 // Execute full query and filter the full result before in-memory pagination
                 // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
-                const timing = await this.executeQueryWithTiming(finalSQL, contextUser);
+                // Finding 506 / D38: bound non-exempt MJ: Record Changes full-memory loads by fetching limit + 1
+                // rows and refusing (never truncating) when the result exceeds the configured ceiling.
+                const fullExecSQL =
+                    rcMaxRows != null
+                        ? QueryPagingEngine.WrapWithMaxRows(
+                              finalSQL,
+                              rcMaxRows + 1,
+                              this.PlatformKey as DatabasePlatform,
+                          )
+                        : finalSQL;
+                const timing = await this.executeQueryWithTiming(fullExecSQL, contextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
+                if (rcMaxRows != null) {
+                    this.enforceRecordChangesRowCeiling(fullResult, rcMaxRows, requestedLabel, query, contextUser);
+                }
 
                 const rowFilteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
                     query,

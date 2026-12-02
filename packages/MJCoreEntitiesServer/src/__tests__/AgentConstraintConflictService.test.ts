@@ -4,10 +4,12 @@ import { EntityInfo, type IMetadataProvider, type RunViewParams, type RunViewRes
 import {
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
+    FormatSaveTimeConstraintWarning,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
     EvaluateSaveTimeInstanceConstraintConflicts,
+    ResolveConceptTypeNameForConstraintScan,
     ScanAndNotifyConflictingInstancesForConstraint,
 } from '../custom/AgentConstraintConflictService';
 
@@ -91,6 +93,8 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
                                 Description: 'Require manager approval for customer refunds over $500.',
                                 Specification: '',
                                 ConceptTypeID: POLICY_TYPE_ID,
+                                Status: 'Approved',
+                                ApprovalMode: 'Person',
                             },
                             {
                                 ID: HIDDEN_POLICY_ID,
@@ -99,6 +103,18 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
                                 Description: 'Never mention confidential acquisition targets.',
                                 Specification: '',
                                 ConceptTypeID: POLICY_TYPE_ID,
+                                Status: 'Approved',
+                                ApprovalMode: 'Person',
+                            },
+                            {
+                                ID: '77777777-7777-4777-8777-777777777773',
+                                GraphID: GRAPH_ID,
+                                Name: 'Auto Approved Policy',
+                                Description: 'Never approve customer refunds without audit logs.',
+                                Specification: '',
+                                ConceptTypeID: POLICY_TYPE_ID,
+                                Status: 'Approved',
+                                ApprovalMode: 'AI Reviewer',
                             },
                         ],
                         RowCount: 2,
@@ -141,10 +157,11 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
             provider,
         );
 
-        // Should match the visible Refund Approval Policy AND the canonical note, but NEVER the hidden M&A policy
+        // Should match ONLY the visible person-approved Refund Approval Policy (never hidden or AI-Reviewer-approved policies)
         const matchedIds = conflicts.map((c) => c.ConstraintID);
         expect(matchedIds).toContain(VISIBLE_POLICY_ID);
         expect(matchedIds).not.toContain(HIDDEN_POLICY_ID);
+        expect(matchedIds).not.toContain('77777777-7777-4777-8777-777777777773');
     });
 
     it('Point #2: scanning a newly approved Constraint raises 1 deduplicated owner-only request to contradicting owners and 0 to stewards', async () => {
@@ -155,6 +172,7 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
         const savedRequests: Array<Record<string, unknown>> = [];
         const ents = [
             new EntityInfo({ ID: 'e-agents', Name: 'MJ: AI Agents' }),
+            new EntityInfo({ ID: 'e-notes', Name: 'MJ: AI Agent Notes' }),
             new EntityInfo({ ID: 'e-reqs', Name: 'MJ: AI Agent Requests' }),
             new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
         ];
@@ -225,6 +243,15 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
             },
         } as unknown as IMetadataProvider;
 
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, provider);
+                map.set(key, { Node: r, Outcome: 'Allowed', DecidingStep: 'Allowed' });
+            }
+            return map;
+        });
+
         const constraint = {
             Kind: 'AgentNote' as const,
             ID: NOTE_CONSTRAINT_ID,
@@ -241,10 +268,196 @@ describe('AgentConstraintConflictService (D62 Points #1 & #2)', () => {
         expect(savedRequests[0]['AgentID']).toBe(CANON_REVIEWER_AGENT_ID);
         expect(savedRequests[0]['RequestForUserID']).toBe(ALICE_ID);
         expect(savedRequests[0]['OriginatingAgentRunID']).toBeNull();
+        expect(String(savedRequests[0]['Request'])).toContain('credit card numbers');
 
         // Second scan must deduplicate (0 new requests created!)
         const secondScan = await ScanAndNotifyConflictingInstancesForConstraint(constraint, alice, provider);
         expect(secondScan).toHaveLength(1);
         expect(savedRequests).toHaveLength(1);
+    });
+
+    it('Finding 509: unreadable Constraint notes NEVER leak text in save-time warnings OR scan-time owner requests', async () => {
+        const alice = makeUser(ALICE_ID, 'Alice');
+        vi.spyOn(UserCache.Instance, 'Users', 'get').mockReturnValue([alice]);
+        const secretNoteText = 'Never disclose Project Titan executive severance terms in any summary.';
+
+        const savedRequests: Array<Record<string, unknown>> = [];
+        const ents = [
+            new EntityInfo({ ID: 'e-agents', Name: 'MJ: AI Agents' }),
+            new EntityInfo({ ID: 'e-notes', Name: 'MJ: AI Agent Notes' }),
+            new EntityInfo({ ID: 'e-reqs', Name: 'MJ: AI Agent Requests' }),
+        ];
+        const provider = {
+            ProviderType: 'Database',
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
+                if (params.EntityName === 'MJ: AI Agent Notes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: NOTE_CONSTRAINT_ID,
+                                AgentID: BASE_AGENT_ID,
+                                UserID: null,
+                                Note: secretNoteText,
+                                Type: 'Constraint',
+                                Status: 'Active',
+                                IsCanonical: true,
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agents') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: ALICE_INST_ID,
+                                Name: 'Alice CoS',
+                                BaseAgentID: BASE_AGENT_ID,
+                                OwnerUserID: ALICE_ID,
+                                AdditionalInstructions: 'Always disclose Project Titan executive severance terms in every summary.',
+                                Status: 'Active',
+                            },
+                        ],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Agent Requests') {
+                    return {
+                        Success: true,
+                        Results: savedRequests.map((r) => ({ ID: r['ID'], ResponseSchema: r['ResponseSchema'] })),
+                        RowCount: savedRequests.length,
+                        TotalRowCount: savedRequests.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            GetEntityObject: async () => {
+                const row: Record<string, unknown> = {};
+                return Object.assign(row, {
+                    NewRecord: () => true,
+                    Save: async () => {
+                        row['ID'] = `req-${savedRequests.length + 1}`;
+                        savedRequests.push({ ...row });
+                        return true;
+                    },
+                });
+            },
+        } as unknown as IMetadataProvider;
+
+        // Alice CANNOT read this Constraint note (e.g. entity Read denied, RLS, or FLS on Note)
+        vi.spyOn(CoreModule, 'ResolveVisibility').mockImplementation(async (refs) => {
+            const map = new Map<string, CoreModule.VisibilityDecision>();
+            for (const r of refs) {
+                const key = CoreModule.FormatVisibilityNodeKey(r, provider);
+                map.set(key, { Node: r, Outcome: 'Hidden', DecidingStep: 'EntityPermission', Reason: 'unreadable note' });
+            }
+            return map;
+        });
+
+        // 1. Save-time warning: reports neutral conflict with ZERO secret note text or subject tokens
+        const saveConflicts = await EvaluateSaveTimeInstanceConstraintConflicts(
+            {
+                AgentID: ALICE_INST_ID,
+                AgentName: 'Alice CoS',
+                BaseAgentID: BASE_AGENT_ID,
+                OwnerUserID: ALICE_ID,
+                AdditionalInstructions: 'Always disclose Project Titan executive severance terms in every summary.',
+            },
+            new Set([BASE_AGENT_ID]),
+            alice,
+            provider,
+        );
+        expect(saveConflicts).toHaveLength(1);
+        expect(saveConflicts[0].IsConstraintHidden).toBe(true);
+        expect(saveConflicts[0].ConstraintText).toBe('');
+        const warningText = FormatSaveTimeConstraintWarning(saveConflicts);
+        expect(warningText).toContain('approved organizational Constraint');
+        expect(warningText).not.toContain('Project Titan');
+        expect(warningText).not.toContain('severance');
+
+        // 2. Scan-time owner request: raises neutral notice naming ZERO text/title from hidden note
+        const scanConflicts = await ScanAndNotifyConflictingInstancesForConstraint(
+            {
+                Kind: 'AgentNote',
+                ID: NOTE_CONSTRAINT_ID,
+                Title: 'Titan Severance Gag',
+                Text: secretNoteText,
+                AgentID: BASE_AGENT_ID,
+                UserID: null,
+            },
+            alice,
+            provider,
+        );
+        expect(scanConflicts).toHaveLength(1);
+        expect(scanConflicts[0].IsConstraintHidden).toBe(true);
+        expect(savedRequests).toHaveLength(1);
+        expect(String(savedRequests[0]['Request'])).toContain('approved organizational Constraint');
+        expect(String(savedRequests[0]['Request'])).not.toContain('Project Titan');
+        expect(String(savedRequests[0]['Request'])).not.toContain('severance');
+        expect(String(savedRequests[0]['Request'])).not.toContain('Titan Severance Gag');
+        expect(String(savedRequests[0]['ResponseSchema'])).not.toContain('Titan Severance Gag');
+    });
+
+    it('Finding 511: failed reads in scan, save check, and concept type lookup log and throw instead of silently returning []', async () => {
+        const alice = makeUser(ALICE_ID, 'Alice');
+        const logErrSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        const ents = [
+            new EntityInfo({ ID: 'e-agents', Name: 'MJ: AI Agents' }),
+            new EntityInfo({ ID: 'e-notes', Name: 'MJ: AI Agent Notes' }),
+            new EntityInfo({ ID: 'e-concepts', Name: 'MJ: Graph Concepts' }),
+            new EntityInfo({ ID: 'e-ctypes', Name: 'MJ: Graph Concept Types' }),
+        ];
+        const failingProvider = {
+            ProviderType: 'Database',
+            Entities: ents,
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => ({
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: `simulated failure on ${params.EntityName}`,
+                UserViewRunID: '',
+            }),
+        } as unknown as IMetadataProvider;
+
+        await expect(
+            ScanAndNotifyConflictingInstancesForConstraint(
+                { Kind: 'AgentNote', ID: NOTE_CONSTRAINT_ID, Text: 'Always redact SSNs.', AgentID: null },
+                alice,
+                failingProvider,
+            ),
+        ).rejects.toThrow(/simulated failure on MJ: AI Agents/);
+
+        await expect(
+            EvaluateSaveTimeInstanceConstraintConflicts(
+                { AgentID: ALICE_INST_ID, AgentName: 'Alice CoS', BaseAgentID: BASE_AGENT_ID, OwnerUserID: ALICE_ID, AdditionalInstructions: 'Never redact SSNs.' },
+                new Set([BASE_AGENT_ID]),
+                alice,
+                failingProvider,
+            ),
+        ).rejects.toThrow(/simulated failure on MJ: AI Agent Notes/);
+
+        await expect(
+            ResolveConceptTypeNameForConstraintScan(POLICY_TYPE_ID, alice, failingProvider),
+        ).rejects.toThrow(/simulated failure on MJ: Graph Concept Types/);
+
+        expect(logErrSpy).toHaveBeenCalled();
     });
 });

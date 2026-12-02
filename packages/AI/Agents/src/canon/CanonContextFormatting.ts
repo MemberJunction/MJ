@@ -14,6 +14,7 @@ import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjuncti
 import {
     DetectInstanceConstraintConflicts,
     FormatRuntimeConstraintConflictNotice,
+    IsPersonApprovedCanonConstraintConcept,
     RaiseDeduplicatedInstanceConstraintConflictRequest,
     type AgentConstraintConflict,
     type AgentInstanceInstructionInput,
@@ -84,11 +85,15 @@ export function EscapeCanonContextTagText(text: string): string {
 
 /**
  * True ONLY when a Canon concept is a person-approved Policy/Constraint concept eligible for the
- * Tier 1 "non-negotiable" Approved Constraints section (Finding 492). Auto-approved (`'Policy'` or
- * `'AI Reviewer'`) concepts are excluded from Tier 1.
+ * Tier 1 "non-negotiable" Approved Constraints section (Findings 492 & 510). Delegates to the
+ * single shared {@link IsPersonApprovedCanonConstraintConcept} rule used by both scan and runtime.
  */
 export function IsPersonApprovedConstraintConcept(concept: CanonResolvedConceptItem): boolean {
-    return concept.Status === 'Approved' && concept.IsConstraintPolicy && concept.ApprovalMode === 'Person';
+    return IsPersonApprovedCanonConstraintConcept({
+        Status: concept.Status,
+        ConceptType: concept.ConceptType,
+        ApprovalMode: concept.ApprovalMode,
+    });
 }
 
 /**
@@ -690,7 +695,7 @@ function renderEvidenceChunksSection(chunks: readonly SearchResultItem[]): strin
 export function IsPersonalInstanceAllowedForRun(input: {
     readonly BaseAgentID?: string | null;
     readonly OwnerUserID?: string | null;
-    readonly ContextUser: UserInfo;
+    readonly ContextUser?: UserInfo;
     readonly AudienceReaders?: readonly UserInfo[];
 }): { readonly IsPersonalInstance: boolean; readonly Allowed: boolean } {
     const ownerUserId = input.OwnerUserID?.trim() || null;
@@ -740,8 +745,6 @@ export function CollectApprovedConstraintsForD62(
 
     for (const concept of concepts) {
         if (!IsPersonApprovedConstraintConcept(concept)) continue;
-        const ct = concept.ConceptType.trim().toLowerCase();
-        if (ct !== 'policy' && ct !== 'constraint') continue;
         if (seenConceptIds.Has(concept.ConceptID)) continue;
         seenConceptIds.Add(concept.ConceptID);
         const body = [concept.Description?.trim(), concept.Specification?.trim()].filter(Boolean).join(' ');
@@ -916,7 +919,10 @@ export function CollectAncestorAgentIds(instanceAgentId: string | null, baseAgen
         try {
             const parent = typeof AIEngine.Instance?.GetAgentByID === 'function' ? AIEngine.Instance.GetAgentByID(curId) : undefined;
             curId = parent?.BaseAgentID ?? null;
-        } catch {
+        } catch (err: unknown) {
+            LogWarning(
+                `CollectAncestorAgentIds: failed resolving ancestor agent '${curId}': ${err instanceof Error ? err.message : String(err)}`,
+            );
             break;
         }
     }

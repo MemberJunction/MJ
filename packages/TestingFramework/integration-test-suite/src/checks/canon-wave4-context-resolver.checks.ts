@@ -38,17 +38,27 @@
 import { BaseEntity, LogError, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { ChatMessage } from '@memberjunction/ai';
-import type { BaseAgentNextStep, ExecuteAgentParams, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import type {
+    BaseAgentNextStep,
+    ExecuteAgentParams,
+    MJAIAgentEntityExtended,
+    MJAIPromptEntityExtended,
+} from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
+    ApplicationSettingEngine,
     CanonGraphEngine,
     GraphEngine,
     LoadCoreVisibilityRules,
     LoadGraphEdgeProviders,
     type ISemanticConceptSearchProvider,
+    type MJActionEntity,
     type MJAIAgentContextItemEntity,
     type MJAIAgentEntity,
     type MJAIAgentPermissionEntity,
+    type MJAIAgentPromptEntity,
     type MJAIAgentRunEntity,
+    type MJApplicationSettingEntity,
     type MJAuditLogEntity,
     type MJContentItemEntity,
     type MJContentSourceEntity,
@@ -56,13 +66,18 @@ import {
     type MJGraphEdgeEntity,
     type MJGraphEntity,
     type MJGraphPermissionEntity,
+    type MJScopedPromptPartEntity,
+    type MJTemplateContentEntity,
+    type MJTemplateEntity,
     type MJUserEntity,
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import {
     BaseAgent,
+    CANON_CONTEXT_SETTING_KEYS,
     CanonContextResolver,
     FormatConceptCitationToken,
+    IsCanonContextResolverEnabled,
     PipelineExecutor,
     PipelineToolRegistry,
     type CanonContextItemDetails,
@@ -699,13 +714,25 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 AssertEqual(res.Answerability.OpenContradictions.length, 1, 'Expected 1 open Contradicts edge surfaced');
                 Assert(res.PromptText.includes('## Open Contradictions'), 'Prompt must surface Open Contradictions section');
 
-                // 2. Finding 485: model-supplied UseCanonContextResolver=true MUST NOT enable resolver when host flag is OFF
+                // 2. Findings 485 & 504: per-call `useCanonContextResolver: true` MUST NOT enable resolver when host flag is OFF;
+                //    verify BOTH `MJ: Application Settings` (`canon.contextResolver.enabled`) AND env override activate the resolver!
                 const prevHostFlag = process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                const rvW4C3 = RunView.FromMetadataProvider(ctx.Provider);
+                const khApp = (ctx.Provider.Applications ?? []).find(
+                    (a) => a.Name?.trim().toLowerCase() === 'knowledge hub',
+                );
+                let existingSettingRow: MJApplicationSettingEntity | null = null;
+                let existingSettingPrevValue = '';
+                let createdSettingRow: MJApplicationSettingEntity | null = null;
                 try {
                     delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+                    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
                     const action = new GetGraphContextAction();
+                    const actionMeta = await ctx.Provider.GetEntityObject<MJActionEntity>('MJ: Actions', ctx.User);
+                    actionMeta.Name = 'Get Graph Context';
                     const flagOffActionRes = await action.Run({
-                        Action: { Name: 'Get Graph Context' } as never,
+                        Action: actionMeta,
                         Params: [
                             { Name: 'GraphName', Value: fixture.Graph.Name, Type: 'Input' },
                             { Name: 'Question', Value: 'What is our refund policy?', Type: 'Input' },
@@ -720,10 +747,93 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                         'Finding 485: model input UseCanonContextResolver=true must NOT activate CanonContextResolver while host flag is OFF',
                     );
 
-                    // Turn the single host flag ON — BOTH Get Graph Context (no param) AND graphExpand (no per-call flag) route through CanonContextResolver
+                    // Finding 504: PipelineExecutor stage/executor `useCanonContextResolver: true` MUST NOT force ON when host flag is OFF!
+                    const flagOffPipeExec = new PipelineExecutor(new PipelineToolRegistry(), 10, {
+                        contextUser: ctx.User,
+                        provider: ctx.Provider,
+                        initialValue: { query: 'refund window' },
+                        useCanonContextResolver: true,
+                    });
+                    const flagOffPipeRes = await flagOffPipeExec.Execute([
+                        {
+                            stageType: 'graphExpand',
+                            graphNames: [fixture.Graph.Name],
+                            seedSource: '$.query',
+                            outputKey: 'canonOut',
+                            useCanonContextResolver: true,
+                        },
+                    ]);
+                    Assert(flagOffPipeRes.success, `Flag-OFF graphExpand failed: ${flagOffPipeRes.error}`);
+                    const flagOffPipeOut = flagOffPipeRes.finalOutput as { canonOut?: { promptText?: string } };
+                    Assert(
+                        !flagOffPipeOut?.canonOut?.promptText,
+                        'Finding 504: graphExpand useCanonContextResolver=true must NOT force CanonContextResolver ON when host flag is OFF',
+                    );
+
+                    // Finding 504: turn the resolver ON purely via `MJ: Application Settings` (`canon.contextResolver.enabled = 'true'`)
+                    // with `MJ_CANON_CONTEXT_RESOLVER_ENABLED` UNSET!
+                    const khFilter = khApp?.ID
+                        ? `ApplicationID = '${EscapeSQLString(khApp.ID)}' AND Name = '${CANON_CONTEXT_SETTING_KEYS.Enabled}'`
+                        : `ApplicationID IS NULL AND Name = '${CANON_CONTEXT_SETTING_KEYS.Enabled}'`;
+                    const existingSettingRes = await rvW4C3.RunView<MJApplicationSettingEntity>(
+                        {
+                            EntityName: 'MJ: Application Settings',
+                            ExtraFilter: khFilter,
+                            ResultType: 'entity_object',
+                            MaxRows: 1,
+                        },
+                        ctx.User,
+                    );
+                    if (existingSettingRes.Success && existingSettingRes.Results.length > 0) {
+                        existingSettingRow = existingSettingRes.Results[0];
+                        existingSettingPrevValue = existingSettingRow.Value;
+                        existingSettingRow.Value = 'true';
+                        Assert(await existingSettingRow.Save(), `Failed updating Application Setting: ${existingSettingRow.LatestResult?.CompleteMessage}`);
+                    } else {
+                        createdSettingRow = await ctx.Provider.GetEntityObject<MJApplicationSettingEntity>('MJ: Application Settings', ctx.User);
+                        createdSettingRow.NewRecord();
+                        createdSettingRow.ApplicationID = khApp?.ID ?? null;
+                        createdSettingRow.Name = CANON_CONTEXT_SETTING_KEYS.Enabled;
+                        createdSettingRow.Value = 'true';
+                        Assert(await createdSettingRow.Save(), `Failed creating Application Setting: ${createdSettingRow.LatestResult?.CompleteMessage}`);
+                    }
+                    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                    AssertEqual(
+                        await IsCanonContextResolverEnabled(ctx.User, ctx.Provider),
+                        true,
+                        'Finding 504: IsCanonContextResolverEnabled must return true when Application Setting canon.contextResolver.enabled is true and env var is unset',
+                    );
+                    const appSettingActionRes = await action.Run({
+                        Action: actionMeta,
+                        Params: [
+                            { Name: 'GraphName', Value: fixture.Graph.Name, Type: 'Input' },
+                            { Name: 'Question', Value: 'What is our refund policy?', Type: 'Input' },
+                        ],
+                        Filters: [],
+                        ContextUser: ctx.User,
+                        Provider: ctx.Provider,
+                    });
+                    Assert(
+                        appSettingActionRes.Success && String(appSettingActionRes.Message).includes(FormatConceptCitationToken(policyA.ID, policyA.Name)),
+                        'Finding 504: GetGraphContextAction must run CanonContextResolver via Application Setting with env var unset',
+                    );
+
+                    // Restore Application Setting immediately before env-flag sub-test
+                    if (existingSettingRow) {
+                        existingSettingRow.Value = existingSettingPrevValue;
+                        await existingSettingRow.Save();
+                        existingSettingRow = null;
+                    } else if (createdSettingRow) {
+                        await createdSettingRow.Delete();
+                        createdSettingRow = null;
+                    }
+                    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                    // Turn the single host flag ON via env — BOTH Get Graph Context (no param) AND graphExpand (no per-call flag) route through CanonContextResolver
                     process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
                     const actionRes = await action.Run({
-                        Action: { Name: 'Get Graph Context' } as never,
+                        Action: actionMeta,
                         Params: [
                             { Name: 'GraphName', Value: fixture.Graph.Name, Type: 'Input' },
                             { Name: 'Question', Value: 'What is our refund policy?', Type: 'Input' },
@@ -760,11 +870,18 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                         'Finding 487: graphExpand output must include BudgetStats',
                     );
                 } finally {
+                    if (existingSettingRow) {
+                        existingSettingRow.Value = existingSettingPrevValue;
+                        await existingSettingRow.Save();
+                    } else if (createdSettingRow) {
+                        await createdSettingRow.Delete();
+                    }
                     if (prevHostFlag === undefined) {
                         delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
                     } else {
                         process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = prevHostFlag;
                     }
+                    await ApplicationSettingEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 }
 
                 // 4. D64 fail-closed when semantic search provider is cleared (zero lexical fallback)
@@ -830,14 +947,76 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 const agentTypeId = agentTypeRes.Results?.[0]?.ID;
                 Assert(Boolean(agentTypeId), 'Expected seeded AI Agent Type');
                 const personaMarker = `W4C4_PERSONA_RULE_${suffix}: Always summarize concisely.`;
+                const scopedPartMarker = `W4C4_SCOPED_PROMPT_PART_${suffix}: Include quarterly ARR context.`;
                 const testAgent = await ctx.Provider.GetEntityObject<MJAIAgentEntityExtended>('MJ: AI Agents', ctx.User);
                 testAgent.NewRecord();
                 testAgent.Name = `W4C4 Canon Agent ${suffix}`;
                 testAgent.TypeID = agentTypeId!;
                 testAgent.Status = 'Active';
+                testAgent.InjectNotes = false;
+                testAgent.InjectExamples = false;
                 testAgent.AdditionalInstructions = personaMarker;
                 Assert(await testAgent.Save(), `Failed saving W4C4 test agent: ${testAgent.LatestResult?.CompleteMessage}`);
                 fixture.Created.push(testAgent);
+
+                // Finding 504: attach a dedicated prompt + MJ: Scoped Prompt Parts row to verify scoped prompt parts on BOTH flag OFF & flag ON
+                const promptTypeRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: AI Prompt Types', ExtraFilter: `Name = 'Chat'`, MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                const promptTypeId = promptTypeRes.Results?.[0]?.ID;
+                Assert(Boolean(promptTypeId), 'Expected seeded Chat AI Prompt Type');
+                const testPrompt = await ctx.Provider.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', ctx.User);
+                testPrompt.NewRecord();
+                testPrompt.Name = `W4C4 Prompt ${suffix}`;
+                testPrompt.TypeID = promptTypeId!;
+                testPrompt.TemplateText = 'Answer the user question.';
+                testPrompt.Status = 'Active';
+                testPrompt.PromptRole = 'System';
+                testPrompt.PromptPosition = 'First';
+                testPrompt.OutputType = 'string';
+                testPrompt.ValidationBehavior = 'Warn';
+                Assert(await testPrompt.Save(), `Failed saving W4C4 test prompt: ${testPrompt.LatestResult?.CompleteMessage}`);
+                if (testPrompt.TemplateID) {
+                    const tplContents = await rv.RunView<MJTemplateContentEntity>(
+                        {
+                            EntityName: 'MJ: Template Contents',
+                            ExtraFilter: `TemplateID = '${EscapeSQLString(testPrompt.TemplateID)}'`,
+                            ResultType: 'entity_object',
+                        },
+                        ctx.User,
+                    );
+                    const tplEnt = await ctx.Provider.GetEntityObject<MJTemplateEntity>('MJ: Templates', ctx.User);
+                    if (await tplEnt.Load(testPrompt.TemplateID)) {
+                        fixture.Created.push(tplEnt);
+                    }
+                    for (const tc of tplContents.Results ?? []) {
+                        fixture.Created.push(tc);
+                    }
+                }
+                fixture.Created.push(testPrompt);
+
+                const agentPromptLink = await ctx.Provider.GetEntityObject<MJAIAgentPromptEntity>('MJ: AI Agent Prompts', ctx.User);
+                agentPromptLink.NewRecord();
+                agentPromptLink.AgentID = testAgent.ID;
+                agentPromptLink.PromptID = testPrompt.ID;
+                agentPromptLink.ExecutionOrder = 0;
+                agentPromptLink.Status = 'Active';
+                Assert(await agentPromptLink.Save(), `Failed saving W4C4 agent prompt link: ${agentPromptLink.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(agentPromptLink);
+
+                const scopedPart = await ctx.Provider.GetEntityObject<MJScopedPromptPartEntity>('MJ: Scoped Prompt Parts', ctx.User);
+                scopedPart.NewRecord();
+                scopedPart.PromptID = testPrompt.ID;
+                scopedPart.Name = `W4C4Part_${suffix}`;
+                scopedPart.Role = 'System';
+                scopedPart.Sort = 0;
+                scopedPart.Priority = 10;
+                scopedPart.MergeBehavior = 'Override';
+                scopedPart.Status = 'Active';
+                scopedPart.Text = scopedPartMarker;
+                Assert(await scopedPart.Save(), `Failed saving W4C4 scoped prompt part: ${scopedPart.LatestResult?.CompleteMessage}`);
+                fixture.Created.push(scopedPart);
 
                 // Create restricted non-Owner user with UI role + Use on fixture.Graph + CanRun on testAgent
                 const uiRoleRes = await rv.RunView<{ ID: string }>(
@@ -891,6 +1070,7 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 });
                 fixture.Created.push(concept);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                await AIEngine.Instance.Config(true, ctx.User, ctx.Provider);
 
                 const citeToken = FormatConceptCitationToken(concept.ID, concept.Name);
                 CanonGraphEngine.Instance.RegisterSemanticSearchProvider({
@@ -901,30 +1081,49 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 });
 
                 const agentExt = testAgent;
+                const userQuestion = `Explain NetRevenueRetention_${suffix}`;
+                const expectedOffMessages: ChatMessage[] = [
+                    {
+                        role: 'system',
+                        content: `### Custom & Inherited Instructions\n- **Template / Organization (${testAgent.Name})**: ${personaMarker}`,
+                    },
+                    {
+                        role: 'system',
+                        content: scopedPartMarker,
+                    },
+                    {
+                        role: 'user',
+                        content: userQuestion,
+                    },
+                ];
 
-                // 1. Flag OFF baseline run: zero <canon_context>, persona present, 0 context items written
+                // 1. Flag OFF baseline run (even with useCanonContextResolver: true, which must NOT force ON per Finding 504):
+                //    assembled messages MUST equal the stored exact expectation!
                 delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
                 const offAgent = new W4C4LoopAgent();
                 offAgent.ResponseText = `Flag off reply citing ${citeToken}.`;
                 const offRes = await offAgent.Execute({
                     agent: agentExt,
-                    conversationMessages: [{ role: 'user', content: `Explain NetRevenueRetention_${suffix}` }],
+                    conversationMessages: [{ role: 'user', content: userQuestion }],
                     contextUser: restrictedUser,
                     provider: ctx.Provider,
+                    useCanonContextResolver: true,
                 });
                 if (offRes.agentRun?.ID) extraRunIds.push(offRes.agentRun.ID);
                 Assert(offRes.success, `Flag-OFF BaseAgent run failed: ${offRes.agentRun?.ErrorMessage ?? ''}`);
-                const offCombined = offAgent.CapturedMessages.map((m) => String(m.content ?? '')).join('\n');
-                Assert(!offCombined.includes('<canon_context>'), 'Flag OFF must NOT inject <canon_context>');
-                Assert(offCombined.includes(personaMarker), 'Flag OFF baseline must include agent persona/instructions');
+                AssertEqual(
+                    JSON.stringify(offAgent.CapturedMessages),
+                    JSON.stringify(expectedOffMessages),
+                    'Finding 504: Flag-OFF assembled messages (even with useCanonContextResolver=true) must equal the stored exact expectation',
+                );
 
-                // 2. Single host flag ON run: <canon_context> injected, persona preserved, Injected + Cited DB rows persisted, BudgetStats on AgentRun.Data!
+                // 2. Single host flag ON run: <canon_context> injected, scoped prompt part present, persona preserved, Injected + Cited DB rows persisted, BudgetStats on AgentRun.Data!
                 process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
                 const onAgent = new W4C4LoopAgent();
                 onAgent.ResponseText = `According to ${citeToken}, retention includes expansion.`;
                 const onRes = await onAgent.Execute({
                     agent: agentExt,
-                    conversationMessages: [{ role: 'user', content: `Explain NetRevenueRetention_${suffix}` }],
+                    conversationMessages: [{ role: 'user', content: userQuestion }],
                     contextUser: restrictedUser,
                     provider: ctx.Provider,
                     canonContextOptions: { graphNames: [fixture.Graph.Name], emitGapAlerts: false },
@@ -935,6 +1134,7 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                 Assert(onCombined.includes('<canon_context>'), 'Flag ON must inject <canon_context> into conversationMessages');
                 Assert(onCombined.includes(citeToken), 'Flag ON must inject concept citation token');
                 Assert(onCombined.includes(personaMarker), 'Finding 486: Flag ON must preserve agent persona/instructions');
+                Assert(onCombined.includes(scopedPartMarker), 'Finding 504: Flag ON must include scoped prompt parts in assembled messages');
                 Assert(
                     String(onRes.agentRun?.Data ?? '').includes('CanonContextBudgetStats'),
                     'Finding 487: Flag ON must attach CanonContextBudgetStats onto AgentRun.Data',

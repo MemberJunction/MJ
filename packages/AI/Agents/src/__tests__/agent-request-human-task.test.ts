@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MJGlobal, ValidationResult } from '@memberjunction/global';
-import { UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import { ServerOperationScopeManager, UserInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import {
     BaseHumanTaskProvider,
     type HumanTaskRaiseResult,
@@ -61,6 +61,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public HumanTaskExternalReference: string | null = null;
         public IsSaved = true;
         public ContextCurrentUser: UserInfo | null = null;
+        public ProviderToUse: { Entities: unknown[]; GetEntityObject: () => Promise<null> } = {
+            Entities: [],
+            GetEntityObject: async () => null,
+        };
         public SaveCount = 0;
         private fieldState: Record<string, FieldState> = {};
         public SetFieldState(name: string, state: FieldState): void {
@@ -87,7 +91,12 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 
 import { MarkAgentRequestAnsweredByProvider } from '../canon/CanonGovernanceRequestHelpers';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
-import { AgentRequestAnswerRefusal, AnswerAgentRequestFromProvider } from '../agent-request-human-task';
+import {
+    AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+    AgentRequestAnswerRefusal,
+    AnswerAgentRequestFromProvider,
+    RaiseAgentRequestThroughProvider,
+} from '../agent-request-human-task';
 
 interface MockHooks {
     IsSaved: boolean;
@@ -282,5 +291,44 @@ describe('AnswerAgentRequestFromProvider', () => {
         openRow();
         const result = await AnswerAgentRequestFromProvider({ AgentRequestID: REQUEST_ID, ProviderKey: 'Other', Status: 'Approved', Provider: provider });
         expect(result).toMatchObject({ Refusal: 'not-raised-by-provider' });
+    });
+
+    it('Finding 515: RaiseAgentRequestThroughProvider enters AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION scope when clearing HumanTaskProvider to null on failure', async () => {
+        const r = new MJAIAgentRequestEntityServer() as TestRequest;
+        r.ID = REQUEST_ID;
+        r.ContextCurrentUser = OWNER;
+        r.HumanTaskProvider = 'MissingUnregisteredProvider';
+        r.HumanTaskExternalReference = 'EXT-1';
+        let capturedOpKey: string | undefined;
+        let capturedTargetId: string | undefined;
+        let capturedUserId: string | undefined;
+        const origSave = r.Save.bind(r);
+        r.Save = async () => {
+            const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                [AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION],
+                'MJ: AI Agent Requests',
+                OWNER,
+            );
+            capturedOpKey = frame?.operationKey;
+            capturedTargetId = frame?.targetRecordId;
+            capturedUserId = frame?.userId;
+            return origSave();
+        };
+
+        const raiseRes = await RaiseAgentRequestThroughProvider({
+            Request: r,
+            ProviderKey: 'MissingUnregisteredProvider',
+            AgentName: 'Test Agent',
+            ResponseForm: null,
+            OwnerUserID: OWNER.ID,
+            ContextUser: OWNER,
+            Provider: provider,
+        });
+        expect(raiseRes.Outcome).toBe('permanent-failure');
+        expect(r.HumanTaskProvider).toBeNull();
+        expect(r.HumanTaskExternalReference).toBeNull();
+        expect(capturedOpKey).toBe(AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION);
+        expect(capturedTargetId).toBe(REQUEST_ID);
+        expect(capturedUserId).toBe(OWNER.ID);
     });
 });

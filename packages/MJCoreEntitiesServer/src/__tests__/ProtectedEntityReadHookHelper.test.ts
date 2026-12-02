@@ -239,4 +239,61 @@ describe('ProtectedEntityReadHookHelper (Findings 444 & 445)', () => {
         expect(pageRes.TotalRowCount).toBe(42);
         expect(probeCalls).toBe(0);
     });
+
+    it('Finding 505: fails closed with Success=false on count-probe errors (never silently returning 0) and transfers/clears per-request state via OnParamsCloned/OnRequestComplete', async () => {
+        const caller = makeUser(CALLER_ID, 'Caller 505');
+        const entityInfo = makeEntityInfo();
+        const clonedPairs: Array<[RunViewParams, RunViewParams]> = [];
+        const completedParams: RunViewParams[] = [];
+
+        const provider = {
+            ProviderType: 'Database' as const,
+            Entities: [entityInfo],
+            EntityByName: (name: string) => (name.trim().toLowerCase() === ENTITY_NAME.toLowerCase() ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === entityInfo.ID ? entityInfo : undefined),
+            RunView: async (): Promise<RunViewResult> => ({
+                Success: false,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: 'simulated probe outage',
+                UserViewRunID: '',
+            }),
+        } as unknown as IMetadataProvider;
+
+        const bundle = CreateProtectedEntityReadHooks({
+            EntityName: ENTITY_NAME,
+            LogTag: 'TestHook505',
+            RequiredFields: () => ['ID', 'Title'],
+            BuildSqlSecurityPredicate: async () => `1 = 1`,
+            OnParamsCloned: (prev, next) => clonedPairs.push([prev, next]),
+            OnRequestComplete: (p) => completedParams.push(p),
+            EvaluateRows: async (rows) => rows.map(() => ({ Action: 'Keep' as const })),
+        });
+
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            const origParams: RunViewParams = { EntityName: ENTITY_NAME, MaxRows: 1, StartRow: 0, ResultType: 'simple' };
+            const preParams = await bundle.PreRunViewHook(origParams, caller, provider);
+            expect(clonedPairs).toHaveLength(1);
+            expect(clonedPairs[0][0]).toBe(origParams);
+            expect(clonedPairs[0][1]).toBe(preParams);
+
+            const pagedOut = await bundle.PostRunViewHook(
+                preParams,
+                { Success: true, Results: [{ ID: 'p-1', Title: 'Row 1' }], RowCount: 1, TotalRowCount: 10, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+                caller,
+                provider,
+            );
+            expect(pagedOut.Success).toBe(false);
+            expect(pagedOut.Results).toEqual([]);
+            expect(pagedOut.RowCount).toBe(0);
+            expect(pagedOut.TotalRowCount).toBe(0);
+            expect(pagedOut.ErrorMessage).toContain('simulated probe outage');
+            expect(completedParams).toEqual([preParams]);
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 });

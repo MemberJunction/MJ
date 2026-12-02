@@ -19,6 +19,7 @@ import {
     BaseEntity,
     BaseEntityResult,
     CompositeKey,
+    DatabaseProviderBase,
     EntityDeleteOptions,
     EntitySaveOptions,
     FormatVisibilityNodeKey,
@@ -36,14 +37,19 @@ import {
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, RegisterClass, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    EvaluateAuthorizationChecks,
+    GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GraphEngine,
+    GraphPermissionProvider,
     LoadCoreVisibilityRules,
     MJAIAgentContextItemEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
+    type MJGraphConceptEntity,
+    type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
 import {
     BlankFieldsOnProtectedRow,
@@ -59,6 +65,36 @@ export const AI_AGENT_CONTEXT_ITEMS_ENTITY = 'MJ: AI Agent Context Items';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GRAPHS_ENTITY = 'MJ: Graphs';
+const GRAPH_PERMISSIONS_ENTITY = 'MJ: Graph Permissions';
+
+/**
+ * Maximum number of `'Retrieved'` concept rows scanned by `AIAgentContextItemReadSecurityHook`'s
+ * visible-count probe on paged or `count_only` queries (Finding 505 / D38).
+ *
+ * Rationale: `'Withheld'` rows are excluded in SQL and `'Injected'`/`'Cited'` rows never drop, so
+ * only `'Retrieved'` rows with a `GraphConceptID` can be dropped in `PostRunView` (and default
+ * deployments with `RecordRetrieved: false` have 0 matching rows). Fetching `limit + 1` rows bounds
+ * memory and query time while covering large agent-run telemetry sets; exceeding the cap or
+ * encountering a probe error fails closed (refuses) rather than truncating or returning `0`.
+ *
+ * Overridable via `MJ_CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS` (positive integer).
+ */
+export const CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS = 5000;
+export const CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV = 'MJ_CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS';
+
+export function ResolveContextItemRetrievedProbeMaxRows(): number {
+    const raw = process.env[CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        const parsed = Number.parseInt(raw.trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+            return parsed;
+        }
+        LogError(
+            `AIAgentContextItemReadSecurityHook: invalid ${CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS_ENV} value '${raw}'; falling back to default ${CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS}.`,
+        );
+    }
+    return CONTEXT_ITEM_RETRIEVED_PROBE_MAX_ROWS;
+}
 
 const PROPOSAL_REQUIRED_FIELDS = [
     'ID',
@@ -93,15 +129,25 @@ interface ProposalPayloadGraphRef {
     conceptID?: string;
 }
 
+type ConceptStatus = MJGraphConceptEntity['Status'];
+type EdgeStatus = MJGraphEdgeEntity['Status'];
+
 interface LiveConceptMeta {
     readonly GraphID: string;
-    readonly Status: string | null;
+    readonly Status: ConceptStatus | null;
 }
 
-const RETRACTED_CONCEPT_STATUSES: ReadonlySet<string> = new Set(['Deprecated', 'Rejected']);
+// Finding 518: derive retracted statuses from generated entity field types instead of raw strings.
+const RETRACTED_CONCEPT_STATUS_LIST = ['Deprecated', 'Rejected'] as const satisfies readonly ConceptStatus[];
+const RETRACTED_CONCEPT_STATUSES: ReadonlySet<ConceptStatus> = new Set<ConceptStatus>(RETRACTED_CONCEPT_STATUS_LIST);
+
+// Finding 500: treat retracted ('Rejected') edges the same as deleted edges on read.
+const RETRACTED_EDGE_STATUS_LIST = ['Rejected'] as const satisfies readonly EdgeStatus[];
+const RETRACTED_EDGE_STATUSES: ReadonlySet<EdgeStatus> = new Set<EdgeStatus>(RETRACTED_EDGE_STATUS_LIST);
 
 interface LiveEdgeMeta {
     readonly GraphID: string;
+    readonly Status: EdgeStatus | null;
     readonly ConceptIds: string[];
 }
 
@@ -143,7 +189,7 @@ async function lookupConceptsGraphIds(
         IgnoreMaxRows: true,
     };
     markInternal(params);
-    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; Status?: string | null }>(params, readUser);
+    const res = await RunView.FromMetadataProvider(provider).RunView<{ ID: string; GraphID: string; Status?: ConceptStatus | null }>(params, readUser);
     if (!res.Success) {
         throw new Error(`Failed loading concept metadata for proposal visibility check: ${res.ErrorMessage ?? 'unknown error'}`);
     }
@@ -169,7 +215,7 @@ async function lookupEdgesMeta(
     }
     const params: RunViewParams = {
         EntityName: GRAPH_EDGES_ENTITY,
-        Fields: ['ID', 'GraphID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+        Fields: ['ID', 'GraphID', 'Status', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
         ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
         ResultType: 'simple',
         IgnoreMaxRows: true,
@@ -178,6 +224,7 @@ async function lookupEdgesMeta(
     const res = await RunView.FromMetadataProvider(provider).RunView<{
         ID: string;
         GraphID: string;
+        Status?: EdgeStatus | null;
         SourceEntityID: string | null;
         SourceRecordID: string | null;
         TargetEntityID: string | null;
@@ -195,7 +242,7 @@ async function lookupEdgesMeta(
         if (conceptsEntityId && row.TargetEntityID && UUIDsEqual(row.TargetEntityID, conceptsEntityId) && row.TargetRecordID?.trim()) {
             cids.push(row.TargetRecordID.trim());
         }
-        out.Set(row.ID, { GraphID: row.GraphID, ConceptIds: cids });
+        out.Set(row.ID, { GraphID: row.GraphID, Status: row.Status ?? null, ConceptIds: cids });
     }
     return out;
 }
@@ -281,17 +328,261 @@ function parseProposalMeta(rows: readonly unknown[], graphsEntityId: string | nu
     return parsed;
 }
 
+const GLOBAL_KEY_PROPOSAL_GRAPH_ACCESS_CACHE = '__MJ_CANON_PROPOSAL_GRAPH_ACCESS_CACHE__';
+
+function getRequestGraphAccessCache(): WeakMap<RunViewParams, RequestGraphAccessEvaluator> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_PROPOSAL_GRAPH_ACCESS_CACHE];
+        if (existing instanceof WeakMap) {
+            return existing;
+        }
+        const created = new WeakMap<RunViewParams, RequestGraphAccessEvaluator>();
+        store[GLOBAL_KEY_PROPOSAL_GRAPH_ACCESS_CACHE] = created;
+        return created;
+    }
+    return new WeakMap<RunViewParams, RequestGraphAccessEvaluator>();
+}
+
 /**
- * Shared batched evaluator for `MJ: AI Agent Learning Cycle Proposals` rows (Findings 417 & 429):
+ * Finding 505: per-request batched graph-access evaluator shared across `PreRunView`
+ * (`buildProposalSqlSecurityPredicate`), `PostRunView` (`evaluateProposalRows` /
+ * `proposalSourceHooks`), and paged visible-count probes.
+ *
+ * When `MJ: Graph Permissions` is present in metadata, resolves ALL readable/approvable graphs
+ * for the caller in ONE batched `GraphPermissionProvider` query per request instead of running
+ * `2 * G` per-graph queries on every read. When `MJ: Graph Permissions` is absent (minimal unit
+ * fixtures), falls back to `GraphEngine.Instance.CanUserReadGraph` / `CanUserApproveGraph` while
+ * still memoizing each `(graphId, action)` result for the duration of the request.
+ */
+class RequestGraphAccessEvaluator {
+    private readonly _user: UserInfo;
+    private readonly _provider: IMetadataProvider;
+    private readonly _hasPermissionsEntity: boolean;
+    private readonly _isOwner: boolean;
+    private readonly _isInactiveOrMissing: boolean;
+    private readonly _isGraphAdmin: boolean;
+    private readonly _hasGlobalApproveEdges: boolean;
+
+    private _userResourcesLoaded = false;
+    private _userResourcesFailed = false;
+    private readonly _readableFromResources = new UUIDSet();
+    private readonly _approvableFromResources = new UUIDSet();
+
+    private readonly _directDenyCheckedIds = new UUIDSet();
+    private readonly _directDeniedIds = new UUIDSet();
+
+    private readonly _fallbackReadCache = new UUIDMap<boolean>();
+    private readonly _fallbackApproveCache = new UUIDMap<boolean>();
+
+    public constructor(user: UserInfo, provider: IMetadataProvider) {
+        this._user = user;
+        this._provider = provider;
+        this._hasPermissionsEntity = Boolean(provider.EntityByName?.(GRAPH_PERMISSIONS_ENTITY));
+        this._isInactiveOrMissing = !user?.ID || user.IsActive === false;
+        this._isOwner = !this._isInactiveOrMissing && user.Type?.trim().toLowerCase() === 'owner';
+        this._isGraphAdmin = !this._isInactiveOrMissing && !this._isOwner && GraphEngine.Instance.IsGraphAdminUser(user);
+        this._hasGlobalApproveEdges =
+            !this._isInactiveOrMissing &&
+            !this._isOwner &&
+            !this._isGraphAdmin &&
+            Boolean(
+                provider.Authorizations?.length &&
+                    EvaluateAuthorizationChecks([GRAPH_APPROVE_EDGES_AUTHORIZATION], user, provider.Authorizations)[0]
+                        ?.Allowed === true,
+            );
+    }
+
+    public Matches(user: UserInfo, provider: IMetadataProvider): boolean {
+        return this._provider === provider && Boolean(this._user.ID && user.ID && UUIDsEqual(this._user.ID, user.ID));
+    }
+
+    /**
+     * Preloads batched permission data for `graphIds` so subsequent `CanRead` / `CanApprove` calls
+     * hit memory without issuing per-graph queries.
+     */
+    public async PreloadForGraphs(graphIds: readonly string[], logTag: string): Promise<void> {
+        if (this._isInactiveOrMissing || this._isOwner || !this._hasPermissionsEntity) {
+            return;
+        }
+        if (this._isGraphAdmin) {
+            await this.ensureDirectDeniesLoaded(graphIds, logTag);
+            return;
+        }
+        await this.ensureUserResourcesLoaded(logTag);
+        if (this._hasGlobalApproveEdges) {
+            const needDenyCheck = graphIds.filter((gid) => gid.trim().length > 0 && !this._approvableFromResources.Has(gid));
+            if (needDenyCheck.length > 0) {
+                await this.ensureDirectDeniesLoaded(needDenyCheck, logTag);
+            }
+        }
+    }
+
+    public async CanRead(graphId: string, logTag: string): Promise<boolean> {
+        const trimmed = graphId.trim();
+        if (!trimmed || this._isInactiveOrMissing) {
+            return false;
+        }
+        if (this._isOwner) {
+            return true;
+        }
+        if (this._hasPermissionsEntity) {
+            if (this._isGraphAdmin) {
+                await this.ensureDirectDeniesLoaded([trimmed], logTag);
+                return !this._directDeniedIds.Has(trimmed);
+            }
+            await this.ensureUserResourcesLoaded(logTag);
+            return !this._userResourcesFailed && this._readableFromResources.Has(trimmed);
+        }
+        const cached = this._fallbackReadCache.Get(trimmed);
+        if (cached !== undefined) {
+            return cached;
+        }
+        try {
+            const allowed = await GraphEngine.Instance.CanUserReadGraph(this._user, trimmed, this._provider);
+            this._fallbackReadCache.Set(trimmed, allowed);
+            return allowed;
+        } catch (err: unknown) {
+            LogError(`${logTag}: CanUserReadGraph failed for '${trimmed}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+            this._fallbackReadCache.Set(trimmed, false);
+            return false;
+        }
+    }
+
+    public async CanApprove(graphId: string, logTag: string): Promise<boolean> {
+        const trimmed = graphId.trim();
+        if (!trimmed || this._isInactiveOrMissing) {
+            return false;
+        }
+        if (this._isOwner) {
+            return true;
+        }
+        if (this._hasPermissionsEntity) {
+            if (this._isGraphAdmin) {
+                await this.ensureDirectDeniesLoaded([trimmed], logTag);
+                return !this._directDeniedIds.Has(trimmed);
+            }
+            await this.ensureUserResourcesLoaded(logTag);
+            if (this._userResourcesFailed) {
+                return false;
+            }
+            if (this._approvableFromResources.Has(trimmed)) {
+                return true;
+            }
+            if (this._hasGlobalApproveEdges) {
+                await this.ensureDirectDeniesLoaded([trimmed], logTag);
+                return !this._directDeniedIds.Has(trimmed);
+            }
+            return false;
+        }
+        const cached = this._fallbackApproveCache.Get(trimmed);
+        if (cached !== undefined) {
+            return cached;
+        }
+        try {
+            const allowed = await GraphEngine.Instance.CanUserApproveGraph(this._user, trimmed, this._provider);
+            this._fallbackApproveCache.Set(trimmed, allowed);
+            return allowed;
+        } catch (err: unknown) {
+            LogError(`${logTag}: CanUserApproveGraph failed for '${trimmed}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+            this._fallbackApproveCache.Set(trimmed, false);
+            return false;
+        }
+    }
+
+    private async ensureUserResourcesLoaded(logTag: string): Promise<void> {
+        if (this._userResourcesLoaded) {
+            return;
+        }
+        this._userResourcesLoaded = true;
+        try {
+            const permProvider = new GraphPermissionProvider();
+            const resources = await permProvider.GetUserResources(this._user, 'Graphs', this._provider);
+            for (const r of resources) {
+                if (r.Actions.includes('Read')) {
+                    this._readableFromResources.Add(r.ResourceID);
+                }
+                if (r.Actions.includes('Admin')) {
+                    this._approvableFromResources.Add(r.ResourceID);
+                }
+            }
+        } catch (err: unknown) {
+            this._userResourcesFailed = true;
+            LogError(`${logTag}: failed loading batched graph permissions for user '${this._user.ID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+    }
+
+    private async ensureDirectDeniesLoaded(graphIds: readonly string[], logTag: string): Promise<void> {
+        const unseen: string[] = [];
+        const seenBatch = new UUIDSet();
+        for (const raw of graphIds) {
+            const trimmed = raw.trim();
+            if (trimmed.length > 0 && !this._directDenyCheckedIds.Has(trimmed) && !seenBatch.Has(trimmed)) {
+                seenBatch.Add(trimmed);
+                unseen.push(trimmed);
+            }
+        }
+        if (unseen.length === 0) {
+            return;
+        }
+        for (const id of unseen) {
+            this._directDenyCheckedIds.Add(id);
+        }
+        try {
+            const permProvider = new GraphPermissionProvider();
+            const denied = await permProvider.GetDirectUserDeniedGraphIds(this._user, unseen, this._provider);
+            for (const id of denied) {
+                this._directDeniedIds.Add(id);
+            }
+        } catch (err: unknown) {
+            LogError(`${logTag}: failed checking direct graph denies for user '${this._user.ID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
+            for (const id of unseen) {
+                this._directDeniedIds.Add(id);
+            }
+        }
+    }
+}
+
+function getOrCreateRequestGraphAccess(
+    params: RunViewParams,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): RequestGraphAccessEvaluator {
+    const cache = getRequestGraphAccessCache();
+    const existing = cache.get(params);
+    if (existing && existing.Matches(contextUser, provider)) {
+        return existing;
+    }
+    const created = new RequestGraphAccessEvaluator(contextUser, provider);
+    cache.set(params, created);
+    return created;
+}
+
+function transferRequestGraphAccessCache(previousParams: RunViewParams, nextParams: RunViewParams): void {
+    const cache = getRequestGraphAccessCache();
+    const existing = cache.get(previousParams);
+    if (existing) {
+        cache.set(nextParams, existing);
+        cache.delete(previousParams);
+    }
+}
+
+function clearRequestGraphAccessCache(params: RunViewParams): void {
+    getRequestGraphAccessCache().delete(params);
+}
+
+/**
+ * Shared batched evaluator for `MJ: AI Agent Learning Cycle Proposals` rows (Findings 417, 429 & 505):
  * - Linked to a graph concept or edge: caller must have `Read` on the graph AND every linked
  *   concept must resolve `'Allowed'` in ONE batched `ResolveVisibility` call; otherwise DROP.
- * - Unlinked graph proposal (has target graph, no linked concept/edge): readable ONLY by its
- *   proposer (`UserID === contextUser.ID`) OR a holder of `Approve` on the target graph; otherwise DROP.
+ * - Unlinked graph proposal (has target graph, no linked concept/edge) OR proposal targeting a
+ *   deleted/retracted concept or edge: readable ONLY by its proposer (`UserID === contextUser.ID`)
+ *   OR a holder of `Approve` on the target graph; otherwise DROP.
  * - Non-graph proposal (no graph scope and no linked concept/edge): kept unchanged.
  */
 async function evaluateProposalRows(
     rows: readonly unknown[],
-    _params: RunViewParams,
+    params: RunViewParams,
     contextUser: UserInfo,
     provider: IMetadataProvider,
     markInternal: (p: RunViewParams) => void,
@@ -303,8 +594,8 @@ async function evaluateProposalRows(
     const conceptIdsToLookup: string[] = [];
     const edgeIdsToLookup: string[] = [];
     for (const m of metas) {
-        // Findings 465 (A38) & 478: always look up every linked ConceptId so we know whether the
-        // concept still exists and is live vs. deleted or retracted ('Deprecated'/'Rejected').
+        // Findings 465 (A38), 478 & 500: always look up every linked ConceptId and EdgeId so we
+        // know whether the target still exists and is live vs. deleted or retracted.
         if (m.ConceptId) {
             conceptIdsToLookup.push(m.ConceptId);
         }
@@ -348,11 +639,13 @@ async function evaluateProposalRows(
             }
         }
         if (m.EdgeId) {
-            if (edgeMeta) {
+            const isRetractedEdge = Boolean(edgeMeta?.Status && RETRACTED_EDGE_STATUSES.has(edgeMeta.Status));
+            if (edgeMeta && !isRetractedEdge) {
                 for (const cid of edgeMeta.ConceptIds) {
                     linkedConceptIds.push(cid);
                 }
             } else {
+                // Finding 500: treat retracted ('Rejected') edges the same as deleted edges.
                 hasDeletedOrRetractedTarget = true;
             }
         }
@@ -384,24 +677,18 @@ async function evaluateProposalRows(
         'CanonProposalReadSecurityHook',
     );
 
+    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    const allNeededGraphIds = Array.from(new UUIDSet([...graphIdsForReadCheck, ...graphIdsForApproveCheck]));
+    await graphAccess.PreloadForGraphs(allNeededGraphIds, 'CanonProposalReadSecurityHook');
+
     const graphReadCache = new UUIDMap<boolean>();
     for (const gid of graphIdsForReadCheck) {
-        try {
-            graphReadCache.Set(gid, await GraphEngine.Instance.CanUserReadGraph(contextUser, gid, provider));
-        } catch (err: unknown) {
-            LogError(`CanonProposalReadSecurityHook: CanUserReadGraph failed for '${gid}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
-            graphReadCache.Set(gid, false);
-        }
+        graphReadCache.Set(gid, await graphAccess.CanRead(gid, 'CanonProposalReadSecurityHook'));
     }
 
     const graphApproveCache = new UUIDMap<boolean>();
     for (const gid of graphIdsForApproveCheck) {
-        try {
-            graphApproveCache.Set(gid, await GraphEngine.Instance.CanUserApproveGraph(contextUser, gid, provider));
-        } catch (err: unknown) {
-            LogError(`CanonProposalReadSecurityHook: CanUserApproveGraph failed for '${gid}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
-            graphApproveCache.Set(gid, false);
-        }
+        graphApproveCache.Set(gid, await graphAccess.CanApprove(gid, 'CanonProposalReadSecurityHook'));
     }
 
     return resolved.map((entry, idx): ProtectedRowDecision => {
@@ -418,7 +705,7 @@ async function evaluateProposalRows(
             }
             return { Action: 'Keep' };
         }
-        // Unlinked graph proposal OR proposal whose linked concept/edge was deleted/retracted (Finding 417 & Finding 465 / A38):
+        // Unlinked graph proposal OR proposal whose linked concept/edge was deleted/retracted (Findings 417, 465 & 500):
         // readable ONLY by its proposer (`UserID === contextUser.ID`) OR a holder of `Approve` on EffectiveGraphId,
         // with concept display fields blanked so the review trail survives without leaking deleted/unapproved concept text.
         const isProposer = Boolean(Meta.ProposerUserId && contextUser.ID && UUIDsEqual(Meta.ProposerUserId, contextUser.ID));
@@ -436,22 +723,31 @@ async function evaluateProposalRows(
     });
 }
 
+/**
+ * Finding 507: quotes a SQL column identifier using the provider's typed `DatabaseProviderBase.QuoteIdentifier`.
+ * Never falls back to SQL Server brackets `[col]` and uses no structural cast; throws to fail closed
+ * if the provider does not inherit `DatabaseProviderBase`.
+ */
 function quoteColForProvider(provider: IMetadataProvider, columnName: string): string {
-    const dialect = (provider as { Dialect?: { QuoteIdentifier?: (id: string) => string } }).Dialect;
-    if (dialect && typeof dialect.QuoteIdentifier === 'function') {
-        return dialect.QuoteIdentifier(columnName);
+    if (provider instanceof DatabaseProviderBase) {
+        return provider.QuoteIdentifier(columnName);
     }
-    return `[${columnName}]`;
+    throw new Error(
+        `CanonProposalAndContextReadSecurityHooks: provider lacks typed DatabaseProviderBase.QuoteIdentifier; cannot safely quote column '${columnName}'.`,
+    );
 }
 
 /**
- * Finding 458: builds a server-authored SQL security predicate pushed through the Finding 427
+ * Findings 458 & 505: builds a server-authored SQL security predicate pushed through the Finding 427
  * `AttachServerSecurityPredicate` channel so Proposals queries filter out unauthorized graphs in
  * SQL before `PostRunView` executes, while leaving non-graph proposals and the caller's own
  * proposals untouched in SQL.
+ *
+ * Uses the request-scoped {@link RequestGraphAccessEvaluator} so all graphs are evaluated via ONE
+ * batched permission query per request (reused by `PostRunView` and any paged count probe).
  */
 async function buildProposalSqlSecurityPredicate(
-    _params: RunViewParams,
+    params: RunViewParams,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<string | null> {
@@ -464,22 +760,19 @@ async function buildProposalSqlSecurityPredicate(
         return null;
     }
 
+    const graphIds = graphs.map((g) => g?.ID).filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+    await graphAccess.PreloadForGraphs(graphIds, 'CanonProposalReadSecurityHook');
+
     const inaccessibleGraphIds: string[] = [];
-    for (const g of graphs) {
-        if (!g?.ID) continue;
-        try {
-            const [canRead, canApprove] = await Promise.all([
-                GraphEngine.Instance.CanUserReadGraph(contextUser, g.ID, provider),
-                GraphEngine.Instance.CanUserApproveGraph(contextUser, g.ID, provider),
-            ]);
-            if (!canRead && !canApprove) {
-                inaccessibleGraphIds.push(g.ID);
-            }
-        } catch (err: unknown) {
-            LogError(
-                `CanonProposalReadSecurityHook: failed checking graph access for SQL predicate on '${g.ID}'; excluding graph: ${err instanceof Error ? err.message : String(err)}`,
-            );
-            inaccessibleGraphIds.push(g.ID);
+    for (const gid of graphIds) {
+        const canRead = await graphAccess.CanRead(gid, 'CanonProposalReadSecurityHook');
+        if (canRead) {
+            continue;
+        }
+        const canApprove = await graphAccess.CanApprove(gid, 'CanonProposalReadSecurityHook');
+        if (!canApprove) {
+            inaccessibleGraphIds.push(gid);
         }
     }
 
@@ -501,7 +794,7 @@ async function buildProposalSqlSecurityPredicate(
 }
 
 // ---------------------------------------------------------------------------
-// 1. MJ: AI Agent Learning Cycle Proposals (Findings 417, 429 & 458)
+// 1. MJ: AI Agent Learning Cycle Proposals (Findings 417, 429, 458 & 505)
 // ---------------------------------------------------------------------------
 
 const proposalHooks = CreateProtectedEntityReadHooks({
@@ -510,6 +803,8 @@ const proposalHooks = CreateProtectedEntityReadHooks({
     ExemptOwners: true,
     RequiredFields: () => PROPOSAL_REQUIRED_FIELDS,
     BuildSqlSecurityPredicate: buildProposalSqlSecurityPredicate,
+    OnParamsCloned: transferRequestGraphAccessCache,
+    OnRequestComplete: clearRequestGraphAccessCache,
     EvaluateRows: (rows, params, user, provider) =>
         evaluateProposalRows(rows, params, user, provider, (p) => proposalHooks.MarkInternalParams(p)),
 });
@@ -527,6 +822,8 @@ const proposalSourceHooks = CreateProtectedEntityReadHooks({
     LogTag: 'CanonProposalSourceReadSecurityHook',
     ExemptOwners: true,
     RequiredFields: () => PROPOSAL_SOURCE_REQUIRED_FIELDS,
+    OnParamsCloned: transferRequestGraphAccessCache,
+    OnRequestComplete: clearRequestGraphAccessCache,
     EvaluateRows: async (rows, params, contextUser, provider): Promise<ProtectedRowDecision[]> => {
         const conceptsEntityId = provider.EntityByName(GRAPH_CONCEPTS_ENTITY)?.ID ?? null;
         const readUser = await resolveSystemReadUser(provider, contextUser);
@@ -612,14 +909,11 @@ const proposalSourceHooks = CreateProtectedEntityReadHooks({
         for (const [, cm] of conceptMetaMap) {
             edgeGraphIds.Add(cm.GraphID);
         }
+        const graphAccess = getOrCreateRequestGraphAccess(params, contextUser, provider);
+        await graphAccess.PreloadForGraphs(Array.from(edgeGraphIds), 'CanonProposalSourceReadSecurityHook');
         const graphReadCache = new UUIDMap<boolean>();
         for (const gid of edgeGraphIds) {
-            try {
-                graphReadCache.Set(gid, await GraphEngine.Instance.CanUserReadGraph(contextUser, gid, provider));
-            } catch (err: unknown) {
-                LogError(`CanonProposalSourceReadSecurityHook: CanUserReadGraph failed for '${gid}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
-                graphReadCache.Set(gid, false);
-            }
+            graphReadCache.Set(gid, await graphAccess.CanRead(gid, 'CanonProposalSourceReadSecurityHook'));
         }
 
         return rowEntries.map((entry): ProtectedRowDecision => {
@@ -634,7 +928,13 @@ const proposalSourceHooks = CreateProtectedEntityReadHooks({
             }
             if (entry.SourceEdgeId) {
                 const em = edgeMetaMap.Get(entry.SourceEdgeId);
-                if (!em || graphReadCache.Get(em.GraphID) !== true || em.ConceptIds.some((cid) => !allowedConceptIds.Has(cid))) {
+                const isRetractedEdge = Boolean(em?.Status && RETRACTED_EDGE_STATUSES.has(em.Status));
+                if (
+                    !em ||
+                    isRetractedEdge ||
+                    graphReadCache.Get(em.GraphID) !== true ||
+                    em.ConceptIds.some((cid) => !allowedConceptIds.Has(cid))
+                ) {
                     return { Action: 'Drop' };
                 }
             }
@@ -834,14 +1134,16 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
         const qEvent = quoteColForProvider(provider, 'EventType');
         return `(${qEvent} IS NULL OR ${qEvent} <> 'Withheld')`;
     },
-    // Finding 458: only 'Retrieved' rows with a GraphConceptID can be dropped in PostRunView
+    // Findings 458 & 505: only 'Retrieved' rows with a GraphConceptID can be dropped in PostRunView
     // ('Withheld' is already excluded in SQL; 'Injected'/'Cited'/non-Canon rows only blank GraphConcept).
-    // Query ONLY matching 'Retrieved' rows instead of scanning the entire Context Items table.
+    // Query ONLY matching 'Retrieved' rows, bounded to `limit + 1` rows; throw on probe failure or
+    // ceiling overflow so PostRunView fails closed instead of truncating or fabricating `0` (D38).
     ComputeVisibleCount: async (params, contextUser, provider, rawTotalCount): Promise<number> => {
         const baseTotal = typeof rawTotalCount === 'number' && Number.isFinite(rawTotalCount) ? rawTotalCount : 0;
         if (baseTotal <= 0) {
             return 0;
         }
+        const maxProbeRows = ResolveContextItemRetrievedProbeMaxRows();
         const qEvent = quoteColForProvider(provider, 'EventType');
         const qConcept = quoteColForProvider(provider, 'GraphConceptID');
         let probeParams: RunViewParams = {
@@ -853,7 +1155,7 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
             ViewEntity: params.ViewEntity,
             Fields: ['ID', 'GraphConceptID'],
             ResultType: 'simple',
-            IgnoreMaxRows: true,
+            MaxRows: maxProbeRows + 1,
         };
         for (const pred of GetServerSecurityPredicates(params)) {
             probeParams = AttachServerSecurityPredicate(probeParams, pred);
@@ -868,10 +1170,16 @@ const contextItemHooks = CreateProtectedEntityReadHooks({
             contextUser,
         );
         if (!probeRes.Success) {
-            LogError(`AIAgentContextItemReadSecurityHook: Retrieved-only visible-count probe failed; failing closed: ${probeRes.ErrorMessage ?? 'unknown error'}`);
-            return 0;
+            throw new Error(
+                `AIAgentContextItemReadSecurityHook: Retrieved-only visible-count probe failed: ${probeRes.ErrorMessage ?? 'unknown error'}`,
+            );
         }
         const retrievedRows = Array.isArray(probeRes.Results) ? probeRes.Results : [];
+        if (retrievedRows.length > maxProbeRows) {
+            throw new Error(
+                `AIAgentContextItemReadSecurityHook: Retrieved-only visible-count probe exceeded maximum of ${maxProbeRows} rows; narrow query filters to compute TotalRowCount.`,
+            );
+        }
         if (retrievedRows.length === 0) {
             // Fast path (Finding 458): 0 'Retrieved' concept rows -> 0 ResolveVisibility calls!
             return baseTotal;

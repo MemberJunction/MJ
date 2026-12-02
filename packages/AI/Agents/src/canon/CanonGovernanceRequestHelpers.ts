@@ -11,14 +11,17 @@
 import {
     LogError,
     RunView,
+    ServerOperationScopeManager,
     UserInfo,
     UserRoleInfo,
     WellKnownUserSource,
+    type IEntityDataProvider,
     type IMetadataProvider,
 } from '@memberjunction/core';
 import {
     CanUserApproveGraph,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     ParseConstraintDisputeSchema,
     type MJAIAgentRequestEntity,
@@ -26,6 +29,52 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+
+/**
+ * Server operation key permitting `RaiseAgentRequestThroughProvider` to clear `HumanTaskProvider`
+ * from its stored value to `null` when raising an external task fails (Finding 515).
+ */
+export const AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION = 'Canon.AgentRequest.ClearHumanTaskProvider';
+
+/** True only inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} scoped to `requestId` (Findings 450 & 460). */
+export function IsInCanonWithdrawScope(requestId: string | null | undefined): boolean {
+    if (!requestId) return false;
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+        'MJ: AI Agent Requests',
+    );
+    return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, requestId));
+}
+
+/** True only inside {@link AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION} for `requestId` & `user` (Finding 515). */
+export function IsInHumanTaskProviderClearScope(
+    requestId: string | null | undefined,
+    user: UserInfo | null | undefined,
+): boolean {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION],
+        'MJ: AI Agent Requests',
+    );
+    if (!frame) return false;
+    if (frame.userId && (!user?.ID || !UUIDsEqual(frame.userId, user.ID))) return false;
+    return !frame.targetRecordId || Boolean(requestId && UUIDsEqual(frame.targetRecordId, requestId));
+}
+
+/**
+ * Type guard narrowing an `IEntityDataProvider` to `IMetadataProvider` without structural casts
+ * (Finding 513).
+ */
+export function IsMetadataProvider(
+    provider: IEntityDataProvider | null | undefined,
+): provider is IEntityDataProvider & IMetadataProvider {
+    return Boolean(provider && 'GetEntityObject' in provider && typeof provider.GetEntityObject === 'function');
+}
+
+export function ResolveMetadataProvider(
+    provider: IEntityDataProvider | null | undefined,
+): (IEntityDataProvider & IMetadataProvider) | undefined {
+    return IsMetadataProvider(provider) ? provider : undefined;
+}
 
 /** A human-task provider's answer mark bound to one `MJAIAgentRequestEntity` instance for its next `Save()`. */
 export interface ProviderAnswerMark {
@@ -54,10 +103,13 @@ export function ConsumeAgentRequestProviderAnswer(request: MJAIAgentRequestEntit
     return mark;
 }
 
-/** True when `user` is an Owner or System user. */
+/**
+ * True when `user` is an `Owner` (`MJUserSchema.shape.Type === 'Owner'`) or the server system user
+ * (`WellKnownUserSource.Instance.IsSystemUser(user)`, Finding 518).
+ */
 export function IsOwnerOrSystemUser(user: UserInfo | null | undefined): boolean {
-    const t = user?.Type?.trim().toLowerCase();
-    return t === 'owner' || t === 'system';
+    if (!user) return false;
+    return user.Type?.trim().toLowerCase() === 'owner' || WellKnownUserSource.Instance.IsSystemUser(user);
 }
 
 /** Parses an owner's decision from a D62 `Canon Instance Constraint Conflict` `ResponseData` payload. */
@@ -120,8 +172,8 @@ export async function ResolveCanonGovernanceResponderUser(
         }
         const escapedId = EscapeSQLString(trimmed);
         const rv = RunView.FromMetadataProvider(provider);
-        const [userRes, rolesRes] = await Promise.all([
-            rv.RunView<RawUserRow>(
+        const [userRes, rolesRes] = await rv.RunViews(
+            [
                 {
                     EntityName: 'MJ: Users',
                     Fields: ['ID', 'Name', 'FirstName', 'LastName', 'Email', 'Type', 'IsActive'],
@@ -129,27 +181,25 @@ export async function ResolveCanonGovernanceResponderUser(
                     ResultType: 'simple',
                     MaxRows: 1,
                 },
-                systemUser,
-            ),
-            rv.RunView<RawUserRoleRow>(
                 {
                     EntityName: 'MJ: User Roles',
                     Fields: ['UserID', 'RoleID', 'Role', 'User'],
                     ExtraFilter: `UserID='${escapedId}'`,
                     ResultType: 'simple',
                 },
-                systemUser,
-            ),
-        ]);
+            ],
+            systemUser,
+        );
 
-        if (!userRes.Success || !userRes.Results || userRes.Results.length === 0) {
+        const userResults = userRes.Success ? (userRes.Results as RawUserRow[]) : [];
+        if (!userRes.Success || userResults.length === 0) {
             return null;
         }
-        const row = userRes.Results[0];
+        const row = userResults[0];
         if (row.IsActive === false) {
             return null;
         }
-        const roleRows = rolesRes.Success && rolesRes.Results ? rolesRes.Results : [];
+        const roleRows = rolesRes.Success ? (rolesRes.Results as RawUserRoleRow[]) : [];
         const userRoles = roleRows.map((r) => new UserRoleInfo(r));
         return new UserInfo(provider, { ...row, UserRoles: userRoles });
     } catch (err: unknown) {

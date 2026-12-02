@@ -11,6 +11,9 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { UUIDMap } from '@memberjunction/global';
 
+/** Maximum question length processed for term extraction (Finding 516: bounds regex work). */
+const MAX_QUESTION_LENGTH = 2_000;
+
 const QUESTION_PREFIX_PATTERNS: readonly RegExp[] = [
     /^(?:please\s+)?(?:can|could|would)\s+you\s+(?:tell\s+me\s+about|explain|define|describe|compare|clarify|summarize|list)\s+/i,
     /^(?:what\s+(?:is|are|does|do)\s+(?:the\s+(?:definition|meaning|policy|rule|formula)\s+(?:of|for)\s+)?)/i,
@@ -19,8 +22,8 @@ const QUESTION_PREFIX_PATTERNS: readonly RegExp[] = [
 ];
 
 const TRAILING_NOISE_PATTERNS: readonly RegExp[] = [
-    /\s+(?:work|works|mean|means|calculated|computed|defined|measured|apply|applies|differ|differs)\s*$/i,
-    /\s+(?:in\s+(?:our|this|the)\s+(?:org|organization|company|system|canon|graph))\s*$/i,
+    /\s+(?:work|works|mean|means|calculated|computed|defined|measured|apply|applies|differ|differs)$/i,
+    /\s+(?:in\s+(?:our|this|the)\s+(?:org|organization|company|system|canon|graph))$/i,
 ];
 
 const STOP_TERMS = new Set([
@@ -41,7 +44,7 @@ const STOP_TERMS = new Set([
  * - Single-clause questions / paraphrases (`How do we measure yearly subscription earnings?`)
  */
 export function ExtractQuestionTerms(question: string): string[] {
-    const trimmed = question.trim();
+    const trimmed = question.slice(0, MAX_QUESTION_LENGTH).trim();
     if (!trimmed) {
         return [];
     }

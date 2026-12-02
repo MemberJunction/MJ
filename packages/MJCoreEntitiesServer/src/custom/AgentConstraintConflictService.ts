@@ -25,11 +25,14 @@ import {
     WellKnownUserSource,
     type VisibilityNodeRef,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     DetectInstanceConstraintConflicts,
     FindConflictingAgentInstancesForConstraint,
+    IsConstraintConceptTypeName,
+    IsPersonApprovedCanonConstraintConcept,
     LoadCoreVisibilityRules,
+    RedactHiddenConstraintConflict,
     type AgentConstraintConflict,
     type AgentInstanceInstructionInput,
     type ApprovedConstraintInput,
@@ -46,21 +49,19 @@ const AI_AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
 
-const CONSTRAINT_CONCEPT_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set(['policy', 'constraint']);
 const MAX_ANCESTOR_HOPS = 6; // Matches MAX_AGENT_INHERITANCE_DEPTH + 1 guard against cycles
-
-/** Returns true when a `MJ: Graph Concept Types` name represents an organizational Policy/Constraint. */
-export function IsConstraintConceptTypeName(conceptTypeName: string | null | undefined): boolean {
-    if (!conceptTypeName) {
-        return false;
-    }
-    return CONSTRAINT_CONCEPT_TYPE_NAMES_LOWER.has(conceptTypeName.trim().toLowerCase());
-}
 
 /**
  * Evaluates a personal agent instance's `AdditionalInstructions` against all approved Constraints
- * visible to `contextUser` (canonical `Constraint` notes + visible approved Policy/Constraint
- * concepts). Used at save time (D62 point #1) to attach a non-blocking warning without refusing.
+ * (canonical `Constraint` notes + visible person-approved Policy/Constraint concepts).
+ *
+ * Used at save time (D62 point #1) to attach a non-blocking warning without refusing:
+ * - Hidden Policy/Constraint concepts are excluded completely (zero existence oracle).
+ * - Canonical `Constraint` notes unreadable by `contextUser` (entity/RLS/FLS) are redacted via
+ *   {@link RedactHiddenConstraintConflict} so the warning states a constraint conflicts without
+ *   naming or quoting any hidden text (Finding 509).
+ * - Throws after logging via `LogError` if any backing `RunView` fails (Finding 511); callers on
+ *   the save path catch and emit a non-blocking warning so saves still succeed.
  */
 export async function EvaluateSaveTimeInstanceConstraintConflicts(
     instance: AgentInstanceInstructionInput,
@@ -72,11 +73,17 @@ export async function EvaluateSaveTimeInstanceConstraintConflicts(
     if (!instructions || !contextUser || !provider) {
         return [];
     }
-    const constraints = await loadVisibleApprovedConstraints(contextUser, provider);
-    if (constraints.length === 0) {
+    const loaded = await loadApprovedConstraintsForSaveCheck(contextUser, instance.OwnerUserID ?? contextUser.ID, provider);
+    if (loaded.Constraints.length === 0) {
         return [];
     }
-    return DetectInstanceConstraintConflicts(instance, constraints, ancestorAgentIds);
+    const rawConflicts = DetectInstanceConstraintConflicts(instance, loaded.Constraints, ancestorAgentIds);
+    return rawConflicts.map((conflict) => {
+        if (conflict.ConstraintKind === 'AgentNote' && !loaded.ReadableNoteIds.Has(conflict.ConstraintID)) {
+            return RedactHiddenConstraintConflict(conflict);
+        }
+        return conflict;
+    });
 }
 
 /**
@@ -85,8 +92,19 @@ export async function EvaluateSaveTimeInstanceConstraintConflicts(
  * detection point #2) and raises ONE deduplicated non-waking `Canon Instance Constraint Conflict`
  * request to each contradicting instance's `OwnerUserID` (0 requests to stewards).
  *
- * For `GraphConcept` constraints, verifies via `ResolveVisibility` that each contradicting
- * instance's owner can actually see the concept before sending them a conflict notice (zero leak).
+ * Visibility & zero-leak rules (Finding 509):
+ * - For `GraphConcept` constraints, verifies via `ResolveVisibility` that each contradicting
+ *   instance's owner can see the concept before sending any conflict notice (zero leak).
+ * - For `AgentNote` constraints, enforces `UserID` scope and verifies via `ResolveVisibility`
+ *   (entity read + RLS + `Note` FLS) whether each contradicting instance's owner can read the
+ *   note; if unreadable, raises a neutral conflict notice naming zero text/title from the note.
+ *
+ * Cost note (Finding 517):
+ * - Runs 1 `RunView` on `MJ: AI Agents` (`Status = 'Active'`) as system user (needed because
+ *   personal agent instances are private to each owner, so a steward approving an org Constraint
+ *   would otherwise have zero visibility into other users' instances). At 1,000 active agents,
+ *   that is 1 read query to scan all instances + 1 visibility check + 1 dedup check (+ 1 insert)
+ *   per contradicting instance only.
  */
 export async function ScanAndNotifyConflictingInstancesForConstraint(
     constraint: ApprovedConstraintInput,
@@ -98,7 +116,9 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
     }
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
     if (!readUser) {
-        return [];
+        const msg = `AgentConstraintConflictService: cannot run D62 scan for ${constraint.Kind} '${constraint.ID}' without an authenticated or system user.`;
+        LogError(msg);
+        throw new Error(msg);
     }
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -115,7 +135,12 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         },
         readUser,
     );
-    if (!agentsRes.Success || !agentsRes.Results || agentsRes.Results.length === 0) {
+    if (!agentsRes.Success) {
+        const msg = `AgentConstraintConflictService: failed loading active AI Agents for D62 constraint scan ('${constraint.ID}'): ${agentsRes.ErrorMessage || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    if (!agentsRes.Results || agentsRes.Results.length === 0) {
         return [];
     }
 
@@ -162,15 +187,25 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
         if (!conflict.OwnerUserID) {
             continue;
         }
+        let conflictToNotify = conflict;
         if (constraint.Kind === 'GraphConcept') {
             const canSee = await canOwnerSeeGraphConcept(conflict.OwnerUserID, constraint.ID, provider);
             if (!canSee) {
                 continue;
             }
+        } else if (constraint.Kind === 'AgentNote') {
+            // A user-scoped note only applies to that user's instances.
+            if (constraint.UserID && !UUIDsEqual(constraint.UserID, conflict.OwnerUserID)) {
+                continue;
+            }
+            const canReadNote = await canOwnerSeeAgentNote(conflict.OwnerUserID, constraint.ID, provider);
+            if (!canReadNote) {
+                conflictToNotify = RedactHiddenConstraintConflict(conflict);
+            }
         }
         try {
-            await RaiseDeduplicatedInstanceConstraintConflictRequest(conflict, 'ConstraintChange', readUser, provider);
-            notified.push(conflict);
+            await RaiseDeduplicatedInstanceConstraintConflictRequest(conflictToNotify, 'ConstraintChange', readUser, provider);
+            notified.push(conflictToNotify);
         } catch (err: unknown) {
             LogError(
                 `AgentConstraintConflictService: failed raising owner conflict request for instance '${conflict.InstanceAgentID}' / constraint '${conflict.ConstraintID}': ${err instanceof Error ? err.message : String(err)}`,
@@ -184,7 +219,7 @@ export async function ScanAndNotifyConflictingInstancesForConstraint(
 /**
  * Resolves the `MJ: Graph Concept Types.Name` for a `ConceptTypeID` (used by
  * `MJGraphConceptEntityServer` to check whether a newly approved/modified concept is a Policy or
- * Constraint before running the D62 scan).
+ * Constraint before running the D62 scan). Fails loudly on query error (Finding 511).
  */
 export async function ResolveConceptTypeNameForConstraintScan(
     conceptTypeId: string | null | undefined,
@@ -196,7 +231,9 @@ export async function ResolveConceptTypeNameForConstraintScan(
     }
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
     if (!readUser) {
-        return null;
+        const msg = `AgentConstraintConflictService: cannot resolve ConceptType '${conceptTypeId}' without an authenticated or system user.`;
+        LogError(msg);
+        throw new Error(msg);
     }
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<Pick<MJGraphConceptTypeEntity, 'ID' | 'Name'>>(
@@ -209,23 +246,40 @@ export async function ResolveConceptTypeNameForConstraintScan(
         },
         readUser,
     );
-    return res.Success ? (res.Results?.[0]?.Name ?? null) : null;
+    if (!res.Success) {
+        const msg = `AgentConstraintConflictService: failed resolving Graph Concept Type '${conceptTypeId}': ${res.ErrorMessage || 'unknown error'}`;
+        LogError(msg);
+        throw new Error(msg);
+    }
+    return res.Results?.[0]?.Name ?? null;
 }
 
-async function loadVisibleApprovedConstraints(
+interface LoadedSaveTimeConstraints {
+    readonly Constraints: ApprovedConstraintInput[];
+    readonly ReadableNoteIds: UUIDSet;
+}
+
+async function loadApprovedConstraintsForSaveCheck(
     contextUser: UserInfo,
+    targetOwnerUserId: string,
     provider: IMetadataProvider,
-): Promise<ApprovedConstraintInput[]> {
+): Promise<LoadedSaveTimeConstraints> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
     const rv = RunView.FromMetadataProvider(provider);
     const constraints: ApprovedConstraintInput[] = [];
+    const readableNoteIds = new UUIDSet();
 
-    // 1. Canonical active Constraint notes (`MJ: AI Agent Notes`)
-    if (provider.EntityByName?.(AI_AGENT_NOTES_ENTITY)) {
-        const notesRes = await rv.RunView<Pick<MJAIAgentNoteEntity, 'ID' | 'AgentID' | 'Note' | 'Type' | 'Status' | 'IsCanonical'>>(
+    // 1. Canonical active Constraint notes (`MJ: AI Agent Notes`) — evaluate reader visibility
+    //    through `ResolveVisibility` (entity Read + RLS + `Note` FLS) so unreadable notes NEVER
+    //    have their text quoted in save-time warnings (Finding 509).
+    const noteEntity = provider.EntityByName?.(AI_AGENT_NOTES_ENTITY);
+    if (noteEntity) {
+        const notesRes = await rv.RunView<
+            Pick<MJAIAgentNoteEntity, 'ID' | 'AgentID' | 'UserID' | 'Note' | 'Type' | 'Status' | 'IsCanonical'>
+        >(
             {
                 EntityName: AI_AGENT_NOTES_ENTITY,
-                Fields: ['ID', 'AgentID', 'Note', 'Type', 'Status', 'IsCanonical'],
+                Fields: ['ID', 'AgentID', 'UserID', 'Note', 'Type', 'Status', 'IsCanonical'],
                 ExtraFilter: `[IsCanonical] = 1 AND [Status] = 'Active' AND [Type] = 'Constraint'`,
                 ResultType: 'simple',
                 IgnoreMaxRows: true,
@@ -233,22 +287,49 @@ async function loadVisibleApprovedConstraints(
             },
             readUser,
         );
-        if (notesRes.Success && notesRes.Results) {
-            for (const n of notesRes.Results) {
-                if (n.Note?.trim()) {
-                    constraints.push({
-                        Kind: 'AgentNote',
-                        ID: n.ID,
-                        Title: null,
-                        Text: n.Note.trim(),
-                        AgentID: n.AgentID ?? null,
-                    });
+        if (!notesRes.Success) {
+            const msg = `AgentConstraintConflictService: failed loading canonical Constraint notes for save-time conflict check: ${notesRes.ErrorMessage || 'unknown error'}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        const applicableNotes = (notesRes.Results ?? []).filter(
+            (n) => Boolean(n.Note?.trim()) && (!n.UserID || UUIDsEqual(n.UserID, targetOwnerUserId)),
+        );
+        if (applicableNotes.length > 0) {
+            LoadCoreVisibilityRules();
+            const noteRefs: VisibilityNodeRef[] = applicableNotes.map((n) => ({
+                EntityName: AI_AGENT_NOTES_ENTITY,
+                EntityID: noteEntity.ID,
+                RecordID: n.ID,
+            }));
+            const noteDecisions = await ResolveVisibility(noteRefs, contextUser, {
+                Provider: provider,
+                Caller: 'AgentConstraintConflictService.SaveTimeWarning.Notes',
+                CheckFields: ['Note'],
+                SkipBaseRowCheck: false,
+            });
+            for (const n of applicableNotes) {
+                const key = FormatVisibilityNodeKey(
+                    { EntityName: AI_AGENT_NOTES_ENTITY, EntityID: noteEntity.ID, RecordID: n.ID },
+                    provider,
+                );
+                if (noteDecisions.get(key)?.Outcome === 'Allowed') {
+                    readableNoteIds.Add(n.ID);
                 }
+                constraints.push({
+                    Kind: 'AgentNote',
+                    ID: n.ID,
+                    Title: null,
+                    Text: n.Note!.trim(),
+                    AgentID: n.AgentID ?? null,
+                    UserID: n.UserID ?? null,
+                });
             }
         }
     }
 
-    // 2. Approved Policy / Constraint concepts (`MJ: Graph Concepts`) — filtered strictly through
+    // 2. Person-approved Policy / Constraint concepts (`MJ: Graph Concepts`) — unified via
+    //    `IsPersonApprovedCanonConstraintConcept` (Finding 510) and filtered strictly through
     //    `ResolveVisibility` for `contextUser` so hidden Policy concepts NEVER leak via save warnings!
     const conceptEntity = provider.EntityByName?.(GRAPH_CONCEPTS_ENTITY);
     if (conceptEntity && provider.EntityByName?.(GRAPH_CONCEPT_TYPES_ENTITY)) {
@@ -260,25 +341,46 @@ async function loadVisibleApprovedConstraints(
             },
             readUser,
         );
-        const policyTypeIds = (typesRes.Results ?? [])
-            .filter((t) => IsConstraintConceptTypeName(t.Name))
-            .map((t) => t.ID);
+        if (!typesRes.Success) {
+            const msg = `AgentConstraintConflictService: failed loading Graph Concept Types for save-time conflict check: ${typesRes.ErrorMessage || 'unknown error'}`;
+            LogError(msg);
+            throw new Error(msg);
+        }
+        const typeNameById = new UUIDMap<string>();
+        const policyTypeIds: string[] = [];
+        for (const t of typesRes.Results ?? []) {
+            if (IsConstraintConceptTypeName(t.Name)) {
+                policyTypeIds.push(t.ID);
+                typeNameById.Set(t.ID, t.Name);
+            }
+        }
         if (policyTypeIds.length > 0) {
             const conceptsRes = await rv.RunView<
-                Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Name' | 'Description' | 'Specification' | 'ConceptTypeID'>
+                Pick<MJGraphConceptEntity, 'ID' | 'GraphID' | 'Name' | 'Description' | 'Specification' | 'ConceptTypeID' | 'Status' | 'ApprovalMode'>
             >(
                 {
                     EntityName: GRAPH_CONCEPTS_ENTITY,
-                    Fields: ['ID', 'GraphID', 'Name', 'Description', 'Specification', 'ConceptTypeID'],
+                    Fields: ['ID', 'GraphID', 'Name', 'Description', 'Specification', 'ConceptTypeID', 'Status', 'ApprovalMode'],
                     ExtraFilter:
-                        `[Status] = 'Approved' AND [ConceptTypeID] IN (${policyTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+                        `[Status] = 'Approved' AND [ApprovalMode] = 'Person' AND [ConceptTypeID] IN (${policyTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
                     ResultType: 'simple',
                     IgnoreMaxRows: true,
                     BypassCache: true,
                 },
                 readUser,
             );
-            const rawConcepts = conceptsRes.Success ? (conceptsRes.Results ?? []) : [];
+            if (!conceptsRes.Success) {
+                const msg = `AgentConstraintConflictService: failed loading approved Policy/Constraint concepts for save-time conflict check: ${conceptsRes.ErrorMessage || 'unknown error'}`;
+                LogError(msg);
+                throw new Error(msg);
+            }
+            const rawConcepts = (conceptsRes.Results ?? []).filter((c) =>
+                IsPersonApprovedCanonConstraintConcept({
+                    Status: c.Status,
+                    ConceptType: typeNameById.Get(c.ConceptTypeID),
+                    ApprovalMode: c.ApprovalMode,
+                }),
+            );
             if (rawConcepts.length > 0) {
                 LoadCoreVisibilityRules();
                 const refs: VisibilityNodeRef[] = rawConcepts.map((c) => ({
@@ -320,7 +422,47 @@ async function loadVisibleApprovedConstraints(
         }
     }
 
-    return constraints;
+    return { Constraints: constraints, ReadableNoteIds: readableNoteIds };
+}
+
+async function resolveOwnerUserForVisibility(
+    ownerUserId: string,
+    provider: IMetadataProvider,
+): Promise<UserInfo | undefined> {
+    const cached = UserCache.Instance?.Users?.find((u) => UUIDsEqual(u.ID, ownerUserId));
+    if (cached) {
+        return cached;
+    }
+    return loadUserInfoForVisibility(ownerUserId, provider);
+}
+
+async function canOwnerSeeAgentNote(
+    ownerUserId: string,
+    noteId: string,
+    provider: IMetadataProvider,
+): Promise<boolean> {
+    const noteEntity = provider.EntityByName?.(AI_AGENT_NOTES_ENTITY);
+    if (!noteEntity) {
+        return false;
+    }
+    const ownerUser = await resolveOwnerUserForVisibility(ownerUserId, provider);
+    if (!ownerUser) {
+        return false;
+    }
+    LoadCoreVisibilityRules();
+    const ref: VisibilityNodeRef = {
+        EntityName: AI_AGENT_NOTES_ENTITY,
+        EntityID: noteEntity.ID,
+        RecordID: noteId,
+    };
+    const decisions = await ResolveVisibility([ref], ownerUser, {
+        Provider: provider,
+        Caller: 'AgentConstraintConflictService.ConstraintChangeScan.Notes',
+        CheckFields: ['Note'],
+        SkipBaseRowCheck: false,
+    });
+    const key = FormatVisibilityNodeKey(ref, provider);
+    return decisions.get(key)?.Outcome === 'Allowed';
 }
 
 async function canOwnerSeeGraphConcept(
@@ -332,10 +474,7 @@ async function canOwnerSeeGraphConcept(
     if (!conceptEntity) {
         return false;
     }
-    let ownerUser = UserCache.Instance?.Users?.find((u) => UUIDsEqual(u.ID, ownerUserId));
-    if (!ownerUser) {
-        ownerUser = await loadUserInfoForVisibility(ownerUserId, provider);
-    }
+    const ownerUser = await resolveOwnerUserForVisibility(ownerUserId, provider);
     if (!ownerUser) {
         return false;
     }
@@ -384,13 +523,19 @@ async function loadUserInfoForVisibility(
         ],
         sysUser,
     );
-    const uRow = uRes?.Success ? (uRes.Results?.[0] as { ID: string; Name: string; Email: string; Type: string; IsActive: boolean } | undefined) : undefined;
+    if (!uRes?.Success) {
+        LogError(`AgentConstraintConflictService: failed loading user '${userId}' for visibility check: ${uRes?.ErrorMessage || 'unknown error'}`);
+        return undefined;
+    }
+    if (!rRes?.Success) {
+        LogError(`AgentConstraintConflictService: failed loading roles for user '${userId}' for visibility check: ${rRes?.ErrorMessage || 'unknown error'}`);
+        return undefined;
+    }
+    const uRow = uRes.Results?.[0] as { ID: string; Name: string; Email: string; Type: string; IsActive: boolean } | undefined;
     if (!uRow) {
         return undefined;
     }
-    const roles = rRes?.Success
-        ? ((rRes.Results ?? []) as Array<{ UserID: string; RoleID: string; Role: string }>)
-        : [];
+    const roles = (rRes.Results ?? []) as Array<{ UserID: string; RoleID: string; Role: string }>;
     return new UserInfo(provider, {
         ID: uRow.ID,
         Name: uRow.Name,

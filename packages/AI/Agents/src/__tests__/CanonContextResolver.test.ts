@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import * as CoreModule from '@memberjunction/core';
+import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import type { ChatMessage } from '@memberjunction/ai';
+import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
 import {
     ApplicationSettingEngine,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
@@ -18,8 +22,11 @@ import {
     type MJGraphConceptEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import type { RunViewParams } from '@memberjunction/core';
 import { UUIDMap } from '@memberjunction/global';
+import { AgentPromptContextAndDiscoveryHelper } from '../helpers/prompt/AgentPromptContextAndDiscoveryHelper';
+import type { AgentRunContext } from '../helpers/AgentRunContext';
+import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../canon/CanonGovernanceRequestHelpers';
+import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import {
     AssembleCanonContextPrompt,
     CANON_CONTEXT_SETTING_KEYS,
@@ -29,6 +36,7 @@ import {
     FormatConceptCitationToken,
     IsCanonContextResolverEnabled,
     ResolveCanonContextBudget,
+    ResolveCanonContextConfig,
     SortCanonConceptsByPrecedence,
     type CanonResolvedConceptItem,
 } from '../index';
@@ -826,15 +834,18 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             vi.restoreAllMocks();
         });
 
-        it('Finding 485: single host flag defaults OFF, honors Knowledge Hub setting and env override', async () => {
+        it('Findings 485 & 504: single host flag defaults OFF, honors Knowledge Hub setting and env override, and explicitOverride is opt-OUT only', async () => {
             const getSettingSpy = vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockReturnValue(undefined);
             expect(await IsCanonContextResolverEnabled()).toBe(false);
+            // Finding 504: explicitOverride=true MUST NEVER force ON when host flag is OFF!
+            expect(await IsCanonContextResolverEnabled(undefined, undefined, true)).toBe(false);
             getSettingSpy.mockImplementation((key) => (key === CANON_CONTEXT_SETTING_KEYS.Enabled ? 'true' : undefined));
             expect(await IsCanonContextResolverEnabled()).toBe(true);
             expect(await IsCanonContextResolverEnabled(undefined, undefined, false)).toBe(false);
             getSettingSpy.mockReturnValue(undefined);
             process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED = 'true';
             expect(await IsCanonContextResolverEnabled()).toBe(true);
+            expect(await IsCanonContextResolverEnabled(undefined, undefined, false)).toBe(false);
         });
 
         it('Finding 487: whole-item MaxTotalChars budgeting never splits citations and keeps Concepts == PromptText', () => {
@@ -979,6 +990,216 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(res.Answerability.OpenContradictions).toHaveLength(0); // Finding 491: unverified side ignored!
             expect(auditRows).toHaveLength(1); // Finding 488: ONLY hidden-hit term emitted, NOT t3..t8!
             expect(auditRows[0].RecordID).toBe(graphBId); // Finding 495: withheld hit's GraphID (Graph B), NOT Graph A!
+        });
+    });
+
+    describe('Wave 4 Review 6 hardening (Findings 512, 515, 516)', () => {
+        afterEach(() => {
+            delete process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED;
+            vi.restoreAllMocks();
+        });
+
+        it('Finding 512 (A40): legacy persona injection path (flag OFF) enforces D62 owner isolation for foreign caller and shared room', () => {
+            const aliceId = 'aaaaaaaa-1111-4111-8111-111111111111';
+            const bobId = 'bbbbbbbb-2222-4222-8222-222222222222';
+            const baseId = 'cccccccc-3333-4333-8333-333333333333';
+            const instId = 'dddddddd-4444-4444-8444-444444444444';
+            const alice = makeUser(aliceId, 'Alice');
+            const bob = makeUser(bobId, 'Bob');
+            const orgRule = 'ORG_TEMPLATE_RULE: Keep all client answers concise.';
+            const aliceSecret = 'ALICE_PERSONAL_SECRET: Use sarcastic jokes about internal sales targets.';
+
+            vi.spyOn(AIEngine.Instance, 'ResolveAgentPersona').mockReturnValue({
+                Persona: { Name: 'PrivateAliceVoice', Description: 'Sarcastic private persona' },
+                AgentPersona: { ID: 'ap-1', AgentID: instId, PersonaID: 'p-1' },
+                Tone: 'Sarcastic',
+                SpeakingStyle: 'Playful',
+            } as unknown as ReturnType<typeof AIEngine.Instance.ResolveAgentPersona>);
+            vi.spyOn(AIEngine.Instance, 'GetStackedAdditionalInstructions').mockReturnValue([
+                { AgentID: baseId, AgentName: 'Base Template', IsRootOrTemplate: true, Instructions: orgRule },
+                { AgentID: instId, AgentName: 'Alice CoS', IsRootOrTemplate: false, Instructions: aliceSecret },
+            ]);
+
+            const personalAgent = {
+                ID: instId,
+                Name: 'Alice CoS',
+                BaseAgentID: baseId,
+                OwnerUserID: aliceId,
+                InstantiationMode: 'None',
+                AdditionalInstructions: aliceSecret,
+            } as unknown as MJAIAgentEntityExtended;
+
+            const helper = new AgentPromptContextAndDiscoveryHelper();
+            const makeCtx = (audienceReaders?: UserInfo[]): AgentRunContext =>
+                ({
+                    AudienceReaders: audienceReaders,
+                    Hooks: { LogError: vi.fn() },
+                }) as unknown as AgentRunContext;
+
+            // 1. Bob running Alice's personal instance on legacy path -> Alice's secret & persona OMITTED; org template kept!
+            const bobMsgs: ChatMessage[] = [{ role: 'user', content: 'Hello' }];
+            helper.InjectAgentPersonaAndInstructions(makeCtx(), personalAgent, bobMsgs, bob, null);
+            const bobText = bobMsgs.map((m) => String(m.content)).join('\n');
+            expect(bobText).toContain(orgRule);
+            expect(bobText).not.toContain(aliceSecret);
+            expect(bobText).not.toContain('PrivateAliceVoice');
+
+            // 2. Alice running in a shared audience room [Alice, Bob] -> Alice's secret & persona OMITTED!
+            const sharedMsgs: ChatMessage[] = [{ role: 'user', content: 'Hello' }];
+            helper.InjectAgentPersonaAndInstructions(makeCtx([alice, bob]), personalAgent, sharedMsgs, alice, null);
+            const sharedText = sharedMsgs.map((m) => String(m.content)).join('\n');
+            expect(sharedText).toContain(orgRule);
+            expect(sharedText).not.toContain(aliceSecret);
+            expect(sharedText).not.toContain('PrivateAliceVoice');
+
+            // 3. Alice running alone -> Alice's personal instructions & persona INCLUDED!
+            const aliceMsgs: ChatMessage[] = [{ role: 'user', content: 'Hello' }];
+            helper.InjectAgentPersonaAndInstructions(makeCtx([alice]), personalAgent, aliceMsgs, alice, null);
+            const aliceText = aliceMsgs.map((m) => String(m.content)).join('\n');
+            expect(aliceText).toContain(orgRule);
+            expect(aliceText).toContain(aliceSecret);
+            expect(aliceText).toContain('PrivateAliceVoice');
+        });
+
+        it('Finding 515 (server side): allows clearing HumanTaskProvider to null ONLY inside AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION scope', async () => {
+            const owner = makeUser('aaaaaaaa-1111-4111-8111-111111111111', 'Owner');
+            const makeSavedCanonReq = (nextProvider: string | null) => {
+                const req = Object.create(MJAIAgentRequestEntityServer.prototype) as MJAIAgentRequestEntityServer;
+                const fields: Record<string, { Value: unknown; OldValue: unknown; Dirty: boolean }> = {
+                    ID: { Value: 'req-515', OldValue: 'req-515', Dirty: false },
+                    RequestTypeID: { Value: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, OldValue: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, Dirty: false },
+                    AgentID: { Value: '11111111-1111-4111-8111-111111111111', OldValue: '11111111-1111-4111-8111-111111111111', Dirty: false },
+                    Request: { Value: 'Conflict', OldValue: 'Conflict', Dirty: false },
+                    ResponseSchema: { Value: '{}', OldValue: '{}', Dirty: false },
+                    RequestForUserID: { Value: owner.ID, OldValue: owner.ID, Dirty: false },
+                    Status: { Value: 'Requested', OldValue: 'Requested', Dirty: false },
+                    HumanTaskProvider: { Value: nextProvider, OldValue: 'asana', Dirty: true },
+                    OriginatingTaskID: { Value: null, OldValue: null, Dirty: false },
+                    Response: { Value: null, OldValue: null, Dirty: false },
+                    ResponseData: { Value: null, OldValue: null, Dirty: false },
+                    ResponseByUserID: { Value: null, OldValue: null, Dirty: false },
+                };
+                Object.defineProperties(req, {
+                    IsSaved: { value: true },
+                    ContextCurrentUser: { value: owner },
+                    ID: { value: 'req-515' },
+                    RequestTypeID: { value: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID },
+                    AgentID: { value: '11111111-1111-4111-8111-111111111111' },
+                    Request: { value: 'Conflict' },
+                    ResponseSchema: { value: '{}' },
+                    RequestForUserID: { value: owner.ID },
+                    Status: { value: 'Requested' },
+                    HumanTaskProvider: { value: nextProvider },
+                    OriginatingTaskID: { value: null },
+                    GetFieldByName: { value: (name: string) => fields[name] },
+                });
+                return req;
+            };
+
+            const runValidate = (req: MJAIAgentRequestEntityServer): CoreModule.ValidationResult => {
+                const res = new CoreModule.ValidationResult();
+                res.Success = true;
+                (req as unknown as { validateCanonGovernanceRequest(r: CoreModule.ValidationResult): void }).validateCanonGovernanceRequest(res);
+                res.Success = res.Errors.length === 0;
+                return res;
+            };
+
+            // Outside scope: clearing HumanTaskProvider to null is refused
+            const outsideRes = runValidate(makeSavedCanonReq(null));
+            expect(outsideRes.Success).toBe(false);
+            expect(outsideRes.Errors.some((e) => e.Source === 'HumanTaskProvider')).toBe(true);
+
+            // Inside server clear scope: clearing HumanTaskProvider from stored value to null is allowed
+            const insideClearRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    userId: owner.ID,
+                    targetRecordId: 'req-515',
+                },
+                async () => runValidate(makeSavedCanonReq(null)),
+            );
+            expect(insideClearRes.Success).toBe(true);
+
+            // Inside scope: rewriting HumanTaskProvider to a DIFFERENT provider is still refused
+            const insideRewriteRes = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    userId: owner.ID,
+                    targetRecordId: 'req-515',
+                },
+                async () => runValidate(makeSavedCanonReq('jira')),
+            );
+            expect(insideRewriteRes.Success).toBe(false);
+        });
+
+        it('Finding 516: bounds question length against quadratic whitespace runs and logs warnings on invalid int settings', async () => {
+            const hugeSpaces = `What is ARR${' '.repeat(25_000)}work?`;
+            const start = Date.now();
+            const terms = ExtractQuestionTerms(hugeSpaces);
+            expect(Date.now() - start).toBeLessThan(100);
+            expect(terms).toContain('ARR');
+
+            const warnSpy = vi.spyOn(CoreModule, 'LogWarning').mockImplementation(() => undefined);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key) =>
+                key === CANON_CONTEXT_SETTING_KEYS.MaxDepth ? 'not-a-number' : undefined,
+            );
+            const cfg = await ResolveCanonContextConfig();
+            expect(cfg.MaxDepth).toBe(2);
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('canon.contextResolver.maxDepth'));
+        });
+
+        it('Finding 519 (Ruling A41) & 518: Canon governance request Delete refuses open requests and non-Owners, allows Owner or WellKnownUserSource system user on terminal status', async () => {
+            const ownerUser = { ...makeUser('aaaaaaaa-1111-4111-8111-111111111111', 'Owner'), Type: 'Owner' } as unknown as UserInfo;
+            const systemUser = { ...makeUser('aaaaaaaa-1111-4111-8111-111111111112', 'System'), Type: 'User' } as unknown as UserInfo;
+            const regularUser = makeUser('bbbbbbbb-2222-4222-8222-222222222222', 'Regular');
+            vi.spyOn(CoreModule.WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+                (u) => u?.ID === systemUser.ID,
+            );
+            const superDeleteSpy = vi.spyOn(CoreModule.BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+
+            const makeCanonReqForDelete = (
+                storedStatus: MJAIAgentRequestEntity['Status'],
+                currentStatus: MJAIAgentRequestEntity['Status'],
+                user: UserInfo,
+            ): MJAIAgentRequestEntityServer => {
+                const req = Object.create(MJAIAgentRequestEntityServer.prototype) as MJAIAgentRequestEntityServer;
+                const fields: Record<string, { Value: unknown; OldValue: unknown; Dirty: boolean }> = {
+                    ID: { Value: 'req-519', OldValue: 'req-519', Dirty: false },
+                    RequestTypeID: { Value: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, OldValue: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, Dirty: false },
+                    AgentID: { Value: '11111111-1111-4111-8111-111111111111', OldValue: '11111111-1111-4111-8111-111111111111', Dirty: false },
+                    Status: { Value: currentStatus, OldValue: storedStatus, Dirty: storedStatus !== currentStatus },
+                };
+                const history: CoreModule.BaseEntityResult[] = [];
+                Object.defineProperties(req, {
+                    IsSaved: { value: true },
+                    ContextCurrentUser: { value: user },
+                    ID: { value: 'req-519' },
+                    RequestTypeID: { value: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID },
+                    AgentID: { value: '11111111-1111-4111-8111-111111111111' },
+                    Status: { value: currentStatus },
+                    ResultHistory: { value: history },
+                    GetFieldByName: { value: (name: string) => fields[name] },
+                    RegisterResultHistoryEntry: { value: (r: CoreModule.BaseEntityResult) => history.push(r) },
+                });
+                return req;
+            };
+
+            // 1. Open ('Requested') refused even for Owner
+            expect(await makeCanonReqForDelete('Requested', 'Requested', ownerUser).Delete()).toBe(false);
+            // 2. Spoofed in-memory Status='Canceled' while stored OldValue='Requested' STILL refused even for Owner
+            expect(await makeCanonReqForDelete('Requested', 'Canceled', ownerUser).Delete()).toBe(false);
+            // 3. Terminal ('Responded' / 'Canceled') refused for non-Owner
+            expect(await makeCanonReqForDelete('Responded', 'Responded', regularUser).Delete()).toBe(false);
+            expect(await makeCanonReqForDelete('Canceled', 'Canceled', regularUser).Delete()).toBe(false);
+            expect(superDeleteSpy).not.toHaveBeenCalled();
+            // 4. Terminal ('Responded' / 'Canceled') allowed for Owner and System user
+            expect(await makeCanonReqForDelete('Responded', 'Responded', ownerUser).Delete()).toBe(true);
+            expect(await makeCanonReqForDelete('Canceled', 'Canceled', systemUser).Delete()).toBe(true);
+            expect(superDeleteSpy).toHaveBeenCalledTimes(2);
         });
     });
 });

@@ -1,6 +1,6 @@
 import { BaseEntity, CompositeKey, EntityInfo, LogError } from '@memberjunction/core';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { MJRecordChangeEntity } from '@memberjunction/core-entities';
+import { MJRecordChangeEntity, MJRecordChangeSchema } from '@memberjunction/core-entities';
 
 export const RECORD_CHANGE_SECURITY_FIELDS = ['ID', 'EntityID', 'RecordID', 'FullRecordJSON', 'ChangesJSON', 'ChangedAt'] as const;
 export type RecordChangeSecurityField = (typeof RECORD_CHANGE_SECURITY_FIELDS)[number];
@@ -41,6 +41,27 @@ export const GRAPH_RECORD_CHANGE_QUERY_ALLOWED_FIELDS = new Set<string>([
 ]);
 
 /**
+ * Canonical lowercase field names on `MJ: Record Changes` derived from the generated
+ * `MJRecordChangeSchema` (used as fallback when unit-test `EntityInfo` mocks omit `Fields`).
+ */
+export const RECORD_CHANGE_ENTITY_FIELD_NAMES_LOWER: ReadonlySet<string> = new Set<string>([
+    ...Object.keys(MJRecordChangeSchema.shape).map((k) => k.trim().toLowerCase()),
+    '__mj_createdat',
+    '__mj_updatedat',
+]);
+
+/**
+ * Returns the lowercase set of field names belonging to `MJ: Record Changes` from live metadata
+ * when available, falling back to {@link RECORD_CHANGE_ENTITY_FIELD_NAMES_LOWER}.
+ */
+export function BuildRecordChangeEntityFieldNamesSet(entity: EntityInfo | null | undefined): ReadonlySet<string> {
+    if (entity?.Fields && entity.Fields.length > 0) {
+        return new Set<string>(entity.Fields.map((f) => f.Name.trim().toLowerCase()));
+    }
+    return RECORD_CHANGE_ENTITY_FIELD_NAMES_LOWER;
+}
+
+/**
  * Projects a graph-scoped `MJ: Record Changes` saved-query row strictly from the authoritative
  * hook-filtered `rereadRow` (Finding 469 / A39): allow-listed columns receive the re-read values
  * (already redacted or parent-stripped by `GraphRecordChangesPostRunViewHook`), and every other
@@ -54,6 +75,31 @@ export function SanitizeGraphRecordChangeQueryRow(
     for (const key of Object.keys(originalRow)) {
         const lower = key.trim().toLowerCase();
         if (GRAPH_RECORD_CHANGE_QUERY_ALLOWED_FIELDS.has(lower)) {
+            const val = ReadJsonFieldCaseInsensitive(rereadRow, lower);
+            sanitized[key] = val === undefined ? null : val;
+        } else {
+            sanitized[key] = null;
+        }
+    }
+    return sanitized;
+}
+
+/**
+ * Rebuilds a non-graph `MJ: Record Changes` saved-query row strictly from its authoritative
+ * hook-filtered `rereadRow` (Finding 498 / A39). Never returns the raw projected row: columns
+ * matching an `MJ: Record Changes` entity field take the re-read value, and every other
+ * projected/aliased/computed column (which could carry a self-joined or spoofed graph payload)
+ * is forced to `null`.
+ */
+export function SanitizeNonGraphRecordChangeQueryRow(
+    originalRow: Record<string, unknown>,
+    rereadRow: Record<string, unknown>,
+    recordChangeFieldNamesLower: ReadonlySet<string>,
+): Record<string, unknown> {
+    const sanitized: Record<string, unknown> = {};
+    for (const key of Object.keys(originalRow)) {
+        const lower = key.trim().toLowerCase();
+        if (recordChangeFieldNamesLower.has(lower)) {
             const val = ReadJsonFieldCaseInsensitive(rereadRow, lower);
             sanitized[key] = val === undefined ? null : val;
         } else {

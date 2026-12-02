@@ -30,6 +30,7 @@ import {
     GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION,
     IsGraphBuildingEnabled,
     IsGraphDataProvider,
+    IsPersonApprovedCanonConstraintConcept,
     MJContentSourceEntity,
     MJGraphConceptEntity,
     ResolveGraphOverlayTargetGraphIDs,
@@ -38,7 +39,6 @@ import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
 import {
-    IsConstraintConceptTypeName,
     ResolveConceptTypeNameForConstraintScan,
     ScanAndNotifyConflictingInstancesForConstraint,
 } from './AgentConstraintConflictService';
@@ -633,6 +633,7 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             this.Status === 'Approved' &&
             (wasNewRecord ||
                 this.previousStatus() !== 'Approved' ||
+                this.GetFieldByName('ApprovalMode')?.Dirty === true ||
                 this.GetFieldByName('Name')?.Dirty === true ||
                 this.GetFieldByName('Description')?.Dirty === true ||
                 this.GetFieldByName('Specification')?.Dirty === true ||
@@ -649,23 +650,35 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 await this.invokeVectorSyncHook();
             }
             if (shouldScanD62ConceptConstraint && IsGraphDataProvider(this.ProviderToUse)) {
-                const typeName = await ResolveConceptTypeNameForConstraintScan(
-                    this.ConceptTypeID,
-                    this.ContextCurrentUser,
-                    this.ProviderToUse,
-                );
-                if (IsConstraintConceptTypeName(typeName)) {
-                    const text = [this.Specification?.trim(), this.Description?.trim()].filter(Boolean).join(' ') || this.Name;
-                    await ScanAndNotifyConflictingInstancesForConstraint(
-                        {
-                            Kind: 'GraphConcept',
-                            ID: this.ID,
-                            Title: this.Name,
-                            Text: text,
-                            GraphID: this.GraphID,
-                        },
+                try {
+                    const typeName = await ResolveConceptTypeNameForConstraintScan(
+                        this.ConceptTypeID,
                         this.ContextCurrentUser,
                         this.ProviderToUse,
+                    );
+                    if (
+                        IsPersonApprovedCanonConstraintConcept({
+                            Status: this.Status,
+                            ConceptType: typeName,
+                            ApprovalMode: this.ApprovalMode,
+                        })
+                    ) {
+                        const text = [this.Specification?.trim(), this.Description?.trim()].filter(Boolean).join(' ') || this.Name;
+                        await ScanAndNotifyConflictingInstancesForConstraint(
+                            {
+                                Kind: 'GraphConcept',
+                                ID: this.ID,
+                                Title: this.Name,
+                                Text: text,
+                                GraphID: this.GraphID,
+                            },
+                            this.ContextCurrentUser,
+                            this.ProviderToUse,
+                        );
+                    }
+                } catch (scanErr: unknown) {
+                    LogError(
+                        `MJGraphConceptEntityServer: D62 constraint conflict scan failed after saving concept '${this.ID}': ${scanErr instanceof Error ? scanErr.message : String(scanErr)}`,
                     );
                 }
             }

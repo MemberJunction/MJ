@@ -20,6 +20,35 @@ import { UUIDsEqual } from '@memberjunction/global';
 /** Kind of approved Constraint being checked against an instance instruction. */
 export type ApprovedConstraintKind = 'AgentNote' | 'GraphConcept';
 
+const CONSTRAINT_CONCEPT_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set(['policy', 'constraint']);
+
+/** Returns true when a `MJ: Graph Concept Types` name represents an organizational Policy or Constraint. */
+export function IsConstraintConceptTypeName(conceptTypeName: string | null | undefined): boolean {
+    if (!conceptTypeName) {
+        return false;
+    }
+    return CONSTRAINT_CONCEPT_TYPE_NAMES_LOWER.has(conceptTypeName.trim().toLowerCase());
+}
+
+/**
+ * Single authoritative rule (Findings 492 & 510 / D62) deciding whether a Canon graph concept is a
+ * person-approved Policy/Constraint eligible for Tier 1 non-negotiable Constraint authority at
+ * runtime AND for D62 save-time / approval-time conflict scanning.
+ *
+ * Auto-approved (`'Policy'` or `'AI Reviewer'`) concepts are excluded.
+ */
+export function IsPersonApprovedCanonConstraintConcept(input: {
+    readonly Status: string | null | undefined;
+    readonly ConceptType: string | null | undefined;
+    readonly ApprovalMode: string | null | undefined;
+}): boolean {
+    return (
+        input.Status === 'Approved' &&
+        input.ApprovalMode === 'Person' &&
+        IsConstraintConceptTypeName(input.ConceptType)
+    );
+}
+
 /** Lightweight projection of an approved Constraint (note or Canon Policy/Constraint concept). */
 export interface ApprovedConstraintInput {
     readonly Kind: ApprovedConstraintKind;
@@ -30,6 +59,8 @@ export interface ApprovedConstraintInput {
     readonly GraphID?: string | null;
     /** Optional agent scope when `Kind === 'AgentNote'` (`null` means global/all agents). */
     readonly AgentID?: string | null;
+    /** Optional user scope when `Kind === 'AgentNote'` (`null` means org/agent-wide). */
+    readonly UserID?: string | null;
 }
 
 /** Lightweight projection of a personal agent instance to evaluate against Constraints. */
@@ -56,6 +87,27 @@ export interface AgentConstraintConflict {
     readonly MatchedSubjectTerms: readonly string[];
     readonly Reason: string;
     readonly Severity: 'Warning';
+    /**
+     * When `true`, the target reader lacks permission to read the underlying Constraint note text
+     * (Finding 509): `ConstraintTitle`, `ConstraintText`, and `MatchedSubjectTerms` are stripped
+     * and warnings/notices must emit neutral phrasing naming zero hidden text.
+     */
+    readonly IsConstraintHidden?: boolean;
+}
+
+/**
+ * Strips all readable text, title, and subject tokens from a conflict whose underlying Constraint
+ * the target reader is not permitted to read (Finding 509).
+ */
+export function RedactHiddenConstraintConflict(conflict: AgentConstraintConflict): AgentConstraintConflict {
+    return {
+        ...conflict,
+        ConstraintTitle: null,
+        ConstraintText: '',
+        MatchedSubjectTerms: [],
+        Reason: 'Conflicts with an approved organizational Constraint',
+        IsConstraintHidden: true,
+    };
 }
 
 type DirectivePolarity = 'prohibit' | 'require' | 'neutral';
@@ -193,13 +245,16 @@ export function FormatRuntimeConstraintConflictNotice(conflict: AgentConstraintC
 
 /**
  * Formats a concise save-time warning message for `MJAIAgentEntityServer` (D62 point #1:
- * warns without refusing the save).
+ * warns without refusing the save). Never quotes text or titles from hidden Constraints (Finding 509).
  */
 export function FormatSaveTimeConstraintWarning(conflicts: readonly AgentConstraintConflict[]): string {
     if (conflicts.length === 0) {
         return '';
     }
     const items = conflicts.map((c) => {
+        if (c.IsConstraintHidden) {
+            return 'an approved organizational Constraint (details restricted)';
+        }
         const title = c.ConstraintTitle ? `"${c.ConstraintTitle}"` : `"${c.ConstraintText.slice(0, 80)}"`;
         return `${title} (${c.Reason})`;
     });

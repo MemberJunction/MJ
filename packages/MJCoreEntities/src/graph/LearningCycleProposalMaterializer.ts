@@ -22,6 +22,8 @@
 
 import {
     CompositeKey,
+    type DatabasePlatform,
+    type ExecuteSQLOptions,
     type IMetadataProvider,
     LogError,
     RunInEntityTransaction,
@@ -30,7 +32,7 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, IsValidUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -119,6 +121,47 @@ interface ParsedEdgePayload {
 }
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
+
+type SqlParamValue = string | number | boolean | Date | null | undefined;
+
+interface LockedSqlProvider {
+    ExecuteSQL<T>(
+        query: string,
+        parameters?: SqlParamValue[],
+        options?: ExecuteSQLOptions,
+        contextUser?: UserInfo,
+    ): Promise<Array<T>>;
+    PlatformKey?: DatabasePlatform;
+    QuoteIdentifier?: (name: string) => string;
+    QuoteSchemaAndView?: (schemaName: string, objectName: string) => string;
+    BuildParameterPlaceholder?: (index: number) => string;
+    ConfigData?: { MJCoreSchemaName?: string };
+}
+
+function hasExecuteSQL(provider: IMetadataProvider): provider is IMetadataProvider & LockedSqlProvider {
+    return 'ExecuteSQL' in provider && typeof (provider as Partial<LockedSqlProvider>).ExecuteSQL === 'function';
+}
+
+function quoteSqlCol(sqlProvider: LockedSqlProvider, name: string): string {
+    if (typeof sqlProvider.QuoteIdentifier === 'function') {
+        return sqlProvider.QuoteIdentifier(name);
+    }
+    return sqlProvider.PlatformKey === 'postgresql' ? `"${name}"` : `[${name}]`;
+}
+
+function quoteSqlSchemaAndTable(sqlProvider: LockedSqlProvider, schema: string, table: string): string {
+    if (typeof sqlProvider.QuoteSchemaAndView === 'function') {
+        return sqlProvider.QuoteSchemaAndView(schema, table);
+    }
+    return `${quoteSqlCol(sqlProvider, schema)}.${quoteSqlCol(sqlProvider, table)}`;
+}
+
+function sqlParamPlaceholder(sqlProvider: LockedSqlProvider, index: number): string {
+    if (typeof sqlProvider.BuildParameterPlaceholder === 'function') {
+        return sqlProvider.BuildParameterPlaceholder(index);
+    }
+    return sqlProvider.PlatformKey === 'postgresql' ? `$${index + 1}` : `@p${index}`;
+}
 
 const GLOBAL_KEY_INFLIGHT_SETTLEMENTS = '___MJ_CANON_INFLIGHT_PROPOSAL_SETTLEMENTS___';
 
@@ -364,9 +407,15 @@ interface LedgerSettlementPatch {
 }
 
 /**
- * Finding 480: reloads the proposal row directly from DB (`BypassCache: true`) inside the active
- * settlement transaction BEFORE applying any concept/edge/note/skill mutation and refuses whenever
- * the stored status is not `'Awaiting Approval'`. Never skips reload when system user is absent.
+ * Findings 480 & 499: locks and reads the proposal's stored `Status` inside the active settlement
+ * transaction BEFORE applying any concept/edge/note/skill mutation and refuses whenever the stored
+ * status is not `'Awaiting Approval'`.
+ *
+ * On transactional SQL providers (`ExecuteSQL` available), executes a row-locking read matching
+ * `MJUserRoutineEntityServer` (`WITH (UPDLOCK, ROWLOCK)` on SQL Server, `FOR UPDATE` on PostgreSQL)
+ * so concurrent settlements across processes serialize atomically at the database row lock and fail
+ * closed on SQL failure or missing row. Falls back to `RunView` (`BypassCache: true`) only for
+ * non-SQL in-memory unit-test mock providers.
  */
 async function assertStoredProposalAwaitingApprovalInTx(
     proposalID: string,
@@ -374,6 +423,48 @@ async function assertStoredProposalAwaitingApprovalInTx(
     provider: IMetadataProvider,
 ): Promise<void> {
     const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+
+    if (hasExecuteSQL(provider)) {
+        if (!IsValidUUID(proposalID)) {
+            throw new Error(`Proposal ID '${proposalID}' is not a valid UUID; refusing settlement.`);
+        }
+        const entityInfo = provider.EntityByName?.(PROPOSAL_LEDGER_ENTITY);
+        const schema = provider.ConfigData?.MJCoreSchemaName || entityInfo?.SchemaName || '__mj';
+        const baseTable = entityInfo?.BaseTable || 'AIAgentLearningCycleProposal';
+        const tableRef = quoteSqlSchemaAndTable(provider, schema, baseTable);
+        const colId = quoteSqlCol(provider, 'ID');
+        const colStatus = quoteSqlCol(provider, 'Status');
+        const p0 = sqlParamPlaceholder(provider, 0);
+        const isPg = provider.PlatformKey === 'postgresql';
+        const lockSql = isPg
+            ? `SELECT ${colId}, ${colStatus} FROM ${tableRef} WHERE ${colId} = ${p0} FOR UPDATE`
+            : `SELECT ${colId}, ${colStatus} FROM ${tableRef} WITH (UPDLOCK, ROWLOCK) WHERE ${colId} = ${p0}`;
+
+        let rows: Array<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>>;
+        try {
+            rows = await provider.ExecuteSQL<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>>(
+                lockSql,
+                [proposalID],
+                { isMutation: false, ignoreLogging: true },
+                readUser,
+            );
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`assertStoredProposalAwaitingApprovalInTx: locked status read failed for proposal '${proposalID}': ${msg}`);
+            throw new Error(`Failed locking proposal '${proposalID}' during settlement: ${msg}`);
+        }
+        if (!Array.isArray(rows) || rows.length === 0) {
+            throw new Error(`Proposal '${proposalID}' could not be locked or was not found during settlement.`);
+        }
+        const storedStatus = rows[0].Status;
+        if (storedStatus !== 'Awaiting Approval') {
+            throw new Error(
+                `Proposal '${proposalID}' has status '${storedStatus}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
+            );
+        }
+        return;
+    }
+
     const res = await RunView.FromMetadataProvider(provider).RunView<
         Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>
     >(
@@ -537,8 +628,22 @@ export async function SettleCanonProposal(
     // Findings 416 (A34) & 463: derive target graph / authorization strictly on the server before mutating.
     await authorizeProposalSettlement(proposal, rawPayload, contextUser, provider);
 
-    // Finding 480: refuse concurrent/re-entrant settlement of the same proposal ID in-process AND
-    // reload fresh stored status inside the transaction before applying any target mutation.
+    // Findings 480 & 499: on SQL providers, cross-process atomicity is enforced inside the transaction
+    // by the row-locking SQL read (WITH (UPDLOCK, ROWLOCK) / FOR UPDATE). For non-SQL in-memory unit-test
+    // mocks lacking row locks, retain the in-process Set guard so concurrent mock calls still serialize.
+    const executeSettlementTx = (): Promise<ProposalSettlementResult> =>
+        RunInEntityTransaction(txProvider, async () => {
+            await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
+            if (decision === 'Rejected') {
+                return settleRejected(proposal, contextUser, provider, options);
+            }
+            return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+        });
+
+    if (hasExecuteSQL(provider)) {
+        return executeSettlementTx();
+    }
+
     const inFlight = getInFlightSettlements();
     const proposalKey = NormalizeUUID(proposal.ID);
     if (inFlight.has(proposalKey)) {
@@ -548,13 +653,7 @@ export async function SettleCanonProposal(
     }
     inFlight.add(proposalKey);
     try {
-        return await RunInEntityTransaction(txProvider, async () => {
-            await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
-            if (decision === 'Rejected') {
-                return settleRejected(proposal, contextUser, provider, options);
-            }
-            return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
-        });
+        return await executeSettlementTx();
     } finally {
         inFlight.delete(proposalKey);
     }

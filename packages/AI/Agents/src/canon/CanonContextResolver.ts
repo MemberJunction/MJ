@@ -32,6 +32,7 @@ import {
     IsConceptEffectiveAsOf,
     IsFieldReadableByAll,
     IsGraphConceptStatusVisible,
+    IsPersonApprovedCanonConstraintConcept,
     ResolveEffectiveAsOfDate,
     type AgentConstraintConflict,
     type ConceptResolution,
@@ -94,7 +95,6 @@ import type {
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
-const POLICY_CONCEPT_TYPES = new Set(['policy', 'constraint', 'rule', 'governance']);
 
 /**
  * Single governed Canon context resolver (Wave 4, Slice 4.3 / U5).
@@ -703,11 +703,12 @@ export class CanonContextResolver {
             const synonyms = canReadSynonyms ? ParseConceptSynonyms(cached.Synonyms) : [];
             const conceptType = (cached.ConceptType ?? 'Concept').trim();
             const approvalMode = cached.ApprovalMode ?? null;
-            // Finding 492: restrict Tier 1 "non-negotiable" constraint authority strictly to person-approved concepts.
-            const isConstraintPolicy =
-                POLICY_CONCEPT_TYPES.has(conceptType.toLowerCase()) &&
-                cached.Status === 'Approved' &&
-                approvalMode === 'Person';
+            // Findings 492 & 510: single shared rule for person-approved Policy/Constraint authority.
+            const isConstraintPolicy = IsPersonApprovedCanonConstraintConcept({
+                Status: cached.Status,
+                ConceptType: conceptType,
+                ApprovalMode: approvalMode,
+            });
             const authorityRank = cached.AuthorityTierID ? (authorityRankById.Get(cached.AuthorityTierID) ?? 0) : 0;
 
             items.push({

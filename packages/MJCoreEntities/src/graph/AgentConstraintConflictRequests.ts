@@ -190,7 +190,7 @@ export async function RaiseDeduplicatedInstanceConstraintConflictRequest(
         ownerUserId,
         constraintKind: conflict.ConstraintKind,
         constraintId: conflict.ConstraintID,
-        constraintTitle: conflict.ConstraintTitle,
+        constraintTitle: conflict.IsConstraintHidden ? null : conflict.ConstraintTitle,
         graphId: conflict.GraphID,
         sourcePhase,
     };
@@ -206,11 +206,18 @@ export async function RaiseDeduplicatedInstanceConstraintConflictRequest(
     req.OriginatingAgentRunID = null;
     req.OriginatingAgentRunStepID = null;
     req.OriginatingTaskID = null;
-    const titlePart = conflict.ConstraintTitle ? `"${conflict.ConstraintTitle}"` : `(${conflict.ConstraintKind})`;
-    req.Request =
-        `Your personal agent instance "${conflict.InstanceAgentName}" has instructions ("${conflict.ConflictingClause}") ` +
-        `that conflict with approved Constraint ${titlePart}: "${conflict.ConstraintText}". ` +
-        `At run time the Approved Constraint takes precedence. Respond with decision "acknowledge", "update_instance", or "dispute" (to escalate to a Canon steward).`;
+    if (conflict.IsConstraintHidden) {
+        req.Request =
+            `Your personal agent instance "${conflict.InstanceAgentName}" has instructions that conflict ` +
+            `with an approved organizational Constraint. ` +
+            `At run time the Approved Constraint takes precedence. Respond with decision "acknowledge", "update_instance", or "dispute" (to escalate to a Canon steward).`;
+    } else {
+        const titlePart = conflict.ConstraintTitle ? `"${conflict.ConstraintTitle}"` : `(${conflict.ConstraintKind})`;
+        req.Request =
+            `Your personal agent instance "${conflict.InstanceAgentName}" has instructions ("${conflict.ConflictingClause}") ` +
+            `that conflict with approved Constraint ${titlePart}: "${conflict.ConstraintText}". ` +
+            `At run time the Approved Constraint takes precedence. Respond with decision "acknowledge", "update_instance", or "dispute" (to escalate to a Canon steward).`;
+    }
     req.ResponseSchema = JSON.stringify({
         type: 'object',
         properties: {

@@ -10,7 +10,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { LogError, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     ApplicationSettingEngine,
     FormatGraphNodeKey,
@@ -83,11 +83,15 @@ function readIntSetting(
     if (typeof raw !== 'string' || raw.trim().length === 0) {
         return fallback;
     }
-    const parsed = Number(raw.trim());
-    if (!Number.isFinite(parsed) || parsed < min) {
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < min) {
+        LogWarning(
+            `CanonContextConfig: invalid integer setting '${key}' = '${trimmed}' (expected integer >= ${min}); falling back to ${fallback}.`,
+        );
         return fallback;
     }
-    return Math.floor(parsed);
+    return parsed;
 }
 
 /**
@@ -157,11 +161,11 @@ export async function ResolveCanonContextConfig(
 }
 
 /**
- * Evaluates the single host feature flag for {@link CanonContextResolver} (Finding 485).
+ * Evaluates the single host feature flag for {@link CanonContextResolver} (Findings 485 & 504).
  *
  * - `explicitOverride === false` always opts out.
- * - `explicitOverride === true` opts in ONLY for trusted server/code options (never model inputs).
- * - Otherwise reads `canon.contextResolver.enabled` (`Knowledge Hub` app) /
+ * - `explicitOverride === true` or `undefined` NEVER forces the resolver ON when the host flag is OFF;
+ *   it defers to `canon.contextResolver.enabled` (`Knowledge Hub` app) /
  *   `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED` (default `false`).
  */
 export async function IsCanonContextResolverEnabled(
@@ -171,9 +175,6 @@ export async function IsCanonContextResolverEnabled(
 ): Promise<boolean> {
     if (explicitOverride === false) {
         return false;
-    }
-    if (explicitOverride === true) {
-        return true;
     }
     const config = await ResolveCanonContextConfig(contextUser, provider);
     return config.Enabled;
