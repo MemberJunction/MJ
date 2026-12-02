@@ -268,7 +268,7 @@ export class DataMapperAction extends BaseAction {
     }
 
     /** Single choke point for rendering caller-supplied template strings — validates first. */
-    private renderTemplate(env: nunjucks.Environment, template: string, data: unknown): string {
+    private renderTemplate(env: nunjucks.Environment, template: string, data: object): string {
         AssertMappingTemplateSafe(template);
         return env.renderString(template, data);
     }

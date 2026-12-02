@@ -22,7 +22,8 @@ type NodeClass<T extends SyntaxNode> = abstract new (...args: never[]) => T;
 
 /**
  * The part of nunjucks' parser API this guard reads. nunjucks exports `parser` and `nodes` at
- * runtime; this package has no type declarations for nunjucks, so the shape is stated here.
+ * runtime, but its type declarations (when installed) do not describe them, so the shape is
+ * stated here.
  */
 interface NunjucksSyntaxApi {
     parser: { parse(src: string): SyntaxNode };
@@ -39,7 +40,7 @@ interface NunjucksSyntaxApi {
     };
 }
 
-const { parser, nodes }: NunjucksSyntaxApi = nunjucks;
+const { parser, nodes } = nunjucks as unknown as NunjucksSyntaxApi;
 
 /**
  * Property names that lead from any value to JavaScript internals: `x.constructor.constructor`
