@@ -74,8 +74,8 @@ describe('Gate G5 CSS AST parser and token lint', () => {
       expect(rule.outlineOffset).toBe('2px');
     }
     expect(reducedMotionRuleText).toContain('transition:none');
-    for (const cls of ['.mj-surface', '.mj-row', '.mj-badge', '.mj-card', '.mj-stat-tile']) {
-      expect(reducedMotionRuleText).toContain(cls);
+    for (const selector of ['.mj-surface', '.mj-surface:focus-visible', '.mj-row', '.mj-badge', '.mj-card', '.mj-stat-tile']) {
+      expect(reducedMotionRuleText).toContain(selector);
     }
   });
 

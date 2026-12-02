@@ -171,6 +171,10 @@ test.describe('Forced-colors focus ring and reduced-motion transitions across al
       expect(styles.outlineOffset).toBe('2px');
       expect(styles.outlineColor).toBe('rgba(0, 0, 0, 0)');
       expect(styles.boxShadow).not.toBe('none');
+      expect(styles.transitionProperty).not.toBe('none');
+      const durations = styles.transitionDuration.split(',').map((d) => Number.parseFloat(d.trim()));
+      expect(durations.length).toBeGreaterThan(0);
+      expect(durations.every((d) => d > 0)).toBe(true);
     }
 
     await page.waitForTimeout(250);
@@ -203,8 +207,12 @@ test.describe('Forced-colors focus ring and reduced-motion transitions across al
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.locator('#focus-surface').focus();
+    await expect(page.locator('#focus-surface')).toBeFocused();
     for (const id of INTERACTIVE_PRIMITIVE_IDS) {
       const styles = await readFocusStyles(page, id);
+      if (id === 'focus-surface') {
+        expect(styles.matchesFocusVisible).toBe(true);
+      }
       expect(styles.transitionProperty).toBe('none');
       expect(styles.transitionDuration).toBe('0s');
     }
