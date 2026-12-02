@@ -1,5 +1,20 @@
 # @memberjunction/ng-explorer-service-worker
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- e466bea: Add unified `UpdateHostAdapter` integration (`SwUpdateHostAdapter`), multi-window-safe `inject(DOCUMENT)` refactoring, swappable `SHELL_*_HOST_ADAPTER` DI tokens, SemVer minimum-version enforcement (`'store-upgrade-required'`), and updated `UpdateNotificationService` / `UpdateNotificationComponent` UX while preserving full backward compatibility.
+- c9251cb: Adopt standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) across Core Home KPI strip and default widgets, Dashboard Browser & Dashboard Card, and `UpdateNotificationComponent`, and fix `kbd.search-input-shortcut` Light-mode WCAG 2.1 AA contrast (`--mj-text-secondary` on `--mj-bg-surface-sunken`).
+- Updated dependencies [839ee11]
+- Updated dependencies [ac297da]
+- Updated dependencies [ab313db]
+- Updated dependencies [59ab658]
+- Updated dependencies [70f63ab]
+- Updated dependencies [7f9fcb8]
+  - @memberjunction/ui-primitives-core@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

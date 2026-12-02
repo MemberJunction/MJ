@@ -99,6 +99,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=ItemRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.204Z",
+            "checksum": "2d3da49f6287b8d55ba1fc6e2a1e409fb471304841be548a0ac956ce0858c612"
           }
         }
       ]
@@ -124,6 +128,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.215Z",
+            "checksum": "f488bfef7c121354fdd5d7199db30ad27a66921394e79e94edff772e71ad67ed"
           }
         }
       ]
@@ -149,6 +157,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=PrimaryScopeRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.227Z",
+            "checksum": "cdbf59e2683c390a269181b04aca050a3f26977fb00647b35ef95e8da6a397c1"
           }
         },
         {
@@ -159,6 +171,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=AppliedRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.237Z",
+            "checksum": "4a6dc694ce07ceed9e626dd14f7aeee8a74bdaf7cd1c61996b668413d4925ecb"
           }
         }
       ]
@@ -900,6 +916,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Artifacts&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.296Z",
+            "checksum": "8c1529516623f71e9a9a7d4b0c8c294e92f021530c2a466407618e135135f525"
           }
         }
       ]
@@ -1657,6 +1677,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@parent:ID&Name=RecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:25.359Z",
+            "checksum": "16a0bb446a3fa903612e7ed405f77c88edbb070120714a9ddcd2aad462995d32"
           }
         }
       ]
