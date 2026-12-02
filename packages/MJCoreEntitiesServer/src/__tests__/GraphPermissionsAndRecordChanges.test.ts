@@ -1237,7 +1237,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                     ID: 'rc-edge-hidden',
                     EntityID: ENT_EDGES,
                     RecordID: 'ID|edge-1',
-                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, Description: 'HIDDEN_EDGE_SECRET' }),
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, Description: 'HIDDEN_EDGE_SECRET' }),
                     ChangesJSON: null,
                     Comments: 'HIDDEN_EDGE_SECRET',
                 },
@@ -1246,7 +1246,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                     EntityID: ENT_EDGES,
                     RecordID: 'ID|edge-2',
                     Type: 'Create',
-                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, TargetEntityID: ENT_CONCEPTS, TargetRecordID: C_REDACTED, Description: 'REDACTED_EDGE_SECRET' }),
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CHUNKS, SourceRecordID: CHUNK_PUB, TargetEntityID: ENT_CONCEPTS, TargetRecordID: C_REDACTED, Description: 'REDACTED_EDGE_SECRET' }),
                     ChangesJSON: null,
                     Comments: 'REDACTED_EDGE_SECRET',
                     ErrorLog: 'REDACTED_EDGE_ERR',
@@ -1255,7 +1255,7 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
                     ID: 'rc-edge-allowed',
                     EntityID: ENT_EDGES,
                     RecordID: 'ID|edge-3',
-                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, Description: 'PUBLIC_EDGE_OK' }),
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, Description: 'PUBLIC_EDGE_OK' }),
                     ChangesJSON: null,
                 },
                 {
@@ -1286,5 +1286,156 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         } finally {
             errSpy.mockRestore();
         }
+    });
+
+    it('Finding 400 & 411: Developer with global Graph: Approve Edges cannot read Hidden concept Record Changes; ParentID is stripped; empty edge payloads look up live edge or fail closed', async () => {
+        const C_HIDDEN = '55555555-5555-4000-8000-0000000000f1';
+        const C_ALLOWED = '55555555-5555-4000-8000-0000000000f2';
+        const CHUNK_SECRET = '66666666-6666-4000-8000-0000000000f1';
+        const CHUNK_PUB = '66666666-6666-4000-8000-0000000000f2';
+        const ITEM_PUB = '77777777-7777-4000-8000-0000000000f2';
+        const EDGE_LIVE_HIDDEN = '88888888-8888-4000-8000-0000000000f1';
+        const EDGE_LIVE_ALLOWED = '88888888-8888-4000-8000-0000000000f2';
+        const EDGE_DELETED = '88888888-8888-4000-8000-0000000000f3';
+        const ENT_CHUNKS = '10000000-0000-4000-8000-0000000000f1';
+        const ENT_ITEMS = '10000000-0000-4000-8000-0000000000f2';
+        const GT_KNOW = '22222222-2222-4000-8000-0000000000f1';
+
+        // Non-Owner Developer holding global Graph: Approve Edges (shipped metadata grants Developer this!)
+        const ROLE_DEV = '99999999-9999-4000-8000-0000000000d1';
+        const devApprover = makeUser('88888888-8888-4000-8000-0000000000fa', [{ id: ROLE_DEV, name: 'Developer' }]);
+        const makeEnt = (id: string, name: string) =>
+            ({
+                ID: id,
+                Name: name,
+                FirstPrimaryKey: { Name: 'ID' },
+                PrimaryKeys: [{ Name: 'ID' }],
+                Fields: [],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+                UserExemptFromRowLevelSecurity: () => true,
+            }) as unknown as EntityInfo;
+        const ents = [
+            makeEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEnt(ENT_LINKS, 'MJ: Graph Links'),
+            makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEnt(ENT_ITEMS, 'MJ: Content Items'),
+            makeEnt('10000000-0000-4000-8000-0000000000f3', 'MJ: Graph Types'),
+        ];
+        const auths = [
+            {
+                ID: 'auth-approve',
+                Name: 'Graph: Approve Edges',
+                IsActive: true,
+                Roles: [{ RoleID: ROLE_DEV, Type: 'Allow' }],
+            },
+        ];
+        const prov = {
+            ProviderType: 'Database',
+            Entities: ents,
+            Authorizations: auths,
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams) => {
+                const f = (params.ExtraFilter ?? '').toLowerCase();
+                let rows: Record<string, unknown>[] = [];
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    rows = [{ ID: 'gp-dev', GraphID: GRAPH_A, UserID: devApprover.ID, RoleID: null, PermissionLevel: 'Approve' }];
+                } else if (params.EntityName === 'MJ: Graphs') {
+                    rows = [{ ID: GRAPH_A, Status: 'Active', GraphTypeID: GT_KNOW, PublishNonHumanApprovals: false }];
+                } else if (params.EntityName === 'MJ: Graph Types') {
+                    rows = [{ ID: GT_KNOW, IsCanon: false }];
+                } else if (params.EntityName === 'MJ: Graph Concepts') {
+                    rows = [
+                        { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_ALLOWED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                    ].filter((c) => !f.includes(' in ') || f.includes(c.ID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Graph Edges') {
+                    const allEdges = [
+                        { ID: 'e-sf-hidden', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e-sf-pub', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                        { ID: EDGE_LIVE_HIDDEN, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CONCEPTS, TargetRecordID: C_ALLOWED, EdgeType: 'RelatedTo' },
+                        { ID: EDGE_LIVE_ALLOWED, SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'RelatedTo' },
+                    ];
+                    if (f.includes('[id] in')) {
+                        rows = allEdges.filter((e) => f.includes(e.ID.toLowerCase()));
+                    } else {
+                        rows = allEdges.filter((e) => e.EdgeType === 'SourcedFrom' && (!f.includes(' in ') || f.includes(e.SourceRecordID.toLowerCase())));
+                    }
+                } else if (params.EntityName === 'MJ: Content Item Chunks') {
+                    rows = f.includes(CHUNK_PUB.toLowerCase()) ? [{ ID: CHUNK_PUB, ContentItemID: ITEM_PUB }] : [];
+                } else if (params.EntityName === 'MJ: Content Items') {
+                    rows = f.includes(ITEM_PUB.toLowerCase()) ? [{ ID: ITEM_PUB, ParentID: null, RootParentID: ITEM_PUB, EntityRecordDocumentID: null }] : [];
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map((p) => prov.RunView(p))),
+        } as unknown as IMetadataProvider;
+
+        const inputRows = [
+            // Finding 400: Developer with global Graph: Approve Edges MUST get 0 rows for Hidden concept
+            {
+                ID: 'rc-dev-hidden-concept',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_HIDDEN}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'TOP_SECRET_CONCEPT' }),
+                ChangesJSON: null,
+            },
+            // Finding 411: Allowed concept with Hidden parent MUST strip BOTH Parent and ParentID
+            {
+                ID: 'rc-dev-hidden-parent',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_ALLOWED}`,
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_CHILD', ParentID: C_HIDDEN, Parent: 'TOP_SECRET_PARENT' }),
+                ChangesJSON: JSON.stringify({ ParentID: { OldValue: null, NewValue: C_HIDDEN }, Parent: { OldValue: null, NewValue: 'TOP_SECRET_PARENT' } }),
+            },
+            // Finding 411: Edge change row with no FullRecordJSON & ChangesJSON naming no endpoints -> live lookup finds Hidden endpoint -> dropped
+            {
+                ID: 'rc-edge-empty-live-hidden',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_LIVE_HIDDEN}`,
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Description: { OldValue: 'a', NewValue: 'LEAK_EDGE_TEXT' } }),
+            },
+            // Finding 411: Edge change row with empty endpoints whose live edge no longer exists -> fail closed (dropped)
+            {
+                ID: 'rc-edge-empty-deleted',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_DELETED}`,
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.5, NewValue: 0.9 } }),
+            },
+            // Finding 411: Edge change row with empty endpoints whose live edge connects only Allowed concept -> kept
+            {
+                ID: 'rc-edge-empty-live-allowed',
+                EntityID: ENT_EDGES,
+                RecordID: `ID|${EDGE_LIVE_ALLOWED}`,
+                FullRecordJSON: null,
+                ChangesJSON: JSON.stringify({ GraphID: GRAPH_A, Weight: { OldValue: 0.5, NewValue: 0.8 } }),
+            },
+        ];
+
+        const out = await GraphRecordChangesPostRunViewHook(
+            { EntityName: 'MJ: Record Changes', ResultType: 'simple' },
+            { Success: true, Results: inputRows, RowCount: inputRows.length, TotalRowCount: inputRows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            devApprover,
+            prov,
+        );
+        const rows = out.Results as Array<Record<string, unknown>>;
+        expect(rows.map((r) => r['ID'])).toEqual(['rc-dev-hidden-parent', 'rc-edge-empty-live-allowed']);
+        expect(JSON.stringify(rows)).not.toContain('TOP_SECRET_CONCEPT');
+        expect(JSON.stringify(rows)).not.toContain('TOP_SECRET_PARENT');
+        expect(JSON.stringify(rows)).not.toContain(C_HIDDEN);
+        expect(JSON.stringify(rows)).not.toContain('LEAK_EDGE_TEXT');
+        const parentRow = rows[0];
+        const parsedFull = JSON.parse(String(parentRow['FullRecordJSON'])) as Record<string, unknown>;
+        const parsedChanges = JSON.parse(String(parentRow['ChangesJSON'])) as Record<string, unknown>;
+        expect(parsedFull['Parent']).toBeUndefined();
+        expect(parsedFull['ParentID']).toBeUndefined();
+        expect(parsedChanges['Parent']).toBeUndefined();
+        expect(parsedChanges['ParentID']).toBeUndefined();
     });
 });

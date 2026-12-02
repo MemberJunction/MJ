@@ -478,6 +478,12 @@ export interface ScopeConstraints {
      * a result reachable only through something a reader cannot see is never produced.
      */
     AudienceReaders?: readonly UserInfo[];
+    /**
+     * Optional per-invocation collector for non-fatal provider notices (e.g. per-graph `MaxResults`
+     * cap notes; Finding 407). Created fresh per scoped provider invocation so concurrent searches
+     * never share mutable state.
+     */
+    Notices?: string[];
 }
 
 /**
@@ -733,6 +739,8 @@ export interface SearchResult {
     };
     /** Metadata for all active search providers (for UI filter facets and labels) */
     Providers: SearchProviderInfo[];
+    /** Non-fatal diagnostic/cap notices from this search (e.g. per-graph MaxResults caps or fail-closed scope-graph load diagnostics; Findings 406 & 407). */
+    Notices?: string[];
     /** Error message if Success is false */
     ErrorMessage?: string;
 }

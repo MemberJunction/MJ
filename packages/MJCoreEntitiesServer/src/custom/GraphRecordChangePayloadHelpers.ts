@@ -207,17 +207,21 @@ export function ExtractParentIdsFromConceptChangePayloads(
 /**
  * Extracts concept endpoint IDs referenced inside an `MJ: Graph Edges` change row's
  * `FullRecordJSON` and `ChangesJSON` whenever `SourceEntityID` or `TargetEntityID` names
- * `MJ: Graph Concepts` (Finding 397). Logs parse errors and flags `ParseError: true` so
- * malformed edge history payloads fail closed.
+ * `MJ: Graph Concepts` (Finding 397). Also reports `HasBothEndpointEntities` (Finding 411):
+ * true ONLY when both `SourceEntityID` and `TargetEntityID` were explicitly present as non-empty
+ * strings in the payload, so empty/partial edge change rows trigger a live-edge lookup (or fail
+ * closed if the edge no longer exists).
  */
 export function ExtractConceptEndpointsFromEdgeChangePayloads(
     fullRecordJson: string | null | undefined,
     changesJson: string | null | undefined,
     conceptsEntityId: string,
-): { ConceptIds: string[]; ParseError: boolean } {
+): { ConceptIds: string[]; ParseError: boolean; HasBothEndpointEntities: boolean } {
     const ids: string[] = [];
     const seen = new Set<string>();
     let parseError = false;
+    let sawSourceEntity = false;
+    let sawTargetEntity = false;
     const add = (val: unknown): void => {
         if (typeof val === 'string' && val.trim().length > 0) {
             const trimmed = val.trim();
@@ -228,8 +232,13 @@ export function ExtractConceptEndpointsFromEdgeChangePayloads(
             }
         }
     };
+    const isNonEmptyString = (val: unknown): val is string => typeof val === 'string' && val.trim().length > 0;
     const isConceptEntity = (val: unknown): boolean => typeof val === 'string' && UUIDsEqual(val, conceptsEntityId);
-    const checkPair = (entityVal: unknown, recordVal: unknown): void => {
+    const checkPair = (entityVal: unknown, recordVal: unknown, side: 'source' | 'target'): void => {
+        if (isNonEmptyString(entityVal)) {
+            if (side === 'source') sawSourceEntity = true;
+            else sawTargetEntity = true;
+        }
         if (isConceptEntity(entityVal)) {
             add(recordVal);
         }
@@ -239,8 +248,8 @@ export function ExtractConceptEndpointsFromEdgeChangePayloads(
             const parsed = JSON.parse(fullRecordJson) as unknown;
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 const obj = parsed as Record<string, unknown>;
-                checkPair(ReadJsonFieldCaseInsensitive(obj, 'sourceentityid'), ReadJsonFieldCaseInsensitive(obj, 'sourcerecordid'));
-                checkPair(ReadJsonFieldCaseInsensitive(obj, 'targetentityid'), ReadJsonFieldCaseInsensitive(obj, 'targetrecordid'));
+                checkPair(ReadJsonFieldCaseInsensitive(obj, 'sourceentityid'), ReadJsonFieldCaseInsensitive(obj, 'sourcerecordid'), 'source');
+                checkPair(ReadJsonFieldCaseInsensitive(obj, 'targetentityid'), ReadJsonFieldCaseInsensitive(obj, 'targetrecordid'), 'target');
             }
         } catch (err: unknown) {
             LogError(`GraphRecordChangesReadSecurityHook: failed parsing edge FullRecordJSON for endpoint extraction: ${err instanceof Error ? err.message : String(err)}`);
@@ -252,7 +261,7 @@ export function ExtractConceptEndpointsFromEdgeChangePayloads(
             const parsed = JSON.parse(changesJson) as unknown;
             if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 const obj = parsed as Record<string, unknown>;
-                const extractSide = (entityField: string, recordField: string): void => {
+                const extractSide = (entityField: string, recordField: string, side: 'source' | 'target'): void => {
                     const eEntry = ReadJsonFieldCaseInsensitive(obj, entityField);
                     const rEntry = ReadJsonFieldCaseInsensitive(obj, recordField);
                     const eVals =
@@ -263,21 +272,25 @@ export function ExtractConceptEndpointsFromEdgeChangePayloads(
                         rEntry && typeof rEntry === 'object' && !Array.isArray(rEntry)
                             ? [ReadJsonFieldCaseInsensitive(rEntry as Record<string, unknown>, 'oldvalue'), ReadJsonFieldCaseInsensitive(rEntry as Record<string, unknown>, 'newvalue')]
                             : [rEntry];
+                    if (eVals.some((ev) => isNonEmptyString(ev))) {
+                        if (side === 'source') sawSourceEntity = true;
+                        else sawTargetEntity = true;
+                    }
                     if (eVals.some((ev) => isConceptEntity(ev))) {
                         for (const rv of rVals) {
                             add(rv);
                         }
                     }
                 };
-                extractSide('sourceentityid', 'sourcerecordid');
-                extractSide('targetentityid', 'targetrecordid');
+                extractSide('sourceentityid', 'sourcerecordid', 'source');
+                extractSide('targetentityid', 'targetrecordid', 'target');
             }
         } catch (err: unknown) {
             LogError(`GraphRecordChangesReadSecurityHook: failed parsing edge ChangesJSON for endpoint extraction: ${err instanceof Error ? err.message : String(err)}`);
             parseError = true;
         }
     }
-    return { ConceptIds: ids, ParseError: parseError };
+    return { ConceptIds: ids, ParseError: parseError, HasBothEndpointEntities: sawSourceEntity && sawTargetEntity };
 }
 
 function stripParentKeyFromJsonString(raw: unknown): { Value: string | null; HadParentKey: boolean; Failed: boolean } {
@@ -292,14 +305,16 @@ function stripParentKeyFromJsonString(raw: unknown): { Value: string | null; Had
         const obj = { ...(parsed as Record<string, unknown>) };
         let hadParentKey = false;
         for (const key of Object.keys(obj)) {
-            if (key.trim().toLowerCase() === 'parent') {
+            const lower = key.trim().toLowerCase();
+            // Findings 394 & 411: strip BOTH virtual Parent name AND ParentID when the parent concept is not Allowed.
+            if (lower === 'parent' || lower === 'parentid') {
                 delete obj[key];
                 hadParentKey = true;
             }
         }
         return { Value: hadParentKey ? JSON.stringify(obj) : raw, HadParentKey: hadParentKey, Failed: false };
     } catch (err: unknown) {
-        LogError(`GraphRecordChangesReadSecurityHook: failed parsing JSON payload while stripping Parent key: ${err instanceof Error ? err.message : String(err)}`);
+        LogError(`GraphRecordChangesReadSecurityHook: failed parsing JSON payload while stripping Parent/ParentID keys: ${err instanceof Error ? err.message : String(err)}`);
         return { Value: null, HadParentKey: false, Failed: true };
     }
 }

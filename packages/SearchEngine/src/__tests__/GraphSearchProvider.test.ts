@@ -185,7 +185,8 @@ describe('GraphSearchProvider', () => {
             ScopeConfig: { graphNames: ['Legacy Ignored'] },
         });
         expect(Calls).toHaveLength(1);
-        expect(Calls[0].GraphNames).toEqual(['Primary Graph', 'Secondary Graph']);
+        // Finding 405: governed rows pass GraphIDs (ordered by Priority), never cached names
+        expect(Calls[0].GraphNames).toEqual(['g-1', 'g-2']);
         // Sum of per-graph MaxResults is 2 (1 + 1), capping the 3 surviving nodes to 2
         expect(governedRes).toHaveLength(2);
     });
@@ -282,5 +283,84 @@ describe('GraphSearchProvider over CanonGraphEngine', () => {
         hidden[reader.ID] = ['mid'];
         const withReader = await lane.Search('Open AR', 10, undefined, caller, { ScopeConfig: { minWeight: 0 }, AudienceReaders: [reader] });
         expect(withReader.map((r) => r.RecordID)).toEqual([conceptId]);
+    });
+});
+
+describe('Slice 4.1 Review 1 hardenings (Findings 403, 405, 406, 407, 409)', () => {
+    it('Finding 405: passes GraphID (not cached GraphName) to ResolveSeeds and Expand so renames never lose or cross-bind a graph', async () => {
+        const receivedSeedGraphRefs: Array<readonly string[] | undefined> = [];
+        const receivedExpandGraphRefs: Array<readonly string[] | undefined> = [];
+        const service: IGraphExpansionService = {
+            ResolveSeeds: async (_q, refs) => {
+                receivedSeedGraphRefs.push(refs);
+                return [{ EntityName: 'MJ: Graph Concepts', RecordID: 'c-1', Title: 'ARR', GraphID: '11111111-1111-4111-8111-1111111111aa', GraphName: 'Renamed Graph' }];
+            },
+            Expand: async (params) => {
+                receivedExpandGraphRefs.push(params.GraphNames);
+                return {
+                    Nodes: [
+                        {
+                            NodeID: 'c|c-1',
+                            EntityName: 'MJ: Graph Concepts',
+                            RecordID: 'c-1',
+                            Title: 'ARR',
+                            GraphID: '11111111-1111-4111-8111-1111111111aa',
+                            GraphName: 'Renamed Graph',
+                            SeedScore: 1,
+                            SeedRank: 1,
+                            PathEdges: [],
+                        },
+                    ],
+                    Edges: [],
+                };
+            },
+        };
+        const lane = new GraphSearchProvider(service);
+        const renameCaller = makeUser('u-rename');
+        const results = await lane.Search('ARR', 10, undefined, renameCaller, {
+            Graphs: [
+                {
+                    GraphID: '11111111-1111-4111-8111-1111111111aa',
+                    GraphName: 'Stale Old Graph Name',
+                    Priority: 10,
+                },
+            ],
+        });
+        expect(results).toHaveLength(1);
+        expect(receivedSeedGraphRefs[0]).toEqual(['11111111-1111-4111-8111-1111111111aa']);
+        expect(receivedExpandGraphRefs[0]).toEqual(['11111111-1111-4111-8111-1111111111aa']);
+    });
+
+    it('Finding 407: enforces MaxResults per graph independently and records a cap notice when hits are removed', async () => {
+        const G_A = '11111111-1111-4111-8111-1111111111a1';
+        const G_B = '11111111-1111-4111-8111-1111111111b2';
+        const service: IGraphExpansionService = {
+            ResolveSeeds: async () => [{ EntityName: 'MJ: Graph Concepts', RecordID: 'a1', Title: 'Seed', GraphID: G_A, GraphName: 'Alpha' }],
+            Expand: async () => ({
+                Nodes: [
+                    { NodeID: 'n-a1', EntityName: 'MJ: Graph Concepts', RecordID: 'a1', Title: 'A1', GraphID: G_A, GraphName: 'Alpha', SeedScore: 1.0, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-a2', EntityName: 'MJ: Graph Concepts', RecordID: 'a2', Title: 'A2', GraphID: G_A, GraphName: 'Alpha', SeedScore: 0.9, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-a3', EntityName: 'MJ: Graph Concepts', RecordID: 'a3', Title: 'A3', GraphID: G_A, GraphName: 'Alpha', SeedScore: 0.8, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-b1', EntityName: 'MJ: Graph Concepts', RecordID: 'b1', Title: 'B1', GraphID: G_B, GraphName: 'Beta', SeedScore: 0.7, SeedRank: 1, PathEdges: [] },
+                    { NodeID: 'n-b2', EntityName: 'MJ: Graph Concepts', RecordID: 'b2', Title: 'B2', GraphID: G_B, GraphName: 'Beta', SeedScore: 0.6, SeedRank: 1, PathEdges: [] },
+                ],
+                Edges: [],
+            }),
+        };
+        const lane = new GraphSearchProvider(service);
+        const capCaller = makeUser('u-cap');
+        const notices: string[] = [];
+        const results = await lane.Search('Seed', 10, undefined, capCaller, {
+            Graphs: [
+                { GraphID: G_A, GraphName: 'Alpha', Priority: 10, MaxResults: 1 },
+                { GraphID: G_B, GraphName: 'Beta', Priority: 20 },
+            ],
+            Notices: notices,
+        });
+        expect(results.map((r) => r.RecordID)).toEqual(['a1', 'b1', 'b2']);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toContain('Alpha');
+        expect(notices[0]).toContain('MaxResults=1');
+        expect(notices[0]).toContain('2 additional hits omitted');
     });
 });

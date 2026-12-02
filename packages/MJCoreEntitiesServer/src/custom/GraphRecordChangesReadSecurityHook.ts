@@ -19,8 +19,6 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
-    EvaluateAuthorizationChecks,
-    GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GraphEngine,
     GraphPermissionProvider,
     LoadCoreVisibilityRules,
@@ -141,25 +139,70 @@ function buildGraphScopedEntityIndex(provider: IMetadataProvider): GraphScopedEn
     return { GraphsEntityID: graphsEntityId, ConceptsEntityID: conceptsEntityId, EdgesEntityID: edgesEntityId, ByEntityId: byId };
 }
 
-async function loadUserGraphPermissions(
+async function loadUserReadableGraphIds(
     user: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ Readable: UUIDSet; Approvable: UUIDSet }> {
+): Promise<UUIDSet> {
     if (!provider.EntityByName('MJ: Graph Permissions')) {
-        return { Readable: new UUIDSet(), Approvable: new UUIDSet() };
+        return new UUIDSet();
     }
     try {
         const permProvider = new GraphPermissionProvider();
         const resources = await permProvider.GetUserResources(user, 'Graphs', provider);
-        return {
-            Readable: new UUIDSet(resources.filter((r) => r.Actions.includes('Read')).map((r) => r.ResourceID)),
-            Approvable: new UUIDSet(resources.filter((r) => r.Actions.includes('Admin')).map((r) => r.ResourceID)),
-        };
+        return new UUIDSet(resources.filter((r) => r.Actions.includes('Read')).map((r) => r.ResourceID));
     } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         LogError(`GraphRecordChangesReadSecurityHook: failed loading graph permissions for user '${user.ID}': ${msg}`);
-        return { Readable: new UUIDSet(), Approvable: new UUIDSet() };
+        return new UUIDSet();
     }
+}
+
+async function lookupLiveEdgeConceptEndpoints(
+    edgeRecordIds: readonly string[],
+    conceptsEntityId: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<UUIDMap<{ Found: boolean; ConceptIds: string[] }>> {
+    const out = new UUIDMap<{ Found: boolean; ConceptIds: string[] }>();
+    const unique = Array.from(new Set(edgeRecordIds.filter((id) => id.trim().length > 0)));
+    if (unique.length === 0) {
+        return out;
+    }
+    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
+    const params: RunViewParams = {
+        EntityName: 'MJ: Graph Edges',
+        ExtraFilter: `[ID] IN (${unique.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        Fields: ['ID', 'SourceEntityID', 'SourceRecordID', 'TargetEntityID', 'TargetRecordID'],
+        ResultType: 'simple',
+    };
+    getInternalParamsSet().add(params);
+    try {
+        const res = await RunView.FromMetadataProvider(provider).RunView<Record<string, string | null>>(params, systemUser);
+        if (res.Success && Array.isArray(res.Results)) {
+            for (const row of res.Results) {
+                const edgeId = typeof row['ID'] === 'string' ? row['ID'].trim() : '';
+                if (!edgeId) {
+                    continue;
+                }
+                const cids: string[] = [];
+                const srcEntity = row['SourceEntityID'];
+                const srcRec = row['SourceRecordID'];
+                const tgtEntity = row['TargetEntityID'];
+                const tgtRec = row['TargetRecordID'];
+                if (typeof srcEntity === 'string' && UUIDsEqual(srcEntity, conceptsEntityId) && typeof srcRec === 'string' && srcRec.trim().length > 0) {
+                    cids.push(srcRec.trim());
+                }
+                if (typeof tgtEntity === 'string' && UUIDsEqual(tgtEntity, conceptsEntityId) && typeof tgtRec === 'string' && tgtRec.trim().length > 0) {
+                    cids.push(tgtRec.trim());
+                }
+                out.Set(edgeId, { Found: true, ConceptIds: cids });
+            }
+        }
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`GraphRecordChangesReadSecurityHook: live edge endpoint lookup failed; failing closed: ${msg}`);
+    }
+    return out;
 }
 
 async function lookupLiveGraphIdsByRecordIds(
@@ -294,17 +337,11 @@ async function evaluateGraphRecordChangeRows(
             }
         }
     }
+    // Finding 400: NEVER skip concept/edge visibility for holders of Graph: Approve Edges
+    // (which includes the Developer role). Owner and system user are already exempt via isExemptUser();
+    // every other reader must pass ResolveVisibility for concept and edge change history.
     const isAdminRole = GraphEngine.Instance.IsGraphAdminUser(user);
-    let providerAuths: IMetadataProvider['Authorizations'] = [];
-    try {
-        providerAuths = provider.Authorizations ?? [];
-    } catch {
-        providerAuths = [];
-    }
-    const hasGlobalApprove =
-        providerAuths.length > 0 &&
-        EvaluateAuthorizationChecks([GRAPH_APPROVE_EDGES_AUTHORIZATION], user, providerAuths)[0]?.Allowed === true;
-    const userPerms = isAdminRole ? null : await loadUserGraphPermissions(user, provider);
+    const readableGraphIds = isAdminRole ? null : await loadUserReadableGraphIds(user, provider);
     let adminDeniedGraphs: UUIDSet | null = null;
     if (isAdminRole && allDistinctGraphIds.Size > 0) {
         if (!provider.EntityByName('MJ: Graph Permissions')) {
@@ -320,25 +357,17 @@ async function evaluateGraphRecordChangeRows(
         }
     }
     const canReadGraph = (graphId: string): boolean => {
-        if (userPerms !== null) {
-            return userPerms.Readable.Has(graphId);
+        if (readableGraphIds !== null) {
+            return readableGraphIds.Has(graphId);
         }
         return adminDeniedGraphs ? !adminDeniedGraphs.Has(graphId) : true;
-    };
-    const canApproveGraph = (graphId: string): boolean => {
-        if (adminDeniedGraphs?.Has(graphId)) {
-            return false;
-        }
-        if (hasGlobalApprove) {
-            return true;
-        }
-        return userPerms !== null ? userPerms.Approvable.Has(graphId) : false;
     };
 
     const denied = new Set<number>();
     const redacted = new Set<number>();
     const survivingConceptRows: Array<{ RowIndex: number; RecordId: string }> = [];
     const survivingEdgeRows: Array<{ RowIndex: number; ConceptIds: string[]; ParseError: boolean }> = [];
+    const edgesNeedingLiveLookup: Array<{ RowIndex: number; RecordId: string | null; ExistingConceptIds: string[] }> = [];
 
     for (const item of graphRows) {
         let effectiveGraphIds = item.GraphIds;
@@ -353,11 +382,6 @@ async function evaluateGraphRecordChangeRows(
             denied.add(item.RowIndex);
             continue;
         }
-        // Graph Approvers (who are not directly denied) see full concept/edge history including deleted
-        // concepts whose live row no longer exists (Review 3 non-blocking).
-        if (effectiveGraphIds.every((gid) => canApproveGraph(gid))) {
-            continue;
-        }
         if (index.ConceptsEntityID && UUIDsEqual(item.Entity.ID, index.ConceptsEntityID)) {
             if (!item.RecordId) {
                 denied.add(item.RowIndex);
@@ -365,8 +389,10 @@ async function evaluateGraphRecordChangeRows(
                 survivingConceptRows.push({ RowIndex: item.RowIndex, RecordId: item.RecordId });
             }
         } else if (index.EdgesEntityID && index.ConceptsEntityID && UUIDsEqual(item.Entity.ID, index.EdgesEntityID)) {
-            // Finding 397: check concept endpoint visibility for MJ: Graph Edges change rows so
-            // edge Descriptions/Attributes never quote a Hidden or Redacted concept's name.
+            // Findings 397 & 411: check concept endpoint visibility for MJ: Graph Edges change rows so
+            // edge Descriptions/Attributes never quote a Hidden or Redacted concept's name. When the
+            // change payload omits either endpoint's EntityID, look up the live edge (failing closed
+            // if the edge no longer exists or cannot be resolved).
             const rawRow = rows[item.RowIndex];
             const fullJson = ReadRecordChangeRowField(rawRow, 'FullRecordJSON');
             const changesJson = ReadRecordChangeRowField(rawRow, 'ChangesJSON');
@@ -375,11 +401,50 @@ async function evaluateGraphRecordChangeRows(
                 typeof changesJson === 'string' ? changesJson : null,
                 index.ConceptsEntityID,
             );
-            if (epInfo.ParseError || epInfo.ConceptIds.length > 0) {
+            if (epInfo.ParseError) {
                 survivingEdgeRows.push({
                     RowIndex: item.RowIndex,
                     ConceptIds: epInfo.ConceptIds,
-                    ParseError: epInfo.ParseError,
+                    ParseError: true,
+                });
+            } else if (!epInfo.HasBothEndpointEntities) {
+                edgesNeedingLiveLookup.push({
+                    RowIndex: item.RowIndex,
+                    RecordId: item.RecordId,
+                    ExistingConceptIds: epInfo.ConceptIds,
+                });
+            } else if (epInfo.ConceptIds.length > 0) {
+                survivingEdgeRows.push({
+                    RowIndex: item.RowIndex,
+                    ConceptIds: epInfo.ConceptIds,
+                    ParseError: false,
+                });
+            }
+        }
+    }
+
+    if (edgesNeedingLiveLookup.length > 0 && index.ConceptsEntityID) {
+        const lookupIds = edgesNeedingLiveLookup
+            .map((e) => e.RecordId)
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+        const liveEdgeEndpoints = await lookupLiveEdgeConceptEndpoints(lookupIds, index.ConceptsEntityID, provider, user);
+        for (const pending of edgesNeedingLiveLookup) {
+            if (!pending.RecordId) {
+                denied.add(pending.RowIndex);
+                continue;
+            }
+            const live = liveEdgeEndpoints.Get(pending.RecordId);
+            if (!live || !live.Found) {
+                // Fail closed: change payload omitted endpoints and live edge could not be resolved.
+                denied.add(pending.RowIndex);
+                continue;
+            }
+            const mergedIds = Array.from(new Set([...pending.ExistingConceptIds, ...live.ConceptIds]));
+            if (mergedIds.length > 0) {
+                survivingEdgeRows.push({
+                    RowIndex: pending.RowIndex,
+                    ConceptIds: mergedIds,
+                    ParseError: false,
                 });
             }
         }

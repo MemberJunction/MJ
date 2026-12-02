@@ -37,8 +37,9 @@ vi.mock('@memberjunction/core', async () => {
 });
 
 import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
-import { KnowledgeHubMetadataEngine, SearchEngineBase } from '@memberjunction/core-entities';
+import { GraphEngine, KnowledgeHubMetadataEngine, SearchEngineBase } from '@memberjunction/core-entities';
 import type {
+    MJGraphEntity,
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
@@ -722,33 +723,53 @@ describe('a listed provider runs only when it reads a lane kind the scope config
         expect(graphProvider.Calls).toHaveLength(0);
 
         // 2. Governed MJ: Search Scope Graphs rows -> runs GraphSearchProvider in Priority order & appears in ExplainScope
-        setRows({
-            Providers: [providerRow(GRAPH_PROVIDER_ID)],
-            Graphs: [
-                graphLane('sg-2', GRAPH_AUX_ID, 'Aux Graph', 200, 5),
-                graphLane('sg-1', GRAPH_CANON_ID, 'MJ Canon', 10, 10),
-            ],
+        const LEGACY_GRAPH_ID = '99999999-9999-9999-9999-999999999903';
+        const readSpy = vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((idOrName: string) => {
+            const norm = idOrName.trim().toLowerCase();
+            if (norm === GRAPH_CANON_ID.toLowerCase() || norm === 'mj canon') {
+                return { ID: GRAPH_CANON_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            if (norm === GRAPH_AUX_ID.toLowerCase() || norm === 'aux graph') {
+                return { ID: GRAPH_AUX_ID, Name: 'Aux Graph', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            if (norm === LEGACY_GRAPH_ID.toLowerCase() || norm === 'legacy graph') {
+                return { ID: LEGACY_GRAPH_ID, Name: 'Legacy Graph', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            return undefined;
         });
-        const governedExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
-        expect(governedExplain.Reachable).toBe(true);
-        expect(governedExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['MJ Canon', 'Aux Graph']);
-        const governedSearch = await engine.Search(scoped(), user);
-        expect(governedSearch.Results).toHaveLength(1);
-        expect(graphProvider.Calls).toHaveLength(1);
-        expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['MJ Canon', 'Aux Graph']);
-        expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.MaxResults)).toEqual([10, 5]);
+        try {
+            setRows({
+                Providers: [providerRow(GRAPH_PROVIDER_ID)],
+                Graphs: [
+                    graphLane('sg-2', GRAPH_AUX_ID, 'Aux Graph', 200, 5),
+                    graphLane('sg-1', GRAPH_CANON_ID, 'MJ Canon', 10, 10),
+                ],
+            });
+            const governedExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
+            expect(governedExplain.Reachable).toBe(true);
+            expect(governedExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['MJ Canon', 'Aux Graph']);
+            const governedSearch = await engine.Search(scoped(), user);
+            expect(governedSearch.Results).toHaveLength(1);
+            expect(graphProvider.Calls).toHaveLength(1);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['MJ Canon', 'Aux Graph']);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.MaxResults)).toEqual([10, 5]);
 
-        // 3. Legacy ScopeConfig.graphNames fallback works ONLY when no MJ: Search Scope Graphs rows exist, with a diagnostic note
-        graphProvider.Calls = [];
-        const legacyScope = { ...scope(), ScopeConfig: JSON.stringify({ graphNames: ['Legacy Graph'] }) } as unknown as MJSearchScopeEntity;
-        setRows({ Scopes: [legacyScope], Providers: [providerRow(GRAPH_PROVIDER_ID)], Graphs: [] });
-        const legacyExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
-        expect(legacyExplain.Reachable).toBe(true);
-        expect(legacyExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['Legacy Graph']);
-        expect(legacyExplain.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(true);
-        await engine.Search(scoped(), user);
-        expect(graphProvider.Calls).toHaveLength(1);
-        expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['Legacy Graph']);
+            // 3. Legacy ScopeConfig.graphNames fallback works ONLY when no MJ: Search Scope Graphs rows exist, with a diagnostic note
+            graphProvider.Calls = [];
+            const legacyScope = { ...scope(), ScopeConfig: JSON.stringify({ graphNames: ['Legacy Graph'] }) } as unknown as MJSearchScopeEntity;
+            setRows({ Scopes: [legacyScope], Providers: [providerRow(GRAPH_PROVIDER_ID)], Graphs: [] });
+            const legacyExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
+            expect(legacyExplain.Reachable).toBe(true);
+            expect(legacyExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['Legacy Graph']);
+            expect(legacyExplain.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(true);
+            await engine.Search(scoped(), user);
+            expect(graphProvider.Calls).toHaveLength(1);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['Legacy Graph']);
+        } finally {
+            readSpy.mockRestore();
+            getGraphSpy.mockRestore();
+        }
     });
 });
 

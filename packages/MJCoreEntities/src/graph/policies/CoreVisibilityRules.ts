@@ -12,6 +12,7 @@
 
 import {
     BaseVisibilityRule,
+    CompositeKey,
     LogError,
     WellKnownUserSource,
     type IRunViewProvider,
@@ -41,8 +42,10 @@ const AI_SKILLS_ENTITY = 'MJ: AI Skills';
 const QUERIES_ENTITY = 'MJ: Queries';
 const SOURCED_FROM_EDGE_TYPE = 'SourcedFrom';
 const VISIBILITY_PROVENANCE_PAGE_SIZE = 5000;
-const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Finding 386)
-const GRAPH_CANON_FLAGS_REQUEST_CACHE = new WeakMap<VisibilityRuleContext, UUIDMap<GraphCanonFlags>>();
+const MAX_VISIBILITY_PROVENANCE_ROWS = 100000; // Hard safety ceiling across all pages (Findings 386 & 402)
+/** Reason surfaced on {@link VisibilityDecision.Reason} when a visibility read exceeds the 100k row ceiling (D38 / Finding 402). */
+export const VISIBILITY_PROVENANCE_ROW_LIMIT_REASON =
+    `Visibility provenance read exceeded the ${MAX_VISIBILITY_PROVENANCE_ROWS.toLocaleString('en-US')}-row safety ceiling (D38); failing closed.`;
 
 type WithID = { ID: string };
 type ConceptVisibilityRow = WithID &
@@ -176,12 +179,15 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
                 ),
             ),
         );
-        if (perPrincipalConcepts.some((r) => r === null)) {
+        if (perPrincipalConcepts.some((r) => r.Rows === null)) {
+            if (perPrincipalConcepts.some((r) => r.LimitExceeded)) {
+                markRemainingHiddenForRowLimit(nodes, out);
+            }
             return out;
         }
 
-        const firstConceptMap = IndexByUUID(perPrincipalConcepts[0] ?? []);
-        const otherPrincipalConceptSets = perPrincipalConcepts.slice(1).map((rows) => new UUIDSet((rows ?? []).map((r) => r.ID)));
+        const firstConceptMap = IndexByUUID(perPrincipalConcepts[0].Rows ?? []);
+        const otherPrincipalConceptSets = perPrincipalConcepts.slice(1).map((r) => new UUIDSet((r.Rows ?? []).map((row) => row.ID)));
         const survivingConceptIds: string[] = [];
         for (const node of nodes) {
             const firstRow = firstConceptMap.Get(node.CanonicalRecordID);
@@ -217,7 +223,10 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
                 ),
             ),
         );
-        if (perPrincipalEdges.some((r) => r === null)) {
+        if (perPrincipalEdges.some((r) => r.Rows === null)) {
+            if (perPrincipalEdges.some((r) => r.LimitExceeded)) {
+                markRemainingHiddenForRowLimit(nodes, out);
+            }
             return out;
         }
 
@@ -225,8 +234,8 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
         // that proves the concept was derived from hidden content.
         const sourcesByConcept = new UUIDMap<ConceptSourceRefs>();
         const seenEdgeKeys = new Set<string>();
-        for (const edgeList of perPrincipalEdges) {
-            for (const row of edgeList ?? []) {
+        for (const edgeResult of perPrincipalEdges) {
+            for (const row of edgeResult.Rows ?? []) {
                 const edgeKey = `${NormalizeUUID(row.SourceRecordID)}|${NormalizeUUID(row.TargetEntityID)}|${NormalizeUUID(row.TargetRecordID)}`;
                 if (seenEdgeKeys.has(edgeKey)) {
                     continue;
@@ -254,9 +263,14 @@ export class GraphConceptVisibilityRule extends BaseVisibilityRule {
                     .map((c) => c.GraphID),
             ),
         );
-        const liveGraphInfo = approvedGraphIds.length > 0
+        const liveGraphResult = approvedGraphIds.length > 0
             ? await loadGraphCanonFlags(approvedGraphIds, ctx)
-            : new UUIDMap<GraphCanonFlags>();
+            : { Flags: new UUIDMap<GraphCanonFlags>(), LimitExceeded: false };
+        if (liveGraphResult.LimitExceeded) {
+            markRemainingHiddenForRowLimit(nodes, out);
+            return out;
+        }
+        const liveGraphInfo = liveGraphResult.Flags;
 
         // Collect all source refs for concepts that actually need source checking.
         const approverCache = new Map<string, boolean>();
@@ -379,31 +393,39 @@ export class AIAgentVisibilityRule extends BaseVisibilityRule {
             return out;
         }
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
-        const perPrincipalViewable = await Promise.all(
-            ctx.Principals.map(async (principal): Promise<UUIDSet | null> => {
-                const rows = await readRuleRows<AIAgentAccessRow>(
+        const perPrincipalReads = await Promise.all(
+            ctx.Principals.map((principal) =>
+                readRuleRows<AIAgentAccessRow>(
                     ctx,
                     principal,
                     AI_AGENTS_ENTITY,
                     ['ID', 'OwnerUserID', 'BaseAgentID', 'IsRestricted'],
                     BuildSqlInClause('ID', ids),
-                );
-                if (!rows) {
-                    return null;
-                }
-                return FilterViewableAIAgentIds(rows, principal, ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider);
-            }),
+                ),
+            ),
         );
-        if (perPrincipalViewable.some((s) => s === null)) {
+        if (perPrincipalReads.some((r) => r.Rows === null)) {
+            if (perPrincipalReads.some((r) => r.LimitExceeded)) {
+                markRemainingHiddenForRowLimit(nodes, out);
+            }
             return out;
         }
+        const perPrincipalViewable = await Promise.all(
+            ctx.Principals.map((principal, idx) =>
+                FilterViewableAIAgentIds(
+                    perPrincipalReads[idx].Rows ?? [],
+                    principal,
+                    ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider,
+                ),
+            ),
+        );
         for (const node of nodes) {
-            const firstOk = perPrincipalViewable[0]!.Has(node.CanonicalRecordID);
+            const firstOk = perPrincipalViewable[0].Has(node.CanonicalRecordID);
             if (!firstOk) {
                 out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RecordPermission', Reason: 'AI Agent view permission denied' });
                 continue;
             }
-            const allOk = perPrincipalViewable.slice(1).every((set) => set!.Has(node.CanonicalRecordID));
+            const allOk = perPrincipalViewable.slice(1).every((set) => set.Has(node.CanonicalRecordID));
             out.set(
                 node.Key,
                 allOk
@@ -429,31 +451,39 @@ export class AISkillVisibilityRule extends BaseVisibilityRule {
             return out;
         }
         const ids = Array.from(new Set(nodes.map((n) => n.CanonicalRecordID)));
-        const perPrincipalViewable = await Promise.all(
-            ctx.Principals.map(async (principal): Promise<UUIDSet | null> => {
-                const rows = await readRuleRows<AISkillAccessRow>(
+        const perPrincipalReads = await Promise.all(
+            ctx.Principals.map((principal) =>
+                readRuleRows<AISkillAccessRow>(
                     ctx,
                     principal,
                     AI_SKILLS_ENTITY,
                     ['ID', 'CreatedByUserID'],
                     BuildSqlInClause('ID', ids),
-                );
-                if (!rows) {
-                    return null;
-                }
-                return FilterViewableAISkillIds(rows, principal, ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider);
-            }),
+                ),
+            ),
         );
-        if (perPrincipalViewable.some((s) => s === null)) {
+        if (perPrincipalReads.some((r) => r.Rows === null)) {
+            if (perPrincipalReads.some((r) => r.LimitExceeded)) {
+                markRemainingHiddenForRowLimit(nodes, out);
+            }
             return out;
         }
+        const perPrincipalViewable = await Promise.all(
+            ctx.Principals.map((principal, idx) =>
+                FilterViewableAISkillIds(
+                    perPrincipalReads[idx].Rows ?? [],
+                    principal,
+                    ctx.Provider as VisibilityRuleContext['Provider'] & IRunViewProvider,
+                ),
+            ),
+        );
         for (const node of nodes) {
-            const firstOk = perPrincipalViewable[0]!.Has(node.CanonicalRecordID);
+            const firstOk = perPrincipalViewable[0].Has(node.CanonicalRecordID);
             if (!firstOk) {
                 out.set(node.Key, { Outcome: 'Hidden', DecidingStep: 'RecordPermission', Reason: 'AI Skill view permission denied' });
                 continue;
             }
-            const allOk = perPrincipalViewable.slice(1).every((set) => set!.Has(node.CanonicalRecordID));
+            const allOk = perPrincipalViewable.slice(1).every((set) => set.Has(node.CanonicalRecordID));
             out.set(
                 node.Key,
                 allOk
@@ -518,34 +548,36 @@ interface GraphTypeFlagRow {
     IsCanon: boolean | number | null;
 }
 
+interface RuleRowReadResult<T> {
+    readonly Rows: T[] | null;
+    readonly LimitExceeded: boolean;
+}
+
+function markRemainingHiddenForRowLimit(
+    nodes: readonly VisibilityRuleInput[],
+    out: Map<string, VisibilityRuleOutcome>,
+): void {
+    for (const node of nodes) {
+        if (!out.has(node.Key)) {
+            out.set(node.Key, {
+                Outcome: 'Hidden',
+                DecidingStep: 'Error',
+                Reason: VISIBILITY_PROVENANCE_ROW_LIMIT_REASON,
+            });
+        }
+    }
+}
+
 async function loadGraphCanonFlags(
     graphIds: readonly string[],
     ctx: VisibilityRuleContext,
-): Promise<UUIDMap<GraphCanonFlags>> {
+): Promise<{ Flags: UUIDMap<GraphCanonFlags>; LimitExceeded: boolean }> {
     const out = new UUIDMap<GraphCanonFlags>();
     if (graphIds.length === 0) {
-        return out;
-    }
-    // Finding 385: reuse request-scoped cache across repeated concept visibility checks in one call.
-    let requestCache = GRAPH_CANON_FLAGS_REQUEST_CACHE.get(ctx);
-    if (!requestCache) {
-        requestCache = new UUIDMap<GraphCanonFlags>();
-        GRAPH_CANON_FLAGS_REQUEST_CACHE.set(ctx, requestCache);
-    }
-    const missingIds: string[] = [];
-    for (const gid of graphIds) {
-        const cached = requestCache.Get(gid);
-        if (cached) {
-            out.Set(gid, cached);
-        } else {
-            missingIds.push(gid);
-        }
-    }
-    if (missingIds.length === 0) {
-        return out;
+        return { Flags: out, LimitExceeded: false };
     }
     if (!ctx.Provider.EntityByName('MJ: Graphs') || !ctx.Provider.EntityByName('MJ: Graph Types')) {
-        return out;
+        return { Flags: out, LimitExceeded: false };
     }
     let systemUser: UserInfo | null = null;
     try {
@@ -555,34 +587,35 @@ async function loadGraphCanonFlags(
     }
     const readUser = systemUser ?? ctx.Principals[0];
     if (!readUser) {
-        return out;
+        return { Flags: out, LimitExceeded: false };
     }
-    const [graphRows, typeRows] = await Promise.all([
+    const [graphRes, typeRes] = await Promise.all([
         readRuleRows<GraphFlagRow>(
             ctx,
             readUser,
             'MJ: Graphs',
             ['ID', 'Status', 'GraphTypeID', 'PublishNonHumanApprovals'],
-            BuildSqlInClause('ID', missingIds),
+            BuildSqlInClause('ID', graphIds),
         ),
         readRuleRows<GraphTypeFlagRow>(ctx, readUser, 'MJ: Graph Types', ['ID', 'IsCanon'], ''),
     ]);
-    if (!graphRows || !typeRows || graphRows.length === 0) {
-        return out;
+    if (graphRes.LimitExceeded || typeRes.LimitExceeded) {
+        return { Flags: out, LimitExceeded: true };
     }
-    const canonTypeIds = new UUIDSet(typeRows.filter((t) => Boolean(t.IsCanon)).map((t) => t.ID));
-    for (const row of graphRows) {
+    if (!graphRes.Rows || !typeRes.Rows || graphRes.Rows.length === 0) {
+        return { Flags: out, LimitExceeded: false };
+    }
+    const canonTypeIds = new UUIDSet(typeRes.Rows.filter((t) => Boolean(t.IsCanon)).map((t) => t.ID));
+    for (const row of graphRes.Rows) {
         if (!row.ID) {
             continue;
         }
-        const flags: GraphCanonFlags = {
+        out.Set(row.ID, {
             IsActiveCanon: row.Status === 'Active' && row.GraphTypeID != null && canonTypeIds.Has(row.GraphTypeID),
             PublishNonHumanApprovals: Boolean(row.PublishNonHumanApprovals),
-        };
-        requestCache.Set(row.ID, flags);
-        out.Set(row.ID, flags);
+        });
     }
-    return out;
+    return { Flags: out, LimitExceeded: false };
 }
 
 function isActiveCanonGraph(graphID: string): boolean {
@@ -624,29 +657,30 @@ async function allPrincipalsApproveGraph(
     return true;
 }
 
-async function readRuleRows<T>(
+async function readRuleRows<T extends WithID>(
     ctx: VisibilityRuleContext,
     principal: UserInfo,
     entityName: string,
     fields: string[],
     filter: string,
-): Promise<T[] | null> {
+): Promise<RuleRowReadResult<T>> {
     const rv = ctx.CreateRunView();
     const collected: T[] = [];
-    const hasIdField = fields.some((f) => f.trim().toLowerCase() === 'id');
-    const orderBy = hasIdField ? '[ID] ASC' : undefined;
-    let startRow = 0;
+    const effectiveFields = fields.some((f) => f.trim().toLowerCase() === 'id') ? fields : ['ID', ...fields];
+    let afterKey: CompositeKey | undefined;
+    let lastIdNorm: string | null = null;
 
-    // Finding 386: page cleanly past 5,000 rows so large concept/edge visibility reads never
-    // silently return empty, failing closed with a clear log only if the 100k safety cap is exceeded.
+    // Findings 386 & 402: keyset-page via AfterKey on [ID] ASC so mid-read deletes can never
+    // shift offsets and skip a private SourcedFrom edge, failing closed with an explicit D38
+    // limit reason if the 100k safety ceiling is exceeded.
     while (true) {
         const res: RunViewResult<T> = await rv.RunView<T>(
             {
                 EntityName: entityName,
-                Fields: fields,
+                Fields: effectiveFields,
                 ExtraFilter: filter,
-                OrderBy: orderBy,
-                StartRow: startRow > 0 ? startRow : undefined,
+                OrderBy: '[ID] ASC',
+                AfterKey: afterKey,
                 MaxRows: VISIBILITY_PROVENANCE_PAGE_SIZE,
                 SkipTotalRowCount: true,
                 ResultType: 'simple',
@@ -655,7 +689,7 @@ async function readRuleRows<T>(
         );
         if (!res.Success) {
             LogError(`CoreVisibilityRules: reading "${entityName}" failed for principal ${principal.ID}: ${res.ErrorMessage ?? 'unknown error'}`);
-            return null;
+            return { Rows: null, LimitExceeded: false };
         }
         const page = res.Results ?? [];
         collected.push(...page);
@@ -663,12 +697,20 @@ async function readRuleRows<T>(
             LogError(
                 `CoreVisibilityRules: "${entityName}" exceeded safety ceiling of ${MAX_VISIBILITY_PROVENANCE_ROWS} rows (read ${collected.length}); failing closed.`,
             );
-            return null;
+            return { Rows: null, LimitExceeded: true };
         }
         if (page.length < VISIBILITY_PROVENANCE_PAGE_SIZE) {
-            return collected;
+            return { Rows: collected, LimitExceeded: false };
         }
-        startRow += page.length;
+        const lastRow = page[page.length - 1];
+        const nextId = typeof lastRow?.ID === 'string' ? lastRow.ID.trim() : '';
+        const nextIdNorm = nextId.toLowerCase();
+        if (!nextId || nextIdNorm === lastIdNorm) {
+            LogError(`CoreVisibilityRules: keyset pagination on "${entityName}" could not advance past ID "${nextId}"; failing closed.`);
+            return { Rows: null, LimitExceeded: false };
+        }
+        lastIdNorm = nextIdNorm;
+        afterKey = CompositeKey.FromID(nextId); // first-pk-ok: all core visibility entities use single GUID PK 'ID'
     }
 }
 

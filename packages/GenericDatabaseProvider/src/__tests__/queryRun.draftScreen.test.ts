@@ -301,3 +301,70 @@ describe('cache validation SQL on drafts', () => {
         });
     }
 });
+
+describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => {
+    const CONCEPTS_ID = 'E0000000-0000-0000-0000-0000000000D5';
+    const ownerUser = new UserInfo(undefined, {
+        ID: 'u-owner',
+        Name: 'Owner',
+        Email: 'o@example.com',
+        Type: 'Owner',
+        UserRoles: [{ UserID: 'u-owner', RoleID: DEV_ROLE, Role: `Role-${DEV_ROLE}` }],
+    });
+    let provider: DraftScreenProvider;
+
+    beforeEach(() => {
+        RegisterPostRunViewProtectedEntity('MJ: Graph Concepts');
+        provider = setUp();
+        const conceptsEntity = new EntityInfo({
+            ID: CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            SchemaName: '__mj',
+            BaseTable: 'GraphConcept',
+            BaseView: 'vwGraphConcepts',
+            Fields: [
+                { ID: 'f-c1', EntityID: CONCEPTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-c2', EntityID: CONCEPTS_ID, Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-c3', EntityID: CONCEPTS_ID, Name: 'Description', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [
+                { EntityID: CONCEPTS_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+                { EntityID: CONCEPTS_ID, RoleID: DEV_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+            ],
+        });
+        provider.SeedEntities([...provider.Entities, conceptsEntity]);
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({ Queries: [], QueryDependencies: [] } as unknown as typeof Metadata.Provider);
+        vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({ Queries: [], QuerySQLs: [], Dependencies: [] } as unknown as QueryEngine);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('refuses an Approved saved query reading vwGraphConcepts for both UI users and Developers holding Queries: Approve', async () => {
+        const sql = 'SELECT c.Name, c.Description FROM __mj.vwGraphConcepts c';
+        const uiResult = await run(provider, sql, uiUser, 'Approved');
+        expect(uiResult.Success).toBe(false);
+        expect(uiResult.ErrorMessage).toContain('does not exist or you do not have permission to run it');
+        expect(provider.Executed).toEqual([]);
+
+        const devResult = await run(provider, sql, developer, 'Approved');
+        expect(devResult.Success).toBe(false);
+        expect(devResult.ErrorMessage).toContain('does not exist or you do not have permission to run it');
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('refuses a role-list saved query reading vwGraphConcepts for non-Owner callers and blocks cache-serve probe', async () => {
+        const sql = 'SELECT c.Name FROM __mj.vwGraphConcepts c';
+        const roleResult = await run(provider, sql, uiUser, 'Approved', [UI_ROLE]);
+        expect(roleResult.Success).toBe(false);
+        expect(provider.Executed).toEqual([]);
+
+        provider.SeedQueries([makeQuery(sql, 'Approved', [UI_ROLE])]);
+        expect(provider.ProbeCacheServe({ QueryID: 'q-1' }, uiUser)).toMatchObject({ resolvable: true, authorized: false });
+    });
+
+    it('still permits an Owner to execute an Approved saved query over vwGraphConcepts', async () => {
+        const sql = 'SELECT c.Name FROM __mj.vwGraphConcepts c';
+        const ownerResult = await run(provider, sql, ownerUser, 'Approved');
+        expect(ownerResult.Success).toBe(true);
+        expect(provider.Executed).toHaveLength(1);
+    });
+});

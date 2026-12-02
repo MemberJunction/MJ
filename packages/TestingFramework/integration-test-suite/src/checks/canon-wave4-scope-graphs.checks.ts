@@ -1,71 +1,65 @@
 /**
  * @fileoverview Integration check bundle `'canon-wave4-scope-graphs'` (`IT212`) — Real-database
- * deterministic verification for Canon Factory Run Wave 4 Slice 4.1 (U4 / D8 / F10):
+ * deterministic verification for Canon Factory Run Wave 4 Slice 4.1 (U4 / D8 / F10) and Review 1
+ * hardenings (Findings 401, 403, 404, 406, 407, 408):
  *
  * - `W4S1`: Proves against live SQL Server and PostgreSQL databases through real `SearchEngineBase`,
  *   real `MJ: Search Scope*` tables (`MJ: Search Scopes`, `MJ: Search Scope Providers`,
- *   `MJ: Search Scope Graphs`), real `SearchEngine.ExplainScope`, and real `GraphSearchProvider`
- *   over `CanonGraphEngine`:
+ *   `MJ: Search Scope Graphs`, `MJ: Search Scope Permissions`), real `SearchEngine.ExplainScope`,
+ *   real `GraphSearchProvider` over `CanonGraphEngine`, `MJSearchScopeGraphEntityServer`, and
+ *   `GenericDatabaseProvider.RunQuery`:
  *   1. A non-global scope with NO `MJ: Search Scope Graphs` rows (and no `ScopeConfig.graphNames`)
  *      reports `Reachable: false`, zero `'Graph'` lanes in `ExplainScope`, and returns 0 results
  *      from `Search` (never falling back to `MJ Canon` or any other graph).
- *   2. Binding a `MJ: Search Scope Graphs` row makes `ExplainScope` report the `'Graph'` lane as
- *      `Active` and `Reachable: true`, and `Search` resolves and returns the bound graph's concept.
- *   3. Binding a legacy `ScopeConfig.graphNames` fallback works ONLY when no `MJ: Search Scope Graphs`
- *      rows exist and emits the migration diagnostic in `ExplainScope`.
- *   4. Clean teardown removes every created fixture row and execution log.
+ *   2. Legacy `ScopeConfig.graphNames` works ONLY before any governed row exists; creating the
+ *      first `MJ: Search Scope Graphs` row clears `ScopeConfig.graphNames` in the same transaction,
+ *      and deleting that governed row NEVER resurrects the legacy name in a real `Search` (406).
+ *   3. Binding a `MJ: Search Scope Graphs` row with `MaxResults = 1` over 2 matching concepts caps
+ *      the graph to 1 hit and surfaces a per-graph cap notice on `SearchResult.Notices` (407).
+ *   4. A restricted non-Owner user with `Search` on the scope and NO `Read` on the bound graph:
+ *      - gets 0 hits from `Search` and sees NO graph name, ID, or Graph lane in `ExplainScope` (403);
+ *      - gets 0 rows for the unreadable binding from `RunView('MJ: Search Scope Graphs')` (404);
+ *      - is refused with the neutral unavailable-query error when running an Approved saved query
+ *        selecting `Name, Description` from `vwGraphConcepts` (401).
+ *   5. Clean teardown removes every created fixture row, query, user, and execution log.
  *
  * @module @memberjunction/integration-test-suite
  */
-import { BaseEntity, RunView, type IMetadataProvider } from '@memberjunction/core';
+import { BaseEntity, LogError, RunQuery, RunView, UserInfo, type IMetadataProvider, type IRunQueryProvider } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     CanonGraphEngine,
     GraphEngine,
     LoadGraphEdgeProviders,
+    QueryEngine,
     SearchEngineBase,
     type MJGraphConceptEntity,
     type MJGraphEntity,
+    type MJQueryEntity,
     type MJSearchProviderEntity,
     type MJSearchScopeEntity,
     type MJSearchScopeGraphEntity,
+    type MJSearchScopePermissionEntity,
     type MJSearchScopeProviderEntity,
+    type MJUserEntity,
+    type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import {
-    BaseSearchProvider,
     GraphSearchProvider,
     SearchEngine,
     type ScopeExplanation,
+    type SearchEngineProviderEntry,
 } from '@memberjunction/search-engine';
 import { Assert, AssertEqual, IntegrationCheckRegistry, type NamedCheck } from '@memberjunction/testing-integration';
 
 export const CANON_WAVE4_SCOPE_GRAPHS_BUNDLE = 'canon-wave4-scope-graphs';
 
-interface InjectedProviderEntry {
-    Provider: BaseSearchProvider;
-    ID: string;
-    DisplayName: string;
-    Icon: string;
-    Priority: number;
-    SupportsPreview: boolean;
-    MaxResultsOverride: number | null;
-    Record: MJSearchProviderEntity;
-}
-
-interface ProbeEngineState {
-    _providerEntries: InjectedProviderEntry[];
-    _configured: boolean;
-}
-
 class Wave4GraphScopeProbeEngine extends SearchEngine {
     private readonly _provider: IMetadataProvider;
-    public constructor(provider: IMetadataProvider, entry: InjectedProviderEntry) {
+    public constructor(provider: IMetadataProvider, entry: SearchEngineProviderEntry) {
         super();
         this._provider = provider;
-        const state = this as unknown as ProbeEngineState;
-        state._providerEntries = [entry];
-        state._configured = true;
-        this.ClearResultCache();
+        this.configureProbeProviders([entry]);
     }
     protected override get ProviderToUse(): IMetadataProvider {
         return this._provider;
@@ -75,16 +69,17 @@ class Wave4GraphScopeProbeEngine extends SearchEngine {
 export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
     {
         Id: `${CANON_WAVE4_SCOPE_GRAPHS_BUNDLE}.W4S1`,
-        Name: 'W4S1: Slice 4.1 (U4 / D8) — empty MJ: Search Scope Graphs reaches no graph; bound row activates Graph lane & ExplainScope',
+        Name: 'W4S1: Slice 4.1 (U4/D8/401/403/404/406/407/408) — governed graph lane, restricted-user isolation, legacy removal, per-graph cap, and RunQuery gate',
         Fn: async (ctx) => {
             const suffix = Math.random().toString(36).slice(2, 10);
             const created: BaseEntity[] = [];
             const rv = RunView.FromMetadataProvider(ctx.Provider);
             let scopeId: string | null = null;
             let graphId: string | null = null;
+            let testQueryId: string | null = null;
+            let restrictedUserId: string | null = null;
 
             const cleanup = async (): Promise<void> => {
-                // Delete search execution logs written for our scope
                 if (scopeId) {
                     const logRes = await rv.RunView<BaseEntity>(
                         {
@@ -114,10 +109,13 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     }
                 }
                 for (let i = created.length - 1; i >= 0; i--) {
-                    try {
-                        await created[i].Delete();
-                    } catch {
-                        // Continue reverse cleanup even if cascade already deleted child rows
+                    const rec = created[i];
+                    if (!rec.IsSaved) {
+                        continue;
+                    }
+                    const deleted = await rec.Delete();
+                    if (!deleted) {
+                        LogError(`W4S1 cleanup: failed deleting ${rec.EntityInfo.Name}: ${rec.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                     }
                 }
                 if (graphId) {
@@ -135,36 +133,80 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                         }
                     }
                 }
+                if (restrictedUserId) {
+                    const urRes = await rv.RunView<BaseEntity>(
+                        {
+                            EntityName: 'MJ: User Roles',
+                            ExtraFilter: `[UserID] = '${EscapeSQLString(restrictedUserId)}'`,
+                            ResultType: 'entity_object',
+                        },
+                        ctx.User,
+                    );
+                    if (urRes.Success) {
+                        for (const ur of urRes.Results ?? []) {
+                            await ur.Delete();
+                        }
+                    }
+                    const u = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+                    if (await u.Load(restrictedUserId)) {
+                        await u.Delete();
+                    }
+                }
+                if (testQueryId) {
+                    await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+                }
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
             };
 
             try {
                 LoadGraphEdgeProviders();
-                // 1. Borrow any existing MJ: Search Providers row for the FK on MJ: Search Scope Providers
-                const provRes = await rv.RunView<MJSearchProviderEntity>(
-                    {
-                        EntityName: 'MJ: Search Providers',
-                        MaxRows: 1,
-                        ResultType: 'entity_object',
-                    },
-                    ctx.User,
-                );
-                Assert(provRes.Success && (provRes.Results?.length ?? 0) > 0, 'W4S1: expected at least one MJ: Search Providers row');
-                const borrowedProvider = provRes.Results[0];
 
-                // 2. Borrow Canon Graph Type & Metric/Entity Concept Type
-                const [gtRes, ctRes] = await Promise.all([
+                // 1. Borrow existing provider, Canon graph type, concept type, and UI role
+                const [provRes, gtRes, ctRes, uiRoleRes] = await Promise.all([
+                    rv.RunView<MJSearchProviderEntity>({ EntityName: 'MJ: Search Providers', MaxRows: 1, ResultType: 'entity_object' }, ctx.User),
                     rv.RunView<{ ID: string }>({ EntityName: 'MJ: Graph Types', ExtraFilter: '[IsCanon] = 1', MaxRows: 1, ResultType: 'simple' }, ctx.User),
                     rv.RunView<{ ID: string }>({ EntityName: 'MJ: Graph Concept Types', MaxRows: 1, ResultType: 'simple' }, ctx.User),
+                    rv.RunView<{ ID: string; Name: string }>({ EntityName: 'MJ: Roles', ExtraFilter: "[Name] = 'UI'", MaxRows: 1, ResultType: 'simple' }, ctx.User),
                 ]);
+                Assert(provRes.Success && (provRes.Results?.length ?? 0) > 0, 'W4S1: expected at least one MJ: Search Providers row');
                 Assert(gtRes.Success && (gtRes.Results?.length ?? 0) > 0, 'W4S1: expected a Canon MJ: Graph Types row');
                 Assert(ctRes.Success && (ctRes.Results?.length ?? 0) > 0, 'W4S1: expected an MJ: Graph Concept Types row');
+                Assert(uiRoleRes.Success && (uiRoleRes.Results?.length ?? 0) > 0, 'W4S1: expected UI role in MJ: Roles');
+                const borrowedProvider = provRes.Results[0];
+                const uiRole = uiRoleRes.Results[0];
 
-                // 3. Create an isolated test graph + approved concept with a unique search token
+                // 2. Create a restricted non-Owner user holding ONLY the UI role (no grant on our new graph!)
+                const uRec = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+                uRec.NewRecord();
+                uRec.Name = `W4S1 Restricted ${suffix}`;
+                uRec.FirstName = 'W4S1';
+                uRec.LastName = `Restricted${suffix}`;
+                uRec.Email = `w4s1-restricted-${suffix}@example.com`;
+                uRec.Type = 'User';
+                uRec.IsActive = true;
+                Assert(await uRec.Save(), `W4S1: failed saving restricted user: ${uRec.LatestResult?.CompleteMessage}`);
+                restrictedUserId = uRec.ID;
+
+                const urRec = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+                urRec.NewRecord();
+                urRec.UserID = uRec.ID;
+                urRec.RoleID = uiRole.ID;
+                Assert(await urRec.Save(), `W4S1: failed assigning UI role to restricted user: ${urRec.LatestResult?.CompleteMessage}`);
+
+                const restrictedUser = new UserInfo(undefined, {
+                    ID: uRec.ID,
+                    Name: uRec.Name,
+                    Email: uRec.Email,
+                    Type: 'User',
+                    UserRoles: [{ UserID: uRec.ID, RoleID: uiRole.ID, Role: uiRole.Name }],
+                });
+
+                // 3. Create an isolated test graph + TWO approved concepts with a unique search token
+                //    (newly created graph grants Approve to ctx.User and NOTHING to restrictedUser)
                 const graph = await ctx.Provider.GetEntityObject<MJGraphEntity>('MJ: Graphs', ctx.User);
                 graph.NewRecord();
-                graph.Name = `W4S1 Scope Graph ${suffix}`;
+                graph.Name = `W4S1 Secret Scope Graph ${suffix}`;
                 graph.GraphTypeID = gtRes.Results[0].ID;
                 graph.Status = 'Active';
                 Assert(await graph.Save(), `W4S1: failed saving test graph: ${graph.LatestResult?.Message}`);
@@ -172,18 +214,29 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                 graphId = graph.ID;
 
                 const token = `W4S1Token${suffix}`;
-                const concept = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
-                concept.NewRecord();
-                concept.GraphID = graph.ID;
-                concept.ConceptTypeID = ctRes.Results[0].ID;
-                concept.Name = `${token} Metric`;
-                concept.Description = `Slice 4.1 test concept ${token}`;
-                concept.Status = 'Approved';
-                concept.Origin = 'Declared';
-                Assert(await concept.Save(), `W4S1: failed saving test concept: ${concept.LatestResult?.Message}`);
-                created.push(concept);
+                const concept1 = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                concept1.NewRecord();
+                concept1.GraphID = graph.ID;
+                concept1.ConceptTypeID = ctRes.Results[0].ID;
+                concept1.Name = `${token} Alpha Metric`;
+                concept1.Description = `Slice 4.1 concept one ${token}`;
+                concept1.Status = 'Approved';
+                concept1.Origin = 'Declared';
+                Assert(await concept1.Save(), `W4S1: failed saving test concept 1: ${concept1.LatestResult?.Message}`);
+                created.push(concept1);
 
-                // 4. Create non-global scope with an enabled SearchScopeProvider row and ZERO SearchScopeGraphs rows
+                const concept2 = await ctx.Provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', ctx.User);
+                concept2.NewRecord();
+                concept2.GraphID = graph.ID;
+                concept2.ConceptTypeID = ctRes.Results[0].ID;
+                concept2.Name = `${token} Beta Metric`;
+                concept2.Description = `Slice 4.1 concept two ${token}`;
+                concept2.Status = 'Approved';
+                concept2.Origin = 'Declared';
+                Assert(await concept2.Save(), `W4S1: failed saving test concept 2: ${concept2.LatestResult?.Message}`);
+                created.push(concept2);
+
+                // 4. Create non-global scope with enabled SearchScopeProvider and ZERO SearchScopeGraphs rows
                 const scope = await ctx.Provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', ctx.User);
                 scope.NewRecord();
                 scope.Name = `W4S1 Empty Graph Scope ${suffix} (mj-integration-test — safe to delete)`;
@@ -201,6 +254,15 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                 Assert(await sp.Save(), `W4S1: failed saving scope provider row: ${sp.LatestResult?.Message}`);
                 created.push(sp);
 
+                // Grant restrictedUser Search (NOT Manage) on the scope
+                const ssp = await ctx.Provider.GetEntityObject<MJSearchScopePermissionEntity>('MJ: Search Scope Permissions', ctx.User);
+                ssp.NewRecord();
+                ssp.SearchScopeID = scope.ID;
+                ssp.UserID = restrictedUser.ID;
+                ssp.RoleID = null;
+                ssp.PermissionLevel = 'Search';
+                Assert(await ssp.Save(), `W4S1: failed granting Search on scope to restricted user: ${ssp.LatestResult?.Message}`);
+
                 await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
 
@@ -217,27 +279,46 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                     Record: borrowedProvider,
                 });
 
-                // Phase 1: Empty MJ: Search Scope Graphs MUST reach NO graph
+                // Phase 1 (D8): Empty MJ: Search Scope Graphs MUST reach NO graph
                 const emptyExplains: ScopeExplanation[] = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, ctx.User);
                 AssertEqual(emptyExplains.length, 1, 'W4S1: ExplainScope should return 1 explanation');
                 AssertEqual(emptyExplains[0].Reachable, false, 'W4S1 (D8): scope with no MJ: Search Scope Graphs rows must be unreachable for GraphSearchProvider');
-                AssertEqual(
-                    emptyExplains[0].Lanes.filter((l) => l.Kind === 'Graph').length,
-                    0,
-                    'W4S1: ExplainScope must report 0 Graph lanes when table is empty',
-                );
+                AssertEqual(emptyExplains[0].Lanes.filter((l) => l.Kind === 'Graph').length, 0, 'W4S1: ExplainScope must report 0 Graph lanes when table is empty');
                 const emptySearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
                 AssertEqual(emptySearch.Results.length, 0, 'W4S1 (D8): scope with no graph rows must return 0 results and never fall back to MJ Canon');
 
-                // Phase 2: Add governed MJ: Search Scope Graphs row -> ExplainScope + Search MUST reach our graph
+                // Phase 2 (Finding 406): Legacy ScopeConfig.graphNames works ONLY before first governed row,
+                // and creating the first governed row removes graphNames from ScopeConfig in the same save!
+                scope.ScopeConfig = JSON.stringify({ graphNames: [graph.Name] });
+                Assert(await scope.Save(), `W4S1: failed saving legacy ScopeConfig.graphNames: ${scope.LatestResult?.Message}`);
+                await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
+                probeEngine.ClearResultCache();
+
+                const legacyExplains = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, ctx.User);
+                AssertEqual(legacyExplains[0].Reachable, true, 'W4S1: legacy ScopeConfig.graphNames fallback must be reachable before first governed row');
+                Assert(
+                    legacyExplains[0].Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames')),
+                    'W4S1: ExplainScope must report migration diagnostic for legacy ScopeConfig.graphNames',
+                );
+
+                // Phase 3 (Findings 406 & 407): Add governed MJ: Search Scope Graphs row with MaxResults = 1
                 const sg = await ctx.Provider.GetEntityObject<MJSearchScopeGraphEntity>('MJ: Search Scope Graphs', ctx.User);
                 sg.NewRecord();
                 sg.SearchScopeID = scope.ID;
                 sg.GraphID = graph.ID;
                 sg.Priority = 10;
-                sg.MaxResults = 5;
+                sg.MaxResults = 1;
                 Assert(await sg.Save(), `W4S1: failed saving MJ: Search Scope Graphs row: ${sg.LatestResult?.Message}`);
                 created.push(sg);
+
+                // Reload scope from DB and verify legacy graphNames was cleared in the same transaction!
+                const reloadedScope = await ctx.Provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', ctx.User);
+                Assert(await reloadedScope.Load(scope.ID), 'W4S1: failed reloading scope after creating governed graph row');
+                const parsedAfterGoverned = reloadedScope.ScopeConfig ? (JSON.parse(reloadedScope.ScopeConfig) as Record<string, unknown>) : null;
+                Assert(
+                    !parsedAfterGoverned || !Object.prototype.hasOwnProperty.call(parsedAfterGoverned, 'graphNames'),
+                    `W4S1 (406): creating first governed row must clear legacy graphNames from ScopeConfig, got: ${reloadedScope.ScopeConfig}`,
+                );
 
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
                 probeEngine.ClearResultCache();
@@ -249,25 +330,88 @@ export const CanonWave4ScopeGraphsChecks: NamedCheck[] = [
                 AssertEqual(graphLanes[0].Target, graph.Name, 'W4S1: ExplainScope Graph lane Target must match graph name');
                 AssertEqual(graphLanes[0].Status, 'Active', 'W4S1: ExplainScope Graph lane Status must be Active');
 
-                const boundSearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                // Finding 407: Per-graph MaxResults=1 must cap the 2 matching concepts to 1 AND return a notice!
+                const cappedSearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                AssertEqual(cappedSearch.Results.length, 1, 'W4S1 (407): MaxResults=1 on bound graph must return at most 1 hit from that graph');
                 Assert(
-                    boundSearch.Results.some((r) => UUIDsEqual(r.RecordID, concept.ID)),
-                    `W4S1: scoped search with bound MJ: Search Scope Graphs row must return concept ${concept.ID}`,
+                    UUIDsEqual(cappedSearch.Results[0].RecordID, concept1.ID) || UUIDsEqual(cappedSearch.Results[0].RecordID, concept2.ID),
+                    'W4S1: capped result must be one of our bound graph concepts',
+                );
+                Assert(
+                    (cappedSearch.Notices ?? []).some((n) => n.includes('MaxResults=1') && n.includes(graph.Name)),
+                    `W4S1 (407): SearchResult.Notices must report per-graph MaxResults cap, got: ${JSON.stringify(cappedSearch.Notices)}`,
                 );
 
-                // Phase 3: Legacy ScopeConfig.graphNames fallback works ONLY after removing governed row
-                Assert(await sg.Delete(), 'W4S1: failed deleting SearchScopeGraph row before legacy fallback check');
+                // Phase 4 (Findings 403, 404, 408): Restricted non-Owner user CANNOT see unreadable bound graph
+                // in Search, ExplainScope, OR RunView('MJ: Search Scope Graphs')!
+                probeEngine.ClearResultCache();
+                const restrictedExplain = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, restrictedUser);
+                AssertEqual(restrictedExplain.length, 1, 'W4S1 (403): restricted ExplainScope should return 1 explanation');
+                AssertEqual(restrictedExplain[0].Entitlement?.Allowed, true, 'W4S1 (403): restricted user has Search entitlement on the scope');
+                AssertEqual(restrictedExplain[0].Lanes.filter((l) => l.Kind === 'Graph').length, 0, 'W4S1 (403): unreadable bound graph must be omitted from ExplainScope.Lanes');
+                AssertEqual(restrictedExplain[0].Reachable, false, 'W4S1 (403): scope with only unreadable graph must be Reachable=false for restricted user');
+                const serializedExplain = JSON.stringify(restrictedExplain[0]);
+                Assert(!serializedExplain.includes(graph.Name), 'W4S1 (403): ExplainScope must NOT disclose unreadable graph name');
+                Assert(!serializedExplain.toLowerCase().includes(graph.ID.toLowerCase()), 'W4S1 (403): ExplainScope must NOT disclose unreadable graph ID');
+
+                const restrictedSearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, restrictedUser);
+                AssertEqual(restrictedSearch.Results.length, 0, 'W4S1 (403/408): restricted user must get 0 hits from unreadable bound graph');
+
+                const restrictedBindings = await rv.RunView<{ ID: string; Graph?: string }>(
+                    {
+                        EntityName: 'MJ: Search Scope Graphs',
+                        ExtraFilter: `[SearchScopeID] = '${EscapeSQLString(scope.ID)}'`,
+                        ResultType: 'simple',
+                    },
+                    restrictedUser,
+                );
+                Assert(restrictedBindings.Success, `W4S1 (404): RunView on MJ: Search Scope Graphs should succeed: ${restrictedBindings.ErrorMessage}`);
+                AssertEqual(
+                    restrictedBindings.Results.length,
+                    0,
+                    'W4S1 (404): restricted user without Read on graph or Manage on scope must see 0 MJ: Search Scope Graphs rows',
+                );
+
+                // Phase 5 (Finding 406): Deleting the governed row MUST NOT resurrect legacy ScopeConfig.graphNames in real Search!
+                Assert(await sg.Delete(), 'W4S1: failed deleting SearchScopeGraph row');
                 created.pop();
-                scope.ScopeConfig = JSON.stringify({ graphNames: [graph.Name] });
-                Assert(await scope.Save(), `W4S1: failed saving ScopeConfig.graphNames fallback: ${scope.LatestResult?.Message}`);
                 await SearchEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
                 probeEngine.ClearResultCache();
 
-                const legacyExplains = await probeEngine.ExplainScope({ ScopeIDs: [scope.ID] }, ctx.User);
-                AssertEqual(legacyExplains[0].Reachable, true, 'W4S1: legacy ScopeConfig.graphNames fallback must be reachable when no governed rows exist');
+                const afterDeleteSearch = await probeEngine.Search({ Query: token, ScopeIDs: [scope.ID], MaxResults: 10 }, ctx.User);
+                AssertEqual(
+                    afterDeleteSearch.Results.length,
+                    0,
+                    'W4S1 (406): deleting the last governed row must leave the scope reaching 0 graphs (never resurrecting legacy graphNames)',
+                );
+
+                // Phase 6 (Finding 401): Restricted user running an Approved saved query over vwGraphConcepts MUST be refused
+                const conceptEntity = ctx.Provider.EntityByName('MJ: Graph Concepts');
+                if (!conceptEntity) {
+                    throw new Error('W4S1 (401): expected MJ: Graph Concepts metadata');
+                }
+                const schemaPrefix = conceptEntity.SchemaName ? `${conceptEntity.SchemaName}.` : '';
+                const testQuery = await ctx.Provider.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+                testQuery.NewRecord();
+                testQuery.Name = `W4S1 Concept Probe Query ${suffix}`;
+                testQuery.SQL = `SELECT Name, Description FROM ${schemaPrefix}${conceptEntity.BaseView}`;
+                testQuery.Status = 'Approved';
+                Assert(await testQuery.Save(), `W4S1 (401): failed saving test Approved query: ${testQuery.LatestResult?.CompleteMessage}`);
+                created.push(testQuery);
+                testQueryId = testQuery.ID;
+                await QueryEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const queryProvider = 'RunQuery' in ctx.Provider ? (ctx.Provider as IMetadataProvider & IRunQueryProvider) : null;
+                const rq = new RunQuery(queryProvider);
+                const restrictedQueryRes = await rq.RunQuery({ QueryID: testQuery.ID }, restrictedUser);
+                AssertEqual(
+                    restrictedQueryRes.Success,
+                    false,
+                    'W4S1 (401): non-Owner restricted user must be refused when running an Approved saved query over vwGraphConcepts',
+                );
                 Assert(
-                    legacyExplains[0].Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames')),
-                    'W4S1: ExplainScope must report diagnostic when using legacy ScopeConfig.graphNames fallback',
+                    (restrictedQueryRes.ErrorMessage ?? '').includes('does not exist or you do not have permission to run it'),
+                    `W4S1 (401): refusal must use neutral unavailable-query message, got: ${restrictedQueryRes.ErrorMessage}`,
                 );
             } finally {
                 await cleanup();

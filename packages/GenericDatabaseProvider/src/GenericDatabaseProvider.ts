@@ -6894,12 +6894,123 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    private static isSystemOrOwnerUser(user: UserInfo | undefined): boolean {
+        if (!user) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        const sysUser = UserCache.Instance.GetSystemUser();
+        return Boolean(sysUser?.ID && user.ID && UUIDsEqual(user.ID, sysUser.ID));
+    }
+
+    /**
+     * Finding 401 (388): `IsPostRunViewProtectedEntity` entities that MUST NOT be read via saved
+     * `RunQuery` by non-Owner, non-system callers (even when Approved or carrying a role list).
+     *
+     * Shipped Approved conversation/artifact queries (`GetConversationComplete`,
+     * `GetArtifactVersionsByID`, etc.) intentionally read `vwConversations` and `vwArtifacts`
+     * (and are restricted for magic-link sessions by `isMagicLinkRestrictedArtifactQuery` above),
+     * whereas `MJ: Graph Concepts`, `MJ: Record Changes`, and `MJ: Search Scope Graphs` enforce
+     * provenance/graph visibility hooks that `RunQuery` never executes.
+     */
+    private static readonly RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES = new Set<string>([
+        'mj: graph concepts',
+        'mj: record changes',
+        'mj: search scope graphs',
+    ]);
+
+    private isRunQueryRestrictedProtectedEntity(entityName: string): boolean {
+        return (
+            this.IsPostRunViewProtectedEntity(entityName) &&
+            GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase())
+        );
+    }
+
+    /**
+     * Finding 401 (388): returns names of any RunQuery-restricted `IsPostRunViewProtectedEntity`
+     * entities (`MJ: Graph Concepts`, `MJ: Record Changes`, `MJ: Search Scope Graphs`) referenced
+     * by `query`'s declared `QueryEntities` OR by `sqlToInspect` (via AST relation extraction,
+     * failing closed when SQL cannot be parsed and names a restricted protected view/table).
+     * Saved queries bypass RunView read hooks and `ResolveVisibility`, so non-Owner, non-system
+     * callers are refused with the neutral `QueryUnavailableMessage`.
+     */
+    private findPostRunViewProtectedEntitiesInQuery(
+        query: MJQueryEntityExtended,
+        sqlToInspect?: string,
+    ): string[] {
+        const found: string[] = [];
+        const seen = new Set<string>();
+        const addProtected = (entityName: string | null | undefined): void => {
+            if (!entityName) return;
+            const trimmed = entityName.trim();
+            if (!trimmed || !this.isRunQueryRestrictedProtectedEntity(trimmed)) return;
+            const key = trimmed.toLowerCase();
+            if (!seen.has(key)) {
+                seen.add(key);
+                found.push(trimmed);
+            }
+        };
+
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const meta = qe.EntityID ? entitiesById.Get(qe.EntityID) : undefined;
+            addProtected(meta?.Name ?? qe.Entity);
+        }
+
+        const sql = sqlToInspect ?? query.GetPlatformSQL(this.PlatformKey);
+        if (typeof sql === 'string' && sql.trim().length > 0) {
+            const relations = FieldSecuritySQLGate.RelationEntities(sql, this.Entities, this.PlatformKey);
+            if (relations !== null) {
+                for (const ent of relations) {
+                    addProtected(ent.Name);
+                }
+            } else {
+                // Fail closed when SQL cannot be parsed by the relation extractor (for example
+                // unrendered Nunjucks blocks or platform-specific syntax): scan for any restricted
+                // protected entity's base view, base table, or alternate base view identifier token.
+                const sqlLower = sql.toLowerCase();
+                for (const ent of this.Entities) {
+                    if (!this.isRunQueryRestrictedProtectedEntity(ent.Name)) {
+                        continue;
+                    }
+                    const candidates: string[] = [];
+                    if (ent.BaseView) candidates.push(ent.BaseView);
+                    if (ent.BaseTable) candidates.push(ent.BaseTable);
+                    for (const abv of ent.AlternateBaseViews ?? []) {
+                        if (abv.ViewName) candidates.push(abv.ViewName);
+                    }
+                    for (const rawName of candidates) {
+                        const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
+                        if (!clean) continue;
+                        const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
+                        if (re.test(sqlLower)) {
+                            addProtected(ent.Name);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+
     protected ValidateQueryForExecution(query: MJQueryEntityExtended, contextUser?: UserInfo, requestedLabel: string = query.ID): void {
         const user = contextUser || this.CurrentUser;
         if (user) {
             if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
                 this.logQueryRunRefusal(query, user, { deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] });
                 throw new Error(this.queryRunRefusalMessage(requestedLabel));
+            }
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+                if (protectedEntities.length > 0) {
+                    this.logQueryRunRefusal(query, user, { deniedEntities: protectedEntities });
+                    throw new Error(this.queryRunRefusalMessage(requestedLabel));
+                }
             }
             const result = query.UserCanRun(user);
             if (!result.canRun) {
@@ -7098,6 +7209,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * its denied columns dropped instead of being refused.
      */
     private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
+        // Finding 401 (388): refuse rendered SQL that touches any PostRunView-protected entity
+        // (including Approved queries, role-list queries, and composed/templated queries) for
+        // non-Owner, non-system callers.
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
+            if (protectedEntities.length > 0) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: protectedEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
         const draftScreenRefusal = this.draftScreenRefusal(query, renderedSQL, user);
         const stars = draftScreenRefusal ? undefined : this.projectionStarOffsets(renderedSQL, user);
         const result: QueryRunCheckResult = draftScreenRefusal
@@ -7179,14 +7303,43 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             return refusal;
         }
+        if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query);
+            if (protectedEntities.length > 0) {
+                const refusal = { canRun: false, deniedEntities: protectedEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+        }
         const base = query.UserCanRun(user);
-        if (!base.canRun || GenericDatabaseProvider.roleListGrants(query)) {
-            // A role list authorizes on its own, whatever the SQL reads, and UserCanRun has
-            // already confirmed the user holds one of its roles: nothing to render.
-            if (!base.canRun && logRefusal) {
+        if (!base.canRun) {
+            if (logRefusal) {
                 // The batch/cache-checked path returns rather than throws, so this refusal would
                 // otherwise never reach a log at all.
                 this.logQueryRunRefusal(query, user, base);
+            }
+            return base;
+        }
+        if (GenericDatabaseProvider.roleListGrants(query)) {
+            // A role list authorizes on its own, EXCEPT PostRunView-protected entities (Finding 401):
+            // if the SQL uses templates or query composition, render and check the rendered SQL too.
+            const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && (rawSQL.includes('{{') || rawSQL.includes('{%'))) {
+                try {
+                    const renderedSQL = this.processQueryParameters(query, parameters, user).finalSQL;
+                    const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
+                    if (protectedEntities.length > 0) {
+                        const refusal = { canRun: false, deniedEntities: protectedEntities };
+                        if (logRefusal) {
+                            this.logQueryRunRefusal(query, user, refusal);
+                        }
+                        return refusal;
+                    }
+                } catch (e) {
+                    return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
+                }
             }
             return base;
         }

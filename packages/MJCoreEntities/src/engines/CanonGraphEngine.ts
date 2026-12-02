@@ -1690,7 +1690,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         }
         const graphIDs = new UUIDSet(readableGraphs.map((g) => g.ID));
         const activeGraphsById = IndexByUUID(readableGraphs);
-        const fallbackGraphName = this.resolveEntitySeedGraphName(graphNames, graphIDs, readableGraphs);
+        const fallbackGraph = this.resolveEntitySeedGraph(graphNames, graphIDs, readableGraphs);
         const seeds: GraphSeedNode[] = [];
         const seen = new Set<string>();
         const push = (seed: GraphSeedNode): void => {
@@ -1701,7 +1701,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             }
         };
         const concepts = await this.canon.FindConcepts(queryText, contextUser, {
-            GraphNames: readableGraphs.map((g) => g.Name),
+            GraphNames: readableGraphs.map((g) => g.ID),
             AudienceReaders: audienceReaders,
             Provider: provider,
         });
@@ -1712,10 +1712,17 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             if (!owningGraph) {
                 continue;
             }
-            push({ EntityName: c.EntityName, RecordID: c.RecordID, Title: c.Label, SeedScore: 1.0, GraphName: owningGraph.Name });
+            push({
+                EntityName: c.EntityName,
+                RecordID: c.RecordID,
+                Title: c.Label,
+                SeedScore: 1.0,
+                GraphID: owningGraph.ID,
+                GraphName: owningGraph.Name,
+            });
         }
-        if (fallbackGraphName) {
-            for (const seed of this.entityNameSeeds(queryText, [contextUser, ...(audienceReaders ?? [])], fallbackGraphName, provider)) {
+        if (fallbackGraph) {
+            for (const seed of this.entityNameSeeds(queryText, [contextUser, ...(audienceReaders ?? [])], fallbackGraph.ID, fallbackGraph.Name, provider)) {
                 push(seed);
             }
         }
@@ -1732,7 +1739,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         await this.canon.EnsureConfigured(contextUser, provider);
         const conceptById = GraphEngine.Instance.ConceptsByID;
         const activeGraphsById = IndexByUUID(GraphEngine.Instance.Graphs.filter((g) => g.Status === 'Active'));
-        const graphNames =
+        const graphRefs =
             params.GraphNames && params.GraphNames.length > 0
                 ? params.GraphNames
                 : this.resolveDefaultExpansionGraphs(params.Seeds, conceptById, activeGraphsById);
@@ -1751,21 +1758,21 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         const edges = new Map<string, GraphExpandedEdge>();
         const admittedSeeds = new Map<string, GraphSeedNode>();
         const messages: string[] = [];
-        for (const graphName of graphNames) {
-            const graph = await GraphEngine.Instance.GetGraphForUser(graphName, contextUser, params.AudienceReaders, provider, 'Read');
+        for (const graphRef of graphRefs) {
+            const graph = await GraphEngine.Instance.GetGraphForUser(graphRef, contextUser, params.AudienceReaders, provider, 'Read');
             if (!graph) {
-                messages.push(`Graph "${graphName}" was not found or is not active.`);
+                messages.push(`Graph "${graphRef}" was not found or is not active.`);
                 continue;
             }
             const graphSeeds = filterSeedsForGraph(params.Seeds, graph, conceptById);
             if (graphSeeds.length === 0) {
                 continue;
             }
-            const subgraph = await GraphEngine.Instance.Subgraph(graph.Name, graphSeeds, options, contextUser, provider);
+            const subgraph = await GraphEngine.Instance.Subgraph(graph.ID, graphSeeds, options, contextUser, provider);
             if (subgraph.Message) {
                 messages.push(subgraph.Message);
             }
-            this.addSubgraph(subgraph, graph.Name, seedIndex, nodes, edges, admittedSeeds);
+            this.addSubgraph(subgraph, graph.ID, graph.Name, seedIndex, nodes, edges, admittedSeeds);
         }
         const effectiveProvider = provider ?? GraphEngine.Instance.ProviderToUse;
         if (effectiveProvider) {
@@ -1780,21 +1787,21 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         };
     }
 
-    private resolveEntitySeedGraphName(
-        graphNames: readonly string[] | undefined,
+    private resolveEntitySeedGraph(
+        graphRefs: readonly string[] | undefined,
         graphIDs: UUIDSet,
         readableGraphs: readonly MJGraphEntity[],
-    ): string | undefined {
-        if (graphNames && graphNames.length > 0) {
-            for (const name of graphNames) {
-                const graph = GraphEngine.Instance.GetGraph(name);
+    ): MJGraphEntity | undefined {
+        if (graphRefs && graphRefs.length > 0) {
+            for (const ref of graphRefs) {
+                const graph = GraphEngine.Instance.GetGraph(ref);
                 if (graph && graphIDs.Has(graph.ID)) {
-                    return graph.Name;
+                    return graph;
                 }
             }
             return undefined;
         }
-        return readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase())?.Name ?? readableGraphs[0]?.Name;
+        return readableGraphs.find((g) => g.Name.trim().toLowerCase() === PRIMARY_CANON_GRAPH_NAME.toLowerCase()) ?? readableGraphs[0];
     }
 
     private resolveDefaultExpansionGraphs(
@@ -1802,24 +1809,26 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         conceptById: ReturnType<typeof IndexByUUID<MJGraphConceptEntity>>,
         activeGraphsById: ReturnType<typeof IndexByUUID<MJGraphEntity>>,
     ): string[] {
-        const names: string[] = [];
+        const refs: string[] = [];
         const seen = new Set<string>();
-        const pushName = (name: string): void => {
-            const key = name.trim().toLowerCase();
+        const pushRef = (ref: string): void => {
+            const key = ref.trim().toLowerCase();
             if (key && !seen.has(key)) {
                 seen.add(key);
-                names.push(name);
+                refs.push(ref);
             }
         };
         let needsPrimaryFallback = false;
         for (const seed of seeds) {
-            if (seed.GraphName?.trim()) {
-                pushName(seed.GraphName.trim());
+            if (seed.GraphID?.trim()) {
+                pushRef(seed.GraphID.trim());
+            } else if (seed.GraphName?.trim()) {
+                pushRef(seed.GraphName.trim());
             } else if (seed.EntityName.trim().toLowerCase() === CONCEPT_ENTITY.toLowerCase()) {
                 const concept = conceptById.Get(seed.RecordID);
                 const owningGraph = concept ? activeGraphsById.Get(concept.GraphID) : undefined;
                 if (owningGraph) {
-                    pushName(owningGraph.Name);
+                    pushRef(owningGraph.ID);
                 } else {
                     needsPrimaryFallback = true;
                 }
@@ -1827,14 +1836,15 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
                 needsPrimaryFallback = true;
             }
         }
-        if (needsPrimaryFallback || names.length === 0) {
-            pushName(this.canon.ResolvePrimaryCanonGraphName());
+        if (needsPrimaryFallback || refs.length === 0) {
+            pushRef(this.canon.ResolvePrimaryCanonGraphName());
         }
-        return names;
+        return refs;
     }
 
     private addSubgraph(
         subgraph: GraphSubgraph,
+        graphId: string,
         graphName: string,
         seedIndex: Map<string, { Seed: GraphSeedNode; Rank: number }>,
         nodes: Map<string, GraphExpandedNode>,
@@ -1846,7 +1856,14 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
             const seed = seedIndex.get(node.Key);
             if (seed && !node.ParentKey && !admittedSeeds.has(node.Key)) {
                 // Admitted at hop 0, so the caller and every reader may see it; the title is the checked label.
-                admittedSeeds.set(node.Key, { EntityName: node.EntityName, RecordID: node.RecordID, Title: node.Label, SeedScore: seed.Seed.SeedScore ?? 1.0, GraphName: graphName });
+                admittedSeeds.set(node.Key, {
+                    EntityName: node.EntityName,
+                    RecordID: node.RecordID,
+                    Title: node.Label,
+                    SeedScore: seed.Seed.SeedScore ?? 1.0,
+                    GraphID: graphId,
+                    GraphName: graphName,
+                });
             }
         }
         const edgeById = new Map(subgraph.Edges.map((e) => [e.ID, e]));
@@ -1869,6 +1886,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
                 RecordID: node.RecordID,
                 Title: node.Label,
                 Snippet: node.Description ?? undefined,
+                GraphID: graphId,
                 GraphName: graphName,
                 NodeKind: classifyNodeKind(node.EntityName),
                 SeedScore: seed?.Seed.SeedScore ?? 1.0,
@@ -1908,7 +1926,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
     }
 
     /** `MJ: Entities` nodes named in the query that every one of `principals` may read. */
-    private entityNameSeeds(queryText: string, principals: readonly UserInfo[], graphName: string, provider?: IMetadataProvider): GraphSeedNode[] {
+    private entityNameSeeds(queryText: string, principals: readonly UserInfo[], graphId: string, graphName: string, provider?: IMetadataProvider): GraphSeedNode[] {
         const queryLower = queryText.trim().toLowerCase();
         if (queryLower.length < 3) {
             return [];
@@ -1918,7 +1936,7 @@ export class CanonGraphExpansionService implements IGraphExpansionService {
         for (const entity of md.Entities ?? []) {
             const nameLower = entity.Name?.trim().toLowerCase() ?? '';
             if (nameLower.length >= 3 && queryLower.includes(nameLower) && principals.every((p) => CanUserReadEntity(entity, p))) {
-                seeds.push({ EntityName: 'MJ: Entities', RecordID: entity.ID, Title: entity.Name, SeedScore: 0.9, GraphName: graphName });
+                seeds.push({ EntityName: 'MJ: Entities', RecordID: entity.ID, Title: entity.Name, SeedScore: 0.9, GraphID: graphId, GraphName: graphName });
             }
         }
         return seeds.sort((a, b) => compareText(a.Title ?? '', b.Title ?? ''));
@@ -2142,7 +2160,11 @@ function filterSeedsForGraph(
     const graphNameLower = graph.Name.trim().toLowerCase();
     const filtered: GraphNodeRef[] = [];
     for (const seed of seeds) {
-        if (seed.GraphName?.trim()) {
+        if (seed.GraphID?.trim()) {
+            if (!UUIDsEqual(seed.GraphID, graph.ID)) {
+                continue;
+            }
+        } else if (seed.GraphName?.trim()) {
             const seedGraphLower = seed.GraphName.trim().toLowerCase();
             if (seedGraphLower !== graphNameLower && !UUIDsEqual(seed.GraphName, graph.ID)) {
                 continue;

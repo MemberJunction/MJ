@@ -19,9 +19,9 @@ import {
     type GraphExpandedNode,
     type IGraphExpansionService,
 } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
-import { ScopeConstraints, SearchFilters, SearchResultItem, SearchSource } from './search.types';
+import { ScopeConstraints, ScopeGraphConstraint, SearchFilters, SearchResultItem, SearchSource } from './search.types';
 import type { LaneKind } from './ScopeExplanation';
 
 /** Default graph lane knobs (`plans/next-gen-ai-agents-and-durable-graphs.md` WS-4.2). */
@@ -115,23 +115,23 @@ export class GraphSearchProvider extends BaseSearchProvider {
             return [];
         }
 
-        const graphNames = this.resolveGraphNames(scopeConstraints);
-        if (graphNames !== undefined && graphNames.length === 0) {
+        const graphRefs = this.resolveGraphRefs(scopeConstraints);
+        if (graphRefs !== undefined && graphRefs.length === 0) {
             return [];
         }
         const minWeight = Math.min(1, this.resolveNumericOption(scopeConstraints, 'minWeight', this.minWeight));
         const effectiveTopK = this.resolveEffectiveTopK(topK, scopeConstraints);
         try {
-            const seeds = await service.ResolveSeeds(effectiveQuery, graphNames, contextUser, this.Provider, scopeConstraints?.AudienceReaders);
+            const seeds = await service.ResolveSeeds(effectiveQuery, graphRefs, contextUser, this.Provider, scopeConstraints?.AudienceReaders);
             if (seeds.length === 0) {
                 return [];
             }
             const expansion = await service.Expand(
                 {
                     Seeds: seeds,
-                    GraphNames: graphNames,
+                    GraphNames: graphRefs,
                     MaxDepth: ClampGraphDepth(this.resolveNumericOption(scopeConstraints, 'maxDepth', this.maxDepth)),
-                    MaxNodes: ClampGraphMaxNodes(this.resolveNumericOption(scopeConstraints, 'maxNodes', Math.max(this.maxNodes, effectiveTopK))),
+                    MaxNodes: ClampGraphMaxNodes(this.resolveNumericOption(scopeConstraints, 'maxNodes', Math.max(this.maxNodes, topK))),
                     MinWeight: minWeight,
                     EdgeTypeFilter: this.edgeTypeFilter,
                     AudienceReaders: scopeConstraints?.AudienceReaders,
@@ -163,7 +163,13 @@ export class GraphSearchProvider extends BaseSearchProvider {
         return false;
     }
 
-    private resolveGraphNames(scopeConstraints: ScopeConstraints | undefined): readonly string[] | undefined {
+    /**
+     * Resolves graph references to pass to `ResolveSeeds` / `Expand`.
+     * Finding 405: for governed `MJ: Search Scope Graphs` rows, ALWAYS pass `GraphID` (never the
+     * cached display name) so renames never lose the graph or cross-bind onto another graph that
+     * took the old name. Falls back to `GraphName` only for legacy `ScopeConfig.graphNames` entries.
+     */
+    private resolveGraphRefs(scopeConstraints: ScopeConstraints | undefined): readonly string[] | undefined {
         // D8 / U4: governed `MJ: Search Scope Graphs` rows take precedence; an empty array means
         // "no graph" and MUST NOT fall back to `ScopeConfig.graphNames` or `defaultGraphNames`.
         if (scopeConstraints?.Graphs !== undefined) {
@@ -171,7 +177,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
                 (a, b) => (a.Priority - b.Priority) || (a.GraphID < b.GraphID ? -1 : a.GraphID > b.GraphID ? 1 : 0),
             );
             return ordered
-                .map((g) => (g.GraphName && g.GraphName.trim().length > 0 ? g.GraphName.trim() : g.GraphID.trim()))
+                .map((g) => (g.GraphID && g.GraphID.trim().length > 0 ? g.GraphID.trim() : (g.GraphName ?? '').trim()))
                 .filter((idOrName) => idOrName.length > 0);
         }
         // Legacy fallback when a caller supplies `ScopeConfig.graphNames` directly without `Graphs`.
@@ -190,7 +196,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
         if (!graphs || graphs.length === 0) {
             return topK;
         }
-        // When every bound graph specifies a positive per-graph MaxResults, never exceed their sum.
+        // When every bound graph specifies a positive per-graph MaxResults, total cannot exceed their sum.
         const allCapped = graphs.every((g) => typeof g.MaxResults === 'number' && Number.isFinite(g.MaxResults) && g.MaxResults > 0);
         if (!allCapped) {
             return topK;
@@ -212,7 +218,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
         scopeConstraints: ScopeConstraints | undefined,
     ): SearchResultItem[] {
         const allowedEntities = this.buildAllowedEntitySet(filters, scopeConstraints);
-        const ranked: Array<{ Item: SearchResultItem; NodeID: string }> = [];
+        const ranked: Array<{ Item: SearchResultItem; NodeID: string; Node: GraphExpandedNode }> = [];
         for (const node of nodes) {
             if (!node.RecordID || !node.EntityName) {
                 continue;
@@ -223,10 +229,83 @@ export class GraphSearchProvider extends BaseSearchProvider {
             if (ComputeGraphPathWeight(node) < minWeight) {
                 continue;
             }
-            ranked.push({ Item: this.toResultItem(node), NodeID: node.NodeID });
+            ranked.push({ Item: this.toResultItem(node), NodeID: node.NodeID, Node: node });
         }
         ranked.sort((a, b) => b.Item.Score - a.Item.Score || (a.NodeID < b.NodeID ? -1 : a.NodeID > b.NodeID ? 1 : 0));
-        return ranked.slice(0, topK).map((r) => r.Item);
+
+        // Finding 407: enforce each bound graph's MaxResults PER GRAPH in ranking, and record a
+        // notice whenever a per-graph cap removes hits.
+        const capByGraphId = new Map<string, { Cap: number; Label: string; Key: string }>();
+        const capByGraphName = new Map<string, { Cap: number; Label: string; Key: string }>();
+        for (const g of scopeConstraints?.Graphs ?? []) {
+            if (typeof g.MaxResults !== 'number' || !Number.isFinite(g.MaxResults) || g.MaxResults <= 0) {
+                continue;
+            }
+            const cap = Math.floor(g.MaxResults);
+            const idKey = g.GraphID?.trim() ? NormalizeUUID(g.GraphID.trim()) : '';
+            const nameKey = g.GraphName?.trim().toLowerCase() ?? '';
+            const label = g.GraphName?.trim() || g.GraphID.trim();
+            const entry = { Cap: cap, Label: label, Key: idKey || nameKey };
+            if (idKey) {
+                const prev = capByGraphId.get(idKey);
+                if (!prev || cap < prev.Cap) {
+                    capByGraphId.set(idKey, entry);
+                }
+            }
+            if (nameKey) {
+                const prev = capByGraphName.get(nameKey);
+                if (!prev || cap < prev.Cap) {
+                    capByGraphName.set(nameKey, entry);
+                }
+            }
+        }
+
+        if (capByGraphId.size === 0 && capByGraphName.size === 0) {
+            return ranked.slice(0, topK).map((r) => r.Item);
+        }
+
+        const resolveCap = (node: GraphExpandedNode): { Cap: number; Label: string; Key: string } | undefined => {
+            if (node.GraphID?.trim()) {
+                const byId = capByGraphId.get(NormalizeUUID(node.GraphID.trim()));
+                if (byId) return byId;
+            }
+            if (node.GraphName?.trim()) {
+                return capByGraphName.get(node.GraphName.trim().toLowerCase());
+            }
+            return undefined;
+        };
+
+        const acceptedByGraph = new Map<string, number>();
+        const droppedByGraph = new Map<string, { Label: string; Cap: number; Dropped: number }>();
+        const selected: SearchResultItem[] = [];
+        for (const entry of ranked) {
+            const graphCap = resolveCap(entry.Node);
+            if (graphCap) {
+                const used = acceptedByGraph.get(graphCap.Key) ?? 0;
+                if (used >= graphCap.Cap) {
+                    const existingDrop = droppedByGraph.get(graphCap.Key) ?? { Label: graphCap.Label, Cap: graphCap.Cap, Dropped: 0 };
+                    existingDrop.Dropped++;
+                    droppedByGraph.set(graphCap.Key, existingDrop);
+                    continue;
+                }
+                if (selected.length < topK) {
+                    acceptedByGraph.set(graphCap.Key, used + 1);
+                    selected.push(entry.Item);
+                }
+            } else if (selected.length < topK) {
+                selected.push(entry.Item);
+            }
+        }
+
+        if (droppedByGraph.size > 0 && scopeConstraints?.Notices) {
+            for (const info of droppedByGraph.values()) {
+                scopeConstraints.Notices.push(
+                    `Graph "${info.Label}" results capped at MaxResults=${info.Cap} (${info.Dropped} additional hit${info.Dropped === 1 ? '' : 's'} omitted).`,
+                );
+            }
+        }
+
+        return selected;
     }
 
     private toResultItem(node: GraphExpandedNode): SearchResultItem {
@@ -247,6 +326,7 @@ export class GraphSearchProvider extends BaseSearchProvider {
             RawMetadata: JSON.stringify({
                 NodeID: node.NodeID,
                 NodeKind: node.NodeKind ?? 'Record',
+                GraphID: node.GraphID,
                 GraphName: node.GraphName,
                 Breadcrumb: breadcrumb,
                 PathWeight: ComputeGraphPathWeight(node),

@@ -23,6 +23,7 @@
  * @module @memberjunction/search-engine
  */
 
+import type { UserInfo } from '@memberjunction/core';
 import type { DimensionExplanation, SearchContext } from './search.types';
 import type { SearchScopePermissionLevel, SearchScopePermissionSource } from '../permissions/SearchScopePermissionResolver';
 
@@ -169,6 +170,8 @@ export interface ExplainScopeInput {
     AIAgentID?: string | null;
     /** Skill principal, if a skill would be active. */
     AISkillID?: string | null;
+    /** Optional additional audience readers (e.g. a shared conversation's participants) used to intersect graph visibility in dry-run explanations (Finding 411). */
+    AudienceReaders?: readonly UserInfo[];
 }
 
 /**
