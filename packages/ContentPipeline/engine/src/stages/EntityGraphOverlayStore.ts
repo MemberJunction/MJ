@@ -92,6 +92,8 @@ function edgeSignature(key: GraphEdgeKey): string {
 
 /** Global store key where `graphInitialProvenanceCheck.ts` registers its token-expiry callback (Finding 462). */
 const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
+/** Global store key where `graphInitialProvenanceCheck.ts` registers its first-edge-saved callback (Finding 493). */
+const GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
 
 function expireInitialProvenanceToken(operationToken: string | null | undefined): void {
     if (!operationToken) {
@@ -101,6 +103,17 @@ function expireInitialProvenanceToken(operationToken: string | null | undefined)
     const fn = store?.[GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN];
     if (typeof fn === 'function') {
         (fn as (token: string) => void)(operationToken);
+    }
+}
+
+function markInitialProvenanceFirstEdgeSaved(conceptID: string | null | undefined, user: UserInfo | undefined): void {
+    if (!conceptID || !user?.ID) {
+        return;
+    }
+    const store = GetGlobalObjectStore();
+    const fn = store?.[GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN];
+    if (typeof fn === 'function') {
+        (fn as (id: string, u: UserInfo) => void)(conceptID, user);
     }
 }
 
@@ -610,7 +623,9 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                     `Existing MJ: Graph Concepts record '${concept.ExistingConceptID}' belongs to graph '${entity.GraphID}', not '${graphID}'; refusing to bind to it.`,
                 );
             }
-            this.currentRunState().ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
+            if (this.activeRunTokenALS.getStore()) {
+                this.currentRunState().ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
+            }
             return entity.ID;
         }
 
@@ -711,6 +726,8 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                                 LogError(message);
                                 throw new Error(message);
                             }
+                            // Finding 493: mark first SourcedFrom edge persisted ONLY after Save() returns true.
+                            markInitialProvenanceFirstEdgeSaved(entity.ID, contextUser);
                             await RecordPipelineEdgeProposal(graphID, entity.ID, sourcedEdge, edgeEntity, contextUser, provider);
                             initialSourcedFromWritten++;
                         }
@@ -721,18 +738,22 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
             });
             txCommitted = true;
         } finally {
-            // Finding 462: expire operationToken immediately once initial SourcedFrom edges are written
-            // (or on rollback); keep it only until UpsertEdges / run-end when no citations were attached yet.
-            if (!txCommitted || initialSourcedFromWritten > 0) {
+            // Findings 462 & 493: expire operationToken immediately once initial SourcedFrom edges are
+            // written, on rollback, OR whenever called outside RunWithTrackingScope so direct callers
+            // never leak tokens into shared mutable state across concurrent runs.
+            const hasTrackingScope = Boolean(this.activeRunTokenALS.getStore());
+            if (!txCommitted || initialSourcedFromWritten > 0 || !hasTrackingScope) {
                 expireInitialProvenanceToken(operationToken);
             }
         }
 
-        const runState = this.currentRunState();
-        if (initialSourcedFromWritten === 0) {
-            runState.InitialProvenanceTokenByConceptID.Set(entity.ID, operationToken);
+        if (this.activeRunTokenALS.getStore()) {
+            const runState = this.currentRunState();
+            if (initialSourcedFromWritten === 0) {
+                runState.InitialProvenanceTokenByConceptID.Set(entity.ID, operationToken);
+            }
+            runState.ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
         }
-        runState.ConceptIDByName.set(`${graphID.toLowerCase()}::${entity.Name.trim().toLowerCase()}`, entity.ID);
         return entity.ID;
     }
 
@@ -804,12 +825,33 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
 
             await RunInEntityTransaction(toTransactableProvider(provider), async () => {
                 const isSourcedFrom = NormalizeGraphEdgeTypeName(edge.EdgeTypeName) === 'sourcedfrom';
-                // Finding 453: retain the concept's operationToken across all SourcedFrom edges in
-                // this run (multi-chunk ingestion); RunWithTrackingScope expires it at run end (462).
-                const initialToken = isSourcedFrom
-                    ? (this.currentRunState().InitialProvenanceTokenByConceptID.Get(edgeKey.SourceRecordID) ?? null)
-                    : null;
-                if (!(await SaveProposedPipelineEdge(edgeEntity, initialToken, contextUser))) {
+                // Finding 453 & 493: retain the concept's operationToken across all SourcedFrom edges
+                // inside RunWithTrackingScope (multi-chunk ingestion) and mark first edge saved ONLY
+                // after Save() returns true inside the matching authority frame.
+                const initialToken =
+                    isSourcedFrom && this.activeRunTokenALS.getStore()
+                        ? (this.currentRunState().InitialProvenanceTokenByConceptID.Get(edgeKey.SourceRecordID) ?? null)
+                        : null;
+                const saveAndMark = async (): Promise<boolean> => {
+                    const saved = await SaveProposedPipelineEdge(edgeEntity, initialToken, contextUser);
+                    if (saved && initialToken) {
+                        markInitialProvenanceFirstEdgeSaved(edgeKey.SourceRecordID, contextUser);
+                    }
+                    return saved;
+                };
+                const savedEdge = initialToken
+                    ? await ServerOperationScopeManager.Instance.RunWithAuthority(
+                          {
+                              operationKey: GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
+                              source: 'ServerEngine',
+                              allowedEntities: ['MJ: Graph Concepts', 'MJ: Graph Edges'],
+                              userId: contextUser.ID,
+                              operationToken: initialToken,
+                          },
+                          saveAndMark,
+                      )
+                    : await saveAndMark();
+                if (!savedEdge) {
                     const message = `EntityGraphOverlayStore.UpsertEdges failed to save '${edge.EdgeTypeName}' edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
                     LogError(message);
                     throw new Error(message);

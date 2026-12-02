@@ -1,6 +1,12 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { CanonContextResolver, type CanonAnswerability } from '@memberjunction/ai-agents';
+import {
+    CanonContextResolver,
+    FilterUsableCanonGraphs,
+    IsCanonContextResolverEnabled,
+    type CanonAnswerability,
+    type CanonContextBudgetStats,
+} from '@memberjunction/ai-agents';
 import { LogError, LogWarning, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
@@ -54,8 +60,10 @@ export interface GetGraphContextActionResult extends ActionResultSimple {
     Candidates?: ConceptMatch[];
     /** Semantic coverage score in `[0, 1]` (D44) when concepts were resolved semantically. */
     CoverageScore?: number;
-    /** Structured D44 answerability returned when `UseCanonContextResolver` is enabled. */
+    /** Structured D44 answerability returned when the host Canon context resolver flag is enabled. */
     Answerability?: CanonAnswerability;
+    /** D38 budget & cap stats returned when routed through `CanonContextResolver` (Finding 487). */
+    BudgetStats?: CanonContextBudgetStats;
 }
 
 /** Seeds resolved from the inputs, and any concepts a piece of text fitted equally well. */
@@ -228,9 +236,17 @@ export class GetGraphContextAction extends BaseAction {
 
             const options = this.buildTraversalOptions(params, effectiveAsOf);
             const visibleGraphNames = visibleGraphs.map((g) => g.Name);
-            const useCanonResolver = GetGraphActionBoolean(params, 'UseCanonContextResolver', false);
+            // Finding 485: model-controlled `UseCanonContextResolver` may opt OUT (`false`), NEVER opt IN.
+            // Enabling CanonContextResolver is controlled solely by the single host setting/env flag.
+            const rawUseCanonParam = GetGraphActionParam(params, 'UseCanonContextResolver');
+            const explicitlyOptedOut =
+                rawUseCanonParam === false ||
+                (typeof rawUseCanonParam === 'string' && rawUseCanonParam.trim().toLowerCase() === 'false');
+            const useCanonResolver = explicitlyOptedOut
+                ? false
+                : await IsCanonContextResolverEnabled(params.ContextUser, params.Provider);
             if (useCanonResolver) {
-                return await this.runViaCanonContextResolver(params, visibleGraphNames, question, rawSeeds, options);
+                return await this.runViaCanonContextResolver(params, scope, visibleGraphs, question, rawSeeds, options);
             }
             const conceptSearch: FindConceptsOptions = {
                 GraphNames: visibleGraphNames,
@@ -627,14 +643,52 @@ export class GetGraphContextAction extends BaseAction {
         );
     }
 
-    /** Routes `Get Graph Context` through {@link CanonContextResolver} when `UseCanonContextResolver` is true (U5). */
+    /** Routes `Get Graph Context` through {@link CanonContextResolver} when enabled via the single host flag (U5 / Findings 485, 487, 489). */
     private async runViaCanonContextResolver(
         params: RunActionParams,
-        visibleGraphNames: readonly string[],
+        scope: { readonly Explicit: boolean; readonly Names: readonly string[] },
+        visibleGraphs: readonly MJGraphEntity[],
         question: string | undefined,
         rawSeeds: unknown,
         options: GraphTraversalOptions,
     ): Promise<GetGraphContextActionResult> {
+        // A36 / Finding 489: require `Use` permission on each graph whose Canon concepts are injected.
+        const usableGraphs = await FilterUsableCanonGraphs(visibleGraphs, params.ContextUser, params.Provider);
+        if (usableGraphs.length === 0) {
+            const emptySubgraph: GraphSubgraph = { Nodes: [], Edges: [] };
+            SetGraphActionOutput(params, 'Subgraph', emptySubgraph);
+            SetGraphActionOutput(params, 'PromptText', '');
+            SetGraphActionOutput(params, 'NodeCount', 0);
+            SetGraphActionOutput(params, 'EdgeCount', 0);
+            SetGraphActionOutput(params, 'Candidates', []);
+            if (scope.Explicit) {
+                SetGraphActionOutput(params, 'Resolution', 'NoAccess');
+                return {
+                    Success: true,
+                    ResultCode: 'ACCESS_DENIED',
+                    Resolution: 'NoAccess',
+                    Subgraph: emptySubgraph,
+                    PromptText: '',
+                    NodeCount: 0,
+                    EdgeCount: 0,
+                    Candidates: [],
+                    Message: `Caller lacks Use permission on requested graph(s): ${scope.Names.join(', ')}.`,
+                };
+            }
+            SetGraphActionOutput(params, 'Resolution', 'NoMatch');
+            return {
+                Success: true,
+                ResultCode: 'NO_MATCH',
+                Resolution: 'NoMatch',
+                Subgraph: emptySubgraph,
+                PromptText: '',
+                NodeCount: 0,
+                EdgeCount: 0,
+                Candidates: [],
+                Message: 'No matching graph nodes found for the supplied inputs.',
+            };
+        }
+
         const recordSeeds: GraphNodeRef[] = [];
         for (const item of ParseGraphActionItemList(rawSeeds)) {
             const parsed = ParseGraphRecordRef(item);
@@ -646,7 +700,7 @@ export class GetGraphContextAction extends BaseAction {
         const resolved = await new CanonContextResolver().Resolve({
             Question: recordSeeds.length === 0 ? question : undefined,
             Seeds: recordSeeds.length > 0 ? recordSeeds : undefined,
-            GraphNames: visibleGraphNames,
+            GraphNames: usableGraphs.map((g) => g.Name),
             MaxDepth: options.Depth,
             MaxNodes: options.MaxNodes,
             EdgeTypes: options.EdgeTypes,
@@ -666,13 +720,24 @@ export class GetGraphContextAction extends BaseAction {
                   ? 'Matched'
                   : 'NoMatch';
 
+        const ambiguousCandidates = resolved.Answerability.AmbiguousTerms.flatMap((t) =>
+            t.Candidates.map((c) => ({
+                RecordID: c.ConceptID,
+                Name: c.ConceptName,
+                GraphID: c.GraphID,
+                GraphName: c.GraphName,
+                Score: c.Score,
+            })),
+        );
         SetGraphActionOutput(params, 'Subgraph', resolved.Subgraph);
         SetGraphActionOutput(params, 'PromptText', resolved.PromptText);
         SetGraphActionOutput(params, 'NodeCount', nodeCount);
         SetGraphActionOutput(params, 'EdgeCount', edgeCount);
         SetGraphActionOutput(params, 'Resolution', resolution);
+        SetGraphActionOutput(params, 'Candidates', ambiguousCandidates);
         SetGraphActionOutput(params, 'CoverageScore', resolved.Answerability.CoverageScore);
         SetGraphActionOutput(params, 'Answerability', resolved.Answerability);
+        SetGraphActionOutput(params, 'BudgetStats', resolved.BudgetStats);
 
         const resultCode =
             resolution === 'Ambiguous'
@@ -691,6 +756,7 @@ export class GetGraphContextAction extends BaseAction {
             EdgeCount: edgeCount,
             CoverageScore: resolved.Answerability.CoverageScore,
             Answerability: resolved.Answerability,
+            BudgetStats: resolved.BudgetStats,
             Message:
                 resolved.PromptText ||
                 (resolved.Answerability.UnavailableReason

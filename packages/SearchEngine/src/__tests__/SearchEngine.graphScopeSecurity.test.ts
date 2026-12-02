@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EntityInfo, IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IMetadataProvider, RunViewParams, RunViewResult, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     GraphEngine,
@@ -576,5 +576,143 @@ describe('SearchEngine Graph lane security & fail-closed diagnostics (Findings 4
         } finally {
             errSpy.mockRestore();
         }
+    });
+
+    it('Finding 473 (A33): SearchEngine persists hasGovernedGraphRows=true once as system user (deduplicated per scope) so retirement survives restarts', async () => {
+        const caller = makeUser('u-473-caller');
+        const systemUser = new UserInfo(undefined, {
+            ID: '00000000-0000-4000-8000-000000000001',
+            Name: 'System',
+            Email: 'system@example.com',
+            Type: 'Owner',
+            UserRoles: [],
+        });
+        const resolveSeedsSpy = vi.fn(async () => []);
+        const baseProv = makeGraphProviderMetadata([
+            { ID: GRAPH_READABLE_ACTIVE, Name: 'Governed Graph', Status: 'Active' },
+        ]);
+        await GraphEngine.Instance.Config(true, caller, baseProv);
+
+        let persistedScopeConfig: string | null = JSON.stringify({ graphNames: ['Legacy Graph'], minWeight: 0.4 });
+        const saveCalls: Array<{ userId: string | undefined; config: string | null }> = [];
+        const searchScopesEntity = makeEntityInfo('33333333-3333-4000-8000-000000000473', 'MJ: Search Scopes');
+        const persistProvider = {
+            ProviderType: 'Database',
+            Entities: [...sharedEntities, searchScopesEntity],
+            EntityByName: (n: string) =>
+                n.trim().toLowerCase() === 'mj: search scopes' ? searchScopesEntity : baseProv.EntityByName(n),
+            EntityByID: (id: string) =>
+                UUIDsEqual(id, searchScopesEntity.ID) ? searchScopesEntity : baseProv.EntityByID(id),
+            RunView: sharedRunView,
+            RunViews: (ps: RunViewParams[]) => Promise.all(ps.map((p) => sharedRunView(p))),
+            GetEntityObject: async (entityName: string, ctxUser?: UserInfo) => {
+                if (entityName !== 'MJ: Search Scopes') {
+                    throw new Error(`Unexpected entity ${entityName}`);
+                }
+                const fakeScope = {
+                    ID: '',
+                    Name: 'Pre-Marker Scope',
+                    ScopeConfig: null as string | null,
+                    LatestResult: null,
+                    Load: async (id: string) => {
+                        fakeScope.ID = id;
+                        fakeScope.ScopeConfig = persistedScopeConfig;
+                        return true;
+                    },
+                    Save: async () => {
+                        persistedScopeConfig = fakeScope.ScopeConfig;
+                        saveCalls.push({ userId: ctxUser?.ID, config: fakeScope.ScopeConfig });
+                        return true;
+                    },
+                };
+                return fakeScope;
+            },
+        } as unknown as IMetadataProvider;
+
+        const { engine } = makeProbeEngine(
+            {
+                ResolveSeeds: resolveSeedsSpy,
+                Expand: async () => ({ Nodes: [], Edges: [] }),
+            },
+            persistProvider,
+        );
+
+        const scope = {
+            ID: SCOPE_ID,
+            Name: 'Pre-Marker Scope',
+            IsGlobal: false,
+            Status: 'Active',
+            ScopeConfig: persistedScopeConfig,
+            SearchContextConfig: null,
+        } as unknown as MJSearchScopeEntity;
+        const governedRow = {
+            ID: 'sg-473-1',
+            SearchScopeID: SCOPE_ID,
+            GraphID: GRAPH_READABLE_ACTIVE,
+            Graph: 'Governed Graph',
+            Priority: 10,
+        } as unknown as MJSearchScopeGraphEntity;
+        const bundle = {
+            Scope: scope,
+            Providers: [{ ID: 'sp-1', SearchScopeID: SCOPE_ID, SearchProviderID: PROV_ID, Enabled: true }] as unknown as MJSearchScopeProviderEntity[],
+            ExternalIndexes: [],
+            Entities: [],
+            StorageAccounts: [],
+            Graphs: [governedRow],
+        };
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(SearchEngineBase.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(SearchEngineBase.Instance, 'GetActiveScopeByID').mockReturnValue(scope);
+        vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(bundle);
+        vi.spyOn(SearchEngineBase.Instance, 'IsScopeGraphsLoadFailed').mockReturnValue(false);
+        vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue([governedRow]);
+        vi.spyOn(SearchEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(persistProvider);
+        vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+
+        // Run ExplainScope and Search repeatedly -> marker is persisted ONCE as system user (deduplicated!)
+        await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, caller);
+        await engine.Search({ Query: 'revenue', ScopeIDs: [SCOPE_ID], MaxResults: 5 }, caller);
+        await vi.waitFor(() => {
+            expect(saveCalls).toHaveLength(1);
+        });
+        expect(saveCalls[0].userId).toBe(systemUser.ID);
+        expect(JSON.parse(saveCalls[0].config!)).toEqual({
+            minWeight: 0.4,
+            [SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY]: true,
+        });
+
+        // A second search on the same scope MUST NOT re-write the marker!
+        engine.ClearResultCache();
+        await engine.Search({ Query: 'margin', ScopeIDs: [SCOPE_ID], MaxResults: 5 }, caller);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(saveCalls).toHaveLength(1);
+
+        // Simulate process restart (brand-new SearchEngine instance, empty in-process memory, 0 governed rows left):
+        // persisted ScopeConfig survives restart and blocks legacy graphNames fallback!
+        const { engine: restartedEngine } = makeProbeEngine(
+            {
+                ResolveSeeds: resolveSeedsSpy,
+                Expand: async () => ({ Nodes: [], Edges: [] }),
+            },
+            persistProvider,
+        );
+        const restartedScope = {
+            ...scope,
+            ScopeConfig: persistedScopeConfig,
+        } as unknown as MJSearchScopeEntity;
+        const restartedBundle = {
+            ...bundle,
+            Scope: restartedScope,
+            Graphs: [],
+        };
+        vi.spyOn(SearchEngineBase.Instance, 'GetActiveScopeByID').mockReturnValue(restartedScope);
+        vi.spyOn(SearchEngineBase.Instance, 'GetScopeBundle').mockReturnValue(restartedBundle);
+        vi.spyOn(SearchEngineBase.Instance, 'ScopeGraphs', 'get').mockReturnValue([]);
+
+        const [postRestartExplain] = await restartedEngine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, caller);
+        expect(postRestartExplain.Reachable).toBe(false);
+        expect(postRestartExplain.Lanes).toHaveLength(0);
+        expect(postRestartExplain.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(false);
     });
 });

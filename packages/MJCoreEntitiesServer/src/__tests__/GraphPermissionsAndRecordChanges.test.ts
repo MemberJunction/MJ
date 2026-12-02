@@ -1442,75 +1442,275 @@ describe('Findings 358, 361, 362, 363, 369: End-to-end entity servers without in
         expect(parsedChanges['ParentID']).toBeUndefined();
     });
 
-    it('Finding 442: EvaluateGraphRecordChangeQueryRows ALWAYS refuses when any row lacks EntityID or RecordID regardless of SQL text (including hostile alias & LIKE subquery forms)', async () => {
-        const restricted = makeUser('88888888-8888-4000-8000-000000000442', [{ id: ROLE_UI, name: 'UI' }]);
-        const prov = makeProvider([
-            { ID: 'gp-442', GraphID: GRAPH_A, UserID: restricted.ID, RoleID: null, PermissionLevel: 'Read' },
-        ]);
+    it('Finding 442 & 469 (A39): EvaluateGraphRecordChangeQueryRows requires ID, re-reads MJ: Record Changes in one batched RunView as contextUser, blocks spoofed EntityID, and nulls derived columns on graph rows', async () => {
+        const C_HIDDEN = '55555555-5555-4000-8000-000000000469';
+        const C_REDACTED = '55555555-5555-4000-8000-000000000470';
+        const C_ALLOWED = '55555555-5555-4000-8000-000000000471';
+        const CHUNK_SECRET = '66666666-6666-4000-8000-000000000469';
+        const CHUNK_PUB = '66666666-6666-4000-8000-000000000470';
+        const ITEM_PUB = '77777777-7777-4000-8000-000000000470';
+        const ENT_CHUNKS = '10000000-0000-4000-8000-000000000469';
+        const ENT_ITEMS = '10000000-0000-4000-8000-000000000470';
+        const GT_KNOW = '22222222-2222-4000-8000-000000000469';
+        const restricted = makeUser('88888888-8888-4000-8000-000000000469', [{ id: ROLE_UI, name: 'UI' }]);
 
-        // Hostile form 1: aliases RecordID away and omits EntityID; SQL names no graph entity at all.
-        const hostileAliasSql = 'SELECT RecordID AS R, FullRecordJSON, ChangesJSON FROM __mj.vwRecordChanges';
-        const hostileAliasRes = await EvaluateGraphRecordChangeQueryRows(
+        const makeEnt = (id: string, name: string) =>
+            ({
+                ID: id,
+                Name: name,
+                FirstPrimaryKey: { Name: 'ID' },
+                PrimaryKeys: [{ Name: 'ID' }],
+                Fields: [],
+                GetUserPermisions: () => ({ CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }),
+                UserExemptFromRowLevelSecurity: () => true,
+            }) as unknown as EntityInfo;
+        const ents = [
+            makeEnt(ENT_GRAPHS, 'MJ: Graphs'),
+            makeEnt(ENT_CONCEPTS, 'MJ: Graph Concepts'),
+            makeEnt(ENT_EDGES, 'MJ: Graph Edges'),
+            makeEnt(ENT_LINKS, 'MJ: Graph Links'),
+            makeEnt(ENT_PERMS, 'MJ: Graph Permissions'),
+            makeEnt(ENT_USERS, 'MJ: Users'),
+            makeEnt(ENT_RC, 'MJ: Record Changes'),
+            makeEnt(ENT_CHUNKS, 'MJ: Content Item Chunks'),
+            makeEnt(ENT_ITEMS, 'MJ: Content Items'),
+            makeEnt('10000000-0000-4000-8000-000000000471', 'MJ: Graph Types'),
+        ];
+
+        const storedRecordChanges: Array<Record<string, unknown>> = [
+            {
+                ID: 'rc-hidden-concept',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_HIDDEN}`,
+                Type: 'Create',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'HIDDEN_CONCEPT_SECRET' }),
+                ChangesJSON: null,
+                ChangesDescription: 'Created hidden concept',
+            },
+            {
+                ID: 'rc-redacted-concept',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_REDACTED}`,
+                Type: 'Create',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'REDACTED_CONCEPT_SECRET' }),
+                ChangesJSON: null,
+                ChangesDescription: 'Created redacted concept',
+                Comments: 'REDACTED_COMMENTS_SECRET',
+            },
+            {
+                ID: 'rc-strip-parent',
+                EntityID: ENT_CONCEPTS,
+                RecordID: `ID|${C_ALLOWED}`,
+                Type: 'Update',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_CHILD', ParentID: C_HIDDEN, Parent: 'SECRET_PARENT_NAME' }),
+                ChangesJSON: JSON.stringify({ ParentID: { OldValue: null, NewValue: C_HIDDEN }, Parent: { OldValue: null, NewValue: 'SECRET_PARENT_NAME' } }),
+                ChangesDescription: 'Updated parent to SECRET_PARENT_NAME',
+            },
+            {
+                ID: 'rc-user-1',
+                EntityID: ENT_USERS,
+                RecordID: 'ID|u-1',
+                Type: 'Update',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ Name: 'Alice' }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-link-allowed',
+                EntityID: ENT_LINKS,
+                RecordID: 'ID|l-1',
+                Type: 'Create',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A }),
+                ChangesJSON: null,
+            },
+            {
+                ID: 'rc-link-denied',
+                EntityID: ENT_LINKS,
+                RecordID: 'ID|l-2',
+                Type: 'Create',
+                ChangedAt: '2026-02-01T00:00:00Z',
+                FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B }),
+                ChangesJSON: null,
+            },
+        ];
+
+        const rcRunViewCalls: Array<{ params: RunViewParams; user: UserInfo | undefined }> = [];
+        const prov = {
+            ProviderType: 'Database',
+            Entities: ents,
+            Authorizations: [],
+            EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: async (params: RunViewParams, callUser?: UserInfo): Promise<RunViewResult> => {
+                const f = (params.ExtraFilter ?? '').toLowerCase();
+                if (params.EntityName === 'MJ: Record Changes') {
+                    rcRunViewCalls.push({ params, user: callUser });
+                    const matched = storedRecordChanges.filter((rc) => f.includes(String(rc['ID']).toLowerCase()));
+                    const rawResult: RunViewResult = {
+                        Success: true,
+                        Results: matched.map((r) => ({ ...r })),
+                        RowCount: matched.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                    // Run the real PostRunView hook exactly as ProviderBase does on live RunView calls!
+                    return GraphRecordChangesPostRunViewHook(params, rawResult, callUser, prov);
+                }
+                let rows: Record<string, unknown>[] = [];
+                if (params.EntityName === 'MJ: Graph Permissions') {
+                    rows = [{ ID: 'gp-469', GraphID: GRAPH_A, UserID: restricted.ID, RoleID: null, PermissionLevel: 'Read' }];
+                } else if (params.EntityName === 'MJ: Graphs') {
+                    rows = [{ ID: GRAPH_A, Status: 'Active', GraphTypeID: GT_KNOW, PublishNonHumanApprovals: false }];
+                } else if (params.EntityName === 'MJ: Graph Types') {
+                    rows = [{ ID: GT_KNOW, IsCanon: false }];
+                } else if (params.EntityName === 'MJ: Graph Concepts') {
+                    rows = [
+                        { ID: C_HIDDEN, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_REDACTED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                        { ID: C_ALLOWED, GraphID: GRAPH_A, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
+                    ].filter((c) => !f.includes(' in ') || f.includes(c.ID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Graph Edges') {
+                    rows = [
+                        { ID: 'e1', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_HIDDEN, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e2', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_SECRET, EdgeType: 'SourcedFrom' },
+                        { ID: 'e3', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_REDACTED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                        { ID: 'e4', SourceEntityID: ENT_CONCEPTS, SourceRecordID: C_ALLOWED, TargetEntityID: ENT_CHUNKS, TargetRecordID: CHUNK_PUB, EdgeType: 'SourcedFrom' },
+                    ].filter((e) => !f.includes(' in ') || f.includes(e.SourceRecordID.toLowerCase()));
+                } else if (params.EntityName === 'MJ: Content Item Chunks') {
+                    rows = f.includes(CHUNK_PUB.toLowerCase()) ? [{ ID: CHUNK_PUB, ContentItemID: ITEM_PUB }] : [];
+                } else if (params.EntityName === 'MJ: Content Items') {
+                    rows = f.includes(ITEM_PUB.toLowerCase()) ? [{ ID: ITEM_PUB, ParentID: null, RootParentID: ITEM_PUB, EntityRecordDocumentID: null }] : [];
+                }
+                return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+            RunViews: async (ps: RunViewParams[], callUser?: UserInfo) => Promise.all(ps.map((p) => prov.RunView(p, callUser))),
+        } as unknown as IMetadataProvider;
+
+        // Hostile Example 1: spoofed EntityID ('<non-graph entity id>' AS EntityID) targeting Graph Concepts
+        rcRunViewCalls.length = 0;
+        const spoofedRes = await EvaluateGraphRecordChangeQueryRows(
             [
                 {
-                    R: 'ID|c-secret',
+                    EntityID: ENT_USERS, // Spoofed as non-graph!
+                    ID: 'rc-hidden-concept',
+                    RecordID: `ID|${C_HIDDEN}`,
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'HIDDEN_CONCEPT_SECRET' }),
+                },
+                {
+                    EntityID: ENT_USERS, // Spoofed as non-graph!
+                    ID: 'rc-redacted-concept',
+                    RecordID: `ID|${C_REDACTED}`,
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'REDACTED_CONCEPT_SECRET' }),
+                },
+            ],
+            `SELECT '${ENT_USERS}' AS EntityID, ID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges WHERE EntityID = '${ENT_CONCEPTS}'`,
+            restricted,
+            prov,
+        );
+        expect(spoofedRes.Allowed).toBe(true);
+        // Exactly ONE batched RunView re-read as contextUser (restricted), NOT system user!
+        expect(rcRunViewCalls).toHaveLength(1);
+        expect(rcRunViewCalls[0].user?.ID).toBe(restricted.ID);
+        // Hidden concept dropped; redacted concept returned with authoritative EntityID & nulled FullRecordJSON!
+        expect(spoofedRes.Rows).toHaveLength(1);
+        expect(spoofedRes.Rows[0]['ID']).toBe('rc-redacted-concept');
+        expect(spoofedRes.Rows[0]['EntityID']).toBe(ENT_CONCEPTS);
+        expect(spoofedRes.Rows[0]['FullRecordJSON']).toBeNull();
+        expect(JSON.stringify(spoofedRes.Rows)).not.toContain('HIDDEN_CONCEPT_SECRET');
+        expect(JSON.stringify(spoofedRes.Rows)).not.toContain('REDACTED_CONCEPT_SECRET');
+
+        // Hostile Example 2: derived column JSON_VALUE(FullRecordJSON, '$.Parent') AS P on a strip-parent row -> P MUST be null; non-graph row passes through unchanged!
+        rcRunViewCalls.length = 0;
+        const derivedColRes = await EvaluateGraphRecordChangeQueryRows(
+            [
+                {
+                    ID: 'rc-strip-parent',
+                    EntityID: ENT_CONCEPTS,
+                    RecordID: `ID|${C_ALLOWED}`,
+                    P: 'SECRET_PARENT_NAME',
+                    FullRecordJSON: JSON.stringify({ GraphID: GRAPH_A, Name: 'PUBLIC_CHILD', ParentID: C_HIDDEN, Parent: 'SECRET_PARENT_NAME' }),
+                },
+                {
+                    ID: 'rc-user-1',
+                    EntityID: ENT_USERS,
+                    RecordID: 'ID|u-1',
+                    P: 'non-graph-derived-value',
+                    FullRecordJSON: JSON.stringify({ Name: 'Alice' }),
+                },
+            ],
+            "SELECT ID, EntityID, RecordID, JSON_VALUE(FullRecordJSON,'$.Parent') AS P, FullRecordJSON FROM __mj.vwRecordChanges",
+            restricted,
+            prov,
+        );
+        expect(derivedColRes.Allowed).toBe(true);
+        expect(rcRunViewCalls).toHaveLength(1);
+        expect(derivedColRes.Rows).toHaveLength(2);
+        // Graph row: derived column P MUST be null, and FullRecordJSON has Parent/ParentID stripped!
+        expect(derivedColRes.Rows[0]['ID']).toBe('rc-strip-parent');
+        expect(derivedColRes.Rows[0]['P']).toBeNull();
+        expect(JSON.stringify(derivedColRes.Rows[0])).not.toContain('SECRET_PARENT_NAME');
+        expect(JSON.stringify(derivedColRes.Rows[0])).not.toContain(C_HIDDEN);
+        // Non-graph row: passes through completely unchanged (including derived column P)!
+        expect(derivedColRes.Rows[1]['ID']).toBe('rc-user-1');
+        expect(derivedColRes.Rows[1]['P']).toBe('non-graph-derived-value');
+
+        // Hostile Example 3: no ID column (aliased RecordID, omits ID) -> REFUSED!
+        const noIdRes = await EvaluateGraphRecordChangeQueryRows(
+            [
+                {
+                    R: `ID|${C_HIDDEN}`,
                     FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, Name: 'SECRET_CONCEPT' }),
                     ChangesJSON: null,
                 },
             ],
-            hostileAliasSql,
+            'SELECT RecordID AS R, FullRecordJSON, ChangesJSON FROM __mj.vwRecordChanges',
             restricted,
             prov,
         );
-        expect(hostileAliasRes.Allowed).toBe(false);
-        expect(hostileAliasRes.Rows).toEqual([]);
+        expect(noIdRes.Allowed).toBe(false);
+        expect(noIdRes.Rows).toEqual([]);
+        expect(noIdRes.RefusalReason).toMatch(/ID/i);
 
-        // Hostile form 2: LIKE subquery targeting graph concepts without naming the literal entity name in SQL.
-        const hostileLikeSql =
-            "SELECT FullRecordJSON FROM __mj.vwRecordChanges WHERE EntityID = (SELECT ID FROM __mj.vwEntities WHERE Name LIKE 'MJ: Graph Conc%')";
-        const hostileLikeRes = await EvaluateGraphRecordChangeQueryRows(
-            [{ FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B, Name: 'SECRET_CONCEPT' }) }],
-            hostileLikeSql,
+        // Hostile Example 4: aggregate without ID (SELECT COUNT(*) AS C FROM __mj.vwRecordChanges) -> REFUSED!
+        const aggregateRes = await EvaluateGraphRecordChangeQueryRows(
+            [{ C: 42 }],
+            'SELECT COUNT(*) AS C FROM __mj.vwRecordChanges',
             restricted,
             prov,
         );
-        expect(hostileLikeRes.Allowed).toBe(false);
-        expect(hostileLikeRes.Rows).toEqual([]);
+        expect(aggregateRes.Allowed).toBe(false);
+        expect(aggregateRes.Rows).toEqual([]);
+        expect(aggregateRes.RefusalReason).toMatch(/aggregate|ID/i);
 
-        // Hostile form 3: projects NULL AS EntityID to sneak past key-existence check.
-        const nullEntityIdRes = await EvaluateGraphRecordChangeQueryRows(
-            [{ EntityID: null, RecordID: 'ID|c-secret', FullRecordJSON: JSON.stringify({ GraphID: GRAPH_B }) }],
-            'SELECT NULL AS EntityID, RecordID, FullRecordJSON FROM __mj.vwRecordChanges',
-            restricted,
-            prov,
-        );
-        expect(nullEntityIdRes.Allowed).toBe(false);
-        expect(nullEntityIdRes.Rows).toEqual([]);
-
-        // Valid query projecting non-empty EntityID + RecordID (even lowercase aliases) filters graph rows and keeps non-graph rows.
-        const evaluableRes = await EvaluateGraphRecordChangeQueryRows(
+        // Valid mixed query projecting lowercase id/entityid/recordid filters denied graph rows and keeps allowed + non-graph rows.
+        const validMixedRes = await EvaluateGraphRecordChangeQueryRows(
             [
-                { entityid: ENT_USERS, recordid: 'ID|u-1', fullrecordjson: '{}' },
-                { entityid: ENT_LINKS, recordid: 'ID|l-1', fullrecordjson: JSON.stringify({ GraphID: GRAPH_A }) },
-                { entityid: ENT_LINKS, recordid: 'ID|l-2', fullrecordjson: JSON.stringify({ GraphID: GRAPH_B }) },
+                { id: 'rc-user-1', entityid: ENT_USERS, recordid: 'ID|u-1', fullrecordjson: '{}' },
+                { id: 'rc-link-allowed', entityid: ENT_LINKS, recordid: 'ID|l-1', fullrecordjson: JSON.stringify({ GraphID: GRAPH_A }) },
+                { id: 'rc-link-denied', entityid: ENT_LINKS, recordid: 'ID|l-2', fullrecordjson: JSON.stringify({ GraphID: GRAPH_B }) },
             ],
-            'SELECT EntityID AS entityid, RecordID AS recordid, FullRecordJSON AS fullrecordjson FROM __mj.vwRecordChanges',
+            'SELECT ID AS id, EntityID AS entityid, RecordID AS recordid, FullRecordJSON AS fullrecordjson FROM __mj.vwRecordChanges',
             restricted,
             prov,
         );
-        expect(evaluableRes.Allowed).toBe(true);
-        expect(evaluableRes.Rows).toHaveLength(2);
-        expect(evaluableRes.Rows.map((r) => r['recordid'])).toEqual(['ID|u-1', 'ID|l-1']);
+        expect(validMixedRes.Allowed).toBe(true);
+        expect(validMixedRes.Rows.map((r) => r['id'])).toEqual(['rc-user-1', 'rc-link-allowed']);
 
-        // Owner remains exempt even when rows omit EntityID/RecordID.
+        // Owner remains exempt even when rows omit ID (e.g. aggregates).
         const ownerRes = await EvaluateGraphRecordChangeQueryRows(
-            [{ R: 'ID|c-secret', FullRecordJSON: '{}' }],
-            hostileAliasSql,
+            [{ C: 42 }],
+            'SELECT COUNT(*) AS C FROM __mj.vwRecordChanges',
             ownerUser,
             prov,
         );
         expect(ownerRes.Allowed).toBe(true);
-        expect(ownerRes.Rows).toHaveLength(1);
+        expect(ownerRes.Rows).toEqual([{ C: 42 }]);
     });
 
     it('Finding 446: ChangedAt is projected by PreRunView on narrow Fields reads and missing/unparseable ChangedAt denies endpoint-less edge change rows', async () => {

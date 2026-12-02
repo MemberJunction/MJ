@@ -627,4 +627,43 @@ describe('GraphEvidenceRetractor', () => {
             logErrorSpy.mockRestore();
         }
     });
+
+    it('Finding 494: throws a clear error instead of calling Delete() when detaching a proposal source whose target entity metadata is unavailable', async () => {
+        const w = world();
+        const deleteSpy = vi.fn(async () => true);
+        const orphanSource = {
+            ID: 'src-orphan-1',
+            ProposalID: '88888888-8888-4888-8888-888888888888',
+            SourceGraphEdgeID: 'e-k1-c1',
+            Save: vi.fn(async () => true),
+            Delete: deleteSpy,
+            LatestResult: null,
+        };
+        const baseProvider = makeProvider(w);
+        const origEntityByName = baseProvider.EntityByName.bind(baseProvider);
+        const origRunView = baseProvider.RunView.bind(baseProvider);
+        const provider: IMetadataProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+            // Expose PROPOSAL_LEDGER_ENTITY so detach runs, while omitting MJ: Graph Edges metadata
+            EntityByName: (name: string) =>
+                name === PROPOSAL_LEDGER_ENTITY
+                    ? { ID: 'e0000000-0000-4000-8000-0000000000p1', Name: name }
+                    : origEntityByName(name),
+            RunView: async (params: RunViewParams, u: UserInfo) => {
+                if (params.EntityName === PROPOSAL_SOURCE_ENTITY) {
+                    return { Success: true, Results: [orphanSource], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return origRunView(params, u);
+            },
+            RunViews: async (list: RunViewParams[], u: UserInfo) =>
+                Promise.all(list.map((p) => (provider as unknown as { RunView: (pp: RunViewParams, uu: UserInfo) => Promise<unknown> }).RunView(p, u))),
+        });
+
+        await expect(new GraphEvidenceRetractor(provider, user).RetractChunks(['c1'])).rejects.toThrow(
+            /target entity metadata or source record ID is unavailable/,
+        );
+        expect(deleteSpy).not.toHaveBeenCalled();
+    });
 });

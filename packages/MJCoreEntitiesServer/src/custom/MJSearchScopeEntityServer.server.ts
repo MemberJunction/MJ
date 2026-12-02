@@ -215,11 +215,34 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
         }
 
         // Also guard scopes that already have governed rows created prior to the marker (Finding 432).
+        // Finding 473: fail closed whenever the governed-row count check cannot run or fails.
         if (this.IsSaved && this.ID) {
             const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-            if (provider && provider.ProviderType === 'Database' && provider.EntityByName(SEARCH_SCOPE_GRAPHS_ENTITY)) {
+            if (!provider || provider.ProviderType !== 'Database' || !provider.EntityByName(SEARCH_SCOPE_GRAPHS_ENTITY)) {
+                const msg =
+                    'Cannot verify governed MJ: Search Scope Graphs rows for this search scope; refusing legacy ScopeConfig.graphNames update.';
+                LogError(`MJSearchScopeEntityServer: ${msg} (scope '${this.ID}')`);
+                return new ValidationErrorInfo(
+                    'ScopeConfig',
+                    msg,
+                    this.ScopeConfig,
+                    ValidationErrorType.Failure,
+                );
+            }
+            try {
                 const systemUser =
                     (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? this.ContextCurrentUser;
+                if (!systemUser) {
+                    const msg =
+                        'Cannot resolve user context to verify governed MJ: Search Scope Graphs rows; refusing legacy ScopeConfig.graphNames update.';
+                    LogError(`MJSearchScopeEntityServer: ${msg} (scope '${this.ID}')`);
+                    return new ValidationErrorInfo(
+                        'ScopeConfig',
+                        msg,
+                        this.ScopeConfig,
+                        ValidationErrorType.Failure,
+                    );
+                }
                 const countRes = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
                     {
                         EntityName: SEARCH_SCOPE_GRAPHS_ENTITY,
@@ -229,7 +252,17 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
                     },
                     systemUser,
                 );
-                if (!countRes.Success || countRes.TotalRowCount > 0) {
+                if (!countRes.Success || typeof countRes.TotalRowCount !== 'number' || !Number.isFinite(countRes.TotalRowCount)) {
+                    const errDetail = countRes.ErrorMessage || 'invalid TotalRowCount';
+                    LogError(`MJSearchScopeEntityServer: governed-row count query failed for scope '${this.ID}'; failing closed: ${errDetail}`);
+                    return new ValidationErrorInfo(
+                        'ScopeConfig',
+                        'Cannot verify governed MJ: Search Scope Graphs rows for this search scope; refusing legacy ScopeConfig.graphNames update.',
+                        this.ScopeConfig,
+                        ValidationErrorType.Failure,
+                    );
+                }
+                if (countRes.TotalRowCount > 0) {
                     return new ValidationErrorInfo(
                         'ScopeConfig',
                         'Legacy ScopeConfig.graphNames cannot be set on a search scope that has governed MJ: Search Scope Graphs rows. Manage graph bindings through MJ: Search Scope Graphs instead.',
@@ -237,6 +270,15 @@ export class MJSearchScopeEntityServer extends MJSearchScopeEntity {
                         ValidationErrorType.Failure,
                     );
                 }
+            } catch (err: unknown) {
+                const errDetail = err instanceof Error ? err.message : String(err);
+                LogError(`MJSearchScopeEntityServer: governed-row count query threw for scope '${this.ID}'; failing closed: ${errDetail}`);
+                return new ValidationErrorInfo(
+                    'ScopeConfig',
+                    'Cannot verify governed MJ: Search Scope Graphs rows for this search scope; refusing legacy ScopeConfig.graphNames update.',
+                    this.ScopeConfig,
+                    ValidationErrorType.Failure,
+                );
             }
         }
         return null;

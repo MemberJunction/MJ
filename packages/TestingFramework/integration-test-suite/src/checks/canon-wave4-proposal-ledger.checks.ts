@@ -189,28 +189,36 @@ async function deleteProposalsAndRequestsForGraph(
         .map((p) => p.ApprovalRequestID)
         .filter((id): id is string => Boolean(id));
     // Proposal ledger rows and sources refuse entity Delete() (Finding 451); clean up throwaway
-    // fixture rows directly via the provider SQL channel during test teardown.
+    // fixture rows directly via the provider SQL channel during test teardown using configured schema (Finding 494).
     const sqlProvider = ctx.Provider as {
         PlatformKey?: string;
+        ConfigData?: { MJCoreSchemaName?: string };
         ExecuteSQL?: (sql: string, params?: unknown[], options?: unknown, contextUser?: unknown) => Promise<unknown>;
     };
     if (sqlProvider.ExecuteSQL && proposalIDs.length > 0) {
         const isPg = sqlProvider.PlatformKey === 'postgresql';
+        const schemaName = (sqlProvider.ConfigData?.MJCoreSchemaName || '__mj').replace(/[^a-zA-Z0-9_]/g, '');
         const idList = proposalIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
         const q = (ident: string): string => (isPg ? `"${ident}"` : `[${ident}]`);
-        const tbl = (name: string): string => (isPg ? `__mj."${name}"` : `[__mj].[${name}]`);
-        await sqlProvider.ExecuteSQL(
-            `DELETE FROM ${tbl('AIAgentLearningCycleProposalSource')} WHERE ${q('ProposalID')} IN (${idList})`,
-            undefined,
-            undefined,
-            ctx.User,
-        );
-        await sqlProvider.ExecuteSQL(
-            `DELETE FROM ${tbl('AIAgentLearningCycleProposal')} WHERE ${q('ID')} IN (${idList})`,
-            undefined,
-            undefined,
-            ctx.User,
-        );
+        const tbl = (name: string): string => `${q(schemaName)}.${q(name)}`;
+        try {
+            await sqlProvider.ExecuteSQL(
+                `DELETE FROM ${tbl('AIAgentLearningCycleProposalSource')} WHERE ${q('ProposalID')} IN (${idList})`,
+                undefined,
+                undefined,
+                ctx.User,
+            );
+            await sqlProvider.ExecuteSQL(
+                `DELETE FROM ${tbl('AIAgentLearningCycleProposal')} WHERE ${q('ID')} IN (${idList})`,
+                undefined,
+                undefined,
+                ctx.User,
+            );
+        } catch (err: unknown) {
+            throw new Error(
+                `[canon-wave4-proposal-ledger] fixture proposal cleanup SQL failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
     }
     for (const reqID of requestIDs) {
         const req = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', ctx.User);
@@ -613,6 +621,10 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const stewardUser = await createRestrictedUser(ctx, lookups.DeveloperRoleID, 'Developer', 'W4L2 Steward', suffix, created);
                 await grantGraphPermission(ctx, graph.ID, stewardUser.ID, 'Approve', created);
 
+                // Finding 477: non-Owner user WITHOUT Approve (UI role — NOT Developer which holds global Graph: Approve Edges — plus Read only on graph) must be refused when attempting to settle
+                const readerOnlyUser = await createRestrictedUser(ctx, lookups.UIRoleID, 'UI', 'W4L2 ReaderOnly', suffix, created);
+                await grantGraphPermission(ctx, graph.ID, readerOnlyUser.ID, 'Read', created);
+
                 const source = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
                 source.NewRecord();
                 source.Name = `W4L2 Source ${suffix}`;
@@ -714,6 +726,13 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const selfSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => selfReq.Save());
                 AssertEqual(selfSaved, false, 'Finding 416: proposer must NEVER be allowed to settle their own proposal');
 
+                // Finding 477: non-Owner without Approve (Read only) attempting to approve must be refused
+                const noApproveReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', readerOnlyUser);
+                Assert(await noApproveReq.InnerLoad(CompositeKey.FromID(approveProp.ApprovalRequestID!)), 'Approve request must load for reader-only user');
+                noApproveReq.Status = 'Approved';
+                const noApproveSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => noApproveReq.Save());
+                AssertEqual(noApproveSaved, false, 'Finding 477: non-Owner without Approve on the graph must be refused when settling a proposal');
+
                 // Snapshot agent runs & AgentWake routines before steward settlement
                 const runsBefore = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Runs', Fields: ['ID'], ExtraFilter: `[AgentID] = '${CANON_REVIEWER_AGENT_ID}'`, ResultType: 'simple', BypassCache: true },
@@ -772,6 +791,15 @@ export const CanonWave4ProposalLedgerChecks: NamedCheck[] = [
                 const [reloadedApproveProp] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
                 AssertEqual(reloadedApproveProp.Status, 'Applied', 'Proposal status must transition to Applied');
                 Assert(reloadedApproveProp.AppliedAt != null, 'Proposal AppliedAt must be stamped');
+
+                // Findings 477 & 480: attempting a second settlement on the already-Applied proposal/request must be refused!
+                const secondSettleReq = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', stewardUser);
+                Assert(await secondSettleReq.InnerLoad(CompositeKey.FromID(approveProp.ApprovalRequestID!)), 'Already-approved request must load for double-settle check');
+                secondSettleReq.Status = 'Rejected';
+                const secondSettleSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => secondSettleReq.Save());
+                AssertEqual(secondSettleSaved, false, 'Findings 477 & 480: second settlement of an already-Applied proposal request must be refused');
+                const [propAfterSecondSettle] = await FindProposalsForGraphConcept(approveConceptID, ctx.User, ctx.Provider);
+                AssertEqual(propAfterSecondSettle.Status, 'Applied', 'Proposal must remain Applied after refused second settlement');
 
                 // Verify ZERO agent runs or wake routines were spawned
                 const runsAfter = await rv.RunView<{ ID: string }>(

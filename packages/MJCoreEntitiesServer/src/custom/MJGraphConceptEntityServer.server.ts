@@ -37,6 +37,11 @@ import {
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
 import { EnforceGraphConceptDirectLoadVisibility, EnsureGraphConceptReadHookRegistered, IsRedactedConceptEntity, MarkConceptEntityRedacted, REDACTED_CONCEPT_WRITE_DENIED_MESSAGE } from './GraphConceptReadSecurityHook';
 import { RecordInitialProvenanceConceptCreation } from './graphInitialProvenanceCheck';
+import {
+    IsConstraintConceptTypeName,
+    ResolveConceptTypeNameForConstraintScan,
+    ScanAndNotifyConflictingInstancesForConstraint,
+} from './AgentConstraintConflictService';
 import { CheckGraphApproveAuthorization, CheckGraphUseAuthorization } from './graphPermissionGuard';
 import { ApproveEdgesDenialReason } from './MJGraphEdgeEntityServer.server';
 
@@ -623,6 +628,15 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
             this.Status !== 'Deprecated' &&
             this.hasVectorSyncRelevantChanges();
         const wasNewRecord = !this.IsSaved;
+        const shouldScanD62ConceptConstraint =
+            !options?.ReplayOnly &&
+            this.Status === 'Approved' &&
+            (wasNewRecord ||
+                this.previousStatus() !== 'Approved' ||
+                this.GetFieldByName('Name')?.Dirty === true ||
+                this.GetFieldByName('Description')?.Dirty === true ||
+                this.GetFieldByName('Specification')?.Dirty === true ||
+                this.GetFieldByName('ConceptTypeID')?.Dirty === true);
         const saved = await super.Save(options);
         if (saved) {
             this._serverStampedApproval = null;
@@ -633,6 +647,27 @@ export class MJGraphConceptEntityServer extends MJGraphConceptEntity {
                 await this.invokeVectorDeleteHook(this.ID, this.GraphID);
             } else if (shouldSyncVector) {
                 await this.invokeVectorSyncHook();
+            }
+            if (shouldScanD62ConceptConstraint && IsGraphDataProvider(this.ProviderToUse)) {
+                const typeName = await ResolveConceptTypeNameForConstraintScan(
+                    this.ConceptTypeID,
+                    this.ContextCurrentUser,
+                    this.ProviderToUse,
+                );
+                if (IsConstraintConceptTypeName(typeName)) {
+                    const text = [this.Specification?.trim(), this.Description?.trim()].filter(Boolean).join(' ') || this.Name;
+                    await ScanAndNotifyConflictingInstancesForConstraint(
+                        {
+                            Kind: 'GraphConcept',
+                            ID: this.ID,
+                            Title: this.Name,
+                            Text: text,
+                            GraphID: this.GraphID,
+                        },
+                        this.ContextCurrentUser,
+                        this.ProviderToUse,
+                    );
+                }
             }
         }
         return saved;

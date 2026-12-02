@@ -28,7 +28,6 @@
  */
 
 import {
-    BaseEntity,
     CompositeKey,
     EntityPermissionType,
     IMetadataProvider,
@@ -251,9 +250,9 @@ export class GraphEvidenceRetractor {
 
     /**
      * Detaches a `ProposalSource` row from a deleted `GraphConcept` or `GraphEdge` by converting
-     * the hard FK to its polymorphic soft reference (`SourceEntityID` + `SourceRecordID`) when
-     * metadata is available (preserving audit history and satisfying `CK_ProposalSource_OneTarget`),
-     * falling back to `Delete()` only if entity metadata is unavailable.
+     * the hard FK to its polymorphic soft reference (`SourceEntityID` + `SourceRecordID`), preserving
+     * audit history and satisfying `CK_ProposalSource_OneTarget` (Finding 494: throws a clear error
+     * when entity metadata is unavailable instead of attempting an unconditionally refused `Delete()`).
      */
     private async detachProposalSourceRow(
         src: MJAIAgentLearningCycleProposalSourceEntity,
@@ -262,35 +261,39 @@ export class GraphEvidenceRetractor {
         contextLabel: string,
     ): Promise<void> {
         const recordID = kind === 'Concept' ? src.SourceGraphConceptID : src.SourceGraphEdgeID;
-        if (targetEntityID && recordID && typeof src.Save === 'function') {
-            await ServerOperationScopeManager.Instance.RunWithAuthority(
-                {
-                    operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
-                    source: 'ServerEngine',
-                    allowedEntities: [PROPOSAL_SOURCE_ENTITY],
-                    userId: this.contextUser.ID,
-                    targetRecordId: src.ProposalID,
-                },
-                async () => {
-                    if (kind === 'Concept') {
-                        src.SourceGraphConceptID = null;
-                    } else {
-                        src.SourceGraphEdgeID = null;
-                    }
-                    src.SourceEntityID = targetEntityID;
-                    src.SourceRecordID = recordID;
-                    if (!(await src.Save())) {
-                        throw new Error(
-                            `GraphEvidenceRetractor: failed detaching proposal source for ${contextLabel}: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                        );
-                    }
-                },
-            );
-        } else if (typeof (src as BaseEntity).Delete === 'function' && !(await (src as BaseEntity).Delete())) {
+        if (!targetEntityID || !recordID || typeof src.Save !== 'function') {
             throw new Error(
-                `GraphEvidenceRetractor: failed deleting proposal source for ${contextLabel}: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                `GraphEvidenceRetractor: cannot detach proposal source '${src.ID}' for ${contextLabel}: target entity metadata or source record ID is unavailable.`,
             );
         }
+        if (!src.ProposalID || src.ProposalID.trim().length === 0) {
+            throw new Error(
+                `GraphEvidenceRetractor: cannot detach proposal source '${src.ID}' for ${contextLabel}: ProposalID is missing.`,
+            );
+        }
+        await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_SOURCE_ENTITY],
+                userId: this.contextUser.ID,
+                targetRecordId: src.ProposalID,
+            },
+            async () => {
+                if (kind === 'Concept') {
+                    src.SourceGraphConceptID = null;
+                } else {
+                    src.SourceGraphEdgeID = null;
+                }
+                src.SourceEntityID = targetEntityID;
+                src.SourceRecordID = recordID;
+                if (!(await src.Save())) {
+                    throw new Error(
+                        `GraphEvidenceRetractor: failed detaching proposal source for ${contextLabel}: ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    );
+                }
+            },
+        );
     }
 
     /**

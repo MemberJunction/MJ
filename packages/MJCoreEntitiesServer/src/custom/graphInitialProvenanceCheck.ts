@@ -47,6 +47,8 @@ const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
 const GLOBAL_KEY_INITIAL_PROV_TOKENS = '___MJ_INITIAL_PROVENANCE_CONCEPT_TOKENS___';
 /** Global store key registering the token expiry callback for decoupled callers (Finding 462). */
 export const GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
+/** Global store key registering the first-edge-saved callback for decoupled callers (Finding 493). */
+export const GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
 const TOKEN_TTL_MS = 5 * 60 * 1000; // 5-minute TTL bounds in-flight concept-to-edge creation windows
 const MAX_TOKEN_ENTRIES = 10_000; // FIFO upper bound preventing unbounded memory growth if frames fail before cleanup
 
@@ -54,11 +56,13 @@ interface RecordedConceptToken {
     readonly Token: string;
     readonly UserId: string;
     readonly RecordedAt: number;
+    /** Set when `CheckInitialPipelineProvenanceSource` observes 0 pre-existing `SourcedFrom` edges in DB. */
+    ZeroPreexistingChecked: boolean;
     /**
-     * Becomes `true` after the first `SourcedFrom` edge check for this `(conceptID, Token)`
-     * verifies the brand-new concept had 0 pre-existing `SourcedFrom` edges in DB, allowing
-     * additional `SourcedFrom` edges for the same concept under the SAME `operationToken`
-     * (multi-chunk ingestion, Finding 453).
+     * Becomes `true` ONLY after the first `SourcedFrom` edge for this `(conceptID, Token)` actually
+     * saves via {@link MarkInitialProvenanceFirstEdgeSaved} (Finding 493), allowing additional
+     * `SourcedFrom` edges for the same concept under the SAME `operationToken` (multi-chunk ingestion,
+     * Finding 453). Never set prematurely during `ValidateAsync`.
      */
     HadZeroPreexistingSourcesVerified: boolean;
 }
@@ -122,8 +126,50 @@ export function RecordInitialProvenanceConceptCreation(
         Token: token,
         UserId: NormalizeUUID(user.ID),
         RecordedAt: now,
+        ZeroPreexistingChecked: false,
         HadZeroPreexistingSourcesVerified: false,
     });
+}
+
+/**
+ * Marks that the first `SourcedFrom` edge for `conceptID` actually saved/persisted under the active
+ * {@link GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION} frame (Finding 493). Must be called ONLY after
+ * `edgeEntity.Save()` returns `true` — never during `ValidateAsync` — so subsequent multi-chunk
+ * `SourcedFrom` edges under the same `operationToken` succeed without letting a failed/aborted
+ * validation prematurely flip the flag.
+ */
+export function MarkInitialProvenanceFirstEdgeSaved(
+    conceptID: string | null | undefined,
+    user: UserInfo | undefined,
+): void {
+    if (!conceptID || !conceptID.trim() || !user?.ID || !user.ID.trim()) {
+        return;
+    }
+    const frame =
+        ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+            [GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION],
+            GRAPH_EDGES_ENTITY,
+            user,
+        ) ??
+        ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+            [GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION],
+            GRAPH_CONCEPTS_ENTITY,
+            user,
+        );
+    const activeToken = frame?.operationToken?.trim();
+    if (!activeToken) {
+        return;
+    }
+    const recorded = getConceptTokenMap().get(NormalizeUUID(conceptID));
+    if (
+        recorded &&
+        recorded.Token === activeToken &&
+        UUIDsEqual(recorded.UserId, user.ID) &&
+        Date.now() - recorded.RecordedAt <= TOKEN_TTL_MS &&
+        recorded.ZeroPreexistingChecked
+    ) {
+        recorded.HadZeroPreexistingSourcesVerified = true;
+    }
 }
 
 /**
@@ -148,12 +194,13 @@ export function ClearInitialProvenanceConceptTokens(): void {
     getConceptTokenMap().clear();
 }
 
-// Register decoupled expiry callback on the global object store so @memberjunction/content-pipeline
-// can expire operation tokens at run/transaction end without a direct dependency on core-entities-server.
-(function registerGlobalExpiryHook(): void {
+// Register decoupled hooks on the global object store so @memberjunction/content-pipeline
+// can mark first-edge save and expire operation tokens without a direct dependency on core-entities-server.
+(function registerGlobalProvenanceHooks(): void {
     const store = GetGlobalObjectStore();
     if (store) {
         store[GLOBAL_KEY_INITIAL_PROV_EXPIRE_FN] = ExpireInitialProvenanceOperationToken;
+        store[GLOBAL_KEY_INITIAL_PROV_MARK_SAVED_FN] = MarkInitialProvenanceFirstEdgeSaved;
     }
 })();
 
@@ -262,9 +309,10 @@ export async function CheckInitialPipelineProvenanceSource(
         return [refusal(recordID, `Endpoint record "${recordID}" in entity "${GRAPH_CONCEPTS_ENTITY}" is not a newly proposed Inferred concept in this graph.`)];
     }
 
-    // Finding 453: verify 0 pre-existing SourcedFrom edges on the first edge under this operationToken;
-    // subsequent SourcedFrom edges for the same brand-new concept under the SAME operationToken
-    // (multi-chunk ingestion) succeed without being blocked by the edges this token just attached.
+    // Findings 453 & 493: verify 0 pre-existing SourcedFrom edges until the first edge has actually
+    // persisted (marked via MarkInitialProvenanceFirstEdgeSaved after edgeEntity.Save() returns true).
+    // Never flip HadZeroPreexistingSourcesVerified during ValidateAsync so a failed or aborted first
+    // edge can never bypass the 0-preexisting-sources check on later attempts.
     if (!recorded.HadZeroPreexistingSourcesVerified) {
         const existingSourcesRes = await rv.RunView<{ ID: string }>(
             {
@@ -282,7 +330,7 @@ export async function CheckInitialPipelineProvenanceSource(
         if (!existingSourcesRes.Success || existingSourcesRes.TotalRowCount > 0) {
             return [refusal(recordID, `Endpoint record "${recordID}" in entity "${GRAPH_CONCEPTS_ENTITY}" does not exist or is not readable by the caller.`)];
         }
-        recorded.HadZeroPreexistingSourcesVerified = true;
+        recorded.ZeroPreexistingChecked = true;
     }
 
     return [];

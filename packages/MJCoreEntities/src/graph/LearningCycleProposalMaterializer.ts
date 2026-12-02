@@ -30,7 +30,7 @@ import {
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentNoteEntity,
@@ -120,8 +120,26 @@ interface ParsedEdgePayload {
 
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
+const GLOBAL_KEY_INFLIGHT_SETTLEMENTS = '___MJ_CANON_INFLIGHT_PROPOSAL_SETTLEMENTS___';
+
+function getInFlightSettlements(): Set<string> {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        const existing = store[GLOBAL_KEY_INFLIGHT_SETTLEMENTS];
+        if (existing instanceof Set) {
+            return existing as Set<string>;
+        }
+        const created = new Set<string>();
+        store[GLOBAL_KEY_INFLIGHT_SETTLEMENTS] = created;
+        return created;
+    }
+    return new Set<string>();
+}
+
 function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
-    return 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+    return 'SupportsEntityTransactions' in provider &&
+        (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in provider
         ? (provider as TransactableProvider)
         : undefined;
 }
@@ -346,10 +364,49 @@ interface LedgerSettlementPatch {
 }
 
 /**
+ * Finding 480: reloads the proposal row directly from DB (`BypassCache: true`) inside the active
+ * settlement transaction BEFORE applying any concept/edge/note/skill mutation and refuses whenever
+ * the stored status is not `'Awaiting Approval'`. Never skips reload when system user is absent.
+ */
+async function assertStoredProposalAwaitingApprovalInTx(
+    proposalID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+    const res = await RunView.FromMetadataProvider(provider).RunView<
+        Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'Status'>
+    >(
+        {
+            EntityName: PROPOSAL_LEDGER_ENTITY,
+            Fields: ['ID', 'Status'],
+            ExtraFilter: `[ID] = '${EscapeSQLString(proposalID)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        readUser,
+    );
+    if (!res.Success) {
+        throw new Error(`Failed verifying stored status for proposal '${proposalID}' during settlement: ${res.ErrorMessage ?? 'unknown error'}`);
+    }
+    const stored = res.Results?.[0];
+    if (!stored) {
+        throw new Error(`Proposal '${proposalID}' could not be reloaded from storage during settlement.`);
+    }
+    if (stored.Status !== 'Awaiting Approval') {
+        throw new Error(
+            `Proposal '${proposalID}' has status '${stored.Status}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
+        );
+    }
+}
+
+/**
  * Persists the terminal ledger update inside the narrow, proposal-scoped
  * {@link GRAPH_PROPOSAL_SETTLEMENT_OPERATION} server authority frame using the MJ system user when
- * available so a plain UI-role steward holding per-graph `Approve` succeeds without broader Update
- * grants on `MJ: AI Agent Learning Cycle Proposals` (Findings 415 & 421).
+ * available (falling back to `contextUser`, NEVER skipping reload per Finding 480) so a plain
+ * UI-role steward holding per-graph `Approve` succeeds without broader Update grants on
+ * `MJ: AI Agent Learning Cycle Proposals` (Findings 415, 421 & 480).
  */
 async function persistLedgerSettlement(
     proposal: MJAIAgentLearningCycleProposalEntity,
@@ -357,7 +414,7 @@ async function persistLedgerSettlement(
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
-    const systemUser = await resolveSystemUser(provider);
+    const reloadUser = (await resolveSystemUser(provider)) ?? contextUser;
     await ServerOperationScopeManager.Instance.RunWithAuthority(
         {
             operationKey: GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
@@ -367,13 +424,14 @@ async function persistLedgerSettlement(
             targetRecordId: proposal.ID,
         },
         async () => {
-            let target = proposal;
-            if (systemUser) {
-                const loaded = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, systemUser);
-                if (!(await loaded.InnerLoad(CompositeKey.FromID(proposal.ID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
-                    throw new Error(`Proposal '${proposal.ID}' could not be reloaded for settlement update.`);
-                }
-                target = loaded;
+            const target = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, reloadUser);
+            if (!(await target.InnerLoad(CompositeKey.FromID(proposal.ID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+                throw new Error(`Proposal '${proposal.ID}' could not be reloaded for settlement update.`);
+            }
+            if (target.Status !== 'Awaiting Approval') {
+                throw new Error(
+                    `Proposal '${proposal.ID}' has status '${target.Status}' and cannot be settled (only proposals in 'Awaiting Approval' status may be settled).`,
+                );
             }
 
             target.Status = patch.Status;
@@ -396,13 +454,11 @@ async function persistLedgerSettlement(
                 );
             }
 
-            if (target !== proposal) {
-                proposal.Status = target.Status;
-                proposal.AppliedAt = target.AppliedAt;
-                proposal.HumanOverruleReason = target.HumanOverruleReason;
-                proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
-                proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
-            }
+            proposal.Status = target.Status;
+            proposal.AppliedAt = target.AppliedAt;
+            proposal.HumanOverruleReason = target.HumanOverruleReason;
+            proposal.AppliedGraphConceptID = target.AppliedGraphConceptID;
+            proposal.AppliedGraphEdgeID = target.AppliedGraphEdgeID;
         },
     );
 }
@@ -481,12 +537,27 @@ export async function SettleCanonProposal(
     // Findings 416 (A34) & 463: derive target graph / authorization strictly on the server before mutating.
     await authorizeProposalSettlement(proposal, rawPayload, contextUser, provider);
 
-    return RunInEntityTransaction(txProvider, async () => {
-        if (decision === 'Rejected') {
-            return settleRejected(proposal, contextUser, provider, options);
-        }
-        return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
-    });
+    // Finding 480: refuse concurrent/re-entrant settlement of the same proposal ID in-process AND
+    // reload fresh stored status inside the transaction before applying any target mutation.
+    const inFlight = getInFlightSettlements();
+    const proposalKey = NormalizeUUID(proposal.ID);
+    if (inFlight.has(proposalKey)) {
+        throw new Error(
+            `Proposal '${proposal.ID}' is already being settled concurrently and cannot be settled twice.`,
+        );
+    }
+    inFlight.add(proposalKey);
+    try {
+        return await RunInEntityTransaction(txProvider, async () => {
+            await assertStoredProposalAwaitingApprovalInTx(proposal.ID, contextUser, provider);
+            if (decision === 'Rejected') {
+                return settleRejected(proposal, contextUser, provider, options);
+            }
+            return settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
+        });
+    } finally {
+        inFlight.delete(proposalKey);
+    }
 }
 
 async function settleRejected(

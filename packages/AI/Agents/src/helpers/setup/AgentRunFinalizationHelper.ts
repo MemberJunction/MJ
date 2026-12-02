@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
+import { AttachCanonContextBudgetStatsToRunData } from '../../canon/CanonContextConfig';
 import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
@@ -59,6 +60,9 @@ export class AgentRunFinalizationHelper {
 
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
             }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -118,6 +122,9 @@ export class AgentRunFinalizationHelper {
 
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
             }
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =
                 ctx.Hooks.PrepareRunForFinalSave(ctx.AgentRun);
@@ -222,6 +229,9 @@ export class AgentRunFinalizationHelper {
             ctx.AgentRun.FinalPayload = finalPayloadJson;
             if (ctx.TaintedSources.length > 0) {
                 ctx.AgentRun.Data = AttachTaintProvenanceToRunData(ctx.AgentRun.Data, ctx.TaintedSources);
+            }
+            if (ctx.CanonContext?.BudgetStats) {
+                ctx.AgentRun.Data = AttachCanonContextBudgetStatsToRunData(ctx.AgentRun.Data, ctx.CanonContext.BudgetStats);
             }
 
             const { Scope: scope, ReconciledBeforeSave: reconciledBeforeSave } =

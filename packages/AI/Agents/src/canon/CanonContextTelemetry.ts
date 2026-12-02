@@ -10,6 +10,7 @@
  */
 
 import {
+    LogError,
     LogWarning,
     Metadata,
     WellKnownUserSource,
@@ -274,6 +275,12 @@ export interface EmitGapAlertsParams {
     readonly UnknownTerms: readonly string[];
     readonly AmbiguousTerms: readonly CanonAmbiguousTerm[];
     readonly TargetGraph: MJGraphEntity | null;
+    /**
+     * Optional per-term target graph overrides (keyed by lowercased trimmed term), used so
+     * withheld-hit gap alerts record against the withheld concept's owning graph (Finding 495)
+     * rather than defaulting to `TargetGraph`.
+     */
+    readonly UnknownTermTargets?: ReadonlyMap<string, { readonly GraphID: string; readonly GraphName: string }>;
     readonly ContextUser: UserInfo;
     readonly Provider?: IMetadataProvider;
 }
@@ -310,17 +317,20 @@ export async function EmitCanonGapAlerts(params: EmitGapAlertsParams): Promise<s
         seenUnknown.add(key);
 
         const cappedTerm = term.slice(0, MAX_AUDIT_TERM_LENGTH);
+        const termTarget = params.UnknownTermTargets?.get(key);
+        const rowGraphId = termTarget?.GraphID ?? graphId;
+        const rowGraphName = termTarget?.GraphName ?? graphName;
         const id = await saveAuditLogRow(provider, writer, {
             UserID: params.ContextUser.ID,
             AuditLogTypeID: noMatchType.ID,
-            EntityID: graphId ? graphsEntityId : null,
-            RecordID: graphId,
-            Description: `Canon gap alert (NO_MATCH) in '${graphName}' for term "${cappedTerm}"`.slice(
+            EntityID: rowGraphId ? graphsEntityId : null,
+            RecordID: rowGraphId,
+            Description: `Canon gap alert (NO_MATCH) in '${rowGraphName}' for term "${cappedTerm}"`.slice(
                 0,
                 MAX_AUDIT_DESCRIPTION_LENGTH,
             ),
             Details: JSON.stringify({
-                graphName,
+                graphName: rowGraphName,
                 question: cappedTerm,
                 term: cappedTerm,
                 resolution: 'NO_MATCH',
@@ -468,7 +478,10 @@ async function resolveTelemetryWriter(provider: IMetadataProvider, fallback: Use
     try {
         const sys = await WellKnownUserSource.Instance.GetSystemUser(provider);
         return sys ?? fallback;
-    } catch {
+    } catch (err: unknown) {
+        LogError(
+            `CanonContextTelemetry: failed resolving system user for telemetry write, falling back to caller: ${err instanceof Error ? err.message : String(err)}`,
+        );
         return fallback;
     }
 }

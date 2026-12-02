@@ -332,7 +332,10 @@ function makeInMemoryProvider(opts?: {
             if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
                 ledgerRunViewCount++;
                 let rows = Array.from(proposals.values());
-                if (filter.includes('[ClaimHash]')) {
+                if (filter.includes('[ID] =')) {
+                    const m = /\[ID\] = '([^']+)'/.exec(filter);
+                    rows = rows.filter((p) => p.ID === m?.[1]);
+                } else if (filter.includes('[ClaimHash]')) {
                     const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
                     rows = rows.filter((p) => p.ClaimHash === m?.[1]);
                     if (filter.includes("[Status] = 'Rejected'")) {
@@ -1338,5 +1341,105 @@ describe('LearningCycleProposalMaterializer', () => {
         const skillSettled = await asHuman(() => SettleCanonProposal(skillProp.Proposal, 'Approved', OWNER_STEWARD, env.provider));
         expect(skillSettled.Settled).toBe(true);
         expect(env.skills.get(SKILL_ID)!.IsCanonical).toBe(true);
+    });
+
+    it('Finding 478: RecordCanonProposal always stamps PrimaryScopeEntityID/PrimaryScopeRecordID from graph/concept even when omitted or passed null', async () => {
+        const env = makeInMemoryProvider();
+        env.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Scoped Term', Status: 'Proposed', Description: 'Desc' });
+        const recorded = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                Title: 'Scoped Term Proposal',
+                Claim: 'Claim with derived graph scope',
+                Rationale: 'Test',
+                ProblemKey: 'canon:derived-graph-scope',
+                PrimaryScopeEntityID: null,
+                PrimaryScopeRecordID: null,
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const saved = env.proposals.get(recorded.ProposalID)!;
+        expect(saved.PrimaryScopeEntityID).toBe(GRAPHS_ENTITY_ID);
+        expect(saved.PrimaryScopeRecordID).toBe(GRAPH_ID);
+    });
+
+    it('Finding 480: settling the same proposal twice (sequentially with stale handles AND concurrently) applies exactly ONCE and refuses the second', async () => {
+        // 1. Sequential double-settlement using two stale in-memory proposal handles (both Status='Awaiting Approval')
+        const seqEnv = makeInMemoryProvider();
+        seqEnv.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Double Settle Seq', Status: 'Proposed', Description: 'Desc' });
+        const seqProp = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Double Settle Sequential',
+                Claim: 'Sequential double settle claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:double-settle-seq',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            seqEnv.provider,
+        );
+        const staleHandle1 = await seqEnv.provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, APPROVE_STEWARD);
+        expect(await staleHandle1.InnerLoad(CompositeKey.FromID(seqProp.ProposalID))).toBe(true);
+        const staleHandle2 = await seqEnv.provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, APPROVE_STEWARD);
+        expect(await staleHandle2.InnerLoad(CompositeKey.FromID(seqProp.ProposalID))).toBe(true);
+        expect(staleHandle1.Status).toBe('Awaiting Approval');
+        expect(staleHandle2.Status).toBe('Awaiting Approval');
+
+        const firstRes = await asHuman(() => SettleCanonProposal(staleHandle1, 'Approved', APPROVE_STEWARD, seqEnv.provider));
+        expect(firstRes.Settled).toBe(true);
+        expect(seqEnv.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
+        expect(seqEnv.proposals.get(seqProp.ProposalID)!.Status).toBe('Applied');
+
+        // Second settlement using stale handle 2 (still holding Status='Awaiting Approval' in memory) MUST be refused
+        // via fresh DB reload inside RunInEntityTransaction BEFORE mutating the concept!
+        await expect(
+            asHuman(() => SettleCanonProposal(staleHandle2, 'Rejected', APPROVE_STEWARD, seqEnv.provider)),
+        ).rejects.toThrow(/only proposals in 'Awaiting Approval' status may be settled/);
+        expect(seqEnv.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
+        expect(seqEnv.proposals.get(seqProp.ProposalID)!.Status).toBe('Applied');
+
+        // 2. Concurrent/re-entrant double-settlement via Promise.allSettled -> EXACTLY ONE succeeds, ONE is refused
+        const concEnv = makeInMemoryProvider();
+        concEnv.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Double Settle Conc', Status: 'Proposed', Description: 'Desc' });
+        const concProp = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Double Settle Concurrent',
+                Claim: 'Concurrent double settle claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:double-settle-conc',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            concEnv.provider,
+        );
+        const hA = await concEnv.provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, APPROVE_STEWARD);
+        await hA.InnerLoad(CompositeKey.FromID(concProp.ProposalID));
+        const hB = await concEnv.provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, APPROVE_STEWARD);
+        await hB.InnerLoad(CompositeKey.FromID(concProp.ProposalID));
+
+        const outcomes = await asHuman(() =>
+            Promise.allSettled([
+                SettleCanonProposal(hA, 'Approved', APPROVE_STEWARD, concEnv.provider),
+                SettleCanonProposal(hB, 'Rejected', APPROVE_STEWARD, concEnv.provider),
+            ]),
+        );
+        const fulfilled = outcomes.filter((o) => o.status === 'fulfilled');
+        const rejected = outcomes.filter((o) => o.status === 'rejected');
+        expect(fulfilled).toHaveLength(1);
+        expect(rejected).toHaveLength(1);
+        expect(concEnv.proposals.get(concProp.ProposalID)!.Status).toBe('Applied');
+        expect(concEnv.concepts.get(CONCEPT_ID)!.Status).toBe('Approved');
     });
 });

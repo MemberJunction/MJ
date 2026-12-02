@@ -374,4 +374,67 @@ describe('MJSearchScopeGraphEntityServer & Read Security Hook (Findings 404, 406
             superSsgDeleteSpy.mockRestore();
         }
     });
+
+    it('Finding 473: MJSearchScopeEntityServer fails closed when governed-row count query fails, throws, or cannot run', async () => {
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const actor = makeUser('44444444-4444-4000-8000-000000000473');
+        const baseProvider = makeProvider([], 0);
+        const scopeMeta = baseProvider.EntityByName('MJ: Search Scopes')!;
+
+        try {
+            // 1. Count query returns Success: false -> MUST refuse both ValidateAsync and Save
+            const failingRunViewProvider = Object.assign({}, baseProvider, {
+                RunView: async (): Promise<RunViewResult> => ({
+                    Success: false,
+                    Results: [],
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 0,
+                    ErrorMessage: 'simulated timeout',
+                    UserViewRunID: '',
+                }),
+            }) as unknown as IMetadataProvider;
+            const s1 = new MJSearchScopeEntityServer(scopeMeta, failingRunViewProvider);
+            s1.ContextCurrentUser = actor;
+            await s1.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: null });
+            s1.ScopeConfig = JSON.stringify({ graphNames: ['Legacy Graph'] });
+            expect((await s1.ValidateAsync()).Success).toBe(false);
+            expect(await s1.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // 2. Count query throws -> MUST refuse (fail closed) instead of skipping or bubbling unhandled
+            const throwingProvider = Object.assign({}, baseProvider, {
+                RunView: async (): Promise<RunViewResult> => {
+                    throw new Error('connection dropped');
+                },
+            }) as unknown as IMetadataProvider;
+            const s2 = new MJSearchScopeEntityServer(scopeMeta, throwingProvider);
+            s2.ContextCurrentUser = actor;
+            await s2.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: null });
+            s2.ScopeConfig = JSON.stringify({ graphNames: ['Legacy Graph'] });
+            expect((await s2.ValidateAsync()).Success).toBe(false);
+            expect(await s2.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // 3. Provider missing MJ: Search Scope Graphs metadata (count query cannot run) -> MUST refuse (fail closed!)
+            const noSsgProvider = Object.assign({}, baseProvider, {
+                EntityByName: (name: string) =>
+                    name.trim().toLowerCase() === 'mj: search scope graphs' ? undefined : baseProvider.EntityByName(name),
+            }) as unknown as IMetadataProvider;
+            const s3 = new MJSearchScopeEntityServer(scopeMeta, noSsgProvider);
+            s3.ContextCurrentUser = actor;
+            await s3.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: null });
+            s3.ScopeConfig = JSON.stringify({ graphNames: ['Legacy Graph'] });
+            expect((await s3.ValidateAsync()).Success).toBe(false);
+            expect(await s3.Save({ SkipAsyncValidation: true })).toBe(false);
+
+            // 4. Genuine legacy scope with 0 governed rows and healthy count query -> ALLOWED
+            const s4 = new MJSearchScopeEntityServer(scopeMeta, baseProvider);
+            s4.ContextCurrentUser = actor;
+            await s4.LoadFromData({ ID: SCOPE_MANAGED, Name: 'Legacy Scope', ScopeConfig: null });
+            s4.ScopeConfig = JSON.stringify({ graphNames: ['Legacy Graph'] });
+            expect((await s4.ValidateAsync()).Success).toBe(true);
+            expect(errSpy).toHaveBeenCalled();
+        } finally {
+            errSpy.mockRestore();
+        }
+    });
 });

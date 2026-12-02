@@ -12,6 +12,8 @@ export * from './DomainClustering';
 export * from './DomainProposalWriter';
 export * from './CanonProposalLedger';
 export * from './LearningCycleProposalMaterializer';
+export * from './AgentConstraintConflictDetector';
+export * from './AgentConstraintConflictRequests';
 export * from './GraphAccessPolicy';
 export * from './RecordRelations';
 export * from './policies/AIAccessHelpers';

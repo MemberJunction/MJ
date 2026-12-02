@@ -24,6 +24,45 @@ export const REDACTED_RECORD_CHANGE_ALLOWED_FIELDS = new Set<string>([
     '__mj_updatedat',
 ]);
 
+/**
+ * Explicit allow-list of canonical `MJ: Record Changes` columns whose values are copied from the
+ * hook-filtered `RunView` re-read when sanitizing a saved-query row whose re-read `EntityID`
+ * belongs to a graph-scoped entity (Finding 469 / A39). Every other projected column (such as
+ * `JSON_VALUE(FullRecordJSON, '$.Parent') AS P`, aliased payload extracts, `Comments`, or
+ * `ErrorLog`) is forced to `null`.
+ */
+export const GRAPH_RECORD_CHANGE_QUERY_ALLOWED_FIELDS = new Set<string>([
+    ...REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
+    'entity',
+    'user',
+    'fullrecordjson',
+    'changesjson',
+    'changesdescription',
+]);
+
+/**
+ * Projects a graph-scoped `MJ: Record Changes` saved-query row strictly from the authoritative
+ * hook-filtered `rereadRow` (Finding 469 / A39): allow-listed columns receive the re-read values
+ * (already redacted or parent-stripped by `GraphRecordChangesPostRunViewHook`), and every other
+ * projected column on `originalRow` is set to `null`.
+ */
+export function SanitizeGraphRecordChangeQueryRow(
+    originalRow: Record<string, unknown>,
+    rereadRow: Record<string, unknown>,
+): Record<string, unknown> {
+    const sanitized: Record<string, unknown> = {};
+    for (const key of Object.keys(originalRow)) {
+        const lower = key.trim().toLowerCase();
+        if (GRAPH_RECORD_CHANGE_QUERY_ALLOWED_FIELDS.has(lower)) {
+            const val = ReadJsonFieldCaseInsensitive(rereadRow, lower);
+            sanitized[key] = val === undefined ? null : val;
+        } else {
+            sanitized[key] = null;
+        }
+    }
+    return sanitized;
+}
+
 export function ReadRecordChangeRowField(row: unknown, fieldName: RecordChangeSecurityField): unknown {
     if (!row || typeof row !== 'object') {
         return undefined;

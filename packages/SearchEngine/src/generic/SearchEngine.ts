@@ -22,7 +22,7 @@
 
 import {
     CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, ResolveVisibilityRuleForEntity, RunView, RunViewParams,
-    RunViewResult, UserInfo, type VisibilityDecision, type VisibilityNodeRef
+    RunViewResult, UserInfo, WellKnownUserSource, type VisibilityDecision, type VisibilityNodeRef
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
@@ -360,6 +360,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * back to legacy `ScopeConfig.graphNames` without needing a migration backfill or per-scope DB query.
      */
     private readonly _observedGovernedScopeIdsByProvider = new WeakMap<IMetadataProvider, UUIDSet>();
+    /**
+     * Per-provider deduplication set of scope IDs whose `ScopeConfig.hasGovernedGraphRows = true`
+     * marker has already been persisted (or is currently being persisted) by this process (Finding 473 / A33).
+     */
+    private readonly _persistedGovernedMarkerScopeIdsByProvider = new WeakMap<IMetadataProvider, UUIDSet>();
 
     /**
      * Resolver for a scope's declared Search Context dimensions. Defaults to the `ClassFactory`
@@ -2621,14 +2626,106 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const bundleRows = bundle.Graphs ?? [];
         if (bundleRows.length > 0) {
             observed?.Add(bundle.Scope.ID);
+            if (provider) {
+                void this.persistGovernedGraphRowsMarkerOnce(bundle.Scope, provider);
+            }
             return bundleRows;
         }
         if (matchedFromCache.length > 0) {
+            if (provider) {
+                void this.persistGovernedGraphRowsMarkerOnce(bundle.Scope, provider);
+            }
             return matchedFromCache.sort(
                 (a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0),
             );
         }
         return [];
+    }
+
+    /**
+     * Finding 473 (A33): when a scope is observed to have governed `MJ: Search Scope Graphs` rows
+     * and its `ScopeConfig` does not yet carry `hasGovernedGraphRows: true`, persists the marker
+     * once (as system user, deduplicated per scope per provider in-process) so retirement of legacy
+     * `ScopeConfig.graphNames` survives restarts even if all governed rows are later deleted.
+     */
+    private async persistGovernedGraphRowsMarkerOnce(
+        scope: MJSearchScopeEntity,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (
+            !scope?.ID ||
+            provider.ProviderType !== 'Database' ||
+            typeof provider.GetEntityObject !== 'function' ||
+            !provider.EntityByName('MJ: Search Scopes')
+        ) {
+            return;
+        }
+        let persisted = this._persistedGovernedMarkerScopeIdsByProvider.get(provider);
+        if (!persisted) {
+            persisted = new UUIDSet();
+            this._persistedGovernedMarkerScopeIdsByProvider.set(provider, persisted);
+        }
+        if (persisted.Has(scope.ID)) {
+            return;
+        }
+
+        const rawConfig = scope.ScopeConfig;
+        if (typeof rawConfig === 'string' && rawConfig.trim().length > 0) {
+            const parsed = this.parseJson(rawConfig);
+            if (!parsed) {
+                persisted.Add(scope.ID);
+                LogError(`SearchEngine: cannot persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY} on scope '${scope.ID}' because ScopeConfig is not valid JSON.`);
+                return;
+            }
+            if (parsed[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+                persisted.Add(scope.ID);
+                return;
+            }
+        }
+
+        persisted.Add(scope.ID);
+        try {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            if (!systemUser) {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: cannot persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY} on scope '${scope.ID}' — system user unavailable.`);
+                return;
+            }
+            const scopeEntity = await provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', systemUser);
+            const loaded = await scopeEntity.Load(scope.ID);
+            if (!loaded) {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: failed loading MJ: Search Scopes '${scope.ID}' to persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}.`);
+                return;
+            }
+            const freshRaw = scopeEntity.ScopeConfig;
+            let nextObj: Record<string, unknown> = {};
+            if (typeof freshRaw === 'string' && freshRaw.trim().length > 0) {
+                const parsedFresh = this.parseJson(freshRaw);
+                if (!parsedFresh) {
+                    LogError(`SearchEngine: refusing to overwrite invalid ScopeConfig JSON on scope '${scope.ID}' while persisting ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}.`);
+                    return;
+                }
+                if (parsedFresh[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+                    return;
+                }
+                nextObj = { ...parsedFresh };
+            }
+            delete nextObj['graphNames'];
+            nextObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] = true;
+            scopeEntity.ScopeConfig = JSON.stringify(nextObj);
+            const saved = await scopeEntity.Save();
+            if (saved) {
+                LogStatus(`SearchEngine: persisted ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.Name}' (${scope.ID}).`);
+            } else {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: failed saving ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.ID}': ${scopeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+        } catch (err: unknown) {
+            persisted.Delete(scope.ID);
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine: exception persisting ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.ID}': ${msg}`);
+        }
     }
 
     /**

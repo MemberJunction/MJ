@@ -7,7 +7,8 @@
  * @module @memberjunction/ai-agents
  */
 
-import { GraphEngine } from '@memberjunction/core-entities';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { UUIDMap } from '@memberjunction/global';
 
 const QUESTION_PREFIX_PATTERNS: readonly RegExp[] = [
@@ -45,7 +46,17 @@ export function ExtractQuestionTerms(question: string): string[] {
         return [];
     }
 
-    const cleaned = trimmed.replace(/[?!.]+$/g, '').trim();
+    // Finding 497 (CodeQL polynomial ReDoS): trim trailing '?', '!', '.' in strict O(n) without regex backtracking.
+    let end = trimmed.length;
+    while (end > 0) {
+        const ch = trimmed.charCodeAt(end - 1);
+        if (ch === 63 /* ? */ || ch === 33 /* ! */ || ch === 46 /* . */) {
+            end--;
+        } else {
+            break;
+        }
+    }
+    const cleaned = trimmed.slice(0, end).trim();
     if (!cleaned) {
         return [];
     }
@@ -142,6 +153,27 @@ export function ParseConceptSynonyms(raw: string | null | undefined): string[] {
         .split(/[,;\n]/)
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
+}
+
+/**
+ * Filters active graphs to those the run user holds `Use` permission on (`CanUserUseGraph`,
+ * A36 / Finding 489) so Read-only users do not get Canon concepts injected into agent runs.
+ */
+export async function FilterUsableCanonGraphs(
+    graphs: readonly MJGraphEntity[],
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<MJGraphEntity[]> {
+    if (graphs.length === 0) {
+        return [];
+    }
+    const checks = await Promise.all(
+        graphs.map(async (graph) => ({
+            graph,
+            canUse: await GraphEngine.Instance.CanUserUseGraph(contextUser, graph.ID, provider),
+        })),
+    );
+    return checks.filter((entry) => entry.canUse).map((entry) => entry.graph);
 }
 
 /** Builds a `UUIDMap` from `AuthorityTierID` to evidentiary `Rank` (higher number = higher authority). */

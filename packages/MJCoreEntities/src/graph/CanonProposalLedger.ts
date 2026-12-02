@@ -18,6 +18,7 @@
  */
 
 import {
+    CompositeKey,
     type IMetadataProvider,
     LogError,
     RunInEntityTransaction,
@@ -36,6 +37,8 @@ import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
     MJAIAgentRequestEntity,
+    MJGraphConceptEntity,
+    MJGraphEdgeEntity,
 } from '../generated/entity_subclasses';
 
 /** Entity name constants used by the Canon proposal ledger. */
@@ -55,9 +58,19 @@ export const CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME = 'Canon Source Retractio
 export const CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID = '2ECB140B-1350-4F25-9E16-FA58F65AB7F9';
 export const CANON_AUDIT_REQUEST_TYPE_NAME = 'Canon Judged Precision Audit';
 export const CANON_AUDIT_REQUEST_TYPE_ID = '0F490110-3A9D-4073-8093-97B077F40A15';
+export const CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME = 'Canon Instance Constraint Conflict';
+export const CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID = 'CF1A53B5-F99C-4A8B-BF56-2D9A151ACFB1';
+export const CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME = 'Canon Constraint Dispute Review';
+export const CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID = 'F9BB212C-958E-47CB-809B-FBAF0D75778D';
 
 /** Named key in `ResponseSchema` JSON binding a review request to its ledger proposal for synchronous settlement. */
 export const CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY = 'canonProposalSettlement';
+
+/** Named key in `ResponseSchema` JSON binding a D62 owner-first instance-constraint conflict request. */
+export const CANON_INSTANCE_CONFLICT_SCHEMA_KEY = 'canonInstanceConstraintConflict';
+
+/** Named key in `ResponseSchema` JSON binding a D62 steward dispute escalation request. */
+export const CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY = 'canonConstraintDispute';
 
 /** Named key in `MJ: Graph Edges.Attributes` JSON recording the originating proposal ID when present. */
 export const GRAPH_EDGE_ORIGIN_PROPOSAL_ATTRIBUTE_KEY = 'originProposalId';
@@ -96,12 +109,16 @@ const NON_WAKING_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME.toLowerCase(),
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_NAME.toLowerCase(),
     CANON_AUDIT_REQUEST_TYPE_NAME.toLowerCase(),
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME.toLowerCase(),
+    CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME.toLowerCase(),
 ]);
 
 const NON_WAKING_REQUEST_TYPE_IDS: readonly string[] = [
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     CANON_AUDIT_REQUEST_TYPE_ID,
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+    CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
 ];
 
 const PROPOSAL_SETTLEMENT_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
@@ -362,7 +379,9 @@ export function HasProposalLedgerEntity(provider: IMetadataProvider): boolean {
 type TransactableProvider = Parameters<typeof RunInEntityTransaction>[0];
 
 function toTransactableProvider(provider: IMetadataProvider): TransactableProvider {
-    return 'SupportsEntityTransactions' in provider && 'BeginEntityTransaction' in provider
+    return 'SupportsEntityTransactions' in provider &&
+        (provider as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in provider
         ? (provider as TransactableProvider)
         : undefined;
 }
@@ -447,9 +466,12 @@ export async function RecordCanonProposal(
         throw new Error('RecordCanonProposal requires non-empty Title, Claim, Rationale, and ProblemKey.');
     }
 
+    const graphsEntityID = provider.EntityByName?.('MJ: Graphs')?.ID ?? null;
+    const resolvedGraphID = await resolveProposalTargetGraphID(input, graphsEntityID, contextUser, provider);
+
     // Finding 463: ALWAYS derive ClaimHash on the server from canonical proposal fields —
     // never trust a caller-supplied ClaimHash to skip D68 rejection dedup.
-    const claimHash = await ComputeCanonProposalClaimHash(input.ProposalType, input.GraphID, `${problemKey}|${claim}`);
+    const claimHash = await ComputeCanonProposalClaimHash(input.ProposalType, resolvedGraphID, `${problemKey}|${claim}`);
 
     // D68 / Finding 423: refuse re-proposing claims matching a previously Rejected proposal.
     if (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider)) {
@@ -468,19 +490,25 @@ export async function RecordCanonProposal(
     // as well as proposal.UserID so settlement can unconditionally refuse proposer self-approval (Finding 416).
     const payloadWithProposer: ProposalJsonObject = {
         ...input.ProposedPayload,
-        ...(input.GraphID ? { graphId: input.GraphID } : {}),
+        ...(resolvedGraphID ? { graphId: resolvedGraphID } : {}),
         proposedByUserId: contextUser.ID,
     };
 
-    const graphsEntityID = input.GraphID ? (provider.EntityByName?.('MJ: Graphs')?.ID ?? null) : null;
-    const effectivePrimaryScopeEntityID =
-        input.PrimaryScopeEntityID !== undefined
-            ? input.PrimaryScopeEntityID
-            : graphsEntityID;
-    const effectivePrimaryScopeRecordID =
-        input.PrimaryScopeRecordID !== undefined
-            ? input.PrimaryScopeRecordID
-            : (graphsEntityID && input.GraphID ? input.GraphID : null);
+    // Finding 478: whenever a proposal targets a graph concept/edge or graph scope, always stamp
+    // PrimaryScopeEntityID = MJ: Graphs and PrimaryScopeRecordID = graphId so graph Approve holders
+    // never lose visibility if the concept/edge is later deleted or retracted.
+    const targetsGraphRow = Boolean(input.AppliedGraphConceptID || input.AppliedGraphEdgeID);
+    const shouldStampGraphScope =
+        Boolean(graphsEntityID && resolvedGraphID) &&
+        (targetsGraphRow ||
+            !input.PrimaryScopeEntityID ||
+            UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID!));
+    const effectivePrimaryScopeEntityID = shouldStampGraphScope
+        ? graphsEntityID
+        : (input.PrimaryScopeEntityID ?? null);
+    const effectivePrimaryScopeRecordID = shouldStampGraphScope
+        ? resolvedGraphID
+        : (input.PrimaryScopeRecordID ?? null);
 
     return RunInEntityTransaction(toTransactableProvider(provider), async () => {
         let approvalRequestID: string | null = null;
@@ -773,11 +801,94 @@ export async function FindProposalForApprovalRequest(
     return rows[0] ?? null;
 }
 
+async function resolveProposalTargetGraphID(
+    input: RecordCanonProposalInput,
+    graphsEntityID: string | null,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
+    if (input.GraphID && input.GraphID.trim().length > 0) {
+        return input.GraphID.trim();
+    }
+    if (
+        graphsEntityID &&
+        input.PrimaryScopeEntityID &&
+        input.PrimaryScopeRecordID &&
+        UUIDsEqual(input.PrimaryScopeEntityID, graphsEntityID) &&
+        input.PrimaryScopeRecordID.trim().length > 0
+    ) {
+        return input.PrimaryScopeRecordID.trim();
+    }
+    const payloadGraphId =
+        (typeof input.ProposedPayload.graphId === 'string' && input.ProposedPayload.graphId.trim().length > 0
+            ? input.ProposedPayload.graphId.trim()
+            : null) ??
+        (typeof input.ProposedPayload.graphID === 'string' && input.ProposedPayload.graphID.trim().length > 0
+            ? input.ProposedPayload.graphID.trim()
+            : null);
+    if (payloadGraphId) {
+        return payloadGraphId;
+    }
+    if (typeof provider.GetEntityObject === 'function') {
+        const readUser = (await resolveSystemUser(provider)) ?? contextUser;
+        if (input.AppliedGraphConceptID) {
+            const concept = await provider.GetEntityObject<MJGraphConceptEntity>('MJ: Graph Concepts', readUser);
+            if (await concept.InnerLoad(CompositeKey.FromID(input.AppliedGraphConceptID))) { // first-pk-ok: single PK ID
+                return concept.GraphID ?? null;
+            }
+        }
+        if (input.AppliedGraphEdgeID) {
+            const edge = await provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', readUser);
+            if (await edge.InnerLoad(CompositeKey.FromID(input.AppliedGraphEdgeID))) { // first-pk-ok: single PK ID
+                return edge.GraphID ?? null;
+            }
+        }
+    }
+    return null;
+}
+
+async function cancelOpenProposalReviewRequest(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    adminUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const requestID = proposal.ApprovalRequestID?.trim();
+    if (!requestID || typeof provider.GetEntityObject !== 'function') {
+        return;
+    }
+    const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);
+    if (!(await request.InnerLoad(CompositeKey.FromID(requestID)))) { // first-pk-ok: MJ: AI Agent Requests single PK ID
+        return;
+    }
+    if (request.Status !== 'Requested') {
+        return;
+    }
+    await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: adminUser.ID,
+            targetRecordId: request.ID,
+        },
+        async () => {
+            request.Status = 'Canceled';
+            if (!(await request.Save())) {
+                throw new Error(
+                    `Failed canceling open review request '${request.ID}' for detached proposal '${proposal.ID}': ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        },
+    );
+}
+
 /**
  * Detaches hard foreign-key references on `MJ: AI Agent Learning Cycle Proposals` (`AppliedGraphConceptID` /
  * `AppliedGraphEdgeID`) and `MJ: AI Agent Learning Cycle Proposal Sources` (`SourceGraphConceptID` /
- * `SourceGraphEdgeID`) for a graph concept or edge being deleted, keeping proposal rows intact as
- * immutable audit history (Findings 455 & 457). Intended to run inside the caller's delete transaction.
+ * `SourceGraphEdgeID`) for a graph concept or edge being deleted, rolling back open proposals
+ * (`Status = 'Rolled Back'`) and canceling their linked open `MJ: AI Agent Requests` review requests
+ * (`Status = 'Canceled'`) atomically in the same transaction while keeping proposal rows intact as
+ * immutable audit history (Findings 455, 457 & 484).
  */
 export async function DetachProposalReferencesForGraphTarget(
     kind: 'Concept' | 'Edge',
@@ -825,8 +936,33 @@ export async function DetachProposalReferencesForGraphTarget(
         throw new Error(`Failed reading proposals referencing ${kind} '${recordID}': ${proposalsRes?.ErrorMessage ?? 'unknown error'}`);
     }
 
-    for (const src of (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[]) {
-        if (targetEntityID && typeof src.Save === 'function') {
+    const sources = (sourcesRes.Results ?? []) as MJAIAgentLearningCycleProposalSourceEntity[];
+    const proposals = (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[];
+    if (sources.length === 0 && proposals.length === 0) {
+        return;
+    }
+
+    // Finding 484: require an entity-transaction-capable provider whenever proposal rows or sources
+    // must be detached/rolled back so detachment, rollback, and request cancellation stay atomic.
+    const txProvider = toTransactableProvider(provider);
+    if (!txProvider) {
+        throw new Error(
+            `DetachProposalReferencesForGraphTarget refuses to detach ${kind} '${recordID}' without an entity-transaction-capable provider.`,
+        );
+    }
+
+    await RunInEntityTransaction(txProvider, async () => {
+        for (const src of sources) {
+            if (!targetEntityID || typeof src.Save !== 'function') {
+                throw new Error(
+                    `Failed detaching proposal source '${src.ID}' from deleted ${kind} '${recordID}': target entity metadata is unavailable (proposal sources cannot be deleted).`,
+                );
+            }
+            if (!src.ProposalID || src.ProposalID.trim().length === 0) {
+                throw new Error(
+                    `Failed detaching proposal source '${src.ID}' from deleted ${kind} '${recordID}': ProposalID is missing.`,
+                );
+            }
             await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
@@ -850,39 +986,78 @@ export async function DetachProposalReferencesForGraphTarget(
                     }
                 },
             );
-        } else if (typeof src.Delete === 'function' && !(await src.Delete())) {
-            throw new Error(
-                `Failed deleting proposal source '${src.ID}' for deleted ${kind} '${recordID}': ${src.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
         }
-    }
 
-    for (const proposal of (proposalsRes.Results ?? []) as MJAIAgentLearningCycleProposalEntity[]) {
-        if (typeof proposal.Save !== 'function') {
-            continue;
-        }
-        await ServerOperationScopeManager.Instance.RunWithAuthority(
-            {
-                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
-                source: 'ServerEngine',
-                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                userId: adminUser.ID,
-                targetRecordId: proposal.ID,
-            },
-            async () => {
+        for (const proposal of proposals) {
+            if (typeof proposal.Save !== 'function') {
+                continue;
+            }
+            const hasApprovalReq = Boolean(proposal.ApprovalRequestID && proposal.ApprovalRequestID.trim().length > 0);
+            const isTerminal =
+                proposal.Status === 'Applied' ||
+                proposal.Status === 'Rejected' ||
+                proposal.Status === 'Rolled Back';
+            const shouldRollBack =
+                proposal.Status === 'Awaiting Approval' ||
+                proposal.Status === 'Draft' ||
+                (!isTerminal && hasApprovalReq);
+
+            const detachAndSaveProposal = async (): Promise<void> => {
                 if (kind === 'Concept') {
                     proposal.AppliedGraphConceptID = null;
                 } else {
                     proposal.AppliedGraphEdgeID = null;
+                }
+                if (shouldRollBack) {
+                    proposal.Status = 'Rolled Back';
                 }
                 if (!(await proposal.Save())) {
                     throw new Error(
                         `Failed detaching proposal '${proposal.ID}' from deleted ${kind} '${recordID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                     );
                 }
-            },
-        );
-    }
+            };
+
+            if (shouldRollBack) {
+                // Finding 484: open proposals transition to 'Rolled Back' under withdraw + detach scopes
+                // and cancel their open ApprovalRequestID review request in the SAME transaction.
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                        userId: adminUser.ID,
+                        targetRecordId: proposal.ID,
+                    },
+                    () =>
+                        ServerOperationScopeManager.Instance.RunWithAuthority(
+                            {
+                                operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                                source: 'ServerEngine',
+                                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                                userId: adminUser.ID,
+                                targetRecordId: proposal.ID,
+                            },
+                            detachAndSaveProposal,
+                        ),
+                );
+                if (hasApprovalReq) {
+                    await cancelOpenProposalReviewRequest(proposal, adminUser, provider);
+                }
+            } else {
+                await ServerOperationScopeManager.Instance.RunWithAuthority(
+                    {
+                        operationKey: GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+                        source: 'ServerEngine',
+                        allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                        userId: adminUser.ID,
+                        targetRecordId: proposal.ID,
+                    },
+                    detachAndSaveProposal,
+                );
+            }
+        }
+    });
 }
 
 /**

@@ -532,4 +532,116 @@ describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => 
             RegisterRecordChangeQueryRowFilter(null);
         }
     });
+
+    it('Finding 470: refuses Approved and role-list saved queries referencing unrecognized views for non-Owner callers while CTEs and known entity views/tables pass', async () => {
+        // Add a usable alternate base view on MJ: Users to verify alternate views pass too
+        const usersWithAlt = new EntityInfo({
+            ID: USERS_ID,
+            Name: 'MJ: Users',
+            SchemaName: '__mj',
+            BaseTable: 'User',
+            BaseView: 'vwUsers',
+            AlternateBaseViews: [{ ID: 'abv-u1', EntityID: USERS_ID, ViewName: 'vwUsers_Summary', Status: 'Active', Description: 'Alt' }],
+            Fields: [{ ID: `${USERS_ID}-f`, EntityID: USERS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+            Permissions: [UI_ROLE, DEV_ROLE].map(r => ({ EntityID: USERS_ID, RoleID: r, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false })),
+        });
+        provider.SeedEntities([...provider.Entities.filter((e) => e.ID !== USERS_ID), usersWithAlt]);
+
+        // Unrecognized wrapper view MUST be refused for UI user, Developer, and role-list queries (even Approved!)
+        const wrapperSql = 'SELECT * FROM __mj.vwCustomRecordChangeWrapper';
+        const uiRefused = await run(provider, wrapperSql, uiUser, 'Approved');
+        expect(uiRefused.Success).toBe(false);
+        expect(uiRefused.ErrorMessage).toBe(UNAVAILABLE);
+
+        const devRefused = await run(provider, wrapperSql, developer, 'Approved');
+        expect(devRefused.Success).toBe(false);
+
+        const roleListRefused = await run(provider, wrapperSql, uiUser, 'Approved', [UI_ROLE]);
+        expect(roleListRefused.Success).toBe(false);
+
+        provider.SeedQueries([makeQuery(wrapperSql, 'Approved', [UI_ROLE])]);
+        expect(provider.ProbeCacheServe({ QueryID: 'q-1' }, uiUser)).toMatchObject({ resolvable: true, authorized: false });
+        expect(provider.Executed).toEqual([]);
+
+        // Owner remains allowed to run unrecognized views
+        const ownerAllowed = await run(provider, wrapperSql, ownerUser, 'Approved');
+        expect(ownerAllowed.Success).toBe(true);
+
+        // CTEs + known entity BaseView, BaseTable, and AlternateBaseView PASS for non-Owner callers
+        const cteRes = await run(provider, 'WITH active_users AS (SELECT ID FROM __mj.vwUsers) SELECT ID FROM active_users', uiUser, 'Approved');
+        expect(cteRes.Success).toBe(true);
+
+        const knownJoinRes = await run(provider, 'SELECT u.ID FROM __mj.vwUsers u JOIN __mj.vwRoles r ON 1 = 1', uiUser, 'Approved');
+        expect(knownJoinRes.Success).toBe(true);
+
+        const baseTableRes = await run(provider, 'SELECT ID FROM __mj.User', uiUser, 'Approved');
+        expect(baseTableRes.Success).toBe(true);
+
+        const altViewRes = await run(provider, 'SELECT ID FROM __mj.vwUsers_Summary', uiUser, 'Approved');
+        expect(altViewRes.Success).toBe(true);
+    });
+
+    it('Finding 471: paged saved query over vwRecordChanges where 0 rows are dropped on page 1 NEVER returns raw SQL TotalRowCount', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DB';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc471-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc471-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc471-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [{ EntityID: RC_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            // 10 total rows in DB: page 1 (rows 1-2) has 2 visible non-graph rows (0 dropped on page 1!),
+            // row 3 is also visible, and rows 4-10 are hidden graph concept rows.
+            const allTenRows = [
+                { ID: 'rc-1', EntityID: USERS_ID, RecordID: 'rec-u-1' },
+                { ID: 'rc-2', EntityID: USERS_ID, RecordID: 'rec-u-2' },
+                { ID: 'rc-3', EntityID: USERS_ID, RecordID: 'rec-u-3' },
+                { ID: 'rc-4', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-1' },
+                { ID: 'rc-5', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-2' },
+                { ID: 'rc-6', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-3' },
+                { ID: 'rc-7', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-4' },
+                { ID: 'rc-8', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-5' },
+                { ID: 'rc-9', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-6' },
+                { ID: 'rc-10', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-7' },
+            ];
+            const executedSqls: string[] = [];
+            vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                executedSqls.push(executedSql);
+                if (/COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(executedSql)) {
+                    return [{ TotalRowCount: 10 }] as never;
+                }
+                return allTenRows as never;
+            });
+
+            const page1 = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(page1.Success).toBe(true);
+            expect(page1.RowCount).toBe(2);
+            expect(page1.PageNumber).toBe(1);
+            expect(page1.PageSize).toBe(2);
+            // TotalRowCount MUST reflect the exact filtered total (3), NEVER raw SQL total (10)!
+            expect(page1.TotalRowCount).not.toBe(10);
+            expect(page1.TotalRowCount).toBe(3);
+            expect(executedSqls.some((s) => /COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(s))).toBe(false);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
 });

@@ -26,6 +26,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
+import { MarkAgentRequestAnsweredByProvider } from './canon/CanonGovernanceRequestHelpers';
 import { MJAIAgentRequestEntityServer } from './MJAIAgentRequestEntityServer';
 
 /** An answer a person can give an agent request. */
@@ -236,7 +237,7 @@ async function saveAnswer(id: string, answer: AgentRequestProviderAnswer, owner:
     request.RespondedAt = new Date();
     request.ResponseSource = 'API';
     if (request instanceof MJAIAgentRequestEntityServer) {
-        request.MarkAnsweredByProvider(answer.ProviderKey, knownUserID(answer.RespondingUserID));
+        MarkAgentRequestAnsweredByProvider(request, answer.ProviderKey, knownUserID(answer.RespondingUserID));
     }
     if (!(await request.Save())) {
         return refuse('save-failed', `Agent request ${id} could not be answered: ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`);

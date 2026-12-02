@@ -7,19 +7,31 @@ import {
     BaseEntityResult,
     CompositeKey,
     ServerOperationScopeManager,
+    type AuthorizationInfo,
     type IMetadataProvider,
     type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
 import {
     CANON_AUDIT_REQUEST_TYPE_ID,
+    CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+    CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY,
+    CANON_INSTANCE_CONFLICT_SCHEMA_KEY,
+    CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     CANON_REVIEWER_AGENT_ID,
+    CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
+    GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    GraphEngine,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
-    PROPOSAL_LEDGER_ENTITY,
     MJAIAgentRequestEntity,
+    PROPOSAL_LEDGER_ENTITY,
+    ParseConstraintDisputeSchema,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { MarkAgentRequestAnsweredByProvider } from '../canon/CanonGovernanceRequestHelpers';
+import * as AgentsPublicIndex from '../index';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import { AgentWakeTriggerService } from '../AgentWakeTriggerService';
 
@@ -54,7 +66,9 @@ function makeRequest(overrides: {
     OldResponseSchema?: string | null;
     ResponseData?: string | null;
     Response?: string | null;
+    Comments?: string | null;
     HumanTaskProvider?: string | null;
+    OldHumanTaskProvider?: string | null;
     ContextCurrentUser?: UserInfo | null;
     Provider: IMetadataProvider;
 }): MJAIAgentRequestEntityServer {
@@ -74,6 +88,8 @@ function makeRequest(overrides: {
     const oldReqText = overrides.OldRequest !== undefined ? overrides.OldRequest : reqText;
     const oldReqForUser = overrides.OldRequestForUserID !== undefined ? overrides.OldRequestForUserID : reqForUser;
     const oldRespSchema = overrides.OldResponseSchema !== undefined ? overrides.OldResponseSchema : respSchema;
+    const humanTaskProv = overrides.HumanTaskProvider ?? null;
+    const oldHumanTaskProv = overrides.OldHumanTaskProvider !== undefined ? overrides.OldHumanTaskProvider : humanTaskProv;
 
     Object.defineProperties(req, {
         ID: { value: REQUEST_ID, writable: true, configurable: true },
@@ -91,6 +107,7 @@ function makeRequest(overrides: {
         HumanTaskProvider: { value: overrides.HumanTaskProvider ?? null, writable: true, configurable: true },
         ResponseByUserID: { value: null, writable: true, configurable: true },
         Response: { value: overrides.Response !== undefined ? overrides.Response : 'Rejected by steward', writable: true, configurable: true },
+        Comments: { value: overrides.Comments ?? null, writable: true, configurable: true },
         ResponseSchema: { value: respSchema, writable: true, configurable: true },
         ResponseData: { value: overrides.ResponseData ?? null, writable: true, configurable: true },
         ContextCurrentUser: { value: overrides.ContextCurrentUser !== undefined ? overrides.ContextCurrentUser : OWNER_USER, writable: true, configurable: true },
@@ -106,6 +123,7 @@ function makeRequest(overrides: {
         Request: { OldValue: oldReqText, Value: reqText, Dirty: isSaved && oldReqText !== reqText },
         RequestForUserID: { OldValue: oldReqForUser, Value: reqForUser, Dirty: isSaved && oldReqForUser !== reqForUser },
         ResponseSchema: { OldValue: oldRespSchema, Value: respSchema, Dirty: isSaved && oldRespSchema !== respSchema },
+        HumanTaskProvider: { OldValue: oldHumanTaskProv, Value: humanTaskProv, Dirty: isSaved && oldHumanTaskProv !== humanTaskProv },
     };
     req.GetFieldByName = (name: string) => fieldMap[name] ?? { OldValue: null, Value: null, Dirty: false };
     return req;
@@ -173,6 +191,17 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
             GetEntityObject: async (entityName: string) => {
+                if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                    return {
+                        ...proposalState,
+                        InnerLoad: async (_key: CompositeKey) => true,
+                        Save: async function (this: { Status: string }) {
+                            proposalState.Status = this.Status;
+                            return true;
+                        },
+                        LatestResult: null,
+                    };
+                }
                 if (entityName === 'MJ: Graph Concepts') {
                     return {
                         ...conceptState,
@@ -495,26 +524,440 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 }
                 return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
             },
-            GetEntityObject: async () => ({
-                ...conceptState,
-                InnerLoad: async () => true,
-                Save: async function (this: { Status: string }) {
-                    conceptState.Status = this.Status;
-                    return true;
-                },
-                LatestResult: null,
-            }),
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                    return { ...proposalState, InnerLoad: async () => true, Save: async function (this: { Status: string }) { proposalState.Status = this.Status; return true; }, LatestResult: null };
+                }
+                return { ...conceptState, InnerLoad: async () => true, Save: async function (this: { Status: string }) { conceptState.Status = this.Status; return true; }, LatestResult: null };
+            },
         } as unknown as IMetadataProvider;
 
+        UserCache.Instance.SetUsers([OWNER_USER]);
         const providerReq = makeRequest({
             Status: 'Rejected',
             OldStatus: 'Requested',
             HumanTaskProvider: 'slack-approvals',
             Provider: txProvider,
         });
-        providerReq.MarkAnsweredByProvider('slack-approvals', OWNER_USER.ID);
+        MarkAgentRequestAnsweredByProvider(providerReq, 'slack-approvals', OWNER_USER.ID);
         expect(await providerReq.Save()).toBe(true);
         expect(proposalState.Status).toBe('Rejected');
         expect(conceptState.Status).toBe('Rejected');
+        UserCache.Instance.SetUsers([]);
+    });
+
+    describe('Slice 4.5 / D62: owner-first conflict routing & steward dispute escalation', () => {
+        const INSTANCE_AGENT_ID = 'aaaa1111-1111-4111-8111-111111111111';
+        const INSTANCE_OWNER_ID = 'bbbb2222-2222-4222-8222-222222222222';
+        const OTHER_USER_ID = 'cccc3333-3333-4333-8333-333333333333';
+        const STEWARD_USER_ID = 'dddd4444-4444-4444-8444-444444444444';
+        const STEWARD_ROLE_ID = 'eeee5555-5555-4555-8555-555555555555';
+
+        const instanceOwnerUser = { ID: INSTANCE_OWNER_ID, Name: 'Alice Owner', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const otherUser = { ID: OTHER_USER_ID, Name: 'Bob NonOwner', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const stewardUser = {
+            ID: STEWARD_USER_ID,
+            Name: 'Carol Steward',
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [{ RoleID: STEWARD_ROLE_ID, Role: 'Canon Steward' }],
+        } as unknown as UserInfo;
+
+        const conflictResponseSchema = JSON.stringify({
+            type: 'object',
+            properties: { decision: { type: 'string', enum: ['acknowledge', 'update_instance', 'dispute'] }, reason: { type: 'string' } },
+            [CANON_INSTANCE_CONFLICT_SCHEMA_KEY]: {
+                instanceAgentId: INSTANCE_AGENT_ID,
+                instanceAgentName: 'Alice Assistant',
+                ownerUserId: INSTANCE_OWNER_ID,
+                constraintKind: 'GraphConcept',
+                constraintId: CONCEPT_ID,
+                constraintTitle: 'No Unredacted PII Export',
+                graphId: GRAPH_ID,
+                sourcePhase: 'Runtime',
+            },
+        });
+
+        function makeDisputeProvider(savedDisputes: Array<Record<string, unknown>>, authorizations: AuthorizationInfo[] = []): IMetadataProvider {
+            let nextDisputeId = 1;
+            const reqEntity = { ID: 'ffff6666-6666-4666-8666-666666666666', Name: 'MJ: AI Agent Requests', Fields: [] };
+            return {
+                SupportsEntityTransactions: true,
+                BeginEntityTransaction: async () => ({
+                    IsNested: false,
+                    Commit: async () => undefined,
+                    Rollback: async () => undefined,
+                }),
+                Authorizations: authorizations,
+                EntityByName: (name: string) => (name.toLowerCase() === 'mj: ai agent requests' ? reqEntity : undefined),
+                RunView: async (params: RunViewParams) => {
+                    if (params.EntityName === 'MJ: AI Agent Requests') {
+                        const open = savedDisputes.filter((d) => d.Status === 'Requested');
+                        return { Success: true, Results: open, RowCount: open.length, TotalRowCount: open.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                },
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Requests') {
+                        const rec: Record<string, unknown> = {
+                            ID: `dddd0000-0000-4000-8000-${String(nextDisputeId++).padStart(12, '0')}`,
+                            NewRecord: () => {},
+                            Save: async () => {
+                                savedDisputes.push({ ...rec });
+                                return true;
+                            },
+                        };
+                        return rec as unknown as MJAIAgentRequestEntity;
+                    }
+                    throw new Error(`Unexpected entity ${entityName}`);
+                },
+            } as unknown as IMetadataProvider;
+        }
+
+        it('owner acknowledge / update_instance saves cleanly with 0 steward requests and never wakes an agent', async () => {
+            const savedDisputes: Array<Record<string, unknown>> = [];
+            const provider = makeDisputeProvider(savedDisputes);
+
+            for (const decision of ['acknowledge', 'update_instance'] as const) {
+                const req = makeRequest({
+                    Status: 'Responded',
+                    OldStatus: 'Requested',
+                    RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+                    RequestForUserID: INSTANCE_OWNER_ID,
+                    OldRequestForUserID: INSTANCE_OWNER_ID,
+                    OriginatingAgentRunID: '55555555-5555-4555-8555-555555555555',
+                    ResponseSchema: conflictResponseSchema,
+                    OldResponseSchema: conflictResponseSchema,
+                    ResponseData: JSON.stringify({ decision }),
+                    ContextCurrentUser: instanceOwnerUser,
+                    Provider: provider,
+                });
+                const resumeSpy = vi.spyOn(req as unknown as { resumeAgent: () => Promise<void> }, 'resumeAgent').mockResolvedValue();
+
+                expect(await req.Save()).toBe(true);
+                expect(savedDisputes).toHaveLength(0);
+                expect(resumeSpy).not.toHaveBeenCalled();
+                expect(wakeResolutionSpy).not.toHaveBeenCalled();
+                expect(wakeIncomingSpy).not.toHaveBeenCalled();
+            }
+        });
+
+        it('owner dispute raises 1 deduplicated steward dispute request in the same transaction and never wakes an agent', async () => {
+            const savedDisputes: Array<Record<string, unknown>> = [];
+            const provider = makeDisputeProvider(savedDisputes);
+
+            const makeDisputeAnswer = () =>
+                makeRequest({
+                    Status: 'Responded',
+                    OldStatus: 'Requested',
+                    RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+                    RequestForUserID: INSTANCE_OWNER_ID,
+                    OldRequestForUserID: INSTANCE_OWNER_ID,
+                    OriginatingAgentRunID: '55555555-5555-4555-8555-555555555555',
+                    ResponseSchema: conflictResponseSchema,
+                    OldResponseSchema: conflictResponseSchema,
+                    ResponseData: JSON.stringify({ decision: 'dispute', reason: 'Regional compliance allows masked IDs' }),
+                    ContextCurrentUser: instanceOwnerUser,
+                    Provider: provider,
+                });
+
+            const req1 = makeDisputeAnswer();
+            const resumeSpy = vi.spyOn(req1 as unknown as { resumeAgent: () => Promise<void> }, 'resumeAgent').mockResolvedValue();
+            expect(await req1.Save()).toBe(true);
+            expect(savedDisputes).toHaveLength(1);
+            expect(savedDisputes[0].RequestTypeID).toBe(CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID);
+            expect(savedDisputes[0].RequestForUserID).toBeNull();
+            expect(savedDisputes[0].AgentID).toBe(CANON_REVIEWER_AGENT_ID);
+            expect(savedDisputes[0].OriginatingAgentRunID).toBeNull();
+            const parsedDispute = ParseConstraintDisputeSchema(String(savedDisputes[0].ResponseSchema));
+            expect(parsedDispute?.conflictRequestId).toBe(REQUEST_ID);
+            expect(parsedDispute?.ownerUserId).toBe(INSTANCE_OWNER_ID);
+            expect(parsedDispute?.constraintId).toBe(CONCEPT_ID);
+            expect(parsedDispute?.graphId).toBe(GRAPH_ID);
+            expect(parsedDispute?.disputeReason).toBe('Regional compliance allows masked IDs');
+            expect(resumeSpy).not.toHaveBeenCalled();
+            expect(wakeResolutionSpy).not.toHaveBeenCalled();
+
+            // Deduplication: a second dispute for the same conflictRequestId creates 0 additional rows
+            const req2 = makeDisputeAnswer();
+            expect(await req2.Save()).toBe(true);
+            expect(savedDisputes).toHaveLength(1);
+        });
+
+        it('refuses non-owner responding to a Canon Instance Constraint Conflict request', async () => {
+            const savedDisputes: Array<Record<string, unknown>> = [];
+            const provider = makeDisputeProvider(savedDisputes);
+            superSaveSpy.mockClear();
+
+            const nonOwnerReq = makeRequest({
+                Status: 'Responded',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+                RequestForUserID: INSTANCE_OWNER_ID,
+                OldRequestForUserID: INSTANCE_OWNER_ID,
+                ResponseSchema: conflictResponseSchema,
+                OldResponseSchema: conflictResponseSchema,
+                ResponseData: JSON.stringify({ decision: 'dispute', reason: 'Attempted hijack' }),
+                ContextCurrentUser: otherUser,
+                Provider: provider,
+            });
+            expect(await nonOwnerReq.Save()).toBe(false);
+            expect(nonOwnerReq.LatestResult?.Message).toContain('instance owner');
+            expect(superSaveSpy).not.toHaveBeenCalled();
+            expect(savedDisputes).toHaveLength(0);
+        });
+
+        it('enforces steward approval gate & blocks self-approval on Canon Constraint Dispute Review (graph-scoped and note-scoped) without waking any agent', async () => {
+            const graphDisputeSchema = JSON.stringify({
+                [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                    conflictRequestId: REQUEST_ID,
+                    instanceAgentId: INSTANCE_AGENT_ID,
+                    instanceAgentName: 'Alice Assistant',
+                    ownerUserId: INSTANCE_OWNER_ID,
+                    constraintKind: 'GraphConcept',
+                    constraintId: CONCEPT_ID,
+                    constraintTitle: 'No Unredacted PII Export',
+                    graphId: GRAPH_ID,
+                    disputeReason: 'Needs regional exception',
+                },
+            });
+            const noteDisputeSchema = JSON.stringify({
+                [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                    conflictRequestId: REQUEST_ID,
+                    instanceAgentId: INSTANCE_AGENT_ID,
+                    instanceAgentName: 'Alice Assistant',
+                    ownerUserId: INSTANCE_OWNER_ID,
+                    constraintKind: 'AgentNote',
+                    constraintId: CONCEPT_ID,
+                    constraintTitle: null,
+                    graphId: null,
+                    disputeReason: 'Canonical note needs update',
+                },
+            });
+            const globalApproveAuth = [
+                {
+                    ID: 'auth-1',
+                    Name: GRAPH_APPROVE_EDGES_AUTHORIZATION,
+                    IsActive: true,
+                    Roles: [{ RoleID: STEWARD_ROLE_ID, Type: 'Allow' }],
+                    UserCanExecute: (u: UserInfo) => u.UserRoles?.some((r) => r.RoleID === STEWARD_ROLE_ID) ?? false,
+                },
+            ] as unknown as AuthorizationInfo[];
+
+            const provider = makeDisputeProvider([], globalApproveAuth);
+            const canApproveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph');
+
+            // 1. Disputing instance owner cannot self-approve their own dispute (even if they had graph Approve)
+            canApproveSpy.mockResolvedValue(true);
+            superSaveSpy.mockClear();
+            const selfApproveReq = makeRequest({
+                Status: 'Approved',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                OldRequestForUserID: null,
+                ResponseSchema: graphDisputeSchema,
+                OldResponseSchema: graphDisputeSchema,
+                ContextCurrentUser: instanceOwnerUser,
+                Provider: provider,
+            });
+            expect(await selfApproveReq.Save()).toBe(false);
+            expect(selfApproveReq.LatestResult?.Message).toContain('cannot resolve or self-approve');
+            expect(superSaveSpy).not.toHaveBeenCalled();
+
+            // 2. Non-steward without Approve on schema.graphId is refused
+            canApproveSpy.mockResolvedValue(false);
+            const unauthGraphReq = makeRequest({
+                Status: 'Approved',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                OldRequestForUserID: null,
+                ResponseSchema: graphDisputeSchema,
+                OldResponseSchema: graphDisputeSchema,
+                ContextCurrentUser: otherUser,
+                Provider: provider,
+            });
+            expect(await unauthGraphReq.Save()).toBe(false);
+            expect(unauthGraphReq.LatestResult?.Message).toContain('lacks Approve permission');
+
+            // 3. Authorized graph steward succeeds without waking any agent
+            canApproveSpy.mockResolvedValue(true);
+            const stewardGraphReq = makeRequest({
+                Status: 'Responded',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                OldRequestForUserID: null,
+                OriginatingAgentRunID: '55555555-5555-4555-8555-555555555555',
+                ResponseSchema: graphDisputeSchema,
+                OldResponseSchema: graphDisputeSchema,
+                ContextCurrentUser: stewardUser,
+                Provider: provider,
+            });
+            const resumeSpy = vi.spyOn(stewardGraphReq as unknown as { resumeAgent: () => Promise<void> }, 'resumeAgent').mockResolvedValue();
+            expect(await stewardGraphReq.Save()).toBe(true);
+            expect(resumeSpy).not.toHaveBeenCalled();
+            expect(wakeResolutionSpy).not.toHaveBeenCalled();
+
+            // 4. Non-graph-scoped note dispute: user without global 'Graph: Approve Edges' refused; steward with global auth allowed
+            const unauthNoteReq = makeRequest({
+                Status: 'Approved',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                OldRequestForUserID: null,
+                ResponseSchema: noteDisputeSchema,
+                OldResponseSchema: noteDisputeSchema,
+                ContextCurrentUser: otherUser,
+                Provider: provider,
+            });
+            expect(await unauthNoteReq.Save()).toBe(false);
+            expect(unauthNoteReq.LatestResult?.Message).toContain(GRAPH_APPROVE_EDGES_AUTHORIZATION);
+
+            const globalStewardNoteReq = makeRequest({
+                Status: 'Approved',
+                OldStatus: 'Requested',
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                OldRequestForUserID: null,
+                ResponseSchema: noteDisputeSchema,
+                OldResponseSchema: noteDisputeSchema,
+                ContextCurrentUser: stewardUser,
+                Provider: provider,
+            });
+            expect(await globalStewardNoteReq.Save()).toBe(true);
+            expect(wakeResolutionSpy).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('Wave 4 Review 5 request security (Findings 476, 483, 494)', () => {
+        const SYSTEM_USER = { ID: UserCache.Instance.SYSTEM_USER_ID, Name: 'System', Type: 'System', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const NON_APPROVER_ID = '51515151-5151-4515-8515-515151515151';
+        const APPROVER_ID = '61616161-6161-4616-8616-616161616161';
+        const APPROVER_ROLE_ID = '71717171-7171-4717-8717-717171717171';
+        const NON_APPROVER_USER = { ID: NON_APPROVER_ID, Name: 'UI User', Type: 'User', IsActive: true, UserRoles: [] } as unknown as UserInfo;
+        const APPROVER_USER = { ID: APPROVER_ID, Name: 'Graph Steward', Type: 'User', IsActive: true, UserRoles: [{ RoleID: APPROVER_ROLE_ID, Role: 'Canon Steward' }] } as unknown as UserInfo;
+
+        afterEach(() => { UserCache.Instance.SetUsers([]); });
+
+        it('Finding 476 & 494: refuses Delete() on all 5 Canon governance families, freezes HumanTaskProvider, hides MarkAnsweredByProvider, and gates D69 audit responses', async () => {
+            const superDeleteSpy = vi.spyOn(MJAIAgentRequestEntity.prototype, 'Delete').mockResolvedValue(true);
+            const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
+            expect('MarkAnsweredByProvider' in MJAIAgentRequestEntityServer.prototype).toBe(false);
+            expect('MarkAnsweredByProvider' in AgentsPublicIndex).toBe(false);
+            expect('MarkAgentRequestAnsweredByProvider' in AgentsPublicIndex).toBe(false);
+
+            for (const reqTypeId of [
+                LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID, CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
+                CANON_AUDIT_REQUEST_TYPE_ID, CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID, CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+            ]) {
+                const req = makeRequest({
+                    Status: 'Requested', RequestTypeID: REGULAR_REQUEST_TYPE_ID, OldRequestTypeID: reqTypeId,
+                    AgentID: REGULAR_AGENT_ID, OldAgentID: CANON_REVIEWER_AGENT_ID, Provider: provider,
+                });
+                expect(await req.Delete()).toBe(false);
+                expect(req.LatestResult?.Message).toContain('cannot be deleted');
+            }
+            expect(superDeleteSpy).not.toHaveBeenCalled();
+
+            const regularReq = makeRequest({
+                Status: 'Requested', RequestTypeID: REGULAR_REQUEST_TYPE_ID, OldRequestTypeID: REGULAR_REQUEST_TYPE_ID,
+                AgentID: REGULAR_AGENT_ID, OldAgentID: REGULAR_AGENT_ID, Provider: provider,
+            });
+            expect(await regularReq.Delete()).toBe(true);
+            expect(superDeleteSpy).toHaveBeenCalledTimes(1);
+
+            const mutatedProviderReq = makeRequest({
+                Status: 'Requested', OldStatus: 'Requested', HumanTaskProvider: 'spoofed-provider',
+                OldHumanTaskProvider: 'slack-approvals', Provider: provider,
+            });
+            expect(await asHuman(() => mutatedProviderReq.Save())).toBe(false);
+            expect(mutatedProviderReq.LatestResult?.Message).toContain('HumanTaskProvider');
+
+            const canApproveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(false);
+            const auditSchemaWithGraph = JSON.stringify({ canonAuditIdentity: { graphId: GRAPH_ID } });
+            const deniedAudit = makeRequest({
+                Status: 'Responded', OldStatus: 'Requested', RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
+                ResponseSchema: auditSchemaWithGraph, OldResponseSchema: auditSchemaWithGraph,
+                ContextCurrentUser: NON_APPROVER_USER, Provider: provider,
+            });
+            expect(await asHuman(() => deniedAudit.Save())).toBe(false);
+            expect(deniedAudit.LatestResult?.Message).toContain('lacks Approve permission');
+
+            canApproveSpy.mockResolvedValue(true);
+            const allowedAudit = makeRequest({
+                Status: 'Responded', OldStatus: 'Requested', RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
+                ResponseSchema: auditSchemaWithGraph, OldResponseSchema: auditSchemaWithGraph,
+                ContextCurrentUser: APPROVER_USER, Provider: provider,
+            });
+            expect(await asHuman(() => allowedAudit.Save())).toBe(true);
+        });
+
+        it('Finding 483: human-task provider callback as SYSTEM_USER refuses non-approver or missing RespondingUserID and succeeds for valid approver RespondingUserID', async () => {
+            const conceptState = { ID: CONCEPT_ID, GraphID: GRAPH_ID, Status: 'Proposed' as string };
+            const makeProposal = () => ({
+                ID: PROPOSAL_ID, ProposalType: 'Create Canon Concept', Status: 'Awaiting Approval' as string,
+                UserID: PROPOSER_USER_ID, ApprovalRequestID: REQUEST_ID, AppliedGraphConceptID: CONCEPT_ID,
+                AppliedGraphEdgeID: null, ProposedPayload: JSON.stringify({ graphId: GRAPH_ID, proposedByUserId: PROPOSER_USER_ID }),
+                HumanOverruleReason: null as string | null, Save: async () => true,
+            });
+            let activeProposal = makeProposal();
+            const txProvider = {
+                SupportsEntityTransactions: true,
+                BeginEntityTransaction: async () => ({ IsNested: false, Commit: async () => undefined, Rollback: async () => undefined }),
+                EntityByName: () => undefined,
+                RunView: async (params: RunViewParams) => {
+                    if (params.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                        return { Success: true, Results: [activeProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    if (params.EntityName === 'MJ: Users' && String(params.ExtraFilter).includes(APPROVER_ID)) {
+                        return { Success: true, Results: [{ ID: APPROVER_ID, Name: 'Graph Steward', Email: 'steward@test.local', Type: 'User', IsActive: true }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    if (params.EntityName === 'MJ: User Roles' && String(params.ExtraFilter).includes(APPROVER_ID)) {
+                        return { Success: true, Results: [{ UserID: APPROVER_ID, RoleID: APPROVER_ROLE_ID, Role: 'Canon Steward' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }
+                    return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                },
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === PROPOSAL_LEDGER_ENTITY) {
+                        return { ...activeProposal, InnerLoad: async () => true, Save: async function (this: { Status: string }) { activeProposal.Status = this.Status; return true; }, LatestResult: null };
+                    }
+                    return { ...conceptState, InnerLoad: async () => true, Save: async function (this: { Status: string }) { conceptState.Status = this.Status; return true; }, LatestResult: null };
+                },
+            } as unknown as IMetadataProvider;
+
+            const canApproveSpy = vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(async (u) => u?.ID === APPROVER_ID);
+            UserCache.Instance.SetUsers([SYSTEM_USER, NON_APPROVER_USER]); // APPROVER_USER absent to test RunView fallback!
+
+            const missingRespReq = makeRequest({
+                Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
+                ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
+            });
+            MarkAgentRequestAnsweredByProvider(missingRespReq, 'slack-approvals', null);
+            expect(await missingRespReq.Save()).toBe(false);
+            expect(missingRespReq.LatestResult?.Message).toContain('RespondingUserID');
+
+            activeProposal = makeProposal();
+            const nonApproverReq = makeRequest({
+                Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
+                ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
+            });
+            MarkAgentRequestAnsweredByProvider(nonApproverReq, 'slack-approvals', NON_APPROVER_ID);
+            expect(await nonApproverReq.Save()).toBe(false);
+            expect(canApproveSpy).toHaveBeenCalledWith(expect.objectContaining({ ID: NON_APPROVER_ID }), GRAPH_ID, txProvider);
+            expect(activeProposal.Status).toBe('Awaiting Approval');
+
+            activeProposal = makeProposal();
+            const approverReq = makeRequest({
+                Status: 'Rejected', OldStatus: 'Requested', HumanTaskProvider: 'slack-approvals',
+                ContextCurrentUser: SYSTEM_USER, Provider: txProvider,
+            });
+            MarkAgentRequestAnsweredByProvider(approverReq, 'slack-approvals', APPROVER_ID);
+            expect(await approverReq.Save()).toBe(true);
+            expect(approverReq.ResponseByUserID).toBe(APPROVER_ID);
+            expect(activeProposal.Status).toBe('Rejected');
+            expect(conceptState.Status).toBe('Rejected');
+        });
     });
 });

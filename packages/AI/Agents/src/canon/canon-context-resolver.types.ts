@@ -18,6 +18,7 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import type { IMetadataProvider, UserInfo, VisibilityOutcome } from '@memberjunction/core';
 import type {
+    AgentConstraintConflict,
     ConceptMatchKind,
     GraphNodeRef,
     GraphSubgraph,
@@ -105,8 +106,10 @@ export interface CanonResolvedConceptItem {
     readonly OriginRoute: CanonConceptOriginRoute;
     readonly EffectiveFrom: Date | null;
     readonly EffectiveTo: Date | null;
-    /** True when the concept is a Policy/Constraint concept that sits in Tier 1. */
+    /** True when the concept is a person-approved Policy/Constraint concept that sits in Tier 1 (Finding 492). */
     readonly IsConstraintPolicy: boolean;
+    /** Entity-derived approval mode (`MJ: Graph Concepts.ApprovalMode`) used to gate non-negotiable Tier 1 authority. */
+    readonly ApprovalMode?: MJGraphConceptEntity['ApprovalMode'];
 }
 
 /** A question term that resolved unambiguously to a visible Canon concept (D44). */
@@ -185,6 +188,12 @@ export interface CanonContextBudgetStats {
     readonly DroppedExamples: number;
     readonly DroppedChunks: number;
     readonly DuplicateConceptsCollapsed: number;
+    /** Total candidate items dropped due to item or character budget ceilings (D38 / Finding 487). */
+    readonly ItemsDroppedForBudget: number;
+    /** True when the `MaxTotalChars` ceiling caused one or more whole items to be excluded (D38 / Finding 487). */
+    readonly CharsLimitHit: boolean;
+    /** Names of every configured cap that actually truncated results during resolution (D38 / Finding 487). */
+    readonly CapsHit: readonly string[];
 }
 
 /** Input options for {@link CanonContextResolver.Resolve}. */
@@ -222,6 +231,12 @@ export interface CanonContextResolverParams {
     RecordRetrievedTelemetry?: boolean;
     /** When `true` (default), emit 1 deduped `MJ: Audit Logs` gap alert per unknown/ambiguous term. */
     EmitGapAlerts?: boolean;
+    /**
+     * Controls which unknown terms emit `MJ: Audit Logs` gap alerts (Finding 488):
+     * - `'all-unknown'` (default for explicit/direct `CanonContextResolver.Resolve` calls): emit for every unknown term.
+     * - `'hidden-only'` (default for agent runs): emit ONLY for terms that matched a hidden/withheld concept (D44).
+     */
+    GapAlertPolicy?: 'all-unknown' | 'hidden-only';
     /** Single run-level item & character budget sitting above per-scope `MaxResults` (D9 / D10). */
     Budget?: CanonContextBudget;
     /** Agent currently executing (enables notes/examples, pre-execution RAG, scoped prompt parts, persona). */
@@ -268,6 +283,24 @@ export interface CanonContextResolverParams {
     IncludeScopedPromptParts?: boolean;
     /** Toggle route 4: agent instance persona & instructions block (default `true` when `Agent` supplied). */
     IncludePersonaAndInstructions?: boolean;
+    /** Optional executing agent instance ID (D62 isolation & runtime conflict detection). */
+    InstanceAgentID?: string | null;
+    /** Optional executing agent instance display name (falls back to `Agent.Name`). */
+    InstanceAgentName?: string | null;
+    /** Optional base template agent ID of the executing instance (D62 isolation & ancestor constraint scope). */
+    InstanceBaseAgentID?: string | null;
+    /** Optional owner user ID of the personal agent instance (D62 strict per-user isolation). */
+    InstanceOwnerUserID?: string | null;
+    /** Optional personal standing instructions on the executing agent instance (D62). */
+    InstanceAdditionalInstructions?: string | null;
+    /** Optional persona text on the executing agent instance (D62). */
+    InstancePersonaText?: string | null;
+    /**
+     * When `true` (default when `InstanceOwnerUserID` is present and matches `ContextUser.ID`),
+     * raises ONE deduplicated owner-first `Canon Instance Constraint Conflict` request per detected
+     * contradiction (zero to stewards; D62).
+     */
+    RaiseConflictRequests?: boolean;
     /** Pre-formatted D62 instance instructions & persona block (populated by Slice 4.5). */
     InstanceInstructionsBlock?: string | null;
     /** D62 runtime conflict notices stating where instance instructions disagree with approved Constraints. */
@@ -310,6 +343,10 @@ export interface CanonContextResult {
     readonly GapAlertAuditLogIDs: readonly string[];
     /** Budget & deduplication counters. */
     readonly BudgetStats: CanonContextBudgetStats;
+    /** D62 runtime conflicts detected between this instance's instructions/persona and Approved Constraints. */
+    readonly InstanceConstraintConflicts: readonly AgentConstraintConflict[];
+    /** Deduplicated owner-first `MJ: AI Agent Requests` IDs raised for detected D62 runtime conflicts. */
+    readonly InstanceConflictRequestIDs: readonly string[];
 }
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */

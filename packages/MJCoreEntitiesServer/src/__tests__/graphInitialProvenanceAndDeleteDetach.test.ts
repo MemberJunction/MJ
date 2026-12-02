@@ -19,8 +19,11 @@ import {
     UserInfo,
 } from '@memberjunction/core';
 import {
+    AGENT_REQUESTS_ENTITY,
+    DetachProposalReferencesForGraphTarget,
     GRAPH_PIPELINE_INITIAL_PROVENANCE_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
+    GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
@@ -32,6 +35,7 @@ import {
     CheckInitialPipelineProvenanceSource,
     ClearInitialProvenanceConceptTokens,
     ExpireInitialProvenanceOperationToken,
+    MarkInitialProvenanceFirstEdgeSaved,
     RecordInitialProvenanceConceptCreation,
 } from '../custom/graphInitialProvenanceCheck';
 import { MJGraphConceptEntityServer } from '../custom/MJGraphConceptEntityServer.server';
@@ -125,6 +129,8 @@ describe('graphInitialProvenanceCheck (Findings 453 & 462)', () => {
                     );
                     expect(errors).toEqual([]);
                     storedSourcedFromCount++; // Simulates chunk edge persisted in DB before next chunk check
+                    // Finding 493: mark first edge saved ONLY after Save() returns true (never during ValidateAsync)
+                    MarkInitialProvenanceFirstEdgeSaved(CONCEPT_ID, caller);
                 }
             },
         );
@@ -228,6 +234,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
         };
         const linkedSource = {
             ID: SOURCE_ROW_ID,
+            ProposalID: PROPOSAL_ID,
             SourceGraphConceptID: CONCEPT_ID as string | null,
             SourceEntityID: null as string | null,
             SourceRecordID: null as string | null,
@@ -258,6 +265,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             { ID: 'auth-approve-1', Name: 'Graph: Approve Edges', ParentID: null, IsActive: true },
             { AuthorizationRoles: [new AuthorizationRoleInfo({ ID: 'ar-1', AuthorizationID: 'auth-approve-1', RoleID: 'role-ui', Type: 'Allow' })] } as unknown as IMetadataProvider,
         );
+        let txDepth = 0;
         const provider = {
             ProviderType: 'Database',
             Authorizations: [approveAuth],
@@ -266,11 +274,25 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
                 inTx = true;
                 return {
-                    IsNested: false,
-                    Commit: async () => { inTx = false; commits++; },
-                    Rollback: async () => { inTx = false; rollbacks++; },
+                    IsNested: isNested,
+                    Commit: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTx = false;
+                            commits++;
+                        }
+                    },
+                    Rollback: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTx = false;
+                            rollbacks++;
+                        }
+                    },
                 };
             },
             RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
@@ -335,6 +357,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
         };
         const linkedSource = {
             ID: SOURCE_ROW_ID,
+            ProposalID: PROPOSAL_ID,
             SourceGraphEdgeID: EDGE_ID as string | null,
             SourceEntityID: null as string | null,
             SourceRecordID: null as string | null,
@@ -363,6 +386,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             { ID: 'auth-approve-2', Name: 'Graph: Approve Edges', ParentID: null, IsActive: true },
             { AuthorizationRoles: [new AuthorizationRoleInfo({ ID: 'ar-2', AuthorizationID: 'auth-approve-2', RoleID: 'role-ui', Type: 'Allow' })] } as unknown as IMetadataProvider,
         );
+        let txDepth = 0;
         const provider = {
             ProviderType: 'Database',
             Authorizations: [approveAuth],
@@ -371,11 +395,24 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
+                const isNested = txDepth > 0;
+                txDepth++;
                 inTx = true;
                 return {
-                    IsNested: false,
-                    Commit: async () => { inTx = false; commits++; },
-                    Rollback: async () => { inTx = false; },
+                    IsNested: isNested,
+                    Commit: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTx = false;
+                            commits++;
+                        }
+                    },
+                    Rollback: async () => {
+                        txDepth = Math.max(0, txDepth - 1);
+                        if (!isNested) {
+                            inTx = false;
+                        }
+                    },
                 };
             },
             RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
@@ -415,5 +452,148 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
         expect(linkedSource.SourceGraphEdgeID).toBeNull();
         expect(linkedSource.SourceEntityID).toBe(EDGES_ENTITY_ID);
         expect(linkedSource.SourceRecordID).toBe(EDGE_ID);
+    });
+
+    it('Finding 484: deleting a concept with an open Awaiting Approval proposal rolls the proposal back to Rolled Back, cancels its linked review request in the same tx, and refuses non-transactional providers', async () => {
+        const OPEN_REQ_ID = '55555555-5555-4555-8555-555555555599';
+        let inTx = false;
+        let commits = 0;
+        let proposalSavedInWithdrawAndDetach = false;
+        let requestCanceledInWithdraw = false;
+
+        const openProposal = {
+            ID: PROPOSAL_ID,
+            Status: 'Awaiting Approval' as string,
+            AppliedGraphConceptID: CONCEPT_ID as string | null,
+            ApprovalRequestID: OPEN_REQ_ID as string | null,
+            LatestResult: null as { CompleteMessage: string } | null,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const wFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    PROPOSAL_LEDGER_ENTITY,
+                );
+                const dFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_DETACH_TARGET_OPERATION],
+                    PROPOSAL_LEDGER_ENTITY,
+                );
+                proposalSavedInWithdrawAndDetach =
+                    wFrame?.targetRecordId === PROPOSAL_ID && dFrame?.targetRecordId === PROPOSAL_ID;
+                return true;
+            },
+        };
+        const openRequest = {
+            ID: OPEN_REQ_ID,
+            Status: 'Requested' as string,
+            LatestResult: null as { CompleteMessage: string } | null,
+            InnerLoad: async () => true,
+            Save: async () => {
+                expect(inTx).toBe(true);
+                const wFrame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                    [GRAPH_PROPOSAL_WITHDRAW_OPERATION],
+                    AGENT_REQUESTS_ENTITY,
+                );
+                requestCanceledInWithdraw = wFrame?.targetRecordId === OPEN_REQ_ID;
+                return true;
+            },
+        };
+
+        const ents = [
+            new EntityInfo({
+                ID: CONCEPTS_ENTITY_ID,
+                Name: 'MJ: Graph Concepts',
+                BaseTable: 'GraphConcept',
+                BaseView: 'vwGraphConcepts',
+                Fields: [
+                    { ID: 'fc1', EntityID: CONCEPTS_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                    { ID: 'fc2', EntityID: CONCEPTS_ENTITY_ID, Name: 'GraphID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                    { ID: 'fc3', EntityID: CONCEPTS_ENTITY_ID, Name: 'Status', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+                    { ID: 'fc4', EntityID: CONCEPTS_ENTITY_ID, Name: 'Origin', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 4 },
+                ],
+            }),
+            new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+        ];
+
+        const approveAuth = new AuthorizationInfo(
+            { ID: 'auth-approve-3', Name: 'Graph: Approve Edges', ParentID: null, IsActive: true },
+            { AuthorizationRoles: [new AuthorizationRoleInfo({ ID: 'ar-3', AuthorizationID: 'auth-approve-3', RoleID: 'role-ui', Type: 'Allow' })] } as unknown as IMetadataProvider,
+        );
+        let txDepth = 0;
+        const makeDeleteProvider = (supportsTx: boolean): IMetadataProvider =>
+            ({
+                ProviderType: 'Database',
+                Authorizations: [approveAuth],
+                Entities: ents,
+                EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+                EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+                ...(supportsTx
+                    ? {
+                          SupportsEntityTransactions: true,
+                          BeginEntityTransaction: async () => {
+                              const isNested = txDepth > 0;
+                              txDepth++;
+                              inTx = true;
+                              return {
+                                  IsNested: isNested,
+                                  Commit: async () => {
+                                      txDepth = Math.max(0, txDepth - 1);
+                                      if (!isNested) {
+                                          inTx = false;
+                                          commits++;
+                                      }
+                                  },
+                                  Rollback: async () => {
+                                      txDepth = Math.max(0, txDepth - 1);
+                                      if (!isNested) {
+                                          inTx = false;
+                                      }
+                                  },
+                              };
+                          },
+                      }
+                    : { SupportsEntityTransactions: false }),
+                RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+                    paramsList.map((p) => {
+                        if (p.EntityName === PROPOSAL_LEDGER_ENTITY) {
+                            return { Success: true, Results: [openProposal], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                        }
+                        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                    }),
+                RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+                RunQuery: vi.fn(),
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === AGENT_REQUESTS_ENTITY) {
+                        return openRequest;
+                    }
+                    throw new Error(`Unexpected GetEntityObject '${entityName}'`);
+                },
+            }) as unknown as IMetadataProvider;
+
+        // Non-transactional provider must be refused when referencing proposals exist
+        await expect(
+            DetachProposalReferencesForGraphTarget('Concept', CONCEPT_ID, owner, makeDeleteProvider(false)),
+        ).rejects.toThrow(/without an entity-transaction-capable provider/);
+
+        // Transactional concept delete rolls open proposal back AND cancels its open review request in same tx
+        vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
+        vi.spyOn(MJGraphConceptEntity.prototype, 'Delete').mockResolvedValue(true);
+
+        const concept = new MJGraphConceptEntityServer(ents[0]);
+        Object.defineProperty(concept, 'ProviderToUse', { get: () => makeDeleteProvider(true), configurable: true });
+        concept.ContextCurrentUser = owner;
+        await concept.LoadFromData({
+            ID: CONCEPT_ID,
+            GraphID: GRAPH_ID,
+            Status: 'Proposed',
+            Origin: 'Inferred',
+        });
+
+        expect(await concept.Delete()).toBe(true);
+        expect(commits).toBe(1);
+        expect(proposalSavedInWithdrawAndDetach).toBe(true);
+        expect(requestCanceledInWithdraw).toBe(true);
+        expect(openProposal.Status).toBe('Rolled Back');
+        expect(openProposal.AppliedGraphConceptID).toBeNull();
+        expect(openRequest.Status).toBe('Canceled');
     });
 });

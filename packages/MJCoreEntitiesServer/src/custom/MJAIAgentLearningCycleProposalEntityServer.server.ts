@@ -29,20 +29,25 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
+    RunView,
     ServerOperationScopeManager,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    AGENT_REQUESTS_ENTITY,
     ComputeCanonProposalClaimHash,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     HasRejectedProposalWithClaimHash,
+    IsCanonProposalSettlementRequestType,
     MJAIAgentLearningCycleProposalEntity,
+    type MJAIAgentRequestEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
 } from '@memberjunction/core-entities';
@@ -219,7 +224,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return this.evaluateCreateGovernanceErrorsAsync(errors);
         }
 
-        return this.evaluateUpdateGovernanceErrors(errors);
+        return this.evaluateUpdateGovernanceErrorsAsync(errors);
     }
 
     private async evaluateCreateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
@@ -249,50 +254,57 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             );
         }
 
-        // Finding 448: creating with a non-null ApprovalRequestID is allowed ONLY inside the server bind scope.
+        // Findings 448 & 496: creating with a non-null ApprovalRequestID is allowed ONLY inside the
+        // server bind scope AND only when the target MJ: AI Agent Requests row exists, is 'Requested',
+        // and carries a Canon proposal review request type.
         const nextApprovalReqId = this.ApprovalRequestID?.trim() ?? '';
-        if (nextApprovalReqId.length > 0 && !IsInProposalBindApprovalRequestScope(nextApprovalReqId)) {
-            errors.push(
-                new ValidationErrorInfo(
-                    'ApprovalRequestID',
-                    'ApprovalRequestID on MJ: AI Agent Learning Cycle Proposals may only be set inside the server review-request creation transaction.',
-                    this.ApprovalRequestID,
-                    ValidationErrorType.Failure,
-                ),
-            );
+        if (nextApprovalReqId.length > 0) {
+            if (!IsInProposalBindApprovalRequestScope(nextApprovalReqId)) {
+                errors.push(
+                    new ValidationErrorInfo(
+                        'ApprovalRequestID',
+                        'ApprovalRequestID on MJ: AI Agent Learning Cycle Proposals may only be set inside the server review-request creation transaction.',
+                        this.ApprovalRequestID,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+            } else {
+                const requestError = await this.verifyBindApprovalRequestAsync(nextApprovalReqId);
+                if (requestError) {
+                    errors.push(requestError);
+                }
+            }
+        }
+
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        const derivedGraphId = await this.deriveServerTargetGraphIdAsync();
+
+        // Finding 478: if PrimaryScopeEntityID/PrimaryScopeRecordID wasn't set on create but a graph
+        // concept or edge is targeted, derive and stamp the graph scope on the server so graph Approve
+        // holders never lose visibility if the concept/edge is later deleted or retracted.
+        if (
+            derivedGraphId &&
+            (this.AppliedGraphConceptID || this.AppliedGraphEdgeID) &&
+            (!this.PrimaryScopeEntityID || !this.PrimaryScopeRecordID)
+        ) {
+            const graphsEntityId = provider?.EntityByName?.('MJ: Graphs')?.ID ?? null;
+            if (graphsEntityId && this.GetFieldByName('PrimaryScopeEntityID') && this.GetFieldByName('PrimaryScopeRecordID')) {
+                this.PrimaryScopeEntityID = graphsEntityId;
+                this.PrimaryScopeRecordID = derivedGraphId;
+            }
         }
 
         // Finding 463: always derive ClaimHash on the server (never trust caller-supplied ClaimHash)
         // and enforce D68 rejected-proposal deduplication when canonical claim fields are present.
-        const proposalType = this.ProposalType;
-        const problemKey = this.ProblemKey?.trim() ?? '';
-        const claim = this.Claim?.trim() ?? '';
-        if (proposalType && (problemKey.length > 0 || claim.length > 0)) {
-            const derivedGraphId = await this.deriveServerTargetGraphIdAsync();
-            const computedHash = await ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
-            if (this.GetFieldByName('ClaimHash')) {
-                this.ClaimHash = computedHash;
-            }
-            const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
-            if (provider && this.ContextCurrentUser) {
-                const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
-                if (alreadyRejected) {
-                    errors.push(
-                        new ValidationErrorInfo(
-                            'ClaimHash',
-                            `D68 duplicate rejection: a proposal with ClaimHash '${computedHash}' was previously Rejected and cannot be proposed again.`,
-                            computedHash,
-                            ValidationErrorType.Failure,
-                        ),
-                    );
-                }
-            }
+        const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
+        if (claimHashError) {
+            errors.push(claimHashError);
         }
 
         return errors;
     }
 
-    private evaluateUpdateGovernanceErrors(errors: ValidationErrorInfo[]): ValidationErrorInfo[] {
+    private async evaluateUpdateGovernanceErrorsAsync(errors: ValidationErrorInfo[]): Promise<ValidationErrorInfo[]> {
         const inSettlement = IsInProposalSettlementScope(this.ID);
         const inWithdraw = IsInProposalWithdrawScope(this.ID);
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
@@ -316,13 +328,14 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             }
         }
 
-        // Finding 463: ClaimHash is immutable after creation.
+        // Finding 463: Caller-supplied ClaimHash edits are refused (server re-derives ClaimHash below
+        // when Draft claim fields change, Finding 481).
         const claimHashField = this.GetFieldByName('ClaimHash');
         if (claimHashField?.Dirty && claimHashField.OldValue !== this.ClaimHash) {
             errors.push(
                 new ValidationErrorInfo(
                     'ClaimHash',
-                    'ClaimHash on MJ: AI Agent Learning Cycle Proposals is server-derived and cannot be modified after creation.',
+                    'ClaimHash on MJ: AI Agent Learning Cycle Proposals is server-derived and cannot be modified directly.',
                     this.ClaimHash,
                     ValidationErrorType.Failure,
                 ),
@@ -330,8 +343,8 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             return errors;
         }
 
-        // Finding 448: ApprovalRequestID may ONLY transition from null -> requestID inside the bind scope;
-        // once bound, it can never be reassigned or cleared.
+        // Findings 448 & 496: ApprovalRequestID may ONLY transition from null -> existing open Canon
+        // review request ID inside the bind scope; once bound, it can never be reassigned or cleared.
         const approvalReqField = this.GetFieldByName('ApprovalRequestID');
         if (approvalReqField?.Dirty) {
             const oldReqId = typeof approvalReqField.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
@@ -351,6 +364,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                         ValidationErrorType.Failure,
                     ),
                 );
+                return errors;
+            }
+            const requestError = await this.verifyBindApprovalRequestAsync(nextReqId);
+            if (requestError) {
+                errors.push(requestError);
                 return errors;
             }
         }
@@ -373,6 +391,23 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             : (typeof approvalReqField?.OldValue === 'string' && approvalReqField.OldValue.trim().length > 0
                   ? approvalReqField.OldValue
                   : (this.ApprovalRequestID?.trim() || null));
+
+        // Finding 480: even INSIDE GRAPH_PROPOSAL_SETTLEMENT_OPERATION, ONLY allow transitions whose
+        // stored status is 'Awaiting Approval' -> 'Applied' | 'Rejected'. Refuse double settlement
+        // ('Applied' -> 'Rejected', 'Applied' -> 'Applied', 'Rejected' -> 'Applied') and 'Draft' -> 'Applied'.
+        if (inSettlement) {
+            if (storedStatus !== 'Awaiting Approval' || !nextStatus || !SETTLEMENT_ONLY_STATUSES.has(nextStatus)) {
+                errors.push(
+                    new ValidationErrorInfo(
+                        'Status',
+                        `Proposal settlement only permits transitions from "Awaiting Approval" to "Applied" or "Rejected" (got "${storedStatus ?? ''}" -> "${nextStatus ?? ''}").`,
+                        this.Status,
+                        ValidationErrorType.Failure,
+                    ),
+                );
+                return errors;
+            }
+        }
 
         // Rule 1: Terminal statuses (Applied, Rejected, Rolled Back) cannot be entered or mutated outside their server scopes.
         const enteringSettlementStatus = nextStatus != null && SETTLEMENT_ONLY_STATUSES.has(nextStatus) && statusChanged;
@@ -400,7 +435,7 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             );
             return errors;
         }
-        if (alreadyTerminal && !inSettlement) {
+        if (alreadyTerminal) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
@@ -462,9 +497,128 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     ),
                 );
             }
+            return errors;
+        }
+
+        // Finding 481 (D68 via Draft): whenever ANY claim field is dirty OR status leaves 'Draft',
+        // re-derive ClaimHash on the server and re-run HasRejectedProposalWithClaimHash so a Draft
+        // can never dodge D68 deduplication by mutating its claim before entering Awaiting Approval.
+        const claimFieldDirty = [
+            'ProposalType',
+            'ProblemKey',
+            'Claim',
+            'PrimaryScopeEntityID',
+            'PrimaryScopeRecordID',
+            'AppliedGraphConceptID',
+            'AppliedGraphEdgeID',
+        ].some((f) => this.GetFieldByName(f)?.Dirty === true);
+        const leavingDraft = storedStatus === 'Draft' && statusChanged && nextStatus !== 'Draft';
+        if ((claimFieldDirty || leavingDraft) && !inSettlement && !inWithdraw) {
+            const derivedGraphId = await this.deriveServerTargetGraphIdAsync();
+            const claimHashError = await this.recomputeClaimHashAndCheckD68Async(derivedGraphId);
+            if (claimHashError) {
+                errors.push(claimHashError);
+            }
         }
 
         return errors;
+    }
+
+    private async recomputeClaimHashAndCheckD68Async(derivedGraphId: string | null): Promise<ValidationErrorInfo | null> {
+        const proposalType = this.ProposalType;
+        const problemKey = this.ProblemKey?.trim() ?? '';
+        const claim = this.Claim?.trim() ?? '';
+        if (!proposalType || (problemKey.length === 0 && claim.length === 0)) {
+            return null;
+        }
+        const computedHash = await ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
+        if (this.GetFieldByName('ClaimHash')) {
+            this.ClaimHash = computedHash;
+        }
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (provider && this.ContextCurrentUser) {
+            const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            if (alreadyRejected) {
+                return new ValidationErrorInfo(
+                    'ClaimHash',
+                    `D68 duplicate rejection: a proposal with ClaimHash '${computedHash}' was previously Rejected and cannot be proposed again.`,
+                    computedHash,
+                    ValidationErrorType.Failure,
+                );
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Finding 496: verifies that `approvalRequestId` references an existing `MJ: AI Agent Requests`
+     * row in `'Requested'` status carrying a Canon proposal review request type.
+     */
+    private async verifyBindApprovalRequestAsync(approvalRequestId: string): Promise<ValidationErrorInfo | null> {
+        const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
+        if (!provider) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                'Unable to verify ApprovalRequestID against MJ: AI Agent Requests without a metadata provider.',
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
+        let readUser = UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser ?? null;
+        if (!readUser) {
+            try {
+                readUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? null;
+            } catch {
+                readUser = null;
+            }
+        }
+        if (!readUser) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                'Unable to resolve user context to verify ApprovalRequestID against MJ: AI Agent Requests.',
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
+        const res = await RunView.FromMetadataProvider(provider).RunView<
+            Pick<MJAIAgentRequestEntity, 'ID' | 'Status' | 'RequestTypeID' | 'RequestType'>
+        >(
+            {
+                EntityName: AGENT_REQUESTS_ENTITY,
+                Fields: ['ID', 'Status', 'RequestTypeID', 'RequestType'],
+                ExtraFilter: `[ID] = '${EscapeSQLString(approvalRequestId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            readUser,
+        );
+        const reqRow = res.Success ? res.Results?.[0] : undefined;
+        if (!res.Success || !reqRow) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                `ApprovalRequestID '${approvalRequestId}' does not reference an existing MJ: AI Agent Requests row.`,
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (reqRow.Status !== 'Requested') {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                `ApprovalRequestID '${approvalRequestId}' must reference an open "Requested" review request (found "${reqRow.Status}").`,
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
+        if (!IsCanonProposalSettlementRequestType(reqRow.RequestType, reqRow.RequestTypeID)) {
+            return new ValidationErrorInfo(
+                'ApprovalRequestID',
+                `ApprovalRequestID '${approvalRequestId}' does not reference a Canon proposal review request type.`,
+                approvalRequestId,
+                ValidationErrorType.Failure,
+            );
+        }
+        return null;
     }
 
     private isPureTargetDetachUpdate(): boolean {

@@ -1100,11 +1100,9 @@ export class RunView  {
     }
 }
 
-const SERVER_SECURITY_PREDICATES_SYMBOL: unique symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__') as never;
+const SERVER_SECURITY_PREDICATES_SYMBOL: symbol = Symbol.for('__MJ_RUNVIEW_SERVER_SECURITY_PREDICATES__');
 
-type RunViewParamsWithServerPredicates = RunViewParams & {
-    [SERVER_SECURITY_PREDICATES_SYMBOL]?: readonly string[];
-};
+type RunViewParamsWithServerPredicates = RunViewParams & Record<symbol, readonly string[] | undefined>;
 
 /**
  * Attaches a server-authored SQL security predicate to a shallow copy of `params` using an own

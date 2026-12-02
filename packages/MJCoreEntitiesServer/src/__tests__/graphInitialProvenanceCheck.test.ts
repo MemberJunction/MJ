@@ -13,6 +13,7 @@ import {
     CheckInitialPipelineProvenanceSource,
     ClearInitialProvenanceConceptTokens,
     IsInitialPipelineProvenanceEdge,
+    MarkInitialProvenanceFirstEdgeSaved,
     RecordInitialProvenanceConceptCreation,
     type InitialPipelineProvenanceInput,
 } from '../custom/graphInitialProvenanceCheck';
@@ -135,8 +136,19 @@ describe('graphInitialProvenanceCheck (Finding 418)', () => {
                 const ok = await CheckInitialPipelineProvenanceSource(baseInput(), goodProvider, CALLER);
                 expect(ok).toEqual([]);
 
-                // Finding 453: subsequent SourcedFrom edge (e.g. chunk 2) on the SAME brand-new concept
-                // under the SAME operationToken after initial 0-edge check passed -> ALLOWED!
+                // Finding 493: ValidateAsync alone MUST NOT flip HadZeroPreexistingSourcesVerified before
+                // the first edge actually saves -> if a SourcedFrom edge now exists without MarkInitialProvenanceFirstEdgeSaved,
+                // the check MUST refuse!
+                const beforeFirstSaveMarked = await CheckInitialPipelineProvenanceSource(
+                    baseInput(),
+                    makeProvider({ concept: { ID: CONCEPT_ID, GraphID: GRAPH_A, Origin: 'Inferred', Status: 'Proposed' }, existingSourcedFromCount: 1 }),
+                    CALLER,
+                );
+                expect(beforeFirstSaveMarked).toHaveLength(1);
+
+                // Finding 453 & 493: once first edge saves and MarkInitialProvenanceFirstEdgeSaved is called,
+                // subsequent SourcedFrom edges (e.g. chunk 2) on the SAME brand-new concept under the SAME token -> ALLOWED!
+                MarkInitialProvenanceFirstEdgeSaved(CONCEPT_ID, CALLER);
                 const secondChunkUnderSameToken = await CheckInitialPipelineProvenanceSource(
                     baseInput(),
                     makeProvider({ concept: { ID: CONCEPT_ID, GraphID: GRAPH_A, Origin: 'Inferred', Status: 'Proposed' }, existingSourcedFromCount: 1 }),

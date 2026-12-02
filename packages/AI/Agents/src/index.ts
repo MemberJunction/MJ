@@ -123,6 +123,7 @@ export * from './agent-context-injector';
 export * from './agent-memory-context-builder';
 export * from './agent-pre-execution-rag';
 export * from './canon/canon-context-resolver.types';
+export * from './canon/CanonContextConfig';
 export * from './canon/CanonQuestionTerms';
 export * from './canon/CanonContextFormatting';
 export * from './canon/CanonContextTelemetry';

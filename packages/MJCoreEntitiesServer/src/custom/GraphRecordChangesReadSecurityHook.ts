@@ -41,6 +41,7 @@ import {
     RECORD_CHANGE_SECURITY_FIELDS,
     REDACTED_RECORD_CHANGE_ALLOWED_FIELDS,
     RedactRecordChangeRowByAllowList,
+    SanitizeGraphRecordChangeQueryRow,
     StripParentNameFromRecordChangePayload,
 } from './GraphRecordChangePayloadHelpers';
 
@@ -774,31 +775,27 @@ async function adjustCountOnlyResult(
     };
 }
 
-function rowHasEntityIdAndRecordId(row: Record<string, unknown>): boolean {
-    let hasEntityId = false;
-    let hasRecordId = false;
-    for (const [key, value] of Object.entries(row)) {
-        const lower = key.trim().toLowerCase();
-        if (lower === 'entityid' && value != null && String(value).trim().length > 0) {
-            hasEntityId = true;
-        }
-        if (lower === 'recordid' && value != null && String(value).trim().length > 0) {
-            hasRecordId = true;
-        }
-        if (hasEntityId && hasRecordId) {
-            return true;
-        }
+function extractNonEmptyRowId(row: Record<string, unknown>): string | null {
+    const rawId = ReadRecordChangeRowField(row, 'ID');
+    if (typeof rawId !== 'string') {
+        return null;
     }
-    return false;
+    const trimmed = rawId.trim();
+    return trimmed.length > 0 ? trimmed : null;
 }
 
 /**
- * Saved-query row filter for `MJ: Record Changes` (Findings 428 & 442):
- * - When every result row carries non-empty `EntityID` and `RecordID`, passes them through the exact
- *   same {@link evaluateGraphRecordChangeRows} visibility/redaction logic as `RunView`, letting
- *   non-graph audit rows return cleanly while dropping/redacting inaccessible graph rows.
- * - When ANY returned row lacks `EntityID` or `RecordID`, ALWAYS refuses for non-Owner, non-system
- *   callers — NEVER grants access based on whether SQL text names a graph entity (Finding 442).
+ * Saved-query row filter for `MJ: Record Changes` (Findings 428, 442 & 469 / A39):
+ * - Step 1: Every row MUST carry a non-empty Record Changes `ID`. If ANY row lacks `ID`
+ *   (including aggregate queries returning no `ID`), refuses the query.
+ * - Step 2: Re-reads those unique `ID`s from `MJ: Record Changes` in ONE batched `RunView` as
+ *   `contextUser` (never system user, never marked internal) so the standard `PostRunView` hook
+ *   enforces graph visibility, redaction, and parent-stripping. Drops any row whose `ID` does not
+ *   come back from that re-read.
+ * - Step 3: For every row whose re-read `EntityID` is a graph-scoped entity, projects ONLY
+ *   allow-listed columns taken from the authoritative re-read row and sets every other projected
+ *   column (e.g. `JSON_VALUE(FullRecordJSON, '$.Parent') AS P`) to `null`. Non-graph entity rows
+ *   pass through unchanged.
  */
 export async function EvaluateGraphRecordChangeQueryRows(
     rows: readonly Record<string, unknown>[],
@@ -817,37 +814,75 @@ export async function EvaluateGraphRecordChangeQueryRows(
         return { Allowed: true, Rows: [] };
     }
 
-    const canEvaluateAllRows = rows.every((r) => r != null && typeof r === 'object' && rowHasEntityIdAndRecordId(r));
-    if (!canEvaluateAllRows) {
-        return {
-            Allowed: false,
-            Rows: [],
-            RefusalReason:
-                'Saved query over MJ: Record Changes must project non-empty EntityID and RecordID on every row for visibility filtering.',
-        };
+    const rowIds: string[] = [];
+    const uniqueIds: string[] = [];
+    const seenLowerIds = new Set<string>();
+    for (const row of rows) {
+        const id = row != null && typeof row === 'object' ? extractNonEmptyRowId(row) : null;
+        if (!id) {
+            return {
+                Allowed: false,
+                Rows: [],
+                RefusalReason:
+                    'Saved queries over MJ: Record Changes for non-Owner callers require a non-empty ID column on every row and do not permit aggregates.',
+            };
+        }
+        rowIds.push(id);
+        const lower = id.toLowerCase();
+        if (!seenLowerIds.has(lower)) {
+            seenLowerIds.add(lower);
+            uniqueIds.push(id);
+        }
     }
 
     try {
-        const {
-            Denied: denied,
-            Redacted: redacted,
-            StripParentFromPayload: stripParent,
-        } = await evaluateGraphRecordChangeRows(rows, index, contextUser, provider);
-        if (denied.size === 0 && redacted.size === 0 && stripParent.size === 0) {
-            return { Allowed: true, Rows: [...rows] };
+        const rereadParams: RunViewParams = {
+            EntityName: RECORD_CHANGES_ENTITY_NAME,
+            ExtraFilter: `[ID] IN (${uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+            ResultType: 'simple',
+            IgnoreMaxRows: true,
+        };
+        const rereadRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
+            rereadParams,
+            contextUser,
+        );
+        if (!rereadRes.Success || !Array.isArray(rereadRes.Results)) {
+            const detail = rereadRes.ErrorMessage || 'unknown error';
+            LogError(`EvaluateGraphRecordChangeQueryRows: authoritative RunView re-read failed; failing closed: ${detail}`);
+            return {
+                Allowed: false,
+                Rows: [],
+                RefusalReason: `Failed to verify MJ: Record Changes row visibility: ${detail}`,
+            };
         }
-        const filtered: Record<string, unknown>[] = [];
-        for (let idx = 0; idx < rows.length; idx++) {
-            if (denied.has(idx)) {
+
+        const rereadById = new Map<string, Record<string, unknown>>();
+        for (const rec of rereadRes.Results) {
+            if (!rec || typeof rec !== 'object') {
                 continue;
             }
-            let row: unknown = rows[idx];
-            if (redacted.has(idx)) {
-                row = RedactRecordChangeRowByAllowList(row);
-            } else if (stripParent.has(idx)) {
-                row = StripParentNameFromRecordChangePayload(row);
+            const id = extractNonEmptyRowId(rec);
+            if (id) {
+                rereadById.set(id.toLowerCase(), rec);
             }
-            filtered.push(row as Record<string, unknown>);
+        }
+
+        const filtered: Record<string, unknown>[] = [];
+        for (let idx = 0; idx < rows.length; idx++) {
+            const rereadRow = rereadById.get(rowIds[idx].toLowerCase());
+            if (!rereadRow) {
+                continue;
+            }
+            const rawEntityId = ReadRecordChangeRowField(rereadRow, 'EntityID');
+            const rereadEntityId = typeof rawEntityId === 'string' ? rawEntityId.trim() : '';
+            if (!rereadEntityId) {
+                continue;
+            }
+            if (index.ByEntityId.Has(rereadEntityId)) {
+                filtered.push(SanitizeGraphRecordChangeQueryRow(rows[idx], rereadRow));
+            } else {
+                filtered.push(rows[idx]);
+            }
         }
         return { Allowed: true, Rows: filtered };
     } catch (err: unknown) {

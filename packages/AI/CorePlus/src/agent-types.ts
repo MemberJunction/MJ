@@ -2251,22 +2251,27 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
 
     /**
-     * Feature flag opting this run into the unified `CanonContextResolver` (Wave 4, Slice 4.3 / U5).
-     * **OFF (`false`) by default** so existing agent context injection behavior is unchanged until opted in.
+     * Optional per-run override for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / U5).
+     * When omitted (`undefined`), the single host setting `canon.contextResolver.enabled`
+     * (Knowledge Hub application setting or `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**)
+     * governs whether `CanonContextResolver` is active across all routes.
      */
     useCanonContextResolver?: boolean;
 
     /**
-     * Optional settings forwarded to `CanonContextResolver` when `useCanonContextResolver` is `true`.
+     * Optional settings forwarded to `CanonContextResolver` when enabled.
      */
     canonContextOptions?: {
         graphName?: string;
         graphNames?: readonly string[];
+        maxDepth?: number;
+        maxNodes?: number;
         includeProposed?: boolean;
         asOfDate?: Date | string;
         includeSynonymsInPrompt?: boolean;
         recordRetrievedTelemetry?: boolean;
         emitGapAlerts?: boolean;
+        gapAlertPolicy?: 'all-unknown' | 'hidden-only';
         maxTotalItems?: number;
         maxTotalChars?: number;
         maxConcepts?: number;

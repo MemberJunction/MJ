@@ -145,6 +145,12 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                 const provenanceEdges = edgeRes.Results.filter((e) => e.EdgeType === 'SourcedFrom');
                 AssertEqual(nonProvenanceEdges.length, 0, 'Zero unreturned model edges may be persisted when model returned []');
                 AssertEqual(provenanceEdges.length, 1, 'Initial SourcedFrom provenance edge must be persisted atomically with the extracted concept');
+                Assert(
+                    UUIDsEqual(provenanceEdges[0].SourceRecordID, conceptRes.Results[0].ID) &&
+                        (UUIDsEqual(provenanceEdges[0].TargetRecordID, fixture.Chunks[0].ID) ||
+                            UUIDsEqual(provenanceEdges[0].TargetRecordID, fixture.Item.ID)),
+                    `Initial SourcedFrom edge must link concept -> fixture chunk/item, got ${provenanceEdges[0].SourceRecordID} -> ${provenanceEdges[0].TargetRecordID}`,
+                );
             } catch (err) {
                 failed = true;
                 throw err;
@@ -271,6 +277,12 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                 const sourcedFromEdges = edges.Results.filter((e) => e.EdgeType === 'SourcedFrom');
                 AssertEqual(modelEdges.length, 1, 'Only the valid Describes edge persists; the reversed endpoint is rejected');
                 AssertEqual(sourcedFromEdges.length, 1, 'Initial SourcedFrom provenance edge must be persisted atomically with the extracted concept');
+                Assert(
+                    UUIDsEqual(sourcedFromEdges[0].SourceRecordID, concepts.Results[0].ID) &&
+                        (UUIDsEqual(sourcedFromEdges[0].TargetRecordID, fixture.Chunks[0].ID) ||
+                            UUIDsEqual(sourcedFromEdges[0].TargetRecordID, fixture.Item.ID)),
+                    `Initial SourcedFrom edge must link concept -> fixture chunk/item, got ${sourcedFromEdges[0].SourceRecordID} -> ${sourcedFromEdges[0].TargetRecordID}`,
+                );
                 Assert(
                     UUIDsEqual(modelEdges[0].SourceRecordID, offeredEntity!.RecordID) && modelEdges[0].EdgeType === 'Describes',
                     `The persisted edge must be the entity -> concept Describes edge, got ${JSON.stringify([modelEdges[0].EdgeType, modelEdges[0].SourceRecordID, modelEdges[0].TargetRecordID])}`,

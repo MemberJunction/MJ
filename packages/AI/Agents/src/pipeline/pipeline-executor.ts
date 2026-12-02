@@ -14,6 +14,7 @@
  * @module @memberjunction/ai-agents
  */
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { IsCanonContextResolverEnabled, ResolveCanonContextConfig } from '../canon/CanonContextConfig';
 import { CanonContextResolver } from '../canon/CanonContextResolver';
 import {
     ClampGraphDepth,
@@ -99,7 +100,7 @@ export class PipelineExecutor {
     private readonly contextUser?: UserInfo;
     private readonly provider?: IMetadataProvider;
     private readonly audienceReaders: readonly UserInfo[];
-    private readonly useCanonContextResolver: boolean;
+    private readonly useCanonContextResolver?: boolean;
 
     constructor(
         private readonly registry: PipelineToolRegistry,
@@ -114,7 +115,7 @@ export class PipelineExecutor {
         this.contextUser = opts.contextUser;
         this.provider = opts.provider;
         this.audienceReaders = opts.audienceReaders ?? [];
-        this.useCanonContextResolver = opts.useCanonContextResolver === true;
+        this.useCanonContextResolver = opts.useCanonContextResolver;
     }
 
     /**
@@ -350,8 +351,20 @@ export class PipelineExecutor {
         const seedInput = this.extractSeedInput(cfg.seedSource, current, scope);
         const effectiveUser = this.contextUser;
 
-        if ((cfg.useCanonContextResolver ?? this.useCanonContextResolver) && effectiveUser) {
-            return await this.runGraphExpandViaCanonContextResolver(cfg, seedInput, current, scope, effectiveUser);
+        const explicitCanonOverride = cfg.useCanonContextResolver ?? this.useCanonContextResolver;
+        const canonConfig = effectiveUser ? await ResolveCanonContextConfig(effectiveUser, this.provider) : null;
+        const useCanonResolver = effectiveUser
+            ? await IsCanonContextResolverEnabled(effectiveUser, this.provider, explicitCanonOverride)
+            : false;
+        if (useCanonResolver && effectiveUser) {
+            return await this.runGraphExpandViaCanonContextResolver(
+                cfg,
+                seedInput,
+                current,
+                scope,
+                effectiveUser,
+                canonConfig!.PipelineDefaultMaxNodes,
+            );
         }
 
         // No registered service (no graph runtime in this process) means the stage is a no-op.
@@ -368,7 +381,7 @@ export class PipelineExecutor {
                           Seeds: seeds,
                           GraphNames: cfg.graphNames,
                           MaxDepth: ClampGraphDepth(cfg.maxDepth),
-                          MaxNodes: ClampGraphMaxNodes(cfg.maxNodes, 25),
+                          MaxNodes: ClampGraphMaxNodes(cfg.maxNodes, canonConfig?.PipelineDefaultMaxNodes),
                           EdgeTypeFilter: cfg.edgeTypeFilter,
                           AudienceReaders: this.audienceReaders,
                       },
@@ -520,13 +533,14 @@ export class PipelineExecutor {
         return resolvedSeeds;
     }
 
-    /** Routes `graphExpand` through {@link CanonContextResolver} when `useCanonContextResolver` is enabled. */
+    /** Routes `graphExpand` through {@link CanonContextResolver} when enabled via the host flag or explicit override. */
     private async runGraphExpandViaCanonContextResolver(
         cfg: GraphExpandPipelineStage,
         seedInput: unknown,
         current: PipeValue,
         scope: TemplateScope,
         contextUser: UserInfo,
+        defaultMaxNodes: number,
     ): Promise<StageOutcome> {
         const items = seedInput == null ? [] : Array.isArray(seedInput) ? seedInput : [seedInput];
         const textTerms: string[] = [];
@@ -560,7 +574,7 @@ export class PipelineExecutor {
             Seeds: recordSeeds.length > 0 ? recordSeeds : undefined,
             GraphNames: cfg.graphNames,
             MaxDepth: ClampGraphDepth(cfg.maxDepth),
-            MaxNodes: ClampGraphMaxNodes(cfg.maxNodes, 25),
+            MaxNodes: ClampGraphMaxNodes(cfg.maxNodes, defaultMaxNodes),
             EdgeTypes: cfg.edgeTypeFilter,
             AudienceReaders: this.audienceReaders,
             ContextUser: contextUser,
@@ -606,6 +620,19 @@ export class PipelineExecutor {
                 })),
                 unknownTerms: [...resolved.Answerability.UnknownTerms],
                 coverageScore: resolved.Answerability.CoverageScore,
+            },
+            // Finding 487 (D38): surface BudgetStats in pipeline stage output so caps are never silent.
+            budgetStats: {
+                totalItems: resolved.BudgetStats.TotalItems,
+                totalChars: resolved.BudgetStats.TotalChars,
+                droppedConcepts: resolved.BudgetStats.DroppedConcepts,
+                droppedNotes: resolved.BudgetStats.DroppedNotes,
+                droppedExamples: resolved.BudgetStats.DroppedExamples,
+                droppedChunks: resolved.BudgetStats.DroppedChunks,
+                duplicateConceptsCollapsed: resolved.BudgetStats.DuplicateConceptsCollapsed,
+                itemsDroppedForBudget: resolved.BudgetStats.ItemsDroppedForBudget,
+                charsLimitHit: resolved.BudgetStats.CharsLimitHit,
+                capsHit: [...resolved.BudgetStats.CapsHit],
             },
         };
 

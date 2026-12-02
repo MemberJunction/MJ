@@ -414,10 +414,12 @@ export function FormatSqlParameterTypesForError(parameters: unknown): string {
         .join(', ');
 }
 
-/** The run-time checks of a saved query for one user, and why the draft screen refused it, if it did. */
+/** The run-time checks of a saved query for one user, and why the draft screen or relation gate refused it, if it did. */
 type QueryRunCheckResult = RenderedSQLCheckResult & {
     /** Why {@link GenericDatabaseProvider.draftScreenRefusal} refused a draft. For the operator log; never shown to the user. */
     draftScreenRefusal?: string;
+    /** Why the unrecognized-relation gate (Finding 470) refused a query. For the operator log; never shown to the user. */
+    unrecognizedRelationRefusal?: string;
 };
 
 export abstract class GenericDatabaseProvider extends DatabaseProviderBase implements ClientClauseScreeningProvider {
@@ -6959,6 +6961,58 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         );
     }
 
+    /**
+     * True when any RunQuery-restricted protected entity or `MJ: Record Changes` is registered as
+     * PostRunView-protected on this server (Finding 470).
+     */
+    private hasAnyRunQueryProtectedEntityRegistered(): boolean {
+        if (this.IsPostRunViewProtectedEntity('MJ: Record Changes')) {
+            return true;
+        }
+        for (const entityName of GenericDatabaseProvider.RUN_QUERY_RESTRICTED_POST_RUN_VIEW_ENTITIES) {
+            if (this.IsPostRunViewProtectedEntity(entityName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Finding 470: verifies that every non-CTE `FROM`/`JOIN` relation in `renderedSQL` resolves to
+     * a registered entity in `this.Entities` (`BaseView`, `BaseTable`, or usable alternate view) so
+     * a non-Owner, non-system saved query cannot bypass protected-entity / Record Changes screening
+     * through an unrecognized wrapper view. Returns a diagnostic refusal message when unrecognized
+     * relations or unparseable SQL are found, or `null` when every relation is recognized.
+     */
+    private findUnrecognizedRelationError(query: MJQueryEntityExtended, renderedSQL: string): string | null {
+        if (query.ExternalDataSourceID || !this.hasAnyRunQueryProtectedEntityRegistered()) {
+            return null;
+        }
+        const trimmed = renderedSQL.trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            ClientClauseScreen.ResolveStatementEntities(trimmed, this.Entities, this.Dialect, `query '${query.Name}'`);
+            return null;
+        } catch (e) {
+            return e instanceof Error ? e.message : String(e);
+        }
+    }
+
+    /** True when `query` / `renderedSQL` requires Record Changes row filtering for `contextUser` (Finding 471). */
+    private isNonExemptRecordChangesQuery(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        contextUser?: UserInfo,
+    ): boolean {
+        const user = contextUser || this.CurrentUser;
+        if (!user || GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+            return false;
+        }
+        return this.queryTouchesRecordChanges(query, renderedSQL);
+    }
+
     /** Matches a SQL identifier token (including bracketed/quoted or schema-qualified names). */
     private static sqlMentionsIdentifier(sqlLower: string, rawName: string): boolean {
         const clean = rawName.replace(/^\[|\]$|^"|"$/g, '').trim().toLowerCase();
@@ -7302,11 +7356,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private logQueryRunRefusal(
         query: MJQueryEntityExtended,
         user: UserInfo,
-        result: { deniedEntities: string[]; fieldSecurityViolation?: FieldSecurityViolation; draftScreenRefusal?: string },
+        result: {
+            deniedEntities: string[];
+            fieldSecurityViolation?: FieldSecurityViolation;
+            draftScreenRefusal?: string;
+            unrecognizedRelationRefusal?: string;
+        },
     ): void {
         const v = result.fieldSecurityViolation;
         const queryRoles = (query.QueryPermissions ?? []).map(p => p.Role).join(', ');
-        const reason = result.draftScreenRefusal
+        const reason = result.unrecognizedRelationRefusal
+            ? `the protected-entity relation gate (unrecognized relation): ${result.unrecognizedRelationRefusal}`
+            : result.draftScreenRefusal
             ? `the draft screen (status '${query.Status}', and the user does not hold Queries: Approve): ${result.draftScreenRefusal}`
             : v
             ? `field-level security (${v.Kind}: ${v.Reference}${v.Entity ? ` on ${v.Entity.Name}` : ''})`
@@ -7329,13 +7390,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * its denied columns dropped instead of being refused.
      */
     private checkRenderedQuery(query: MJQueryEntityExtended, renderedSQL: string, user: UserInfo, logRefusal = true): QueryRunCheckResult {
-        // Finding 401 (388): refuse rendered SQL that touches any PostRunView-protected entity
-        // (including Approved queries, role-list queries, and composed/templated queries) for
-        // non-Owner, non-system callers.
+        // Finding 401 (388) & Finding 470: refuse rendered SQL that touches any PostRunView-protected
+        // entity OR references any relation unrecognized in entity metadata (including Approved queries,
+        // role-list queries, and composed/templated queries) for non-Owner, non-system callers.
         if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
             const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
             if (protectedEntities.length > 0) {
                 const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: protectedEntities };
+                if (logRefusal) {
+                    this.logQueryRunRefusal(query, user, refusal);
+                }
+                return refusal;
+            }
+            const unrecognizedRelationRefusal = this.findUnrecognizedRelationError(query, renderedSQL);
+            if (unrecognizedRelationRefusal) {
+                const refusal: QueryRunCheckResult = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal };
                 if (logRefusal) {
                     this.logQueryRunRefusal(query, user, refusal);
                 }
@@ -7443,22 +7512,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return base;
         }
         if (GenericDatabaseProvider.roleListGrants(query)) {
-            // A role list authorizes on its own, EXCEPT PostRunView-protected entities (Finding 401):
-            // if the SQL uses templates or query composition, render and check the rendered SQL too.
-            const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
-            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user) && (rawSQL.includes('{{') || rawSQL.includes('{%'))) {
-                try {
-                    const renderedSQL = this.processQueryParameters(query, parameters, user).finalSQL;
-                    const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, renderedSQL);
-                    if (protectedEntities.length > 0) {
-                        const refusal = { canRun: false, deniedEntities: protectedEntities };
-                        if (logRefusal) {
-                            this.logQueryRunRefusal(query, user, refusal);
-                        }
-                        return refusal;
+            // A role list authorizes on its own, EXCEPT PostRunView-protected entities (Finding 401)
+            // and unrecognized relations (Finding 470): check rendered SQL (or raw SQL if untemplated).
+            if (!GenericDatabaseProvider.isSystemOrOwnerUser(user)) {
+                const rawSQL = query.GetPlatformSQL(this.PlatformKey) ?? '';
+                let sqlToCheck = rawSQL;
+                if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
+                    try {
+                        sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
+                    } catch (e) {
+                        return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
                     }
-                } catch (e) {
-                    return { canRun: false, deniedEntities: [], renderError: e instanceof Error ? e.message : String(e) };
+                }
+                const protectedEntities = this.findPostRunViewProtectedEntitiesInQuery(query, sqlToCheck);
+                if (protectedEntities.length > 0) {
+                    const refusal = { canRun: false, deniedEntities: protectedEntities };
+                    if (logRefusal) {
+                        this.logQueryRunRefusal(query, user, refusal);
+                    }
+                    return refusal;
+                }
+                const unrecognizedRelationRefusal = this.findUnrecognizedRelationError(query, sqlToCheck);
+                if (unrecognizedRelationRefusal) {
+                    const refusal = { canRun: false, deniedEntities: [], unrecognizedRelationRefusal };
+                    if (logRefusal) {
+                        this.logQueryRunRefusal(query, user, refusal);
+                    }
+                    return refusal;
                 }
             }
             return base;
@@ -8053,6 +8133,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             const columnFilter = authorization.NeedsColumnFiltering ? await this.queryColumnFilter(query, finalSQL, requestedLabel, contextUser) : null;
             const cacheSlot = this.queryResultCacheSlot(query, finalSQL, authorization.NeedsColumnFiltering, contextUser);
+            // Finding 471: whenever a saved query touches MJ: Record Changes for a non-exempt caller,
+            // NEVER use SQL-level paging (whose raw COUNT(*) leaks dropped rows on other pages even
+            // when 0 rows were dropped on the current page); always filter the full set in memory so
+            // TotalRowCount reflects the exact visible row count across all pages.
+            const isFilteredRecordChangesQuery = this.isNonExemptRecordChangesQuery(query, finalSQL, contextUser);
 
             // ── Phase 2: materialized read redirect (plan §5) ──
             // If the caller opted into DataSource:'Materialized' and this query has a fresh, Active
@@ -8075,8 +8160,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     // read carries an explicit `ORDER BY <surrogate row-id>` (buildMaterializedReadQuery), so paging
                     // is deterministic and refresh-stable across pages rather than relying on the dialect default
                     // order. No cache layer — materialized reads bypass the query cache by design. When no page is
-                    // requested, keep the full-load path.
-                    const matUseSQLPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+                    // requested (or when Record Changes row filtering applies), keep the full-load path.
+                    const matRequestedPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+                    const matUseSQLPaging = matRequestedPaging && !isFilteredRecordChangesQuery;
                     let rows: Record<string, unknown>[];
                     let matTotalRowCount: number;
                     let matExecutionTime: number;
@@ -8091,19 +8177,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         matExecutionTime = Date.now() - start;
                         rows = dataResult ?? [];
                         this.ConvertByteArrayValuesToBase64(rows);
+                        rows = this.filterQueryRows(rows, columnFilter);
                         matTotalRowCount = countResult?.[0]?.TotalRowCount != null ? Number(countResult[0].TotalRowCount) : rows.length;
                     } else {
                         const timing = await this.executeQueryWithTiming(materializedSQL, contextUser, matPlan.parameters);
                         matExecutionTime = timing.executionTime;
-                        const paginated = this.applyQueryPagination(timing.result, params);
+                        const filteredFull = await this.filterRecordChangeQueryRowsIfNeeded(
+                            query,
+                            finalSQL,
+                            this.filterQueryRows(timing.result, columnFilter),
+                            requestedLabel,
+                            contextUser,
+                        );
+                        const paginated = this.applyQueryPagination(filteredFull, params);
                         rows = paginated.paginatedResult;
                         matTotalRowCount = paginated.totalRowCount;
-                    }
-                    rows = this.filterQueryRows(rows, columnFilter);
-                    const preMatRcCount = rows.length;
-                    rows = await this.filterRecordChangeQueryRowsIfNeeded(query, finalSQL, rows, requestedLabel, contextUser);
-                    if (rows.length < preMatRcCount) {
-                        matTotalRowCount = rows.length;
                     }
                     if (params.Enrichment?.EnricherKey) {
                         rows = await this.enrichQueryResults(rows, params, query, contextUser);
@@ -8116,10 +8204,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         Results: rows,
                         RowCount: rows.length,
                         TotalRowCount: matTotalRowCount,
-                        PageNumber: matUseSQLPaging
+                        PageNumber: matRequestedPaging
                             ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
                             : undefined,
-                        PageSize: matUseSQLPaging ? params.MaxRows! : undefined,
+                        PageSize: matRequestedPaging ? params.MaxRows! : undefined,
                         ExecutionTime: matExecutionTime,
                         ErrorMessage: '',
                         AppliedParameters: appliedParameters,
@@ -8153,8 +8241,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 return await this.runExternalQueryWithCache(query, finalSQL, params, externalRouter, contextUser, resolved.renderResult.ContextValues);
             }
 
-            // Execute query — use SQL-level paging when requested, else fetch all rows
-            const useSQLPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+            // Execute query — use SQL-level paging when requested (except Record Changes queries
+            // filtered for non-exempt callers, which filter the full result in memory per Finding 471)
+            const requestedPaging = QueryPagingEngine.ShouldPage(params.StartRow, params.MaxRows);
+            const useSQLPaging = requestedPaging && !isFilteredRecordChangesQuery;
             let paginatedResult: Record<string, unknown>[];
             let totalRowCount: number;
             let executionTime: number;
@@ -8170,19 +8260,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const pagedCacheHit = await this.checkPagedQueryCache(query, params, appliedParameters, cacheSlot.PageKey(params));
                 if (pagedCacheHit) {
                     const columnFilteredCached = this.filterQueryRows(pagedCacheHit.Results, columnFilter);
-                    const filteredCached = await this.filterRecordChangeQueryRowsIfNeeded(
-                        query,
-                        finalSQL,
-                        columnFilteredCached,
-                        requestedLabel,
-                        contextUser,
-                    );
-                    const deniedAnyCached = filteredCached.length < columnFilteredCached.length;
                     return {
                         ...pagedCacheHit,
-                        Results: filteredCached,
-                        RowCount: filteredCached.length,
-                        ...(deniedAnyCached ? { TotalRowCount: filteredCached.length } : {}),
+                        Results: columnFilteredCached,
+                        RowCount: columnFilteredCached.length,
                     };
                 }
 
@@ -8203,24 +8284,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (!dataResult) throw new Error('Error executing paged query SQL');
 
                 this.ConvertByteArrayValuesToBase64(dataResult);
-                const columnFilteredData = this.filterQueryRows(dataResult, columnFilter);
-                const preRcCount = columnFilteredData.length;
-                paginatedResult = await this.filterRecordChangeQueryRowsIfNeeded(
-                    query,
-                    finalSQL,
-                    columnFilteredData,
-                    requestedLabel,
-                    contextUser,
-                );
-                const rawPagedTotal = countResult?.[0]?.TotalRowCount != null
+                paginatedResult = this.filterQueryRows(dataResult, columnFilter);
+                totalRowCount = countResult?.[0]?.TotalRowCount != null
                     ? Number(countResult[0].TotalRowCount)
                     : paginatedResult.length;
-                // Finding 443: when any Record Changes row is denied on this page, do NOT subtract only
-                // this page's denied rows from the raw SQL COUNT (which would still leak denied rows on
-                // other pages); report the filtered page length instead.
-                totalRowCount = paginatedResult.length < preRcCount
-                    ? paginatedResult.length
-                    : rawPagedTotal;
             } else {
                 // Check full-result cache before executing
                 const cachedResult = await this.checkQueryCache(query, params, appliedParameters, cacheSlot.Key);
@@ -8232,16 +8299,21 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         requestedLabel,
                         contextUser,
                     );
+                    const paginatedCached = this.applyQueryPagination(filteredCached, params);
                     return {
                         ...cachedResult,
-                        Results: filteredCached,
-                        RowCount: filteredCached.length,
-                        TotalRowCount: filteredCached.length,
+                        Results: paginatedCached.paginatedResult,
+                        RowCount: paginatedCached.paginatedResult.length,
+                        TotalRowCount: paginatedCached.totalRowCount,
+                        PageNumber: requestedPaging
+                            ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
+                            : undefined,
+                        PageSize: requestedPaging ? params.MaxRows! : undefined,
                     };
                 }
 
-                // No paging requested — execute full query, filter full result before in-memory pagination
-                // so TotalRowCount reflects the exact visible row count across the entire result (Finding 443).
+                // Execute full query and filter the full result before in-memory pagination
+                // so TotalRowCount reflects the exact visible row count across the entire result (Findings 443 & 471).
                 const timing = await this.executeQueryWithTiming(finalSQL, contextUser);
                 executionTime = timing.executionTime;
                 fullResult = timing.result;
@@ -8281,10 +8353,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Results: paginatedResult,
                 RowCount: paginatedResult.length,
                 TotalRowCount: totalRowCount,
-                PageNumber: useSQLPaging
+                PageNumber: requestedPaging
                     ? Math.floor(QueryPagingEngine.ResolveStartRow(params.StartRow) / params.MaxRows!) + 1
                     : undefined,
-                PageSize: useSQLPaging ? params.MaxRows! : undefined,
+                PageSize: requestedPaging ? params.MaxRows! : undefined,
                 ExecutionTime: executionTime,
                 ErrorMessage: '',
                 AppliedParameters: appliedParameters,

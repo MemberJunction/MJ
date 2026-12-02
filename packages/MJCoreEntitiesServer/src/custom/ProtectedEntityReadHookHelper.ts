@@ -15,8 +15,10 @@
  */
 
 import {
+    AttachServerSecurityPredicate,
     BaseEntity,
     GetDataHooks,
+    GetServerSecurityPredicates,
     IMetadataProvider,
     LogError,
     Metadata,
@@ -80,13 +82,30 @@ export interface ProtectedEntityReadHookConfig {
     readonly ApplyDirectLoadTransform?: (entity: BaseEntity, decision: Extract<ProtectedRowDecision, { Action: 'Transform' }>) => void;
     /**
      * Optional custom count probe override (used when an entity needs specialized `count_only`
-     * semantics such as `MJ: Graph Concepts` view/filter handling).
+     * semantics such as `MJ: Graph Concepts` view/filter handling or targeted `Retrieved`-only probes).
      */
     readonly ComputeVisibleCount?: (
         params: RunViewParams,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        rawTotalCount?: number,
     ) => Promise<number>;
+    /**
+     * Finding 458: when `true`, declares that `EvaluateRows` never returns `Action: 'Drop'` (only
+     * `Keep` or field-blanking `Transform`), allowing `PostRunView` to skip the `IgnoreMaxRows`
+     * visible-count probe on `count_only`, empty, and paged queries.
+     */
+    readonly NeverDropsRows?: boolean;
+    /**
+     * Finding 458: optional server-authored SQL security predicate pushed in `PreRunView` through
+     * the unforgeable Finding 427 `AttachServerSecurityPredicate` Symbol channel so ineligible rows
+     * are filtered in SQL before `PostRunView` executes.
+     */
+    readonly BuildSqlSecurityPredicate?: (
+        params: RunViewParams,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ) => Promise<string | null>;
 }
 
 /** Returned hooks and helpers created by {@link CreateProtectedEntityReadHooks}. */
@@ -267,7 +286,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         // Finding 444: run the count probe as contextUser (NOT systemUser) so SQL RLS and caller
         // role/API-key row filters remain enforced on Proposals, Context Items, and all protected entities.
         // Adding probeParams to internalParams prevents our own PreRunView/PostRunView hooks from re-entering.
-        const probeParams: RunViewParams = {
+        let probeParams: RunViewParams = {
             EntityName: config.EntityName,
             ExtraFilter: params.ExtraFilter,
             UserSearchString: params.UserSearchString,
@@ -278,6 +297,9 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
             ResultType: 'simple',
             IgnoreMaxRows: true,
         };
+        for (const pred of GetServerSecurityPredicates(params)) {
+            probeParams = AttachServerSecurityPredicate(probeParams, pred);
+        }
         internalParams.add(probeParams);
         const probeRes = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(probeParams, contextUser);
         if (!probeRes.Success) {
@@ -326,18 +348,32 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
         if (!entityName || !EntityNamesMatch(entityName, config.EntityName, provider)) {
             return params;
         }
-        if (!Array.isArray(params.Fields) || params.Fields.length === 0 || params.ResultType === 'count_only') {
-            return params;
+        let updatedParams = params;
+        if (config.BuildSqlSecurityPredicate) {
+            try {
+                const sqlPredicate = await config.BuildSqlSecurityPredicate(updatedParams, contextUser, provider);
+                if (sqlPredicate && sqlPredicate.trim().length > 0) {
+                    updatedParams = AttachServerSecurityPredicate(updatedParams, sqlPredicate);
+                }
+            } catch (err: unknown) {
+                LogError(
+                    `${config.LogTag}: BuildSqlSecurityPredicate failed; failing closed with 1 = 0: ${err instanceof Error ? err.message : String(err)}`,
+                );
+                updatedParams = AttachServerSecurityPredicate(updatedParams, '1 = 0');
+            }
         }
-        const existingLower = new Set(params.Fields.map((f) => (typeof f === 'string' ? f.trim().toLowerCase() : '')));
-        const required = config.RequiredFields(params);
+        if (!Array.isArray(updatedParams.Fields) || updatedParams.Fields.length === 0 || updatedParams.ResultType === 'count_only') {
+            return updatedParams;
+        }
+        const existingLower = new Set(updatedParams.Fields.map((f) => (typeof f === 'string' ? f.trim().toLowerCase() : '')));
+        const required = config.RequiredFields(updatedParams);
         const additions = required.filter((f) => !existingLower.has(f.trim().toLowerCase()));
         if (additions.length === 0) {
-            return params;
+            return updatedParams;
         }
-        getOriginalFieldsMap(config.EntityName).set(params, [...params.Fields]);
-        params.Fields = [...params.Fields, ...additions];
-        return params;
+        getOriginalFieldsMap(config.EntityName).set(updatedParams, [...updatedParams.Fields]);
+        updatedParams.Fields = [...updatedParams.Fields, ...additions];
+        return updatedParams;
     };
 
     const postRunViewHook: PostRunViewHook = async (
@@ -380,13 +416,17 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
                 if (rawCount <= 0) {
                     return { ...results, TotalRowCount: 0 };
                 }
-                const visibleCount = await computeVisibleCount(params, contextUser, provider);
+                if (config.NeverDropsRows) {
+                    return results;
+                }
+                const visibleCount = await computeVisibleCount(params, contextUser, provider, rawCount);
                 return { ...results, TotalRowCount: visibleCount };
             }
 
             const rows = Array.isArray(results.Results) ? (results.Results as unknown[]) : [];
             const rawTotal = results.TotalRowCount ?? results.RowCount ?? rows.length;
             const isPagedOrEmptyWithTotal =
+                !config.NeverDropsRows &&
                 !params.SkipTotalRowCount &&
                 (rawTotal > rows.length ||
                     (typeof params.StartRow === 'number' && params.StartRow > 0) ||
@@ -397,7 +437,7 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
                     return results;
                 }
                 // Finding 376b & 431: an empty page (e.g. StartRow past end) must NEVER leak raw TotalRowCount.
-                const exactTotal = await computeVisibleCount(params, contextUser, provider);
+                const exactTotal = await computeVisibleCount(params, contextUser, provider, rawTotal);
                 return exactTotal === results.TotalRowCount ? results : { ...results, TotalRowCount: exactTotal };
             }
 
@@ -424,9 +464,12 @@ export function CreateProtectedEntityReadHooks(config: ProtectedEntityReadHookCo
 
             // Finding 431: for any paged read, compute TotalRowCount from the full visible set
             // (never subtract only this page's denied rows from the raw DB TotalRowCount).
-            const visibleTotal = isPagedOrEmptyWithTotal
-                ? await computeVisibleCount(params, contextUser, provider)
-                : kept.length;
+            // Finding 458: when NeverDropsRows is declared, preserve SQL TotalRowCount without probing.
+            const visibleTotal = config.NeverDropsRows
+                ? rawTotal
+                : isPagedOrEmptyWithTotal
+                  ? await computeVisibleCount(params, contextUser, provider, rawTotal)
+                  : kept.length;
 
             if (!anyChanged && visibleTotal === (results.TotalRowCount ?? results.RowCount ?? rows.length)) {
                 return results;

@@ -85,6 +85,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     return { ...actual, MJAIAgentRequestEntity: MockMJAIAgentRequestEntity };
 });
 
+import { MarkAgentRequestAnsweredByProvider } from '../canon/CanonGovernanceRequestHelpers';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 import { AgentRequestAnswerRefusal, AnswerAgentRequestFromProvider } from '../agent-request-human-task';
 
@@ -158,7 +159,8 @@ describe('MJAIAgentRequestEntityServer — a request raised through a provider',
 
     it("does not withdraw when the provider itself answered, and records who decided there", async () => {
         const r = answeredRequest(OWNER);
-        r.MarkAnsweredByProvider(PROVIDER_KEY.toLowerCase(), DECIDER.ID);
+        expect('MarkAnsweredByProvider' in r).toBe(false);
+        MarkAgentRequestAnsweredByProvider(r, PROVIDER_KEY.toLowerCase(), DECIDER.ID);
         expect(await r.Save()).toBe(true);
         await settle();
         expect(withdrawn).toHaveLength(0);
@@ -167,7 +169,7 @@ describe('MJAIAgentRequestEntityServer — a request raised through a provider',
 
     it('forgets the provider mark after the save it was for', async () => {
         const r = answeredRequest(OWNER);
-        r.MarkAnsweredByProvider(PROVIDER_KEY, DECIDER.ID);
+        MarkAgentRequestAnsweredByProvider(r, PROVIDER_KEY, DECIDER.ID);
         await r.Save();
         r.Status = 'Rejected';
         r.SetFieldState('Status', { Dirty: true, OldValue: 'Requested' });

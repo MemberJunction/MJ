@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { ServerOperationScopeManager, type IMetadataProvider, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import {
     CANON_REVIEWER_AGENT_ID,
     GRAPH_PIPELINE_EDGE_APPROVAL_OPERATION,
@@ -715,6 +716,41 @@ describe('EntityGraphOverlayStore.UpsertConcept', () => {
         const tokens = new Set(edgeSaves.map((s) => s.InitialProvToken));
         expect(tokens.size).toBe(1);
         expect(edgeSaves[0].InitialProvToken).toBeTruthy();
+    });
+
+    it('Finding 493: marks first initial SourcedFrom edge saved after edgeEntity.Save() succeeds and expires tokens immediately outside RunWithTrackingScope', async () => {
+        const storeObj = GetGlobalObjectStore()!;
+        const markKey = '___MJ_MARK_INITIAL_PROVENANCE_FIRST_EDGE_SAVED_FN___';
+        const expireKey = '___MJ_EXPIRE_INITIAL_PROVENANCE_TOKEN_FN___';
+        const prevMark = storeObj[markKey];
+        const prevExpire = storeObj[expireKey];
+        const marked: Array<{ conceptId: string; userId: string }> = [];
+        const expired: string[] = [];
+        storeObj[markKey] = (conceptId: string, u: UserInfo) => {
+            marked.push({ conceptId, userId: u.ID });
+        };
+        storeObj[expireKey] = (tok: string) => {
+            expired.push(tok);
+        };
+        try {
+            const store = new EntityGraphOverlayStore();
+            const edgeSaves: SaveRecord[] = [];
+            const conceptWithCitation: SynthesizedGraphConcept = {
+                ...synthesizedConcept(),
+                Citations: [{ ContentItemID: CONTENT_ITEM_ID, ChunkID: '9C1E2F00-0000-4000-8000-0000000000C7', AuthorityTier: null, Excerpt: 'Rule.' }],
+            };
+            await store.UpsertConcept(GRAPH_ID, conceptWithCitation, 'Proposed', runUser, makeConceptProvider([], new Map(), { edgeSaves }));
+            expect(marked).toEqual([{ conceptId: CONCEPT_ID, userId: runUser.ID }]);
+            expect(expired).toHaveLength(1);
+
+            // Direct call OUTSIDE RunWithTrackingScope with zero citations MUST still expire its token immediately (no leak into shared state)
+            expired.length = 0;
+            await store.UpsertConcept(GRAPH_ID, { ...synthesizedConcept(), Citations: [] }, 'Proposed', runUser, makeConceptProvider([], new Map()));
+            expect(expired).toHaveLength(1);
+        } finally {
+            storeObj[markKey] = prevMark;
+            storeObj[expireKey] = prevExpire;
+        }
     });
 
     it('Finding 454: concurrent items sharing one EntityGraphOverlayStore keep isolated per-run tracking so item A finishing never clobbers item B', async () => {

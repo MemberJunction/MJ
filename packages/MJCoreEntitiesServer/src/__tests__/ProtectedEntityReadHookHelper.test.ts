@@ -10,6 +10,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
     BaseEntity,
     EntityInfo,
+    GetServerSecurityPredicates,
     IMetadataProvider,
     Metadata,
     RunViewParams,
@@ -188,5 +189,54 @@ describe('ProtectedEntityReadHookHelper (Findings 444 & 445)', () => {
         } finally {
             errSpy.mockRestore();
         }
+    });
+
+    it('Finding 458: NeverDropsRows skips count probes completely and BuildSqlSecurityPredicate attaches SQL predicate via Finding 427 Symbol channel', async () => {
+        const caller = makeUser(CALLER_ID, 'Caller 458');
+        const entityInfo = makeEntityInfo();
+        let probeCalls = 0;
+        const provider = {
+            ProviderType: 'Database' as const,
+            Entities: [entityInfo],
+            EntityByName: (name: string) => (name.trim().toLowerCase() === ENTITY_NAME.toLowerCase() ? entityInfo : undefined),
+            EntityByID: (id: string) => (id === entityInfo.ID ? entityInfo : undefined),
+            RunView: async (): Promise<RunViewResult> => {
+                probeCalls++;
+                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+            },
+        } as unknown as IMetadataProvider;
+
+        const bundle = CreateProtectedEntityReadHooks({
+            EntityName: ENTITY_NAME,
+            LogTag: 'TestHook458',
+            NeverDropsRows: true,
+            RequiredFields: () => ['ID', 'Title'],
+            BuildSqlSecurityPredicate: async () => `([EventType] IS NULL OR [EventType] <> 'Withheld')`,
+            EvaluateRows: async (rows) => rows.map(() => ({ Action: 'Keep' as const })),
+        });
+
+        const preOut = await bundle.PreRunViewHook(
+            { EntityName: ENTITY_NAME, MaxRows: 10, StartRow: 0, ResultType: 'simple' },
+            caller,
+            provider,
+        );
+        expect(GetServerSecurityPredicates(preOut)).toEqual([`([EventType] IS NULL OR [EventType] <> 'Withheld')`]);
+
+        const countRes = await bundle.PostRunViewHook(
+            { EntityName: ENTITY_NAME, ResultType: 'count_only' },
+            { Success: true, Results: [], RowCount: 0, TotalRowCount: 42, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            caller,
+            provider,
+        );
+        expect(countRes.TotalRowCount).toBe(42);
+
+        const pageRes = await bundle.PostRunViewHook(
+            { EntityName: ENTITY_NAME, MaxRows: 1, StartRow: 0, ResultType: 'simple' },
+            { Success: true, Results: [{ ID: 'p-1', Title: 'Row 1' }], RowCount: 1, TotalRowCount: 42, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            caller,
+            provider,
+        );
+        expect(pageRes.TotalRowCount).toBe(42);
+        expect(probeCalls).toBe(0);
     });
 });

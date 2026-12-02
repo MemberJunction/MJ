@@ -1,0 +1,319 @@
+/**
+ * @fileoverview Single host feature flag and configurable limits for {@link CanonContextResolver}
+ * (Wave 4 Review 5, Findings 485 & 487 / D38).
+ *
+ * Reads settings scoped to the `Knowledge Hub` application from {@link ApplicationSettingEngine}
+ * with an environment-variable override (`MJ_CANON_CONTEXT_RESOLVER_ENABLED`), defaulting to
+ * `Enabled: false` across all three routes (`AgentRunSetupHelper`, `PipelineExecutor`, and
+ * `GetGraphContextAction`).
+ *
+ * @module @memberjunction/ai-agents
+ */
+
+import { LogError, Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import {
+    ApplicationSettingEngine,
+    FormatGraphNodeKey,
+    GraphEngine,
+    type GraphNodeRef,
+    type GraphSubgraph,
+    type MJGraphEntity,
+} from '@memberjunction/core-entities';
+import { CleanAndParseJSON, UUIDMap } from '@memberjunction/global';
+import type { CanonContextBudgetStats } from './canon-context-resolver.types';
+
+const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
+const APPLICATION_SETTINGS_ENTITY = 'MJ: Application Settings';
+
+/** Application setting names governing {@link CanonContextResolver} across all routes (Finding 485). */
+export const CANON_CONTEXT_SETTING_KEYS = {
+    Enabled: 'canon.contextResolver.enabled',
+    MaxDepth: 'canon.contextResolver.maxDepth',
+    MaxNodes: 'canon.contextResolver.maxNodes',
+    MaxNotes: 'canon.contextResolver.maxNotes',
+    MaxExamples: 'canon.contextResolver.maxExamples',
+    MaxConversationMessages: 'canon.contextResolver.maxConversationMessages',
+    MaxTerms: 'canon.contextResolver.maxTerms',
+    PipelineDefaultMaxNodes: 'canon.contextResolver.pipelineDefaultMaxNodes',
+    MaxTotalItems: 'canon.contextResolver.maxTotalItems',
+    MaxTotalChars: 'canon.contextResolver.maxTotalChars',
+} as const;
+
+/** Resolved host configuration for {@link CanonContextResolver} and its callers. */
+export interface CanonContextConfig {
+    readonly Enabled: boolean;
+    readonly MaxDepth: number;
+    readonly MaxNodes: number;
+    readonly MaxNotes: number;
+    readonly MaxExamples: number;
+    readonly MaxConversationMessages: number;
+    readonly MaxTerms: number;
+    readonly PipelineDefaultMaxNodes: number;
+    readonly MaxTotalItems: number;
+    readonly MaxTotalChars: number;
+}
+
+/** Safe defaults when no Knowledge Hub application setting or env override is configured. */
+export const DEFAULT_CANON_CONTEXT_CONFIG: CanonContextConfig = {
+    Enabled: false,
+    MaxDepth: 2, // Two-hop neighborhood expansion bounds per-run graph traversal fan-out
+    MaxNodes: 50, // Merged node cap across all expanded graphs before concept budgeting
+    MaxNotes: 5, // Default agent note cap matching legacy AgentContextInjector
+    MaxExamples: 3, // Default few-shot example cap matching legacy AgentContextInjector
+    MaxConversationMessages: 5, // Recent conversation messages forwarded to pre-execution RAG
+    MaxTerms: 8, // Bounds D44 per-term semantic search fan-out per question
+    PipelineDefaultMaxNodes: 25, // Default node cap for pipeline `graphExpand` stages
+    MaxTotalItems: 25, // Single run-level item ceiling across all Canon context sources (D9/D10)
+    MaxTotalChars: 24_000, // Single run-level rendered character ceiling (D9/D10)
+};
+
+function findKnowledgeHubAppId(provider: IMetadataProvider | undefined): string | undefined {
+    const apps = provider?.Applications ?? [];
+    const match = apps.find((a) => a.Name?.trim().toLowerCase() === KNOWLEDGE_HUB_APP_NAME.toLowerCase());
+    return match?.ID;
+}
+
+function readIntSetting(
+    key: string,
+    khAppId: string | undefined,
+    fallback: number,
+    min: number,
+): number {
+    const raw = ApplicationSettingEngine.Instance.GetSetting(key, khAppId);
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return fallback;
+    }
+    const parsed = Number(raw.trim());
+    if (!Number.isFinite(parsed) || parsed < min) {
+        return fallback;
+    }
+    return Math.floor(parsed);
+}
+
+/**
+ * Resolves the single host-level {@link CanonContextConfig} from `ApplicationSettingEngine`
+ * (`Knowledge Hub` application settings) with `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED`
+ * override for `Enabled` (defaults to `Enabled: false`).
+ */
+export async function ResolveCanonContextConfig(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<CanonContextConfig> {
+    const resolvedProvider = provider ?? Metadata.Provider;
+    const khAppId = findKnowledgeHubAppId(resolvedProvider);
+
+    if (resolvedProvider?.EntityByName?.(APPLICATION_SETTINGS_ENTITY)) {
+        try {
+            await ApplicationSettingEngine.Instance.Config(false, contextUser, resolvedProvider);
+        } catch (err: unknown) {
+            const detail = err instanceof Error ? err.message : String(err);
+            LogError(`CanonContextConfig: failed loading Knowledge Hub application settings: ${detail}`);
+        }
+    }
+
+    const envFlag = process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED?.trim().toLowerCase();
+    let enabled: boolean;
+    if (envFlag === 'true') {
+        enabled = true;
+    } else if (envFlag === 'false') {
+        enabled = false;
+    } else {
+        const settingVal = ApplicationSettingEngine.Instance.GetSetting(CANON_CONTEXT_SETTING_KEYS.Enabled, khAppId);
+        enabled = settingVal?.trim().toLowerCase() === 'true';
+    }
+
+    return {
+        Enabled: enabled,
+        MaxDepth: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxDepth, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxDepth, 1),
+        MaxNodes: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxNodes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNodes, 1),
+        MaxNotes: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxNotes, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxNotes, 0),
+        MaxExamples: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxExamples, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxExamples, 0),
+        MaxConversationMessages: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxConversationMessages,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxConversationMessages,
+            0,
+        ),
+        MaxTerms: readIntSetting(CANON_CONTEXT_SETTING_KEYS.MaxTerms, khAppId, DEFAULT_CANON_CONTEXT_CONFIG.MaxTerms, 1),
+        PipelineDefaultMaxNodes: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.PipelineDefaultMaxNodes,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.PipelineDefaultMaxNodes,
+            1,
+        ),
+        MaxTotalItems: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxTotalItems,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxTotalItems,
+            0,
+        ),
+        MaxTotalChars: readIntSetting(
+            CANON_CONTEXT_SETTING_KEYS.MaxTotalChars,
+            khAppId,
+            DEFAULT_CANON_CONTEXT_CONFIG.MaxTotalChars,
+            0,
+        ),
+    };
+}
+
+/**
+ * Evaluates the single host feature flag for {@link CanonContextResolver} (Finding 485).
+ *
+ * - `explicitOverride === false` always opts out.
+ * - `explicitOverride === true` opts in ONLY for trusted server/code options (never model inputs).
+ * - Otherwise reads `canon.contextResolver.enabled` (`Knowledge Hub` app) /
+ *   `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED` (default `false`).
+ */
+export async function IsCanonContextResolverEnabled(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+    explicitOverride?: boolean,
+): Promise<boolean> {
+    if (explicitOverride === false) {
+        return false;
+    }
+    if (explicitOverride === true) {
+        return true;
+    }
+    const config = await ResolveCanonContextConfig(contextUser, provider);
+    return config.Enabled;
+}
+
+/**
+ * Merges {@link CanonContextBudgetStats} into `AIAgentRun.Data` JSON under `CanonContextBudgetStats`
+ * while preserving all existing run-data keys (D38 / Finding 487).
+ */
+export function AttachCanonContextBudgetStatsToRunData(
+    existingDataJson: string | null | undefined,
+    stats: CanonContextBudgetStats,
+): string {
+    const base: Record<string, unknown> = {};
+    if (existingDataJson && existingDataJson.trim().length > 0) {
+        const parsed = CleanAndParseJSON<Record<string, unknown>>(existingDataJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            Object.assign(base, parsed);
+        }
+    }
+    base['CanonContextBudgetStats'] = {
+        TotalItems: stats.TotalItems,
+        TotalChars: stats.TotalChars,
+        DroppedConcepts: stats.DroppedConcepts,
+        DroppedNotes: stats.DroppedNotes,
+        DroppedExamples: stats.DroppedExamples,
+        DroppedChunks: stats.DroppedChunks,
+        DuplicateConceptsCollapsed: stats.DuplicateConceptsCollapsed,
+        ItemsDroppedForBudget: stats.ItemsDroppedForBudget,
+        CharsLimitHit: stats.CharsLimitHit,
+        CapsHit: [...stats.CapsHit],
+    };
+    return JSON.stringify(base);
+}
+
+const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
+
+/**
+ * Expands a bounded visible subgraph across all usable graphs, enforcing `MaxNodes` on the
+ * **merged** node total across graphs and recording `'maxNodes'` / `'maxDepth'` in `capsHit`
+ * whenever traversal or merging truncates results (D38 / Finding 487).
+ */
+export async function ExpandCanonSubgraphAcrossGraphs(
+    usableGraphs: readonly MJGraphEntity[],
+    seeds: readonly GraphNodeRef[],
+    options: {
+        readonly Depth: number;
+        readonly MaxNodes: number;
+        readonly EdgeTypes?: string[];
+        readonly IncludeProposed: boolean;
+        readonly AudienceReaders?: readonly UserInfo[];
+        readonly AsOfDate: Date | string;
+    },
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    capsHit: Set<string>,
+): Promise<GraphSubgraph> {
+    if (seeds.length === 0 || usableGraphs.length === 0) {
+        return { Nodes: [], Edges: [] };
+    }
+    const recordSubgraphCaps = (sg: GraphSubgraph): void => {
+        if (sg.Nodes.length >= options.MaxNodes) {
+            capsHit.add('maxNodes');
+        }
+        if (sg.Message) {
+            const msgLower = sg.Message.toLowerCase();
+            if (msgLower.includes('maxnodes') || msgLower.includes('node limit') || msgLower.includes('truncated')) {
+                capsHit.add('maxNodes');
+            }
+            if (msgLower.includes('depth')) {
+                capsHit.add('maxDepth');
+            }
+        }
+    };
+    const traversalOpts = {
+        Depth: options.Depth,
+        MaxNodes: options.MaxNodes,
+        Direction: 'Both' as const,
+        EdgeTypes: options.EdgeTypes,
+        IncludeProposed: options.IncludeProposed,
+        AudienceReaders: options.AudienceReaders,
+        AsOfDate: options.AsOfDate,
+    };
+    if (usableGraphs.length === 1) {
+        const single = await GraphEngine.Instance.Subgraph(
+            usableGraphs[0].ID,
+            [...seeds],
+            traversalOpts,
+            contextUser,
+            provider,
+        );
+        recordSubgraphCaps(single);
+        return single;
+    }
+
+    const conceptById = GraphEngine.Instance.ConceptsByID;
+    const unscopedSeeds: GraphNodeRef[] = [];
+    const seedsByGraphId = new UUIDMap<GraphNodeRef[]>();
+    for (const seed of seeds) {
+        const concept =
+            seed.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER
+                ? conceptById.Get(seed.RecordID)
+                : undefined;
+        if (!concept) {
+            unscopedSeeds.push(seed);
+        } else {
+            const list = seedsByGraphId.Get(concept.GraphID) ?? [];
+            list.push(seed);
+            seedsByGraphId.Set(concept.GraphID, list);
+        }
+    }
+
+    const subgraphs: GraphSubgraph[] = [];
+    for (const g of usableGraphs) {
+        const graphSeeds = [...unscopedSeeds, ...(seedsByGraphId.Get(g.ID) ?? [])];
+        if (graphSeeds.length === 0) continue;
+        const sg = await GraphEngine.Instance.Subgraph(g.ID, graphSeeds, traversalOpts, contextUser, provider);
+        recordSubgraphCaps(sg);
+        subgraphs.push(sg);
+    }
+
+    if (subgraphs.length === 0) return { Nodes: [], Edges: [] };
+    if (subgraphs.length === 1) return subgraphs[0];
+
+    const nodeMap = new Map(subgraphs.flatMap((sg) => sg.Nodes.map((n) => [n.Key, n])));
+    const edgeMap = new Map(subgraphs.flatMap((sg) => sg.Edges.map((e) => [e.ID, e])));
+    let mergedNodes = Array.from(nodeMap.values());
+    let mergedEdges = Array.from(edgeMap.values());
+    if (mergedNodes.length > options.MaxNodes) {
+        capsHit.add('maxNodes');
+        mergedNodes = mergedNodes.slice(0, options.MaxNodes);
+        const keptKeys = new Set(mergedNodes.map((n) => n.Key));
+        mergedEdges = mergedEdges.filter((e) => {
+            const srcKey = `${e.Source.EntityName}:${e.Source.RecordID}`;
+            const tgtKey = `${e.Target.EntityName}:${e.Target.RecordID}`;
+            const srcIdKey = e.Source.EntityID ? FormatGraphNodeKey(e.Source.EntityID, e.Source.RecordID) : '';
+            const tgtIdKey = e.Target.EntityID ? FormatGraphNodeKey(e.Target.EntityID, e.Target.RecordID) : '';
+            return (keptKeys.has(srcKey) || (srcIdKey && keptKeys.has(srcIdKey))) &&
+                (keptKeys.has(tgtKey) || (tgtIdKey && keptKeys.has(tgtIdKey)));
+        });
+    }
+    return { Nodes: mergedNodes, Edges: mergedEdges };
+}
