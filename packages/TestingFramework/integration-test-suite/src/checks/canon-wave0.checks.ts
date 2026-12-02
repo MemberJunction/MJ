@@ -1822,6 +1822,10 @@ export const CanonWave0Checks: NamedCheck[] = [
                         { Name: 'GraphName', Value: graph.Name, Type: 'Input' },
                         { Name: 'Question', Value: question, Type: 'Input' },
                         { Name: 'Depth', Value: 1, Type: 'Input' },
+                        // CW7 exercises Wave 0 lexical gap alerts without a semantic search provider;
+                        // explicitly opt out of CanonContextResolver (D64 semantic-only) so CW7 remains
+                        // deterministic even when the host flag MJ_CANON_CONTEXT_RESOLVER_ENABLED=true.
+                        { Name: 'UseCanonContextResolver', Value: false, Type: 'Input' },
                     ];
                     return ActionEngineServer.Instance.RunAction(params);
                 };
