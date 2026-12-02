@@ -653,12 +653,13 @@ export async function MatchSectionConcepts(
                 ...candidate,
                 ParentConceptName: matchedSeed.Name,
             });
+            // NarrowerThan is retired / provider-only (AllowStored = false): store canonical BroaderThan (broader -> narrower).
             workingEdges.push({
-                EdgeTypeName: 'NarrowerThan',
+                EdgeTypeName: 'BroaderThan',
                 SourceEntityName: 'MJ: Graph Concepts',
-                SourceRecordID: `concept:${candidate.Name}`,
+                SourceRecordID: matchedSeed.ConceptID,
                 TargetEntityName: 'MJ: Graph Concepts',
-                TargetRecordID: matchedSeed.ConceptID,
+                TargetRecordID: `concept:${candidate.Name}`,
                 Weight: HIERARCHY_EDGE_WEIGHT,
                 Confidence: verdict.Confidence,
                 Origin: 'Inferred',

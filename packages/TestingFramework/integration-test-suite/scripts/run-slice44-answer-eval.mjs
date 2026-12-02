@@ -1325,6 +1325,18 @@ async function runEvalV2() {
                 if (await prEnt.Load(prId)) await prEnt.Delete();
             } catch {}
         }
+        // Also remove any prompt runs owned by our temporary s44v2_* users (e.g. if an earlier stage threw mid-run)
+        for (const ent of created) {
+            if (ent?.EntityInfo?.Name === 'MJ: Users' && ent.ID) {
+                try {
+                    const userPrs = await rv.RunView(
+                        { EntityName: 'MJ: AI Prompt Runs', ExtraFilter: `UserID = '${EscapeSQLString(ent.ID)}'`, ResultType: 'entity_object' },
+                        ctx.User,
+                    );
+                    for (const pr of userPrs.Results ?? []) await pr.Delete();
+                } catch {}
+            }
+        }
 
         if (cwrsGraph?.ID) {
             try {
@@ -1361,6 +1373,12 @@ async function runEvalV2() {
                     if (await rEnt.Load(reqId)) await rEnt.Delete();
                 }
                 for (const e of edges.Results ?? []) await e.Delete();
+                for (const c of concepts.Results ?? []) {
+                    if (c.ParentID) {
+                        c.ParentID = null;
+                        await c.Save();
+                    }
+                }
                 for (const c of concepts.Results ?? []) await c.Delete();
             } catch (e) {
                 console.error('[Slice 4.4 v2 teardown] graph cleanup warning:', e?.message || e);
