@@ -40,6 +40,9 @@ vi.mock('@memberjunction/aiengine', () => ({
 }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    // No message in this suite answers a plan card (that path has its own suite, requestAnswers).
+    AgentFeedbackCoordinator: class { static ParsePlanApprovalAnswer(): undefined { return undefined; } },
+    MJAIAgentRequestEntityServer: class {},
     AgentRunner: class {
         CreateAgentReplyDetail(args: unknown) {
             return hoisted.createReply(args);
@@ -156,6 +159,9 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
+/** The reply row's position (replyDetail) in executeAIAgent's and executeAgentInBackground's arguments. */
+const REPLY_ARG = 26, BACKGROUND_REPLY_ARG = 24;
+
 describe('RunAIAgentFromConversationDetail — the server creates the reply row', () => {
     it("acks the reply row it created, with its ID and creation time, before the run publishes anything", async () => {
         const { resolver, seams } = makeResolver();
@@ -194,13 +200,13 @@ describe('RunAIAgentFromConversationDetail — the server creates the reply row'
         await runMutation(background.resolver, makeContext().ctx, true);
         const bgArgs = background.seams.executeAgentInBackground.mock.calls[0];
         expect(bgArgs[12]).toBe('reply-1');
-        expect(bgArgs.at(-1)).toBe(REPLY);
+        expect(bgArgs[BACKGROUND_REPLY_ARG]).toBe(REPLY);
 
         const sync = makeResolver();
         await runMutation(sync.resolver, makeContext().ctx, false);
         const syncArgs = sync.seams.executeAIAgent.mock.calls[0];
         expect(syncArgs[13]).toBe('reply-1');
-        expect(syncArgs.at(-1)).toBe(REPLY);
+        expect(syncArgs[REPLY_ARG]).toBe(REPLY);
     });
 
     it('hands agentResponseDetail through the real executeAIAgent into RunAgentInConversation', async () => {
@@ -238,7 +244,7 @@ describe('RunAIAgentFromConversationDetail — the server creates the reply row'
         expect(seams.executeAIAgent).toHaveBeenCalledOnce();
         const bgToExecArgs = seams.executeAIAgent.mock.calls[0];
         expect(bgToExecArgs[13]).toBe('reply-1');
-        expect(bgToExecArgs.at(-1)).toBe(REPLY);
+        expect(bgToExecArgs[REPLY_ARG]).toBe(REPLY);
     });
 
     it("loads the user's message as the caller, and creates nothing when they can't read it", async () => {

@@ -12,7 +12,9 @@ import {
     HostAllowedAgentIDs,
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
-    type MJAIAgentRequestEntityServer,
+    AgentFeedbackCoordinator,
+    MJAIAgentRequestEntityServer,
+    type PlanApprovalAnswer,
 } from '@memberjunction/ai-agents';
 import {
     AttachmentData,
@@ -69,22 +71,21 @@ interface ConversationTurnRequest {
     ReplyBranchId?: string | null;
 }
 
-/**
- * A Plan step's card answered in the chat (owner-batch item 3, D5-22, D5-35): the open request it answers, the person's
- * decision and the card's fields. Explorer's chat sends the card as a `@{"_mode":"form",…}` token with no `lastRunId`;
- * the resolver chains the turn to the run that presented the plan and saves this answer as the person's own client save
- * before the continuation run, so that run reads an answered request.
- */
-export interface PlanCardAnswer {
-    /** The `MJ: AI Agent Requests` row the card answers. */
-    RequestID: string;
-    /** The card's `decision` field. */
-    Decision: 'approve' | 'reject';
-    /** The card's fields by name, as the answer's `ResponseData`. */
-    ResponseData: Record<string, string>;
-    /** The message that carried the card, as the answer's `Response`. */
-    Response: string;
+/** An open Plan-step request of an agent: the run that presented the plan and its step. */
+interface OpenPlanRequest {
+    ID: string;
+    OriginatingAgentRunID: string;
+    OriginatingAgentRunStepID: string;
 }
+
+/**
+ * What a conversation turn's answer to a plan card comes to: not a plan answer (or none open to answer), the one open
+ * request it answered (saved before the continuation run), or a refusal the turn returns as its error.
+ */
+type PlanAnswerOutcome =
+    | { Kind: 'none' }
+    | { Kind: 'settled'; PresentingRunID: string; Request: MJAIAgentRequestEntityServer }
+    | { Kind: 'refused'; ErrorMessage: string };
 
 @ObjectType()
 export class AIAgentRunResult {
@@ -223,20 +224,6 @@ export class AgentExecutionStreamMessage {
 
 @Resolver()
 export class RunAIAgentResolver extends ResolverBase {
-    /**
-     * The plan card each conversation turn answers, keyed by the reply row the turn created (owner-batch item 3): set when
-     * the turn is chained as a plan answer, taken by `executeAIAgent` on either dispatch path. Keyed by the instance, so
-     * it is dropped with the turn.
-     */
-    private readonly planAnswers = new WeakMap<MJConversationDetailEntityExtended, PlanCardAnswer>();
-
-    /** The plan card answer a turn's reply row carries, removed as it is read; undefined for any other turn. */
-    public TakePlanAnswer(reply: MJConversationDetailEntityExtended): PlanCardAnswer | undefined {
-        const answer = this.planAnswers.get(reply);
-        this.planAnswers.delete(reply);
-        return answer;
-    }
-
     /**
      * Tracks `userPayload` instances originating from interactive user mutations (`RunAIAgent` and
      * `RunAIAgentFromConversationDetail` without API key or widget guest elevation) that may expose
@@ -416,7 +403,9 @@ export class RunAIAgentResolver extends ResolverBase {
          *  writes into this instance, so its writes carry the server-authored marker and the user it was made as. */
         replyDetail?: MJConversationDetailEntityExtended,
         /** Optional explicit handoff override; defaults to whether the caller registered `userPayload` as interactive. */
-        followHandoffs?: boolean
+        followHandoffs?: boolean,
+        /** The plan request this turn answered, already saved answered; linked to the continuation run after it. */
+        answeredPlanRequest?: MJAIAgentRequestEntityServer
     ): Promise<AIAgentRunResult> {
         const startTime = Date.now();
         // Best-effort handle for persistInFlightAgentFailure. Populated from a
@@ -511,10 +500,6 @@ export class RunAIAgentResolver extends ResolverBase {
                 }
             };
 
-            // A plan card answered in this turn is saved as the person's answer BEFORE the run, so the run reads it answered.
-            const planAnswer = replyDetail ? this.TakePlanAnswer(replyDetail) : undefined;
-            const settledPlanRequest = planAnswer ? await this.settlePlanAnswer(planAnswer, currentUser, p) : null;
-
             // Execute the agent in conversation context - handles conversation, artifacts, etc.
             const conversationResult = await agentRunner.RunAgentInConversation(sourceParams, {
                 conversationDetailId: conversationDetailId, // Use existing if provided
@@ -536,8 +521,8 @@ export class RunAIAgentResolver extends ResolverBase {
             if (result.agentRun) {
                 agentRunRef.current = result.agentRun;
             }
-            if (settledPlanRequest && result.agentRun?.ID) {
-                await this.linkPlanAnswer(settledPlanRequest, result.agentRun.ID);
+            if (answeredPlanRequest && result.agentRun?.ID) {
+                await this.linkPlanAnswer(answeredPlanRequest, result.agentRun.ID);
             }
 
             await this.runPostExecutionNotifications(
@@ -1053,104 +1038,105 @@ export class RunAIAgentResolver extends ResolverBase {
     }
 
     /**
-     * The plan card a turn's message answers, read from its `@{"_mode":"form",…}` token: the card's fields and its
-     * `decision` (approve or reject). Undefined for any other message (owner-batch item 3).
+     * What a turn's message comes to as an answer to a Plan step's card ({@link AgentFeedbackCoordinator.ParsePlanApprovalAnswer}).
+     * The card names no request, so the request is the open (`Requested`), non-workflow Plan-step request of this
+     * agent raised by a run on this conversation's branch path. Exactly one: the answer is saved on it and the turn
+     * continues its presenting run. None: the message is a plain one. More than one, or a lookup or save that fails:
+     * the turn is refused, because continuing would run the agent on a plan whose request still reads unanswered.
      */
-    private planCardAnswerOf(message: string | undefined): Omit<PlanCardAnswer, 'RequestID'> | undefined {
-        if (!message || !ConversationUtility.ContainsFormResponse(message)) return undefined;
-        for (const token of ConversationUtility.ParseSpecialContent(message)) {
-            if (token.mode !== 'form' || !('fields' in token.content) || !Array.isArray(token.content.fields)) continue;
-            const fields: Record<string, string> = {};
-            for (const field of token.content.fields) {
-                if (field && typeof field.name === 'string') fields[field.name] = field.value == null ? '' : String(field.value);
-            }
-            const decision = fields.decision;
-            if (decision === 'approve' || decision === 'reject') return { Decision: decision, ResponseData: fields, Response: message };
-        }
-        return undefined;
-    }
-
-    /**
-     * Owner-batch item 3, chaining (D5-35): a turn with no `lastRunId` whose message answers a plan card is chained to the
-     * originating run of the newest open (`Requested`), non-workflow, Plan-step request of this agent in this
-     * conversation on the turn's branch path (reason `'plan-answer'`). Any other turn returns null and is chained as
-     * before. Fail-soft: a lookup failure leaves the turn to the existing chaining.
-     */
-    private async findPlanAnswerPredecessor(
+    private async resolvePlanAnswer(
         conversationId: string,
         agentId: string,
         branchId: string | null,
         userMessage: string | undefined,
         contextUser: UserInfo,
         provider: IMetadataProvider
-    ): Promise<{ runId: string; reason: 'plan-answer'; answer: PlanCardAnswer } | null> {
-        const card = this.planCardAnswerOf(userMessage);
-        if (!card) return null;
+    ): Promise<PlanAnswerOutcome> {
+        const answer = AgentFeedbackCoordinator.ParsePlanApprovalAnswer(userMessage);
+        if (!answer) return { Kind: 'none' };
         try {
-            const branches = branchId ? await ConversationEngine.LoadBranchesFresh(conversationId, contextUser, provider) : [];
-            const presentingRuns = MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(conversationId, agentId, branchId, branches);
-            const request = await this.newestOpenPlanRequest(agentId, presentingRuns, contextUser, provider);
-            if (!request?.OriginatingAgentRunID) return null;
-            return { runId: request.OriginatingAgentRunID, reason: 'plan-answer', answer: { RequestID: request.ID, ...card } };
+            const open = await this.openPlanRequests(conversationId, agentId, branchId, contextUser, provider);
+            if (open.length === 0) return { Kind: 'none' };
+            if (open.length > 1) {
+                LogError(`A plan card answer in conversation ${conversationId} matches ${open.length} open plan requests (${open.map((r) => r.ID).join(', ')}); none was answered`);
+                return {
+                    Kind: 'refused',
+                    ErrorMessage: 'Several plans are awaiting an answer in this conversation, so this answer cannot be matched to one of them. Answer the plan from the Agent Requests dashboard.',
+                };
+            }
+            const request = await this.settlePlanAnswer(open[0].ID, answer, contextUser, provider);
+            return { Kind: 'settled', PresentingRunID: open[0].OriginatingAgentRunID, Request: request };
         } catch (error) {
-            LogError(`findPlanAnswerPredecessor failed; the turn is chained as before: ${error instanceof Error ? error.message : String(error)}`);
-            return null;
+            const message = error instanceof Error ? error.message : String(error);
+            LogError(`The plan card answer in conversation ${conversationId} was not saved: ${message}`);
+            return { Kind: 'refused', ErrorMessage: `Your answer to the plan could not be saved: ${message}` };
         }
     }
 
     /**
-     * The newest open Plan-step request of `agentId` raised by a presenting run (`presentingRuns`, a filter on MJ: AI Agent
-     * Runs). Read as three entity views (requests, their steps, their runs), never a subquery naming a schema, so it holds
-     * on every platform and core schema (code review F-036).
+     * The open Plan-step requests of `agentId` raised by a run of this agent on the conversation's branch path. Read as
+     * three entity views (requests, their steps, their runs), never a subquery naming a schema, so it holds on every
+     * platform and core schema. A failed read throws.
      */
-    private async newestOpenPlanRequest(
-        agentId: string, presentingRuns: string, contextUser: UserInfo, provider: IMetadataProvider,
-    ): Promise<Pick<MJAIAgentRequestEntity, 'ID' | 'OriginatingAgentRunID' | 'OriginatingAgentRunStepID'> | null> {
+    private async openPlanRequests(
+        conversationId: string, agentId: string, branchId: string | null, contextUser: UserInfo, provider: IMetadataProvider,
+    ): Promise<OpenPlanRequest[]> {
         const rv = RunView.FromMetadataProvider(provider);
         const requests = await rv.RunView<Pick<MJAIAgentRequestEntity, 'ID' | 'OriginatingAgentRunID' | 'OriginatingAgentRunStepID'>>({
             EntityName: 'MJ: AI Agent Requests',
             ExtraFilter: `AgentID='${EscapeSQLString(agentId)}' AND Status='Requested' AND OriginatingTaskID IS NULL ` +
                 `AND OriginatingAgentRunStepID IS NOT NULL AND OriginatingAgentRunID IS NOT NULL`,
-            OrderBy: '__mj_CreatedAt DESC',
             SkipTotalRowCount: true,
             Fields: ['ID', 'OriginatingAgentRunID', 'OriginatingAgentRunStepID'],
             ResultType: 'simple',
             // The request was raised by the presenting run moments ago; read the database, not a cache.
             BypassCache: true,
         }, contextUser);
-        const open = requests.Success ? requests.Results ?? [] : [];
-        if (open.length === 0) return null;
+        if (!requests.Success) throw new Error(`reading the open plan requests failed: ${requests.ErrorMessage}`);
+        const open = (requests.Results ?? []).flatMap((r) => r.OriginatingAgentRunID && r.OriginatingAgentRunStepID
+            ? [{ ID: r.ID, OriginatingAgentRunID: r.OriginatingAgentRunID, OriginatingAgentRunStepID: r.OriginatingAgentRunStepID }]
+            : []);
+        if (open.length === 0) return [];
+        const branches = branchId ? await ConversationEngine.LoadBranchesFresh(conversationId, contextUser, provider) : [];
+        const presentingRuns = MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(conversationId, agentId, branchId, branches);
         const inList = (ids: string[]) => ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const [steps, runs] = await rv.RunViews<{ ID: string }>([
-            { EntityName: 'MJ: AI Agent Run Steps', ExtraFilter: `StepType='Plan' AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunStepID!))})`,
+            { EntityName: 'MJ: AI Agent Run Steps', ExtraFilter: `StepType='Plan' AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunStepID))})`,
                 Fields: ['ID'], ResultType: 'simple', SkipTotalRowCount: true, BypassCache: true },
-            { EntityName: 'MJ: AI Agent Runs', ExtraFilter: `(${presentingRuns}) AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunID!))})`,
+            { EntityName: 'MJ: AI Agent Runs', ExtraFilter: `(${presentingRuns}) AND ID IN (${inList(open.map((r) => r.OriginatingAgentRunID))})`,
                 Fields: ['ID'], ResultType: 'simple', SkipTotalRowCount: true, BypassCache: true },
         ], contextUser);
-        const planSteps = new UUIDSet((steps?.Success ? steps.Results ?? [] : []).map((r) => r.ID));
-        const presenting = new UUIDSet((runs?.Success ? runs.Results ?? [] : []).map((r) => r.ID));
-        return open.find((r) => planSteps.Has(r.OriginatingAgentRunStepID!) && presenting.Has(r.OriginatingAgentRunID!)) ?? null;
+        if (!steps?.Success || !runs?.Success) {
+            throw new Error(`reading the open plan requests' steps and runs failed: ${steps?.ErrorMessage ?? runs?.ErrorMessage ?? 'no result'}`);
+        }
+        const planSteps = new UUIDSet(steps.Results.map((r) => r.ID));
+        const presenting = new UUIDSet(runs.Results.map((r) => r.ID));
+        return open.filter((r) => planSteps.Has(r.OriginatingAgentRunStepID) && presenting.Has(r.OriginatingAgentRunID));
     }
 
     /**
-     * Owner-batch item 3, settling (D5-22): saves the plan card's answer on its request — `Approved` or `Rejected`, with
-     * `RespondedAt`, `Response` and `ResponseData` = the card's fields — as the person's own client save, BEFORE the
-     * continuation run, marked so that save does not also resume the agent. A request no longer `Requested` (answered
-     * elsewhere) is left alone. Returns the saved request, or null when nothing was saved.
+     * Saves a plan card's answer on its request: the status the decision settles, with `RespondedAt`, `Response` and
+     * `ResponseData` = the card's fields, as the person's own client save, BEFORE the continuation run, marked so that
+     * save does not also resume the agent. Throws when the request cannot be loaded, is not the server request class
+     * (whose mark keeps the save from starting a second continuation), was answered elsewhere since the lookup, or
+     * does not save.
      */
-    private async settlePlanAnswer(answer: PlanCardAnswer, contextUser: UserInfo, provider: IMetadataProvider): Promise<MJAIAgentRequestEntityServer | null> {
-        const request = await provider.GetEntityObject<MJAIAgentRequestEntityServer>('MJ: AI Agent Requests', contextUser);
-        if (!(await request.Load(answer.RequestID)) || request.Status !== 'Requested') return null;
-        request.Status = answer.Decision === 'approve' ? 'Approved' : 'Rejected';
+    private async settlePlanAnswer(
+        requestId: string, answer: PlanApprovalAnswer, contextUser: UserInfo, provider: IMetadataProvider,
+    ): Promise<MJAIAgentRequestEntityServer> {
+        const request = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', contextUser);
+        if (!(request instanceof MJAIAgentRequestEntityServer)) {
+            throw new Error(`the server's agent request class is not registered for MJ: AI Agent Requests, so request ${requestId} cannot be answered here`);
+        }
+        if (!(await request.Load(requestId))) throw new Error(`request ${requestId} could not be loaded`);
+        if (request.Status !== 'Requested') throw new Error(`request ${requestId} was already answered (${request.Status})`);
+        request.Status = answer.RequestStatus;
         request.RespondedAt = new Date();
         request.Response = answer.Response;
         request.ResponseData = JSON.stringify(answer.ResponseData);
-        if (typeof request.MarkAnsweredByConversationHost === 'function') request.MarkAnsweredByConversationHost();
+        request.MarkAnsweredByConversationHost();
         const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
-        if (!saved) {
-            LogError(`Failed to save the plan card answer on request ${answer.RequestID}: ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return null;
-        }
+        if (!saved) throw new Error(request.LatestResult?.CompleteMessage ?? `request ${requestId} did not save`);
         LogStatus(`📋 Plan card answer saved on request ${request.ID} → ${request.Status} (before the continuation run)`);
         return request;
     }
@@ -1460,17 +1446,21 @@ export class RunAIAgentResolver extends ResolverBase {
             // payload, roll the prior run's FinalPayload into this run's start.
             let effectiveLastRunId = lastRunId;
             let effectiveAutoPopulate = autoPopulateLastRunPayload;
-            // A Plan step's card answered in the chat continues the run that presented the plan (reason 'plan-answer');
-            // the answer rides on the turn's reply row to executeAIAgent, which saves it before the run.
+            // A Plan step's card answered in the chat is saved on the one open plan request it answers, and the turn
+            // continues the run that presented the plan. The request is linked to the continuation run after it.
+            let answeredPlanRequest: MJAIAgentRequestEntityServer | undefined;
             if (!effectiveLastRunId) {
-                const answered = await this.findPlanAnswerPredecessor(turn.ConversationId, effectiveAgentId, branchId, this.lastUserMessageOf(turn.MessagesJson), currentUser, p);
-                if (answered) {
-                    effectiveLastRunId = answered.runId;
-                    this.planAnswers.set(reply, answered.answer);
+                const planAnswer = await this.resolvePlanAnswer(turn.ConversationId, effectiveAgentId, branchId, this.lastUserMessageOf(turn.MessagesJson), currentUser, p);
+                if (planAnswer.Kind === 'refused') {
+                    return { success: false, errorMessage: planAnswer.ErrorMessage, result: JSON.stringify({ success: false, errorMessage: planAnswer.ErrorMessage }) };
+                }
+                if (planAnswer.Kind === 'settled') {
+                    effectiveLastRunId = planAnswer.PresentingRunID;
+                    answeredPlanRequest = planAnswer.Request;
                     if (effectiveAutoPopulate === undefined && payload == null) {
                         effectiveAutoPopulate = true;
                     }
-                    LogStatus(`📋 Plan card answered (${answered.answer.Decision}): continuing from presenting run ${answered.runId} (chained by LastRunID)`);
+                    LogStatus(`📋 Plan card answered (${planAnswer.Request.Status}): continuing from presenting run ${planAnswer.PresentingRunID} (chained by LastRunID)`);
                 }
             }
             if (!effectiveLastRunId) {
@@ -1500,7 +1490,8 @@ export class RunAIAgentResolver extends ResolverBase {
                     historyFrom,
                     trustRunData,
                     branchId,
-                    reply
+                    reply,
+                    answeredPlanRequest
                 );
 
                 LogStatus(`🔥 Fire-and-forget: Agent ${effectiveAgentId} execution started in background for session ${sessionId}`);
@@ -1545,7 +1536,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 historyFrom,
                 trustRunData,
                 branchId,
-                reply
+                reply,
+                undefined, // followHandoffs
+                answeredPlanRequest
             );
         } catch (error) {
             const errorMessage = (error as Error).message || 'Unknown error loading conversation history';
@@ -1913,7 +1906,9 @@ export class RunAIAgentResolver extends ResolverBase {
         /** The conversation branch of the run — threaded through to ExecuteAgentParams.ConversationBranchID. */
         conversationBranchId?: string | null,
         /** The reply row this request created for the run — see executeAIAgent. */
-        replyDetail?: MJConversationDetailEntityExtended
+        replyDetail?: MJConversationDetailEntityExtended,
+        /** The plan request this turn answered — see executeAIAgent. */
+        answeredPlanRequest?: MJAIAgentRequestEntityServer
     ): void {
         // Ref the liveness pulse reads to enrich heartbeats once the run is created.
         const runRef: { current: MJAIAgentRunEntityExtended | null } = { current: null };
@@ -1934,7 +1929,9 @@ export class RunAIAgentResolver extends ResolverBase {
             data, payload, undefined, lastRunId, autoPopulateLastRunPayload,
             configurationId, conversationDetailId, createArtifacts, createNotification,
             sourceArtifactId, sourceArtifactVersionId, conversationId, runRef, planMode, requestedSkillIDs, taskGraphDebug,
-            conversationHistoryFrom, trustReservedRunData, conversationBranchId, replyDetail
+            conversationHistoryFrom, trustReservedRunData, conversationBranchId, replyDetail,
+            undefined, // followHandoffs
+            answeredPlanRequest
         ).catch((error: unknown) => {
             // Only a broken executeAIAgent contract lands here. Logged rather than left as an unhandled rejection;
             // no completion is published, because executeAIAgent may already have sent one.

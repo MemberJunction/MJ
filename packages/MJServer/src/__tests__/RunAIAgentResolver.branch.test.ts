@@ -32,6 +32,9 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
+    // No message in this suite answers a plan card (that path has its own suite, requestAnswers).
+    AgentFeedbackCoordinator: class { static ParsePlanApprovalAnswer(): undefined { return undefined; } },
+    MJAIAgentRequestEntityServer: class {},
     AgentRunner: class {
         RunAgentInConversation(...args: unknown[]) {
             return hoisted.runAgentInConversation(...args);
@@ -115,6 +118,9 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+/** The branch's position (conversationBranchId) in executeAIAgent's and executeAgentInBackground's arguments. */
+const BRANCH_ARG = 25, BACKGROUND_BRANCH_ARG = 23;
+
 describe('RunAIAgentFromConversationDetail — branch', () => {
     let resolver: RunAIAgentResolver;
     let seams: ResolverSeams;
@@ -132,19 +138,19 @@ describe('RunAIAgentFromConversationDetail — branch', () => {
         await runMutation(resolver, 'branch-b');
         expect(seams.loadConversationHistoryWithAttachments.mock.calls[0][6]).toBe('branch-b');
         expect(hoisted.createAgentReplyDetail).toHaveBeenCalledWith(expect.objectContaining({ branchId: 'branch-b' }));
-        expect(seams.executeAIAgent.mock.calls[0].at(-2)).toBe('branch-b');
+        expect(seams.executeAIAgent.mock.calls[0][BRANCH_ARG]).toBe('branch-b');
     });
 
     it('passes the branch to the background path too', async () => {
         await runMutation(resolver, 'branch-b', true);
-        expect(seams.executeAgentInBackground.mock.calls[0].at(-2)).toBe('branch-b');
+        expect(seams.executeAgentInBackground.mock.calls[0][BACKGROUND_BRANCH_ARG]).toBe('branch-b');
     });
 
     it('reads the trunk when the message has no branch (control)', async () => {
         await runMutation(resolver, null);
         expect(seams.loadConversationHistoryWithAttachments.mock.calls[0][6]).toBeNull();
         expect(hoisted.createAgentReplyDetail).toHaveBeenCalledWith(expect.objectContaining({ branchId: null }));
-        expect(seams.executeAIAgent.mock.calls[0].at(-2)).toBeNull();
+        expect(seams.executeAIAgent.mock.calls[0][BRANCH_ARG]).toBeNull();
     });
 
     it('places the reply and history on replyBranchId when a regeneration forks from a message on its ancestor path', async () => {
@@ -162,7 +168,7 @@ describe('RunAIAgentFromConversationDetail — branch', () => {
         expect(result.success).toBe(true);
         expect(seams.loadConversationHistoryWithAttachments.mock.calls[0][6]).toBe('branch-regen');
         expect(hoisted.createAgentReplyDetail).toHaveBeenCalledWith(expect.objectContaining({ branchId: 'branch-regen' }));
-        expect(seams.executeAIAgent.mock.calls[0].at(-2)).toBe('branch-regen');
+        expect(seams.executeAIAgent.mock.calls[0][BRANCH_ARG]).toBe('branch-regen');
     });
 
     it('refuses a replyBranchId whose path does not include the user message, and creates nothing', async () => {
