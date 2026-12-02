@@ -174,6 +174,7 @@ async function serveViaStream(res: Response, source: FileBytesSource, rangeHeade
   const streamContentType = result.ContentType ?? source.contentType;
   res.setHeader('Content-Type', streamContentType);
   res.setHeader('Content-Disposition', ContentDispositionFor(streamContentType, source.fileName));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   if (result.ContentLength != null) {
     res.setHeader('Content-Length', String(result.ContentLength));
   }
@@ -207,6 +208,7 @@ async function serveViaBuffer(res: Response, source: FileBytesSource, rangeHeade
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', source.contentType);
   res.setHeader('Content-Disposition', ContentDispositionFor(source.contentType, source.fileName));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
   if (!rangeHeader) {
     res.status(200);

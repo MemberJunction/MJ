@@ -13,11 +13,15 @@ import { JSONParamHelper } from "../utilities/json-param-helper";
  */
 export function StripHeadersOnCrossOriginRedirect(originalUrl: string, headerNames: string[]): (options: Record<string, unknown>) => void {
     const origin = new URL(originalUrl).origin;
-    const names = new Set(headerNames.map(n => n.toLowerCase()));
+    const names = new Set([...headerNames, 'authorization', 'proxy-authorization', 'cookie'].map(n => n.toLowerCase()));
     return (options: Record<string, unknown>): void => {
-        const nextOrigin = typeof options.href === 'string' ? new URL(options.href).origin : `${options.protocol}//${options.host}`;
+        const nextUrl = typeof options.href === 'string' ? options.href : `${options.protocol}//${options.host}`;
+        if (new URL(nextUrl).origin === origin) return;
+        // Basic auth travels as options.auth, not as a header; follow-redirects keeps it on a
+        // same-host scheme/port change and on subdomain hops.
+        delete options.auth;
         const headers = options.headers as Record<string, unknown> | undefined;
-        if (nextOrigin === origin || !headers) return;
+        if (!headers) return;
         for (const key of Object.keys(headers)) {
             if (names.has(key.toLowerCase())) delete headers[key];
         }

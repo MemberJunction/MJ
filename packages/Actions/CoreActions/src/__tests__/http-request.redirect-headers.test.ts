@@ -29,6 +29,20 @@ describe('StripHeadersOnCrossOriginRedirect', () => {
         expect(options.headers).toEqual({ 'X-API-Key': 'k' });
     });
 
+    it('drops Basic auth and default credential headers on a cross-origin redirect', () => {
+        const bare = StripHeadersOnCrossOriginRedirect('https://api.example.com/start', []);
+        const options: Record<string, unknown> = { href: 'https://sub.api.example.com/x', auth: 'user:pass', headers: { Cookie: 'c', 'Proxy-Authorization': 'p', Accept: '*/*' } };
+        bare(options);
+        expect(options.auth).toBeUndefined();
+        expect(options.headers).toEqual({ Accept: '*/*' });
+    });
+
+    it('keeps Basic auth on a same-origin redirect', () => {
+        const options: Record<string, unknown> = { href: 'https://api.example.com/next', auth: 'user:pass', headers: {} };
+        hook(options);
+        expect(options.auth).toBe('user:pass');
+    });
+
     it('falls back to protocol and host when href is absent', () => {
         const options = { protocol: 'https:', host: 'other.example.org', headers: { Authorization: 'Bearer t' } };
         hook(options);
