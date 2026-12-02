@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t041-entity-form-edit-mode-dirty-field-banner.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,form",

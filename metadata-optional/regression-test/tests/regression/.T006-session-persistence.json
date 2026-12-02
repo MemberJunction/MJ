@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "step-count": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t006-session-persistence-reload-page.json"
     },
     "Status": "Active",
     "Tags": "P3,regression",

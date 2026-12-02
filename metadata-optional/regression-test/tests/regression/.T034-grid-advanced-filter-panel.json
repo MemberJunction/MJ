@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t034-grid-advanced-filter-panel.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,grid",

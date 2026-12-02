@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "2bb4ee5d",
-  "RecordedAt": "2026-11-22T18:47:45.207Z",
+  "RecordedAt": "2026-12-02T00:44:48.201Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Dashboards application using the application switcher dropdown next to the logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "I am on the Home page. I will click the application switcher dropdown next to the logo to select the 'Dashboards' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,14 +35,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open. I need to click on 'Dashboards' to switch to the Dashboards app. Looking at the Interactive Elements list, index 8 is 'Dashboards' link inside the launcher pan",
+      "Instruction": "The application switcher is open. I will click 'Dashboards' (index 4) to switch to the Dashboards application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,13 +48,13 @@
         "Target": {
           "Role": "link",
           "Name": "Dashboards",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[4]",
-          "Scope": "group:All applications",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
           "BoundingBox": {
             "XMin": 217,
-            "YMin": 289,
+            "YMin": 186,
             "XMax": 492,
-            "YMax": 367
+            "YMax": 265
           }
         }
       },
@@ -71,21 +68,21 @@
       }
     },
     {
-      "Instruction": "We are now on the Dashboards Library page. We need to open the dashboard named 'CU Toolbar Test'. Looking at the interactive elements list, element [24] is the article/card for 'CU Toolbar Test', or e",
+      "Instruction": "We are on the Dashboards Library page and can see 'CU Toolbar Test'. I will click 'Open CU Toolbar Test' (index 24) to open it in view mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/Library",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "article",
-          "Name": "Membership Growth (5 Years)\nChapter Engagement Drill-Down\nCU Toolbar Test\n\nFive Skip-built dashboards pinned side by sid",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[1]/article[1]",
+          "Role": "button",
+          "Name": "Open CU Toolbar Test",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[1]/mj-card[1]/div[3]/button[1]",
           "BoundingBox": {
-            "XMin": 264,
-            "YMin": 332,
-            "XMax": 581,
-            "YMax": 613
+            "XMin": 277,
+            "YMin": 521,
+            "XMax": 568,
+            "YMax": 539
           }
         }
       },
@@ -99,7 +96,7 @@
       }
     },
     {
-      "Instruction": "The dashboard 'CU Toolbar Test' is now open in view mode. I will perform checkpoint 1: click the share icon (button 'Share dashboard', index 12).",
+      "Instruction": "We are on 'CU Toolbar Test' in view mode. I will click the 'Share dashboard' icon (index 13) to open the Share dialog for checkpoint 1 (dashboard-share-dialog).",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -110,10 +107,10 @@
           "Name": "Share dashboard",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1107,
-            "YMin": 94,
-            "XMax": 1151,
-            "YMax": 126
+            "XMin": 1103,
+            "YMin": 80,
+            "XMax": 1147,
+            "YMax": 112
           }
         }
       },
@@ -124,7 +121,7 @@
       }
     },
     {
-      "Instruction": "The Share dialog is open, confirming checkpoint 1 'dashboard-share-dialog' is reached. I will set checkpointReached to 'dashboard-share-dialog'. Next step according to instructions: click 'Cancel' to ",
+      "Instruction": "The Share \"CU Toolbar Test\" dialog is open with all expected elements (search box, People with access showing Owner, Not shared with anyone yet, Cancel and Save buttons). This satisfies the dashboard-",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -136,9 +133,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/mj-dashboard-share-dialog[1]/mj-resource-share-dialog[1]/mj-window[1]/div[1]/div[2]/div[1]/div[3]/div[1]/button[1]",
           "BoundingBox": {
             "XMin": 739,
-            "YMin": 627,
+            "YMin": 628,
             "XMax": 821,
-            "YMax": 661
+            "YMax": 662
           }
         }
       },
@@ -152,7 +149,7 @@
       ]
     },
     {
-      "Instruction": "Checkpoint 1 (dashboard-share-dialog) was verified in the previous turn, and the share dialog has now been closed by clicking Cancel. Now I will proceed to Checkpoint 2 (dashboard-add-part): click 'Ed",
+      "Instruction": "The Share dialog is closed and we are back in view mode. I will click 'Edit' (index 14) to enter edit mode for the dashboard-add-part checkpoint.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -163,10 +160,10 @@
           "Name": "Edit",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[3]",
           "BoundingBox": {
-            "XMin": 1176,
-            "YMin": 93,
+            "XMin": 1172,
+            "YMin": 79,
             "XMax": 1248,
-            "YMax": 127
+            "YMax": 112
           }
         }
       },
@@ -177,7 +174,7 @@
       }
     },
     {
-      "Instruction": "We clicked 'Edit' and entered edit mode (the 'Editing' badge and header with 'Add part', 'Properties', 'Save', 'Cancel' are visible). Now, for checkpoint 2 (dashboard-add-part), we need to click '+ Ad",
+      "Instruction": "We are now in edit mode (Editing badge visible, header shows Add part, Properties, Save, Cancel). I will click 'Add part' (index 13) to open the 'Add a part' dialog.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -188,9 +185,9 @@
           "Name": "Add part",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[2]",
           "BoundingBox": {
-            "XMin": 847,
+            "XMin": 833,
             "YMin": 90,
-            "XMax": 947,
+            "XMax": 940,
             "YMax": 124
           }
         }
@@ -202,7 +199,7 @@
       }
     },
     {
-      "Instruction": "The 'Add a part' dialog is currently open with selectable tiles (View, Query, Artifact, Web page, Component). According to the instructions for checkpoint 2 (dashboard-add-part): we click the dialog's",
+      "Instruction": "The 'Add a part' dialog is open with the 'Part type' tiles (View, Query, Artifact, Web page, Component), satisfying the dashboard-add-part checkpoint. I will click 'Cancel' (index 33) to close the dia",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -214,9 +211,9 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/mj-dashboard-part-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[2]",
           "Scope": "dialog:Add a part",
           "BoundingBox": {
-            "XMin": 493,
+            "XMin": 498,
             "YMin": 624,
-            "XMax": 582,
+            "XMax": 590,
             "YMax": 668
           }
         }
@@ -231,7 +228,7 @@
       ]
     },
     {
-      "Instruction": "I need to set checkpointReached to 'dashboard-add-part'. Then click 'Cancel' (Index 15) in the top header to exit edit mode, returning to view mode.",
+      "Instruction": "The 'Add a part' dialog is closed. I will click 'Cancel' (index 16) in the dashboard header to leave edit mode and return to view mode.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -242,7 +239,7 @@
           "Name": "Cancel",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[5]",
           "BoundingBox": {
-            "XMin": 1178,
+            "XMin": 1176,
             "YMin": 90,
             "XMax": 1248,
             "YMax": 124
@@ -256,7 +253,7 @@
       }
     },
     {
-      "Instruction": "Now back in view mode. Proceeding to Checkpoint 3 (dashboard-pin-to-home). I need to click '+ Add to' dropdown (index 11).",
+      "Instruction": "We are back in view mode on 'CU Toolbar Test'. I will click the '+ Add to' dropdown (index 12) to open the menu for the dashboard-pin-to-home checkpoint.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -267,10 +264,10 @@
           "Name": "Add to",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1000,
-            "YMin": 92,
-            "XMax": 1099,
-            "YMax": 128
+            "XMin": 991,
+            "YMin": 78,
+            "XMax": 1095,
+            "YMax": 114
           }
         }
       },
@@ -281,7 +278,7 @@
       }
     },
     {
-      "Instruction": "The '+ Add to' dropdown is open. Now I will click 'Pin card' (Index 12). Then I will verify the toast, set checkpointReached to 'dashboard-pin-to-home', open '+ Add to' again, and verify the green '\u2713 ",
+      "Instruction": "The '+ Add to' menu is open, showing 'HOME', 'Pin card' ('A thumbnail card in Pinned'), and 'Share with people or roles...'. I will click 'Pin card' (index 13) to pin the dashboard to Home.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -293,10 +290,10 @@
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/div[1]/button[1]",
           "Scope": "menu:Add to",
           "BoundingBox": {
-            "XMin": 786,
-            "YMin": 167,
-            "XMax": 1092,
-            "YMax": 213
+            "XMin": 782,
+            "YMin": 153,
+            "XMax": 1088,
+            "YMax": 199
           }
         }
       },
@@ -307,7 +304,7 @@
       }
     },
     {
-      "Instruction": "In the previous turn, we clicked 'Pin card'. Now the dropdown is closed (or toast passed), so I need to click '+ Add to' (Index 11) again to open the menu and verify that 'Pin card' now displays the g",
+      "Instruction": "I clicked 'Pin card' in the previous step and the menu closed. Now I will reopen the '+ Add to' dropdown (index 12) to confirm that the 'Pin card' item shows a green '✓ Added' badge.",
       "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
       "Action": {
         "Method": "click",
@@ -318,10 +315,10 @@
           "Name": "Add to",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/button[1]",
           "BoundingBox": {
-            "XMin": 1000,
-            "YMin": 92,
-            "XMax": 1099,
-            "YMax": 128
+            "XMin": 991,
+            "YMin": 78,
+            "XMax": 1095,
+            "YMax": 114
           }
         }
       },

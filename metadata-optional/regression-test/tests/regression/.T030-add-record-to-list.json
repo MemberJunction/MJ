@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t030-add-record-to-list.json"
     },
     "Status": "Active",
     "Tags": "P3,regression,lists",
