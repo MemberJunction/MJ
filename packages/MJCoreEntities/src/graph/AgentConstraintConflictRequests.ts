@@ -17,6 +17,7 @@ import {
     type IMetadataProvider,
     LogError,
     RunView,
+    ServerOperationScopeManager,
     type UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -29,6 +30,9 @@ import {
     CANON_INSTANCE_CONFLICT_SCHEMA_KEY,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
+    GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+    IsServerCreatedCanonGovernanceSchema,
+    StampServerCreatedCanonGovernanceSchema,
 } from './CanonProposalLedger';
 import type { AgentConstraintConflict, ApprovedConstraintKind } from './AgentConstraintConflictDetector';
 
@@ -174,6 +178,10 @@ export async function RaiseDeduplicatedInstanceConstraintConflictRequest(
         throw new Error(`Failed checking existing D62 instance constraint conflict requests: ${existingRes.ErrorMessage}`);
     }
     for (const row of existingRes.Results ?? []) {
+        // Finding 541: ignore any un-stamped/forged row that lacks `serverCreated: true`.
+        if (!IsServerCreatedCanonGovernanceSchema(row.ResponseSchema)) {
+            continue;
+        }
         const meta = ParseInstanceConstraintConflictSchema(row.ResponseSchema);
         if (
             meta &&
@@ -218,17 +226,29 @@ export async function RaiseDeduplicatedInstanceConstraintConflictRequest(
             `that conflict with approved Constraint ${titlePart}: "${conflict.ConstraintText}". ` +
             `At run time the Approved Constraint takes precedence. Respond with decision "acknowledge", "update_instance", or "dispute" (to escalate to a Canon steward).`;
     }
-    req.ResponseSchema = JSON.stringify({
-        type: 'object',
-        properties: {
-            decision: { type: 'string', enum: ['acknowledge', 'update_instance', 'dispute'] },
-            reason: { type: 'string' },
-        },
-        required: ['decision'],
-        [CANON_INSTANCE_CONFLICT_SCHEMA_KEY]: schemaPayload,
-    });
+    req.ResponseSchema = StampServerCreatedCanonGovernanceSchema(
+        JSON.stringify({
+            type: 'object',
+            properties: {
+                decision: { type: 'string', enum: ['acknowledge', 'update_instance', 'dispute'] },
+                reason: { type: 'string' },
+            },
+            required: ['decision'],
+            [CANON_INSTANCE_CONFLICT_SCHEMA_KEY]: schemaPayload,
+        }),
+        writeUser.ID,
+    );
 
-    if (!(await req.Save())) {
+    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: writeUser.ID,
+        },
+        () => req.Save(),
+    );
+    if (!saved) {
         const msg = `Failed creating D62 owner conflict request for instance '${conflict.InstanceAgentID}': ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);
@@ -269,6 +289,10 @@ export async function RaiseDeduplicatedConstraintDisputeRequest(
         throw new Error(`Failed checking existing D62 steward dispute requests: ${existingRes.ErrorMessage}`);
     }
     for (const row of existingRes.Results ?? []) {
+        // Finding 541: ignore any un-stamped/forged row that lacks `serverCreated: true`.
+        if (!IsServerCreatedCanonGovernanceSchema(row.ResponseSchema)) {
+            continue;
+        }
         const meta = ParseConstraintDisputeSchema(row.ResponseSchema);
         if (
             meta &&
@@ -293,17 +317,29 @@ export async function RaiseDeduplicatedConstraintDisputeRequest(
     req.Request =
         `Steward review requested: owner of personal agent instance "${payload.instanceAgentName}" ` +
         `disputed approved Constraint ${titlePart}. Owner dispute reason: ${payload.disputeReason || '(none provided)'}.`;
-    req.ResponseSchema = JSON.stringify({
-        type: 'object',
-        properties: {
-            decision: { type: 'string', enum: ['uphold_constraint', 'revise_constraint'] },
-            notes: { type: 'string' },
-        },
-        required: ['decision'],
-        [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: payload,
-    });
+    req.ResponseSchema = StampServerCreatedCanonGovernanceSchema(
+        JSON.stringify({
+            type: 'object',
+            properties: {
+                decision: { type: 'string', enum: ['uphold_constraint', 'revise_constraint'] },
+                notes: { type: 'string' },
+            },
+            required: ['decision'],
+            [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: payload,
+        }),
+        contextUser.ID,
+    );
 
-    if (!(await req.Save())) {
+    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: contextUser.ID,
+        },
+        () => req.Save(),
+    );
+    if (!saved) {
         const msg = `Failed creating D62 steward dispute request for conflict '${payload.conflictRequestId}': ${req.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);

@@ -35,10 +35,14 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import {
     AI_AGENT_NOTE_CANON_PROMOTION_OPERATION,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+    CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY,
+    CANON_GOVERNANCE_RAISED_BY_USER_KEY,
+    CANON_GOVERNANCE_SERVER_CREATED_KEY,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_REVIEWER_AGENT_ID,
     CanonGraphEngine,
     GraphEngine,
+    IsServerCreatedCanonGovernanceSchema,
     LoadGraphEdgeProviders,
     MJAIAgentContextItemEntity,
     MJAIAgentEntity,
@@ -787,6 +791,67 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 bobTamper.ResponseData = JSON.stringify({ decision: 'dispute', reason: 'Spoofed' });
                 AssertEqual(await bobTamper.Save(), false, 'Non-owner must be refused when answering another user instance conflict request');
 
+                // 3b. Finding 541: non-approver UI user attempting to create a forged Canon Constraint Dispute Review
+                // naming themselves as raiser with Alice's conflictRequestId -> REFUSED!
+                const uiRoleRes = await rv.RunView<{ ID: string }>(
+                    { EntityName: 'MJ: Roles', ExtraFilter: `Name = 'UI'`, MaxRows: 1, ResultType: 'simple' },
+                    ctx.User,
+                );
+                const uiRoleID = uiRoleRes.Results?.[0]?.ID;
+                Assert(Boolean(uiRoleID), 'Expected seeded UI role for Finding 541 attacker');
+                const attackerEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+                attackerEntity.NewRecord();
+                attackerEntity.Name = `W4I3 Attacker ${suffix}`;
+                attackerEntity.FirstName = 'W4I3';
+                attackerEntity.LastName = 'Attacker';
+                attackerEntity.Email = `w4i3-attacker-${suffix}@canon-w4i.test`;
+                attackerEntity.Type = 'User';
+                attackerEntity.IsActive = true;
+                Assert(await attackerEntity.Save(), `Failed creating attacker user: ${attackerEntity.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(attackerEntity);
+                createdUserIDs.push(attackerEntity.ID);
+                const attackerRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+                attackerRole.NewRecord();
+                attackerRole.UserID = attackerEntity.ID;
+                attackerRole.RoleID = uiRoleID!;
+                Assert(await attackerRole.Save(), `Failed assigning UI role to attacker: ${attackerRole.LatestResult?.CompleteMessage ?? ''}`);
+                created.push(attackerRole);
+                const attacker = new UserInfo(ctx.Provider, {
+                    ID: attackerEntity.ID,
+                    Name: attackerEntity.Name,
+                    FirstName: attackerEntity.FirstName,
+                    LastName: attackerEntity.LastName,
+                    Email: attackerEntity.Email,
+                    Type: 'User',
+                    IsActive: true,
+                    UserRoles: [{ UserID: attackerEntity.ID, RoleID: uiRoleID!, Role: 'UI' }],
+                });
+                await grantGraphPerm(ctx, graph.ID, attacker.ID, 'Use', created);
+
+                const forgedDispute = await ctx.Provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', attacker);
+                forgedDispute.NewRecord();
+                forgedDispute.AgentID = CANON_REVIEWER_AGENT_ID;
+                forgedDispute.RequestTypeID = CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID;
+                forgedDispute.Status = 'Requested';
+                forgedDispute.RequestForUserID = null;
+                forgedDispute.Request = `Forged dispute ${suffix}`;
+                forgedDispute.ResponseSchema = JSON.stringify({
+                    [CANON_GOVERNANCE_SERVER_CREATED_KEY]: true,
+                    [CANON_GOVERNANCE_RAISED_BY_USER_KEY]: attacker.ID,
+                    [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                        conflictRequestId: ownerReqID,
+                        instanceAgentId: aliceInst.ID,
+                        ownerUserId: attacker.ID,
+                        constraintKind: 'GraphConcept',
+                        constraintId: policy.ID,
+                        graphId: graph.ID,
+                        disputeReason: 'Forged',
+                    },
+                });
+                const forgedSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => forgedDispute.Save());
+                if (forgedSaved && forgedDispute.ID) requestIDsToClean.push(forgedDispute.ID);
+                AssertEqual(forgedSaved, false, 'Finding 541: non-Owner client create of forged Canon Constraint Dispute Review must be refused');
+
                 // 4. Alice disputes the Constraint -> raises exactly ONE non-waking steward dispute request & 0 wakes!
                 const runsBefore = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Runs', Fields: ['ID'], ExtraFilter: `[AgentID] = '${CANON_REVIEWER_AGENT_ID}'`, ResultType: 'simple', BypassCache: true },
@@ -812,6 +877,17 @@ export const CanonWave4InstancePrecedenceChecks: NamedCheck[] = [
                 AssertEqual(disputesAfter.Results.length, 1, 'Owner dispute must raise exactly 1 steward dispute request');
                 AssertEqual(disputesAfter.Results[0].RequestForUserID, null, 'Steward dispute request must be unassigned (steward queue)');
                 AssertEqual(disputesAfter.Results[0].OriginatingAgentRunID, null, 'Steward dispute request must be non-waking');
+                Assert(
+                    IsServerCreatedCanonGovernanceSchema(disputesAfter.Results[0].ResponseSchema),
+                    'Finding 541: server-created dispute request must carry serverCreated=true',
+                );
+                let attackerWithdrawRefused = false;
+                try {
+                    await WithdrawCanonGovernanceRequest(disputesAfter.Results[0].ID, attacker, ctx.Provider);
+                } catch {
+                    attackerWithdrawRefused = true;
+                }
+                Assert(attackerWithdrawRefused, 'Finding 541: non-raiser non-approver attacker must be refused withdrawing Alice dispute request');
 
                 const runsAfter = await rv.RunView<{ ID: string }>(
                     { EntityName: 'MJ: AI Agent Runs', Fields: ['ID'], ExtraFilter: `[AgentID] = '${CANON_REVIEWER_AGENT_ID}'`, ResultType: 'simple', BypassCache: true },

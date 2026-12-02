@@ -23,12 +23,14 @@ import type {
     MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { ParseDocRecordLinks } from '@memberjunction/ai-core-plus';
-import { UUIDMap, UUIDSet } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type {
     CanonAmbiguousTerm,
     CanonCitationRecordResult,
     CanonContextItemDetails,
+    CanonContextItemType,
     CanonResolvedConceptItem,
+    CanonStructuralNodeItem,
     CanonWithheldConceptTrace,
     RecordCitedContextItemsParams,
 } from './canon-context-resolver.types';
@@ -42,6 +44,9 @@ const AI_AGENT_CONTEXT_ITEMS_ENTITY = 'MJ: AI Agent Context Items';
 const AUDIT_LOGS_ENTITY = 'MJ: Audit Logs';
 const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
 const GRAPHS_ENTITY = 'MJ: Graphs';
+const GRAPH_CONCEPT_ITEM_TYPE: CanonContextItemType = 'Graph Concept';
+/** Entity-derived `ItemType` for polymorphic `ItemEntityID`+`ItemRecordID` structural graph nodes (Finding 542 / D13). */
+const STRUCTURAL_NODE_ITEM_TYPE: CanonContextItemType = 'Other';
 const MAX_AUDIT_DESCRIPTION_LENGTH = 1000; // Caps AuditLog.Description length
 const MAX_AUDIT_TERM_LENGTH = 500; // Caps stored untrusted term text inside AuditLog.Details
 
@@ -52,6 +57,8 @@ export interface PersistContextTelemetryParams {
     readonly AgentSessionID?: string | null;
     readonly ConversationDetailID?: string | null;
     readonly InjectedConcepts: readonly CanonResolvedConceptItem[];
+    /** Admitted visible non-concept structural subgraph nodes to record as `'Injected'` (Finding 542 / D13). */
+    readonly InjectedStructuralNodes?: readonly CanonStructuralNodeItem[];
     readonly WithheldConcepts: readonly CanonWithheldConceptTrace[];
     readonly RetrievedConcepts?: readonly CanonResolvedConceptItem[];
     readonly RecordRetrieved: boolean;
@@ -147,6 +154,44 @@ export async function PersistCanonContextItems(
         if (id) createdIds.push(id);
     }
 
+    // 2b. Injected rows for admitted structural subgraph nodes (Finding 542 / D13)
+    const injectedStructuralNodes = params.InjectedStructuralNodes ?? [];
+    if (injectedStructuralNodes.length > 0) {
+        const seenStructural = new Set<string>();
+        const rankOffset = seenInjected.Size;
+        for (let i = 0; i < injectedStructuralNodes.length; i++) {
+            const node = injectedStructuralNodes[i];
+            const entityId = node.EntityID?.trim() || provider.EntityByName(node.EntityName)?.ID?.trim() || '';
+            const recordId = node.RecordID?.trim() || '';
+            if (!entityId || !recordId) continue;
+            const dedupKey = `${NormalizeUUID(entityId)}|${NormalizeUUID(recordId)}`;
+            if (seenStructural.has(dedupKey)) continue;
+            seenStructural.add(dedupKey);
+            const score = typeof node.PathWeight === 'number' && Number.isFinite(node.PathWeight) ? node.PathWeight : 1;
+            const details: CanonContextItemDetails = {
+                Version: 1,
+                Strategy: 'Graph Expansion',
+                Lane: 'Canon',
+                EffectiveScore: roundScore4(score),
+                VisibilityOutcome: 'Allowed',
+                OriginRoute: 'Subgraph',
+            };
+            const id = await saveStructuralContextItem(provider, writer, {
+                AgentRunID: params.AgentRunID ?? null,
+                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
+                AgentSessionID: params.AgentSessionID ?? null,
+                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+                EventType: 'Injected',
+                ItemEntityID: entityId,
+                ItemRecordID: recordId,
+                Rank: rankOffset + i + 1,
+                Similarity: clampDecimal54(score),
+                Details: details,
+            });
+            if (id) createdIds.push(id);
+        }
+    }
+
     // 3. Withheld rows (Frozen Test #7 — visibility outcome recorded with ZERO hidden text)
     const seenWithheld = new UUIDSet();
     for (const w of params.WithheldConcepts) {
@@ -198,25 +243,44 @@ export async function RecordCitedCanonConcepts(
     const seenCited = new UUIDSet();
     const unapprovedOrUnknown: Array<{ readonly RecordID: string; readonly DisplayName: string }> = [];
     const seenUnknown = new Set<string>();
+    const injectedStructuralByKey = new Map<string, CanonStructuralNodeItem>();
+    for (const node of params.InjectedStructuralNodes ?? []) {
+        const sKey = `${node.EntityName.trim().toLowerCase()}|${NormalizeUUID(node.RecordID)}`;
+        if (!injectedStructuralByKey.has(sKey)) {
+            injectedStructuralByKey.set(sKey, node);
+        }
+    }
+    const citedStructuralNodes: CanonStructuralNodeItem[] = [];
+    const seenCitedStructural = new Set<string>();
 
     for (const link of links) {
-        if (link.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER) {
-            continue;
-        }
+        const entityLower = link.EntityName.trim().toLowerCase();
         const recordId = link.RecordID.trim();
         if (!recordId) continue;
 
-        const injected = injectedById.Get(recordId);
-        if (injected) {
-            if (!seenCited.Has(injected.ConceptID)) {
-                seenCited.Add(injected.ConceptID);
-                citedIds.push(injected.ConceptID);
+        if (entityLower === GRAPH_CONCEPTS_ENTITY_LOWER) {
+            const injected = injectedById.Get(recordId);
+            if (injected) {
+                if (!seenCited.Has(injected.ConceptID)) {
+                    seenCited.Add(injected.ConceptID);
+                    citedIds.push(injected.ConceptID);
+                }
+            } else {
+                const unknownKey = NormalizeUUID(recordId);
+                if (!seenUnknown.has(unknownKey)) {
+                    seenUnknown.add(unknownKey);
+                    unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: link.DisplayName });
+                }
             }
-        } else {
-            const unknownKey = recordId.toLowerCase();
-            if (!seenUnknown.has(unknownKey)) {
-                seenUnknown.add(unknownKey);
-                unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: link.DisplayName });
+            continue;
+        }
+
+        if (injectedStructuralByKey.size > 0) {
+            const sKey = `${entityLower}|${NormalizeUUID(recordId)}`;
+            const matchedStructural = injectedStructuralByKey.get(sKey);
+            if (matchedStructural && !seenCitedStructural.has(sKey)) {
+                seenCitedStructural.add(sKey);
+                citedStructuralNodes.push(matchedStructural);
             }
         }
     }
@@ -228,7 +292,8 @@ export async function RecordCitedCanonConcepts(
     const createdContextItemIDs: string[] = [];
     const hasRunOrSession = Boolean(params.AgentRunID || params.AgentSessionID);
     const provider = params.Provider ?? Metadata.Provider;
-    if (hasRunOrSession && citedIds.length > 0 && provider && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
+    const hasAnyCited = citedIds.length > 0 || citedStructuralNodes.length > 0;
+    if (hasRunOrSession && hasAnyCited && provider && provider.EntityByName(AI_AGENT_CONTEXT_ITEMS_ENTITY)) {
         const writer = await resolveTelemetryWriter(provider, params.ContextUser);
         const citationSource = params.CitationSource ?? 'Agent Response';
         for (let i = 0; i < citedIds.length; i++) {
@@ -260,12 +325,43 @@ export async function RecordCitedCanonConcepts(
             });
             if (id) createdContextItemIDs.push(id);
         }
+        for (let i = 0; i < citedStructuralNodes.length; i++) {
+            const node = citedStructuralNodes[i];
+            const entityId = node.EntityID?.trim() || provider.EntityByName(node.EntityName)?.ID?.trim() || '';
+            if (!entityId || !node.RecordID?.trim()) continue;
+            const score = typeof node.PathWeight === 'number' && Number.isFinite(node.PathWeight) ? node.PathWeight : 1;
+            const details: CanonContextItemDetails = {
+                Version: 1,
+                Strategy: 'Graph Expansion',
+                Lane: 'Canon',
+                EffectiveScore: roundScore4(score),
+                CitationSource: citationSource,
+                VisibilityOutcome: 'Allowed',
+                OriginRoute: 'Subgraph',
+            };
+            const id = await saveStructuralContextItem(provider, writer, {
+                AgentRunID: params.AgentRunID ?? null,
+                AgentRunStepID: params.AgentRunID ? (params.AgentRunStepID ?? null) : null,
+                AgentSessionID: params.AgentSessionID ?? null,
+                ConversationDetailID: params.AgentSessionID ? (params.ConversationDetailID ?? null) : null,
+                EventType: 'Cited',
+                ItemEntityID: entityId,
+                ItemRecordID: node.RecordID.trim(),
+                Rank: citedIds.length + i + 1,
+                Similarity: clampDecimal54(score),
+                Details: details,
+            });
+            if (id) createdContextItemIDs.push(id);
+        }
     }
 
     return {
         CitedConceptIDs: citedIds,
         UncitedInjectedConceptIDs: uncitedIds,
         UnapprovedOrUnknownCitations: unapprovedOrUnknown,
+        ...(citedStructuralNodes.length > 0
+            ? { CitedStructuralNodeKeys: citedStructuralNodes.map((n) => `${n.EntityName}|${n.RecordID}`) }
+            : {}),
         CreatedContextItemIDs: createdContextItemIDs,
     };
 }
@@ -408,7 +504,7 @@ async function saveConceptContextItem(
         row.AgentSessionID = input.AgentSessionID;
         row.ConversationDetailID = input.ConversationDetailID;
         row.EventType = input.EventType;
-        row.ItemType = 'Graph Concept';
+        row.ItemType = GRAPH_CONCEPT_ITEM_TYPE;
         row.GraphConceptID = input.GraphConceptID;
         row.Rank = input.Rank;
         row.Similarity = input.Similarity;
@@ -425,6 +521,61 @@ async function saveConceptContextItem(
     } catch (err: unknown) {
         LogWarning(
             `CanonContextTelemetry: exception saving ${input.EventType} context item: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return null;
+    }
+}
+
+interface SaveStructuralContextItemInput {
+    readonly AgentRunID: string | null;
+    readonly AgentRunStepID: string | null;
+    readonly AgentSessionID: string | null;
+    readonly ConversationDetailID: string | null;
+    readonly EventType: MJAIAgentContextItemEntity['EventType'];
+    readonly ItemEntityID: string;
+    readonly ItemRecordID: string;
+    readonly Rank: number | null;
+    readonly Similarity: number | null;
+    readonly Details: CanonContextItemDetails;
+}
+
+async function saveStructuralContextItem(
+    provider: IMetadataProvider,
+    writer: UserInfo,
+    input: SaveStructuralContextItemInput,
+): Promise<string | null> {
+    try {
+        const row = await provider.GetEntityObject<MJAIAgentContextItemEntity>(
+            AI_AGENT_CONTEXT_ITEMS_ENTITY,
+            writer,
+        );
+        if (!row) {
+            return null;
+        }
+        row.NewRecord();
+        row.AgentRunID = input.AgentRunID;
+        row.AgentRunStepID = input.AgentRunStepID;
+        row.AgentSessionID = input.AgentSessionID;
+        row.ConversationDetailID = input.ConversationDetailID;
+        row.EventType = input.EventType;
+        row.ItemType = STRUCTURAL_NODE_ITEM_TYPE;
+        row.ItemEntityID = input.ItemEntityID;
+        row.ItemRecordID = input.ItemRecordID;
+        row.Rank = input.Rank;
+        row.Similarity = input.Similarity;
+        row.Details = JSON.stringify(input.Details);
+
+        const saved = await row.Save();
+        if (!saved) {
+            LogWarning(
+                `CanonContextTelemetry: failed saving ${input.EventType} structural context item (${input.ItemEntityID}|${input.ItemRecordID}): ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+            return null;
+        }
+        return row.ID;
+    } catch (err: unknown) {
+        LogWarning(
+            `CanonContextTelemetry: exception saving ${input.EventType} structural context item: ${err instanceof Error ? err.message : String(err)}`,
         );
         return null;
     }

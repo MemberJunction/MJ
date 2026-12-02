@@ -115,6 +115,18 @@ export const GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION = 'Canon.LearningCy
 export const GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION = 'Canon.LearningCycleProposal.HumanTaskProviderAnswer';
 
 /**
+ * Server-only operation key authorizing creation of ANY Canon governance `MJ: AI Agent Requests` row
+ * (proposal review, judged precision audit, source retraction review, instance constraint conflict,
+ * constraint dispute review — Finding 541). Any client or un-scoped create is refused by
+ * `MJAIAgentRequestEntityServer.Save()`.
+ */
+export const GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION = 'CanonGovernanceRequestCreate';
+
+/** Authoritative `ResponseSchema` provenance keys stamped by `MJAIAgentRequestEntityServer.Save()` on create (Finding 541). */
+export const CANON_GOVERNANCE_SERVER_CREATED_KEY = 'serverCreated';
+export const CANON_GOVERNANCE_RAISED_BY_USER_KEY = 'raisedByUserId';
+
+/**
  * Private, unexported scope key & global-store nonce registry recording the exact `ApprovalRequestID`
  * created by `RecordCanonProposal` / `CreateProposalReviewRequest` inside the active transaction scope
  * (Finding 501). Runs on `ServerOperationScopeManager` (Node `AsyncLocalStorage`-backed, browser-safe)
@@ -191,13 +203,16 @@ const NON_WAKING_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME.toLowerCase(),
 ]);
 
-const NON_WAKING_REQUEST_TYPE_IDS: readonly string[] = [
+/** All seeded Canon governance `MJ: AI Agent Request Types` IDs (Finding 541). */
+export const CANON_GOVERNANCE_REQUEST_TYPE_IDS: readonly string[] = [
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
 ];
+
+const NON_WAKING_REQUEST_TYPE_IDS: readonly string[] = CANON_GOVERNANCE_REQUEST_TYPE_IDS;
 
 const PROPOSAL_SETTLEMENT_REQUEST_TYPE_NAMES_LOWER: ReadonlySet<string> = new Set([
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME.toLowerCase(),
@@ -379,6 +394,42 @@ export function IsCanonReviewerAgent(agentID: string | null | undefined, agentNa
         return true;
     }
     return typeof agentName === 'string' && agentName.trim().toLowerCase() === CANON_REVIEWER_AGENT_NAME.toLowerCase();
+}
+
+/**
+ * True when `responseSchema` JSON carries the authoritative `serverCreated: true` stamp written
+ * on server-authorized Canon governance request creation (Finding 541).
+ */
+export function IsServerCreatedCanonGovernanceSchema(responseSchema: string | null | undefined): boolean {
+    if (!responseSchema || responseSchema.trim().length === 0) {
+        return false;
+    }
+    const parsed = SafeJSONParse<ProposalJsonObject>(responseSchema);
+    return Boolean(
+        parsed &&
+            typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
+            parsed[CANON_GOVERNANCE_SERVER_CREATED_KEY] === true,
+    );
+}
+
+/**
+ * Authoritatively stamps `serverCreated: true` and `raisedByUserId` onto a Canon governance
+ * request's `ResponseSchema` JSON, removing any caller-supplied alias raiser keys (Finding 541).
+ */
+export function StampServerCreatedCanonGovernanceSchema(
+    responseSchema: string | null | undefined,
+    raisedByUserId: string,
+): string {
+    const parsed = responseSchema?.trim() ? SafeJSONParse<ProposalJsonObject>(responseSchema) : null;
+    const base: Record<string, ProposalJsonValue | undefined> =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+    delete base['requestedByUserId'];
+    delete base['createdByUserId'];
+    delete base['proposedByUserId'];
+    base[CANON_GOVERNANCE_SERVER_CREATED_KEY] = true;
+    base[CANON_GOVERNANCE_RAISED_BY_USER_KEY] = raisedByUserId.trim();
+    return JSON.stringify(base);
 }
 
 /** Parameters for constructing neutral Canon review request text without leaking hidden concept names (Finding 417). */
@@ -787,12 +838,24 @@ async function createNonWakingProposalReviewRequest(
     request.Status = 'Requested';
     request.Priority = options.Priority ?? DEFAULT_REVIEW_REQUEST_PRIORITY;
     request.Request = options.RequestText;
-    request.ResponseSchema = options.ResponseSchemaObject ? JSON.stringify(options.ResponseSchemaObject) : null;
+    request.ResponseSchema = StampServerCreatedCanonGovernanceSchema(
+        options.ResponseSchemaObject ? JSON.stringify(options.ResponseSchemaObject) : null,
+        contextUser.ID,
+    );
     request.OriginatingAgentRunID = null;
     request.OriginatingAgentRunStepID = null;
     request.OriginatingTaskID = null;
 
-    if (!(await request.Save())) {
+    const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+        {
+            operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+            source: 'ServerEngine',
+            allowedEntities: [AGENT_REQUESTS_ENTITY],
+            userId: contextUser.ID,
+        },
+        () => request.Save(),
+    );
+    if (!saved) {
         const msg = `Failed to create Canon proposal review request (${options.RequestTypeName}): ${request.LatestResult?.CompleteMessage ?? 'unknown error'}`;
         LogError(msg);
         throw new Error(msg);
@@ -1036,25 +1099,35 @@ export function HasExecuteSQLProvider(provider: IMetadataProvider): provider is 
     return 'ExecuteSQL' in provider && typeof (provider as Partial<LockedSqlProvider>).ExecuteSQL === 'function';
 }
 
-function quoteSqlCol(sqlProvider: LockedSqlProvider, name: string): string {
-    if (typeof sqlProvider.QuoteIdentifier === 'function') {
-        return sqlProvider.QuoteIdentifier(name);
+function quoteSqlCol(sqlProvider: LockedSqlProvider, name: string, entityName: string, operationLabel: string): string {
+    if (typeof sqlProvider.QuoteIdentifier !== 'function') {
+        throw new Error(
+            `SQL provider for '${entityName}' must implement QuoteIdentifier during ${operationLabel}.`,
+        );
     }
-    return sqlProvider.PlatformKey === 'postgresql' ? `"${name}"` : `[${name}]`;
+    return sqlProvider.QuoteIdentifier(name);
 }
 
-function quoteSqlSchemaAndTable(sqlProvider: LockedSqlProvider, schema: string, table: string): string {
+function quoteSqlSchemaAndTable(
+    sqlProvider: LockedSqlProvider,
+    schema: string,
+    table: string,
+    entityName: string,
+    operationLabel: string,
+): string {
     if (typeof sqlProvider.QuoteSchemaAndView === 'function') {
         return sqlProvider.QuoteSchemaAndView(schema, table);
     }
-    return `${quoteSqlCol(sqlProvider, schema)}.${quoteSqlCol(sqlProvider, table)}`;
+    return `${quoteSqlCol(sqlProvider, schema, entityName, operationLabel)}.${quoteSqlCol(sqlProvider, table, entityName, operationLabel)}`;
 }
 
-function sqlParamPlaceholder(sqlProvider: LockedSqlProvider, index: number): string {
-    if (typeof sqlProvider.BuildParameterPlaceholder === 'function') {
-        return sqlProvider.BuildParameterPlaceholder(index);
+function sqlParamPlaceholder(sqlProvider: LockedSqlProvider, index: number, entityName: string, operationLabel: string): string {
+    if (typeof sqlProvider.BuildParameterPlaceholder !== 'function') {
+        throw new Error(
+            `SQL provider for '${entityName}' must implement BuildParameterPlaceholder during ${operationLabel}.`,
+        );
     }
-    return sqlProvider.PlatformKey === 'postgresql' ? `$${index + 1}` : `@p${index}`;
+    return sqlProvider.BuildParameterPlaceholder(index);
 }
 
 const GLOBAL_KEY_INFLIGHT_PROPOSAL_OPS = '___MJ_CANON_INFLIGHT_PROPOSAL_SETTLEMENTS___';
@@ -1074,9 +1147,13 @@ function getInFlightProposalOps(): Set<string> {
 }
 
 /**
- * Serializes concurrent settlement/withdrawal operations on the same proposal when running against
- * non-SQL in-memory unit-test mock providers lacking database row locks. Real SQL providers rely on
- * {@link LockAndReadRecordStatusInTx} (`WITH (UPDLOCK, ROWLOCK)` / `FOR UPDATE`) instead.
+ * In-memory per-proposal serialization helper intended ONLY for non-SQL unit-test mock providers
+ * that do not implement `ExecuteSQL` (and therefore cannot execute database row locks).
+ *
+ * Whenever `provider` exposes `ExecuteSQL`, this helper is a no-op pass-through and cross-process
+ * atomicity is enforced inside the transaction by database row locks (`WITH (UPDLOCK, ROWLOCK)` on
+ * SQL Server / `FOR UPDATE` on PostgreSQL) via {@link LockAndReadProposalStatusInTx} and
+ * {@link LockAndReadAgentRequestStatusInTx} (Finding 553).
  */
 export async function RunWithInMemoryProposalLock<T>(
     proposalID: string,
@@ -1101,14 +1178,16 @@ export async function RunWithInMemoryProposalLock<T>(
 }
 
 /**
- * Locks and reads the stored `Status` column of a single row by `ID` as the first statement inside
- * an active `RunInEntityTransaction` (Findings 480, 499, 533, 534).
+ * Module-private helper (Finding 553) that locks and reads the stored `Status` column of a single
+ * row by `ID` inside an active `RunInEntityTransaction` (Findings 480, 499, 533, 534, 543).
  *
- * On SQL providers, issues a parameterized row-locking `SELECT` (`WITH (UPDLOCK, ROWLOCK)` on
- * SQL Server, `FOR UPDATE` on PostgreSQL) and fails closed on invalid UUID, SQL failure, or
- * missing row. Falls back to `RunView` (`BypassCache: true`) only for non-SQL in-memory mocks.
+ * On SQL providers, resolves `SchemaName`/`BaseTable` from `provider.EntityByName(entityName)`
+ * (falling back to `provider.ConfigData.MJCoreSchemaName` only if entity metadata omits `SchemaName`,
+ * never a hardcoded schema literal), quotes identifiers via `provider.QuoteIdentifier(...)`, issues
+ * a parameterized row-locking `SELECT` (`WITH (UPDLOCK, ROWLOCK)` / `FOR UPDATE`), and fails closed
+ * on missing metadata/quoting, invalid UUID, SQL failure, or missing row.
  */
-export async function LockAndReadRecordStatusInTx<TStatus extends string>(
+async function lockAndReadRecordStatusInTx<TStatus extends string>(
     entityName: string,
     fallbackTableName: string,
     recordID: string,
@@ -1122,12 +1201,17 @@ export async function LockAndReadRecordStatusInTx<TStatus extends string>(
             throw new Error(`${recordLabel} ID '${recordID}' is not a valid UUID; refusing ${operationLabel}.`);
         }
         const entityInfo = provider.EntityByName?.(entityName);
-        const schema = provider.ConfigData?.MJCoreSchemaName || entityInfo?.SchemaName || '__mj';
-        const baseTable = entityInfo?.BaseTable || fallbackTableName;
-        const tableRef = quoteSqlSchemaAndTable(provider, schema, baseTable);
-        const colId = quoteSqlCol(provider, 'ID');
-        const colStatus = quoteSqlCol(provider, 'Status');
-        const p0 = sqlParamPlaceholder(provider, 0);
+        const schema = entityInfo?.SchemaName?.trim() || provider.ConfigData?.MJCoreSchemaName?.trim();
+        if (!schema) {
+            throw new Error(
+                `Cannot resolve schema name for '${entityName}' (${recordLabel} '${recordID}') during ${operationLabel}.`,
+            );
+        }
+        const baseTable = entityInfo?.BaseTable?.trim() || fallbackTableName;
+        const tableRef = quoteSqlSchemaAndTable(provider, schema, baseTable, entityName, operationLabel);
+        const colId = quoteSqlCol(provider, 'ID', entityName, operationLabel);
+        const colStatus = quoteSqlCol(provider, 'Status', entityName, operationLabel);
+        const p0 = sqlParamPlaceholder(provider, 0, entityName, operationLabel);
         const lockSql =
             provider.PlatformKey === 'postgresql'
                 ? `SELECT ${colId}, ${colStatus} FROM ${tableRef} WHERE ${colId} = ${p0} FOR UPDATE`
@@ -1143,7 +1227,7 @@ export async function LockAndReadRecordStatusInTx<TStatus extends string>(
             );
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            LogError(`LockAndReadRecordStatusInTx: locked status read failed for ${recordLabel} '${recordID}': ${msg}`);
+            LogError(`lockAndReadRecordStatusInTx: locked status read failed for ${recordLabel} '${recordID}': ${msg}`);
             throw new Error(`Failed locking ${recordLabel} '${recordID}' during ${operationLabel}: ${msg}`);
         }
         if (!Array.isArray(rows) || rows.length === 0) {
@@ -1175,20 +1259,38 @@ export async function LockAndReadRecordStatusInTx<TStatus extends string>(
     return stored.Status;
 }
 
-/** Shared locked status read for `MJ: AI Agent Learning Cycle Proposals` (Findings 499 & 533). */
+/** Shared locked status read for `MJ: AI Agent Learning Cycle Proposals` (Findings 499, 533 & 553). */
 export function LockAndReadProposalStatusInTx(
     proposalID: string,
     readUser: UserInfo,
     provider: IMetadataProvider,
     operationLabel: 'settlement' | 'withdrawal',
 ): Promise<CanonProposalStatus> {
-    return LockAndReadRecordStatusInTx<CanonProposalStatus>(
+    return lockAndReadRecordStatusInTx<CanonProposalStatus>(
         PROPOSAL_LEDGER_ENTITY,
         'AIAgentLearningCycleProposal',
         proposalID,
         readUser,
         provider,
         'proposal',
+        operationLabel,
+    );
+}
+
+/** Shared locked status read for `MJ: AI Agent Requests` (Findings 534, 543 & 553). */
+export function LockAndReadAgentRequestStatusInTx(
+    requestID: string,
+    readUser: UserInfo,
+    provider: IMetadataProvider,
+    operationLabel: 'settlement' | 'withdrawal',
+): Promise<MJAIAgentRequestEntity['Status']> {
+    return lockAndReadRecordStatusInTx<MJAIAgentRequestEntity['Status']>(
+        AGENT_REQUESTS_ENTITY,
+        'AIAgentRequest',
+        requestID,
+        readUser,
+        provider,
+        'governance request',
         operationLabel,
     );
 }
@@ -1371,6 +1473,16 @@ function isConstraintDisputeRequest(request: Pick<MJAIAgentRequestEntity, 'Reque
     );
 }
 
+function isInstanceConstraintConflictRequest(request: Pick<MJAIAgentRequestEntity, 'RequestType' | 'RequestTypeID'>): boolean {
+    if (request.RequestTypeID && UUIDsEqual(request.RequestTypeID, CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID)) {
+        return true;
+    }
+    return (
+        typeof request.RequestType === 'string' &&
+        request.RequestType.trim().toLowerCase() === CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME.toLowerCase()
+    );
+}
+
 function readSchemaStringField(obj: ProposalJsonValue | undefined, keys: readonly string[]): string | null {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
         return null;
@@ -1385,7 +1497,6 @@ function readSchemaStringField(obj: ProposalJsonValue | undefined, keys: readonl
     return null;
 }
 
-const SCHEMA_RAISER_KEYS = ['raisedByUserId', 'requestedByUserId', 'createdByUserId', 'proposedByUserId'] as const;
 const SCHEMA_GRAPH_KEYS = ['graphId', 'GraphID'] as const;
 
 interface StandaloneGovernanceAuthContext {
@@ -1394,7 +1505,7 @@ interface StandaloneGovernanceAuthContext {
 }
 
 function extractStandaloneGovernanceAuthContext(
-    request: Pick<MJAIAgentRequestEntity, 'RequestType' | 'RequestTypeID' | 'ResponseSchema'>,
+    request: Pick<MJAIAgentRequestEntity, 'RequestType' | 'RequestTypeID' | 'RequestForUserID' | 'ResponseSchema'>,
 ): StandaloneGovernanceAuthContext {
     if (!request.ResponseSchema?.trim()) {
         return { RaiserUserID: null, GraphID: null };
@@ -1411,21 +1522,34 @@ function extractStandaloneGovernanceAuthContext(
         parsed[CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY],
         parsed[CANON_INSTANCE_CONFLICT_SCHEMA_KEY],
     ];
-    let raiserUserID: string | null = null;
     let graphID: string | null = null;
     for (const container of containers) {
-        if (!raiserUserID) {
-            raiserUserID = readSchemaStringField(container, SCHEMA_RAISER_KEYS);
-        }
         if (!graphID) {
             graphID = readSchemaStringField(container, SCHEMA_GRAPH_KEYS);
         }
     }
-    // Finding 534 (A42): On a Constraint Dispute Review, the disputing instance owner (`ownerUserId`)
-    // IS the person who raised the dispute (stewards are the unassigned reviewers). Never treat
-    // `ownerUserId` on `Canon Instance Constraint Conflict` as raiser — there the owner is the assignee!
-    if (!raiserUserID && isConstraintDisputeRequest(request)) {
-        raiserUserID = readSchemaStringField(parsed[CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY], ['ownerUserId']);
+
+    // Finding 541: ONLY trust `raisedByUserId` (or `ownerUserId` on a Constraint Dispute Review)
+    // when the request carries the server-stamped `serverCreated: true` marker. Un-stamped/forged
+    // rows can NEVER authorize withdrawal by claimed raiser.
+    const isServerCreated = parsed[CANON_GOVERNANCE_SERVER_CREATED_KEY] === true;
+    let raiserUserID: string | null = null;
+    if (isServerCreated) {
+        raiserUserID = readSchemaStringField(parsed, [CANON_GOVERNANCE_RAISED_BY_USER_KEY]);
+        // Finding 534 (A42): On a server-created Constraint Dispute Review, the disputing instance
+        // owner (`ownerUserId`) IS the person who raised the dispute. Never treat `ownerUserId` or
+        // `RequestForUserID` on `Canon Instance Constraint Conflict` as raiser — there the owner is the assignee!
+        if (!raiserUserID && isConstraintDisputeRequest(request)) {
+            raiserUserID = readSchemaStringField(parsed[CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY], ['ownerUserId']);
+        }
+        if (
+            raiserUserID &&
+            isInstanceConstraintConflictRequest(request) &&
+            request.RequestForUserID &&
+            UUIDsEqual(raiserUserID, request.RequestForUserID)
+        ) {
+            raiserUserID = null;
+        }
     }
     return { RaiserUserID: raiserUserID, GraphID: graphID };
 }
@@ -1494,8 +1618,14 @@ async function persistProposalWithdrawalInTx(
         },
         async () => {
             proposal.Status = 'Rolled Back';
-            if (!proposal.HumanOverruleReason?.trim()) {
+            const existingReason = proposal.HumanOverruleReason?.trim() ?? '';
+            if (!existingReason) {
                 proposal.HumanOverruleReason = CANON_PROPOSAL_WITHDRAWN_REASON;
+            } else if (
+                !existingReason.endsWith(CANON_PROPOSAL_WITHDRAWN_REASON) &&
+                !existingReason.endsWith(`[${CANON_PROPOSAL_WITHDRAWN_REASON}]`)
+            ) {
+                proposal.HumanOverruleReason = `${existingReason} [${CANON_PROPOSAL_WITHDRAWN_REASON}]`;
             }
             if (!(await proposal.Save())) {
                 throw new Error(
@@ -1603,13 +1733,10 @@ export async function WithdrawCanonGovernanceRequest(
 
     const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
     return RunInEntityTransaction(txProvider, async () => {
-        const storedStatus = await LockAndReadRecordStatusInTx<MJAIAgentRequestEntity['Status']>(
-            AGENT_REQUESTS_ENTITY,
-            'AIAgentRequest',
+        const storedStatus = await LockAndReadAgentRequestStatusInTx(
             trimmedRequestId,
             adminUser,
             provider,
-            'governance request',
             'withdrawal',
         );
         const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);

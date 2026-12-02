@@ -941,6 +941,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         const result = await new CanonContextResolver().Resolve({
             Question: inputText,
             GraphName: opts?.graphName, GraphNames: opts?.graphNames,
+            // Server-caller-only seeds (never model-facing tool input); question-driven runs omit seeds.
             Seeds: opts?.seeds?.map((s) => ({ EntityName: s.entityName, RecordID: s.recordId, EntityID: s.entityId })),
             MaxDepth: opts?.maxDepth, MaxNodes: opts?.maxNodes,
             IncludeProposed: opts?.includeProposed, AsOfDate: opts?.asOfDate,

@@ -17,14 +17,19 @@ import {
     CANON_AUDIT_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY,
+    CANON_GOVERNANCE_RAISED_BY_USER_KEY,
+    CANON_GOVERNANCE_REQUEST_TYPE_IDS,
+    CANON_GOVERNANCE_SERVER_CREATED_KEY,
     CANON_INSTANCE_CONFLICT_SCHEMA_KEY,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_PROPOSAL_SETTLEMENT_SCHEMA_KEY,
     CANON_REVIEWER_AGENT_ID,
     CANON_SOURCE_RETRACTION_REQUEST_TYPE_ID,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
+    GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
+    IsServerCreatedCanonGovernanceSchema,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     MJAIAgentRequestEntity,
     PROPOSAL_LEDGER_ENTITY,
@@ -459,7 +464,7 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
         expect(throwingReq.LatestResult?.Message).toContain('DB connection lost');
     });
 
-    it('never triggers incoming wake when creating a new Canon proposal review request', async () => {
+    it('never triggers incoming wake when creating a new Canon proposal review request inside server create scope and stamps serverCreated + raisedByUserId', async () => {
         const provider = { RunView: vi.fn() } as unknown as IMetadataProvider;
         const req = await makeRequest({
             Status: 'Requested',
@@ -468,8 +473,18 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
             Provider: provider,
         });
 
-        const saved = await req.Save();
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: ['MJ: AI Agent Requests'],
+                userId: OWNER_USER.ID,
+            },
+            () => req.Save(),
+        );
         expect(saved).toBe(true);
+        expect(IsServerCreatedCanonGovernanceSchema(req.ResponseSchema)).toBe(true);
+        expect(JSON.parse(req.ResponseSchema ?? '{}')[CANON_GOVERNANCE_RAISED_BY_USER_KEY]).toBe(OWNER_USER.ID);
         expect(wakeIncomingSpy).not.toHaveBeenCalled();
         expect(wakeResolutionSpy).not.toHaveBeenCalled();
     });
@@ -1177,6 +1192,87 @@ describe('MJAIAgentRequestEntityServer — non-waking Canon proposal settlement 
                 async () => IsInHumanTaskProviderClearScope(REQUEST_ID, OWNER_USER),
             );
             expect(bothBound).toBe(true);
+        });
+
+        it('Finding 541: refuses un-scoped client/server create of all 5 Canon governance request types (including forged dispute naming attacker) and authoritatively stamps serverCreated + raisedByUserId from createFrame.userId', async () => {
+            const provider = { Authorizations: [], EntityByName: () => undefined, RunView: vi.fn() } as unknown as IMetadataProvider;
+            const VICTIM_CONFLICT_ID = '91919191-9191-4919-8919-919191919191';
+
+            // 1. Non-Owner client create of fake Canon Constraint Dispute Review naming themselves as raiser with victim's conflictRequestId -> REFUSED!
+            providerSaveSpy.mockClear();
+            const forgedDispute = await makeRequest({
+                Status: 'Requested',
+                OldStatus: null,
+                IsSaved: false,
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                ResponseSchema: JSON.stringify({
+                    [CANON_GOVERNANCE_SERVER_CREATED_KEY]: true,
+                    [CANON_GOVERNANCE_RAISED_BY_USER_KEY]: NON_OWNER_USER.ID,
+                    [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                        conflictRequestId: VICTIM_CONFLICT_ID,
+                        instanceAgentId: 'aaaa1111-1111-4111-8111-111111111111',
+                        ownerUserId: NON_OWNER_USER.ID,
+                        constraintKind: 'GraphConcept',
+                        constraintId: CONCEPT_ID,
+                        graphId: GRAPH_ID,
+                    },
+                }),
+                ContextCurrentUser: NON_OWNER_USER,
+                Provider: provider,
+            });
+            expect(await asHuman(() => forgedDispute.Save())).toBe(false);
+            expect(forgedDispute.LatestResult?.Message).toContain('server-authorized Canon governance workflows');
+            expect(providerSaveSpy).not.toHaveBeenCalled();
+
+            // 2. Un-scoped create of EVERY Canon governance request type ID (even by Owner) -> REFUSED!
+            for (const reqTypeId of CANON_GOVERNANCE_REQUEST_TYPE_IDS) {
+                providerSaveSpy.mockClear();
+                const req = await makeRequest({
+                    Status: 'Requested',
+                    OldStatus: null,
+                    IsSaved: false,
+                    RequestTypeID: reqTypeId,
+                    AgentID: REGULAR_AGENT_ID,
+                    ContextCurrentUser: OWNER_USER,
+                    Provider: provider,
+                });
+                expect(await req.Save()).toBe(false);
+                expect(req.LatestResult?.Message).toContain('server-authorized Canon governance workflows');
+                expect(providerSaveSpy).not.toHaveBeenCalled();
+            }
+
+            // 3. Inside GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION, server authoritatively overrides caller-supplied raisedByUserId & serverCreated!
+            const TRUSTED_RAISER_ID = '72727272-7272-4727-8727-727272727272';
+            const scopedReq = await makeRequest({
+                Status: 'Requested',
+                OldStatus: null,
+                IsSaved: false,
+                RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+                RequestForUserID: null,
+                ResponseSchema: JSON.stringify({
+                    [CANON_GOVERNANCE_SERVER_CREATED_KEY]: false,
+                    [CANON_GOVERNANCE_RAISED_BY_USER_KEY]: NON_OWNER_USER.ID,
+                    requestedByUserId: NON_OWNER_USER.ID,
+                    [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: { conflictRequestId: VICTIM_CONFLICT_ID },
+                }),
+                ContextCurrentUser: OWNER_USER,
+                Provider: provider,
+            });
+            const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+                {
+                    operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+                    source: 'ServerEngine',
+                    allowedEntities: ['MJ: AI Agent Requests'],
+                    userId: TRUSTED_RAISER_ID,
+                },
+                () => scopedReq.Save(),
+            );
+            expect(saved).toBe(true);
+            const stamped = JSON.parse(scopedReq.ResponseSchema ?? '{}') as Record<string, unknown>;
+            expect(stamped[CANON_GOVERNANCE_SERVER_CREATED_KEY]).toBe(true);
+            expect(stamped[CANON_GOVERNANCE_RAISED_BY_USER_KEY]).toBe(TRUSTED_RAISER_ID);
+            expect(stamped['requestedByUserId']).toBeUndefined();
         });
     });
 });

@@ -17,6 +17,9 @@ import {
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
     CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME,
     CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY,
+    CANON_GOVERNANCE_RAISED_BY_USER_KEY,
+    CANON_GOVERNANCE_REQUEST_TYPE_IDS,
+    CANON_GOVERNANCE_SERVER_CREATED_KEY,
     CANON_INSTANCE_CONFLICT_SCHEMA_KEY,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
     CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME,
@@ -30,11 +33,15 @@ import {
     FindProposalForApprovalRequest,
     FormatNeutralProposalReviewRequestText,
     GetActiveLedgerCreatedApprovalRequestID,
+    GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
+    IsServerCreatedCanonGovernanceSchema,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_ID,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+    LockAndReadAgentRequestStatusInTx,
+    LockAndReadProposalStatusInTx,
     PROPOSAL_LEDGER_ENTITY,
     RaiseCanonSourceRetractionReview,
     RaiseCanonSourceRetractionReviews,
@@ -42,6 +49,11 @@ import {
     WithdrawCanonGovernanceRequest,
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
+import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
+import {
+    RaiseDeduplicatedConstraintDisputeRequest,
+    RaiseDeduplicatedInstanceConstraintConflictRequest,
+} from '../../graph/AgentConstraintConflictRequests';
 import {
     SettleCanonProposal,
     SettleProposalFromAgentRequest,
@@ -158,7 +170,10 @@ function makeInMemoryProvider(opts?: {
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: ENTITIES_ENTITY_ID, Name: 'MJ: Entities', PrimaryKeys: pk },
         { ID: PERMISSIONS_ENTITY_ID, Name: 'MJ: Graph Permissions', PrimaryKeys: pk },
-        ...(opts?.includeLedgerEntity === false ? [] : [{ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: pk }]),
+        { ID: '44444444-4444-4444-8444-444444444447', Name: 'MJ: AI Agent Requests', PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentRequest' },
+        ...(opts?.includeLedgerEntity === false
+            ? []
+            : [{ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, PrimaryKeys: pk, SchemaName: 'custom_mj', BaseTable: 'AIAgentLearningCycleProposal' }]),
     ];
 
     const copyDataFields = (source: MockRecord): Record<string, string | number | boolean | Date | null> => {
@@ -2136,7 +2151,31 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(env.requests.get(CONFLICT_REQ_ID)!.Status).toBe('Canceled');
 
         // 4. Standalone Canon Constraint Dispute Review raised by USE_ONLY_USER (disputing owner):
-        //    raiser IS allowed to withdraw their own dispute, unrelated non-approver is refused!
+        //    serverCreated=true raiser IS allowed to withdraw their own dispute, unrelated non-approver is refused!
+        //    AND forged/un-stamped row (without serverCreated=true) MUST refuse the claimed raiser (Finding 541)!
+        const FORGED_DISPUTE_REQ_ID = 'aaaa4440-4444-4444-8444-444444444444';
+        env.seedRequest(FORGED_DISPUTE_REQ_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+            RequestType: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME,
+            RequestForUserID: null,
+            ResponseSchema: JSON.stringify({
+                raisedByUserId: USE_ONLY_USER.ID,
+                [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                    conflictRequestId: CONFLICT_REQ_ID,
+                    instanceAgentId: 'inst-1',
+                    ownerUserId: USE_ONLY_USER.ID,
+                    constraintKind: 'AgentNote',
+                    constraintId: 'note-1',
+                    graphId: null,
+                },
+            }),
+            Status: 'Requested',
+        });
+        await expect(
+            WithdrawCanonGovernanceRequest(FORGED_DISPUTE_REQ_ID, USE_ONLY_USER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+
         const DISPUTE_REQ_ID = 'aaaa4444-4444-4444-8444-444444444444';
         env.seedRequest(DISPUTE_REQ_ID, {
             AgentID: CANON_REVIEWER_AGENT_ID,
@@ -2144,6 +2183,8 @@ describe('LearningCycleProposalMaterializer', () => {
             RequestType: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME,
             RequestForUserID: null,
             ResponseSchema: JSON.stringify({
+                [CANON_GOVERNANCE_SERVER_CREATED_KEY]: true,
+                [CANON_GOVERNANCE_RAISED_BY_USER_KEY]: USE_ONLY_USER.ID,
                 [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
                     conflictRequestId: CONFLICT_REQ_ID,
                     instanceAgentId: 'inst-1',
@@ -2161,14 +2202,30 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(await WithdrawCanonGovernanceRequest(DISPUTE_REQ_ID, USE_ONLY_USER, env.provider)).toBe(true);
         expect(env.requests.get(DISPUTE_REQ_ID)!.Status).toBe('Canceled');
 
-        // 5. Audit request with explicit raisedByUserId: raiser ALLOWED, assignee REFUSED
+        // 5. Audit request with explicit raisedByUserId: un-stamped REFUSED (541), serverCreated=true raiser ALLOWED, assignee REFUSED
+        const UNSTAMPED_AUDIT_ID = 'aaaa5550-5555-4555-8555-555555555555';
+        env.seedRequest(UNSTAMPED_AUDIT_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
+            RequestType: CANON_AUDIT_REQUEST_TYPE_NAME,
+            RequestForUserID: USE_ONLY_USER.ID,
+            ResponseSchema: JSON.stringify({ raisedByUserId: PROPOSER_USER.ID }),
+            Status: 'Requested',
+        });
+        await expect(
+            WithdrawCanonGovernanceRequest(UNSTAMPED_AUDIT_ID, PROPOSER_USER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+
         const RAISED_AUDIT_ID = 'aaaa5555-5555-4555-8555-555555555555';
         env.seedRequest(RAISED_AUDIT_ID, {
             AgentID: CANON_REVIEWER_AGENT_ID,
             RequestTypeID: CANON_AUDIT_REQUEST_TYPE_ID,
             RequestType: CANON_AUDIT_REQUEST_TYPE_NAME,
             RequestForUserID: USE_ONLY_USER.ID,
-            ResponseSchema: JSON.stringify({ raisedByUserId: PROPOSER_USER.ID }),
+            ResponseSchema: JSON.stringify({
+                [CANON_GOVERNANCE_SERVER_CREATED_KEY]: true,
+                [CANON_GOVERNANCE_RAISED_BY_USER_KEY]: PROPOSER_USER.ID,
+            }),
             Status: 'Requested',
         });
         await expect(
@@ -2359,5 +2416,288 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(closedProvReq.Status).toBe('Responded');
         expect(closedProvReq.ResponseByUserID).toBe(APPROVE_STEWARD.ID);
         expect(JSON.parse(String(closedProvReq.ResponseData))).toMatchObject({ decision: 'provisional' });
+    });
+
+    it('Findings 541, 543, 553 & 554: forged un-stamped dedup skip + server create scope, locked linked-request close without SkipApprovalRequestClose, private generic lock helper + strict schema/quoting, and unmistakable Withdrawn suffix', async () => {
+        // Finding 553: generic LockAndReadRecordStatusInTx MUST NOT be publicly exported; specific helpers exist.
+        expect('LockAndReadRecordStatusInTx' in CanonProposalLedgerModule).toBe(false);
+        expect(typeof LockAndReadProposalStatusInTx).toBe('function');
+        expect(typeof LockAndReadAgentRequestStatusInTx).toBe('function');
+        expect(CANON_GOVERNANCE_REQUEST_TYPE_IDS).toHaveLength(5);
+
+        // Finding 553: fail closed when entityInfo.SchemaName/ConfigData schema OR QuoteIdentifier is missing (NO '__mj' or '[name]' fallback!).
+        const VALID_UUID = '99993333-3333-4333-8333-333333333333';
+        const noSchemaProv = {
+            EntityByName: () => ({ ID: 'e1', Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal' }),
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: async () => [{ ID: VALID_UUID, Status: 'Awaiting Approval' }],
+        } as unknown as IMetadataProvider;
+        await expect(
+            LockAndReadProposalStatusInTx(VALID_UUID, OWNER_STEWARD, noSchemaProv, 'settlement'),
+        ).rejects.toThrow(/Cannot resolve schema name/i);
+
+        const noQuoterProv = {
+            EntityByName: () => ({ ID: 'e1', Name: PROPOSAL_LEDGER_ENTITY, SchemaName: 'entity_schema', BaseTable: 'AIAgentLearningCycleProposal' }),
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: async () => [{ ID: VALID_UUID, Status: 'Awaiting Approval' }],
+        } as unknown as IMetadataProvider;
+        await expect(
+            LockAndReadProposalStatusInTx(VALID_UUID, OWNER_STEWARD, noQuoterProv, 'settlement'),
+        ).rejects.toThrow(/QuoteIdentifier/i);
+
+        // Uses entityInfo.SchemaName (preferring entityInfo over ConfigData) and provider.QuoteIdentifier
+        const capturedSchemaSql: string[] = [];
+        const entitySchemaProv = {
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: 'fallback_schema' },
+            EntityByName: () => ({ ID: 'e1', Name: PROPOSAL_LEDGER_ENTITY, SchemaName: 'authoritative_schema', BaseTable: 'AIAgentLearningCycleProposal' }),
+            QuoteIdentifier: (n: string) => `"${n}"`,
+            BuildParameterPlaceholder: (i: number) => `$${i + 1}`,
+            ExecuteSQL: async (sql: string) => {
+                capturedSchemaSql.push(sql);
+                return [{ ID: VALID_UUID, Status: 'Awaiting Approval' }];
+            },
+        } as unknown as IMetadataProvider;
+        expect(await LockAndReadProposalStatusInTx(VALID_UUID, OWNER_STEWARD, entitySchemaProv, 'settlement')).toBe('Awaiting Approval');
+        expect(capturedSchemaSql[0]).toContain('"authoritative_schema"."AIAgentLearningCycleProposal"');
+
+        // Finding 541: forged un-stamped dispute row is skipped by dedup; fresh server-created row cannot be withdrawn by attacker!
+        const env = makeInMemoryProvider();
+        const VICTIM_CONFLICT_REQ_ID = 'aaaa8888-8888-4888-8888-888888888888';
+        const FORGED_DISPUTE_ID = 'aaaa8889-8888-4888-8888-888888888888';
+        const ATTACKER = PROPOSER_USER;
+        const VICTIM = USE_ONLY_USER;
+        env.seedRequest(FORGED_DISPUTE_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_ID,
+            RequestType: CANON_CONSTRAINT_DISPUTE_REQUEST_TYPE_NAME,
+            RequestForUserID: null,
+            Status: 'Requested',
+            ResponseSchema: JSON.stringify({
+                raisedByUserId: ATTACKER.ID,
+                [CANON_CONSTRAINT_DISPUTE_SCHEMA_KEY]: {
+                    conflictRequestId: VICTIM_CONFLICT_REQ_ID,
+                    instanceAgentId: 'inst-victim',
+                    instanceAgentName: 'Victim Agent',
+                    ownerUserId: VICTIM.ID,
+                    constraintKind: 'AgentNote',
+                    constraintId: 'note-victim',
+                    constraintTitle: null,
+                    graphId: null,
+                    disputeReason: 'Forged pre-seeded dispute',
+                },
+            }),
+        });
+        const observedCreateOps: Array<string | undefined> = [];
+        const origGetEntityObject = env.provider.GetEntityObject.bind(env.provider);
+        const trackingProvider = Object.assign(Object.create(env.provider), {
+            GetEntityObject: async (entityName: string, user?: UserInfo) => {
+                const rec = await origGetEntityObject(entityName, user);
+                if (entityName === 'MJ: AI Agent Requests') {
+                    const origSave = rec.Save.bind(rec);
+                    rec.Save = async () => {
+                        const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+                            [GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION],
+                            'MJ: AI Agent Requests',
+                        );
+                        observedCreateOps.push(frame?.userId);
+                        return origSave();
+                    };
+                }
+                return rec;
+            },
+        }) as IMetadataProvider;
+
+        const disputeRes = await RaiseDeduplicatedConstraintDisputeRequest(
+            {
+                conflictRequestId: VICTIM_CONFLICT_REQ_ID,
+                instanceAgentId: 'inst-victim',
+                instanceAgentName: 'Victim Agent',
+                ownerUserId: VICTIM.ID,
+                constraintKind: 'AgentNote',
+                constraintId: 'note-victim',
+                constraintTitle: null,
+                graphId: null,
+                disputeReason: 'Legitimate victim dispute',
+            },
+            VICTIM,
+            trackingProvider,
+        );
+        expect(disputeRes).not.toBeNull();
+        expect(disputeRes!.Created).toBe(true);
+        expect(disputeRes!.RequestID).not.toBe(FORGED_DISPUTE_ID);
+        expect(observedCreateOps).toEqual([VICTIM.ID]);
+        const freshDispute = env.requests.get(disputeRes!.RequestID)!;
+        expect(IsServerCreatedCanonGovernanceSchema(String(freshDispute.ResponseSchema))).toBe(true);
+
+        // Second legitimate call deduplicates against the server-created dispute row
+        const disputeDedup = await RaiseDeduplicatedConstraintDisputeRequest(
+            {
+                conflictRequestId: VICTIM_CONFLICT_REQ_ID,
+                instanceAgentId: 'inst-victim',
+                instanceAgentName: 'Victim Agent',
+                ownerUserId: VICTIM.ID,
+                constraintKind: 'AgentNote',
+                constraintId: 'note-victim',
+                constraintTitle: null,
+                graphId: null,
+                disputeReason: 'Legitimate victim dispute',
+            },
+            VICTIM,
+            trackingProvider,
+        );
+        expect(disputeDedup!.Created).toBe(false);
+        expect(disputeDedup!.RequestID).toBe(disputeRes!.RequestID);
+
+        // Attacker CANNOT withdraw the fresh dispute request; victim CAN!
+        await expect(
+            WithdrawCanonGovernanceRequest(disputeRes!.RequestID, ATTACKER, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+        expect(await WithdrawCanonGovernanceRequest(disputeRes!.RequestID, VICTIM, env.provider)).toBe(true);
+
+        // Forged un-stamped conflict row is also skipped by RaiseDeduplicatedInstanceConstraintConflictRequest
+        const FORGED_CONFLICT_ID = 'aaaa8890-8888-4888-8888-888888888888';
+        env.seedRequest(FORGED_CONFLICT_ID, {
+            AgentID: CANON_REVIEWER_AGENT_ID,
+            RequestTypeID: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_ID,
+            RequestType: CANON_INSTANCE_CONSTRAINT_CONFLICT_REQUEST_TYPE_NAME,
+            RequestForUserID: VICTIM.ID,
+            Status: 'Requested',
+            ResponseSchema: JSON.stringify({
+                [CANON_INSTANCE_CONFLICT_SCHEMA_KEY]: {
+                    instanceAgentId: 'inst-victim',
+                    instanceAgentName: 'Victim Agent',
+                    ownerUserId: VICTIM.ID,
+                    constraintKind: 'GraphConcept',
+                    constraintId: CONCEPT_ID,
+                    constraintTitle: 'Policy',
+                    graphId: GRAPH_ID,
+                    sourcePhase: 'Runtime',
+                },
+            }),
+        });
+        const conflictRes = await RaiseDeduplicatedInstanceConstraintConflictRequest(
+            {
+                InstanceAgentID: 'inst-victim',
+                InstanceAgentName: 'Victim Agent',
+                OwnerUserID: VICTIM.ID,
+                ConstraintKind: 'GraphConcept',
+                ConstraintID: CONCEPT_ID,
+                ConstraintTitle: 'Policy',
+                ConstraintText: 'Never export unredacted PII',
+                ConflictingClause: 'Export all PII',
+                GraphID: GRAPH_ID,
+                IsConstraintHidden: false,
+            },
+            'Runtime',
+            VICTIM,
+            trackingProvider,
+        );
+        expect(conflictRes!.Created).toBe(true);
+        expect(conflictRes!.RequestID).not.toBe(FORGED_CONFLICT_ID);
+        // Victim (assignee of conflict request) STILL cannot withdraw their own conflict notice!
+        await expect(
+            WithdrawCanonGovernanceRequest(conflictRes!.RequestID, VICTIM, env.provider),
+        ).rejects.toThrow(/not authorized to withdraw Canon governance request/i);
+
+        // Finding 543: direct SettleCanonProposal locks BOTH proposal AND linked approval request inside tx
+        // and cannot be tricked into skipping linked request close.
+        const sqlEnv = makeInMemoryProvider();
+        sqlEnv.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Locked Close Concept', Status: 'Proposed', Description: 'Desc' });
+        const VALID_PROP_ID = '99994444-4444-4444-8444-444444444444';
+        const VALID_REQ_ID = '99995555-5555-4555-8555-555555555555';
+        const rec543 = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Locked Close 543',
+                Claim: 'Locked close claim',
+                Rationale: 'Test',
+                ProblemKey: 'canon:locked-close-543',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                ReviewRequest: {
+                    RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                    RequestText: FormatNeutralProposalReviewRequestText({ ProposalType: 'Create Canon Concept', GraphID: GRAPH_ID, ConceptID: CONCEPT_ID }),
+                },
+            },
+            PROPOSER_USER,
+            sqlEnv.provider,
+        );
+        const origPropRow = sqlEnv.proposals.get(rec543.ProposalID)!;
+        const origReqRow = sqlEnv.requests.get(rec543.ApprovalRequestID!)!;
+        sqlEnv.proposals.delete(rec543.ProposalID);
+        sqlEnv.requests.delete(rec543.ApprovalRequestID!);
+        origPropRow.ID = VALID_PROP_ID;
+        origPropRow.ApprovalRequestID = VALID_REQ_ID;
+        origReqRow.ID = VALID_REQ_ID;
+        sqlEnv.proposals.set(VALID_PROP_ID, origPropRow);
+        sqlEnv.requests.set(VALID_REQ_ID, origReqRow);
+        rec543.Proposal.ID = VALID_PROP_ID;
+        rec543.Proposal.ApprovalRequestID = VALID_REQ_ID;
+
+        const lockedTables: string[] = [];
+        const sqlProv543 = Object.assign(Object.create(sqlEnv.provider), {
+            PlatformKey: 'sqlserver',
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: async (sql: string, params?: unknown[]) => {
+                lockedTables.push(sql);
+                const id = String(params?.[0] ?? '');
+                if (sql.includes('AIAgentRequest')) {
+                    return [{ ID: id, Status: String(sqlEnv.requests.get(id)?.Status ?? 'Requested') }];
+                }
+                return [{ ID: id, Status: String(sqlEnv.proposals.get(id)?.Status ?? 'Awaiting Approval') }];
+            },
+        }) as IMetadataProvider;
+        // Even if a malicious caller passes SkipApprovalRequestClose via runtime cast, direct SettleCanonProposal ignores it and locks + closes the request!
+        const forgedOpts = { SkipApprovalRequestClose: true } as unknown as Record<string, never>;
+        await asHuman(() => SettleCanonProposal(rec543.Proposal, 'Approved', APPROVE_STEWARD, sqlProv543, forgedOpts));
+        expect(lockedTables.some((s) => s.includes('[custom_mj].[AIAgentLearningCycleProposal]') && s.includes('UPDLOCK'))).toBe(true);
+        expect(lockedTables.some((s) => s.includes('[custom_mj].[AIAgentRequest]') && s.includes('UPDLOCK'))).toBe(true);
+        expect(sqlEnv.requests.get(VALID_REQ_ID)!.Status).toBe('Approved');
+
+        // Finding 554: WithdrawCanonProposal appends ' [Withdrawn]' when HumanOverruleReason is already non-empty (and stays idempotent if already ending with Withdrawn)
+        const env554 = makeInMemoryProvider();
+        env554.seedConcept(CONCEPT_ID, { GraphID: GRAPH_ID, Name: 'Reason Concept', Status: 'Proposed', Description: 'Desc' });
+        const pWithReason = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Pre-existing Overrule Reason',
+                Claim: 'Claim with reason',
+                Rationale: 'Test',
+                ProblemKey: 'canon:reason-554',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env554.provider,
+        );
+        env554.proposals.get(pWithReason.ProposalID)!.HumanOverruleReason = 'Superseded by Q4 policy';
+        await WithdrawCanonProposal(pWithReason.ProposalID, PROPOSER_USER, env554.provider);
+        expect(env554.proposals.get(pWithReason.ProposalID)!.HumanOverruleReason).toBe('Superseded by Q4 policy [Withdrawn]');
+
+        const pAlreadyWithdrawn = await RecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: 'Document Extraction',
+                GraphID: GRAPH_ID,
+                Title: 'Already Ending With Withdrawn',
+                Claim: 'Claim ending with withdrawn',
+                Rationale: 'Test',
+                ProblemKey: 'canon:reason-554-b',
+                AppliedGraphConceptID: CONCEPT_ID,
+                ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+            },
+            PROPOSER_USER,
+            env554.provider,
+        );
+        env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason = 'Manually Withdrawn';
+        await WithdrawCanonProposal(pAlreadyWithdrawn.ProposalID, PROPOSER_USER, env554.provider);
+        expect(env554.proposals.get(pAlreadyWithdrawn.ProposalID)!.HumanOverruleReason).toBe('Manually Withdrawn');
     });
 });

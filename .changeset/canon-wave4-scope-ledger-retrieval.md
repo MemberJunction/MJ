@@ -5,6 +5,7 @@
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/search-engine": minor
 "@memberjunction/content-pipeline": patch
+"@memberjunction/ai-core-plus": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/core-actions": minor
 ---

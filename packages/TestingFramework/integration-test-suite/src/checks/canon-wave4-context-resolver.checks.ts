@@ -36,7 +36,7 @@
  */
 
 import { BaseEntity, LogError, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { ChatMessage } from '@memberjunction/ai';
 import type {
     BaseAgentNextStep,
@@ -48,9 +48,11 @@ import { AIEngine } from '@memberjunction/aiengine';
 import {
     ApplicationSettingEngine,
     CanonGraphEngine,
+    CanUserReadEntity,
     GraphEngine,
     LoadCoreVisibilityRules,
     LoadGraphEdgeProviders,
+    type GraphNodeView,
     type ISemanticConceptSearchProvider,
     type MJActionEntity,
     type MJAIAgentContextItemEntity,
@@ -633,6 +635,130 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                     0,
                     'Restricted user must NOT see Withheld rows for hidden concepts (zero existence oracle)',
                 );
+
+                // Finding 542 (Fix 1–4): restricted-user structural subgraph verification (visible node,
+                // hidden node, redacted node, and budget-dropped concept isolation + Injected telemetry)
+                const entitiesEntity = ctx.Provider.EntityByName('MJ: Entities');
+                const visibleTargetEntity =
+                    ctx.Provider.Entities.find((e) => e.Name.toLowerCase() === 'mj: graphs' && CanUserReadEntity(e, restrictedUser)) ??
+                    ctx.Provider.Entities.find((e) => CanUserReadEntity(e, restrictedUser));
+                const hiddenTargetEntity = ctx.Provider.Entities.find((e) => !CanUserReadEntity(e, restrictedUser));
+                Assert(Boolean(entitiesEntity && visibleTargetEntity), 'Expected a readable MJ: Entities target for restrictedUser');
+                Assert(Boolean(hiddenTargetEntity), 'Expected an unreadable MJ: Entities target for restrictedUser (UI role)');
+
+                const budgetDroppedConcept = await createConcept(ctx.Provider, ctx.User, {
+                    GraphID: fixture.Graph.ID,
+                    ConceptTypeID: fixture.ConceptTypeId,
+                    Name: `BudgetDroppedConcept_${suffix}`,
+                    Description: `DroppedByMaxConcepts_${suffix}`,
+                    AuthorityTierID: fixture.LowAuthorityTierId,
+                    Status: 'Approved',
+                });
+                fixture.Created.push(budgetDroppedConcept);
+
+                const addStructEdge = async (targetEntityId: string, targetRecordId: string): Promise<void> => {
+                    const e = await ctx.Provider.GetEntityObject<MJGraphEdgeEntity>('MJ: Graph Edges', ctx.User);
+                    e.NewRecord();
+                    e.GraphID = fixture!.Graph.ID;
+                    e.EdgeTypeID = fixture!.SourcedFromEdgeTypeId;
+                    e.SourceEntityID = conceptsEntityId;
+                    e.SourceRecordID = visibleConcept.ID;
+                    e.TargetEntityID = targetEntityId;
+                    e.TargetRecordID = targetRecordId;
+                    e.Status = 'Approved';
+                    e.Origin = 'Declared';
+                    Assert(await e.Save(), `Failed saving W4C2 structural edge: ${e.LatestResult?.CompleteMessage}`);
+                    fixture!.Created.push(e);
+                };
+                await addStructEdge(entitiesEntity!.ID, visibleTargetEntity!.ID);
+                await addStructEdge(entitiesEntity!.ID, hiddenTargetEntity!.ID); // Genuinely unreadable entity node for restrictedUser
+                await addStructEdge(conceptsEntityId, budgetDroppedConcept.ID); // Concept dropped by MaxConcepts=1
+                await GraphEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const structRes = await resolver.Resolve({
+                    Question: `What is Active Member ${suffix}?`,
+                    GraphNames: [fixture.Graph.Name],
+                    AgentRunID: fixture.AgentRun.ID,
+                    Budget: { MaxConcepts: 1 },
+                    EmitGapAlerts: false,
+                    ContextUser: restrictedUser,
+                    Provider: ctx.Provider,
+                });
+                AssertEqual(structRes.Concepts.length, 1, 'Finding 542: MaxConcepts=1 must keep only 1 concept');
+                Assert(
+                    structRes.PromptText.includes('## Graph Structure & Relationships') &&
+                        structRes.PromptText.includes(`[[MJ: Entities|${visibleTargetEntity!.ID}|`),
+                    'Finding 542: admitted structural node must render with shipped inline wiki citation token',
+                );
+                const structPromptLower = structRes.PromptText.toLowerCase();
+                Assert(
+                    !structRes.PromptText.includes(hiddenTargetEntity!.Name) && !structPromptLower.includes(NormalizeUUID(hiddenTargetEntity!.ID)),
+                    'Finding 542: hidden structural node must NEVER appear in prompt output',
+                );
+                Assert(
+                    !structRes.PromptText.includes(`BudgetDroppedConcept_${suffix}`) && !structPromptLower.includes(NormalizeUUID(budgetDroppedConcept.ID)),
+                    'Finding 542: concept dropped by MaxConcepts must NEVER leak into structural subgraph section',
+                );
+                Assert(
+                    !structRes.PromptText.includes(`RestrictedMemoConcept_${suffix}`),
+                    'Finding 542: withheld concept must NEVER leak into structural subgraph section',
+                );
+
+                const structInjected = await rv.RunView<MJAIAgentContextItemEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Context Items',
+                        ExtraFilter: `AgentRunID = '${EscapeSQLString(fixture.AgentRun.ID)}' AND EventType = 'Injected' AND ItemType = 'Other'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                Assert(structInjected.Success, `Failed querying structural Injected rows: ${structInjected.ErrorMessage}`);
+                Assert(
+                    (structInjected.Results ?? []).some(
+                        (r) => UUIDsEqual(r.ItemEntityID, entitiesEntity!.ID) && UUIDsEqual(r.ItemRecordID, visibleTargetEntity!.ID),
+                    ),
+                    'Finding 542: admitted structural node must persist an Injected row (ItemType=Other, ItemEntityID, ItemRecordID)',
+                );
+                Assert(
+                    !(structInjected.Results ?? []).some((r) => UUIDsEqual(r.ItemRecordID, hiddenTargetEntity!.ID)),
+                    'Finding 542: hidden node must NEVER persist an Injected row',
+                );
+
+                // Redacted node (`IsRedacted: true`) must NEVER appear in structural subgraph output or Injected rows
+                const origFilterNodes = GraphEngine.Instance.FilterNodesForUser.bind(GraphEngine.Instance);
+                GraphEngine.Instance.FilterNodesForUser = async (refs, u, readers, opts) => {
+                    const m = await origFilterNodes(refs, u, readers, opts);
+                    const updated = new Map<string, GraphNodeView>();
+                    for (const [k, v] of m.entries()) {
+                        if (UUIDsEqual(v.RecordID, visibleTargetEntity!.ID)) {
+                            updated.set(k, { ...v, IsRedacted: true });
+                        } else {
+                            updated.set(k, v);
+                        }
+                    }
+                    return updated;
+                };
+                try {
+                    const redactedRes = await resolver.Resolve({
+                        Question: `What is Active Member ${suffix}?`,
+                        GraphNames: [fixture.Graph.Name],
+                        Budget: { MaxConcepts: 1 },
+                        EmitGapAlerts: false,
+                        ContextUser: restrictedUser,
+                        Provider: ctx.Provider,
+                    });
+                    AssertEqual(
+                        redactedRes.StructuralNodes?.length ?? 0,
+                        0,
+                        'Finding 542: redacted structural node (IsRedacted=true) must be excluded from StructuralNodes',
+                    );
+                    Assert(
+                        !redactedRes.PromptText.includes(`[[MJ: Entities|${visibleTargetEntity!.ID}|`),
+                        'Finding 542: redacted structural node must NEVER appear in prompt output',
+                    );
+                } finally {
+                    GraphEngine.Instance.FilterNodesForUser = origFilterNodes;
+                }
             } finally {
                 CanonGraphEngine.Instance.RegisterSemanticSearchProvider(priorProvider);
                 if (fixture) {
@@ -1256,8 +1382,10 @@ export const CanonWave4ContextResolverChecks: NamedCheck[] = [
                         for (const item of ci.Results ?? []) await item.Delete();
                         const runEnt = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.User);
                         if (await runEnt.Load(rid)) await runEnt.Delete();
-                    } catch {
-                        // Best-effort run cleanup
+                    } catch (err: unknown) {
+                        LogError(
+                            `W4C4 cleanup: failed deleting extra agent run '${rid}': ${err instanceof Error ? err.message : String(err)}`,
+                        );
                     }
                 }
                 if (fixture) {

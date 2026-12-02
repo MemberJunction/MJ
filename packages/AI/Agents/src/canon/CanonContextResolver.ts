@@ -18,83 +18,49 @@
  * @module @memberjunction/ai-agents
  */
 
+import { LogWarning, Metadata, type EntityInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
-    LogWarning,
-    Metadata,
-    type IMetadataProvider,
-    type UserInfo,
-} from '@memberjunction/core';
-import {
-    CanonGraphEngine,
-    ComputeTermCoverageScore,
-    FormatGraphNodeKey,
-    GraphEngine,
-    IsConceptEffectiveAsOf,
-    IsFieldReadableByAll,
-    IsGraphConceptStatusVisible,
-    IsPersonApprovedCanonConstraintConcept,
-    ResolveEffectiveAsOfDate,
-    type AgentConstraintConflict,
-    type ConceptResolution,
-    type GraphNodeRef,
-    type GraphSubgraph,
-    type MJAIAgentExampleEntity,
-    type MJAIAgentNoteEntity,
-    type MJGraphConceptEntity,
-    type MJGraphEntity,
-    type MJScopedPromptPartEntity,
+    CanonGraphEngine, CanUserReadEntity, ComputeTermCoverageScore, FormatGraphNodeKey, GraphEngine,
+    IsConceptEffectiveAsOf, IsFieldReadableByAll, IsGraphConceptStatusVisible,
+    IsPersonApprovedCanonConstraintConcept, ResolveEffectiveAsOfDate,
+    type AgentConstraintConflict, type ConceptResolution, type GraphNodeRef, type GraphNodeView,
+    type GraphSubgraph, type MJAIAgentExampleEntity, type MJAIAgentNoteEntity,
+    type MJGraphConceptEntity, type MJGraphEntity, type MJScopedPromptPartEntity,
     type SemanticWithheldConceptHit,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RerankerService } from '@memberjunction/ai-reranker';
 import type { SearchResultItem } from '@memberjunction/search-engine';
-import { IndexByUUID, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AgentContextInjector } from '../agent-context-injector';
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
 import { SafeResolveEffectiveAgentProperties } from '../helpers/AgentHelperResolver';
 import { PromptComponentResolver } from '../prompt-component-resolver';
 import {
-    AssembleCanonContextPrompt,
-    CollectAncestorAgentIds,
-    DetectRuntimeInstanceConstraintConflicts,
-    FormatConceptCitationToken,
-    RaiseRuntimeConstraintConflictRequests,
-    ResolveCanonContextBudget,
-    ResolveOwnerIsolatedInstanceContext,
+    AssembleCanonContextPrompt, CollectAncestorAgentIds, DetectRuntimeInstanceConstraintConflicts,
+    FormatConceptCitationToken, FormatStructuralNodeCitationToken,
+    RaiseRuntimeConstraintConflictRequests, ResolveCanonContextBudget, ResolveOwnerIsolatedInstanceContext,
 } from './CanonContextFormatting';
 import {
-    BuildAuthorityRankMap,
-    ExtractQuestionTerms,
-    FilterUsableCanonGraphs,
-    ParseConceptSynonyms,
-    ResolveCanonGraphScope,
+    BuildAuthorityRankMap, ExtractQuestionTerms, FilterUsableCanonGraphs,
+    ParseConceptSynonyms, ResolveCanonGraphScope,
 } from './CanonQuestionTerms';
-import {
-    ExpandCanonSubgraphAcrossGraphs,
-    ResolveCanonContextConfig,
-    type CanonContextConfig,
-} from './CanonContextConfig';
-import {
-    EmitCanonGapAlerts,
-    PersistCanonContextItems,
-    RecordCitedCanonConcepts,
-} from './CanonContextTelemetry';
+import { ExpandCanonSubgraphAcrossGraphs, ResolveCanonContextConfig, type CanonContextConfig } from './CanonContextConfig';
+import { EmitCanonGapAlerts, PersistCanonContextItems, RecordCitedCanonConcepts } from './CanonContextTelemetry';
 import type {
-    CanonAmbiguousTerm,
-    CanonAnswerability,
-    CanonCitationRecordResult,
-    CanonConceptOriginRoute,
-    CanonContextResolverParams,
-    CanonContextResult,
-    CanonOpenContradiction,
-    CanonResolvedConceptItem,
-    CanonResolvedTerm,
-    CanonWithheldConceptTrace,
-    RecordCitedContextItemsParams,
+    CanonAmbiguousTerm, CanonAnswerability, CanonCitationRecordResult, CanonConceptOriginRoute,
+    CanonContextResolverParams, CanonContextResult, CanonOpenContradiction, CanonResolvedConceptItem,
+    CanonResolvedTerm, CanonStructuralNodeItem, CanonWithheldConceptTrace, RecordCitedContextItemsParams,
 } from './canon-context-resolver.types';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
+const ENTITIES_ENTITY = 'MJ: Entities';
+const ENTITIES_ENTITY_LOWER = 'mj: entities';
+const ENTITY_METADATA_PROVIDER_CLASS_LOWER = 'entitymetadataedgeprovider';
+const MJ_PREFIX_LOWER = 'mj: ';
+const MIN_ENTITY_MATCH_LENGTH = 3; // Avoid matching 1-2 character abbreviations inside unrelated prose
+const MAX_ENTITY_MATCH_QUESTION_LENGTH = 2_000; // Bounds entity-seed scan length against pathological prompts
 
 /**
  * Single governed Canon context resolver (Wave 4, Slice 4.3 / U5).
@@ -147,16 +113,8 @@ export class CanonContextResolver {
         // 4. Scoped prompt parts & Instance persona/instructions
         const [conceptPhase, memoryPhase, ragResult] = await Promise.all([
             this.resolveCanonConceptsAndSubgraph({
-                params,
-                config,
-                capsHit,
-                provider,
-                usableGraphs,
-                usableGraphIds,
-                usableGraphsById,
-                effectiveAsOf,
-                audienceReaders,
-                includeProposed,
+                params, config, capsHit, provider, usableGraphs, usableGraphIds, usableGraphsById,
+                effectiveAsOf, audienceReaders, includeProposed,
             }),
             this.resolveNotesAndExamples(params, sharedOnly, config, budget, capsHit),
             this.resolvePreExecutionRAG(params, audienceReaders, config, capsHit),
@@ -198,18 +156,9 @@ export class CanonContextResolver {
 
         if (ragConceptIds.length > 0) {
             const hydratedFromRag = await this.hydrateVisibleConceptItems({
-                entries: ragConceptIds.map((r) => ({
-                    ConceptID: r.ConceptID,
-                    Score: r.Score,
-                    OriginRoute: 'RAGGraphLane' as const,
-                })),
-                usableGraphsById,
-                includeProposed,
-                effectiveAsOf,
-                contextUser: params.ContextUser,
-                audienceReaders,
-                provider,
-                withheldSink: withheldTraces,
+                entries: ragConceptIds.map((r) => ({ ConceptID: r.ConceptID, Score: r.Score, OriginRoute: 'RAGGraphLane' as const })),
+                usableGraphsById, includeProposed, effectiveAsOf,
+                contextUser: params.ContextUser, audienceReaders, provider, withheldSink: withheldTraces,
             });
             for (const c of hydratedFromRag) {
                 if (mergedConcepts.Has(c.ConceptID)) {
@@ -221,13 +170,7 @@ export class CanonContextResolver {
         }
 
         const allVisibleConcepts = Array.from(mergedConcepts.Values());
-
-        // Detect open Contradicts edges across all resolved visible concepts (D37 / D44 / Finding 491)
-        const openContradictions = this.collectOpenContradictions(
-            allVisibleConcepts,
-            conceptPhase.Subgraph,
-        );
-
+        const openContradictions = this.collectOpenContradictions(allVisibleConcepts, conceptPhase.Subgraph);
         const answerability: CanonAnswerability = {
             ResolvedTerms: conceptPhase.ResolvedTerms,
             AmbiguousTerms: conceptPhase.AmbiguousTerms,
@@ -242,15 +185,11 @@ export class CanonContextResolver {
             instanceCtx.PersonalAllowed && (instanceCtx.AdditionalInstructions || instanceCtx.PersonaText)
                 ? DetectRuntimeInstanceConstraintConflicts({
                       Instance: {
-                          AgentID: instanceCtx.AgentID ?? '',
-                          AgentName: instanceCtx.AgentName,
-                          BaseAgentID: instanceCtx.BaseAgentID,
-                          OwnerUserID: instanceCtx.OwnerUserID,
-                          AdditionalInstructions: instanceCtx.AdditionalInstructions,
-                          PersonaText: instanceCtx.PersonaText,
+                          AgentID: instanceCtx.AgentID ?? '', AgentName: instanceCtx.AgentName,
+                          BaseAgentID: instanceCtx.BaseAgentID, OwnerUserID: instanceCtx.OwnerUserID,
+                          AdditionalInstructions: instanceCtx.AdditionalInstructions, PersonaText: instanceCtx.PersonaText,
                       },
-                      Concepts: allVisibleConcepts,
-                      Notes: memoryPhase.notes,
+                      Concepts: allVisibleConcepts, Notes: memoryPhase.notes,
                       AncestorAgentIds: CollectAncestorAgentIds(instanceCtx.AgentID, instanceCtx.BaseAgentID),
                   })
                 : { Conflicts: [] as AgentConstraintConflict[], Notices: [] as string[] };
@@ -258,35 +197,22 @@ export class CanonContextResolver {
             new Set([...(params.InstanceConstraintConflictNotices ?? []), ...detectedConflicts.Notices]),
         );
 
-        const hasStructuralSubgraph = conceptPhase.Subgraph.Nodes.some(
-            (n) => n.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER,
-        );
-        const structuralSubgraphMarkdown = hasStructuralSubgraph
-            ? GraphEngine.Instance.DescribeForPrompt(conceptPhase.Subgraph)
-            : null;
+        const visibleStructuralNodes = await this.hydrateVisibleStructuralNodes({
+            nodes: conceptPhase.Subgraph.Nodes, contextUser: params.ContextUser,
+            audienceReaders, includeProposed, effectiveAsOf, provider,
+        });
 
         // Assemble unified prompt with strict precedence, single run budget, dedup, citations, D47 toggle
         const assembled = AssembleCanonContextPrompt({
-            Concepts: allVisibleConcepts,
-            Notes: memoryPhase.notes,
-            Examples: memoryPhase.examples,
-            EvidenceChunks: nonConceptChunks,
-            OpenContradictions: openContradictions,
-            StructuralSubgraphMarkdown: structuralSubgraphMarkdown,
-            Budget: budget,
-            IncludeSynonymsInPrompt: includeSynonymsInPrompt,
-            InstanceInstructionsBlock: instanceCtx.Block,
-            InstanceConstraintConflictNotices: conflictNotices,
-            DuplicateConceptsCollapsed: duplicateConceptsCollapsed,
-            ContextUser: params.ContextUser,
+            Concepts: allVisibleConcepts, Notes: memoryPhase.notes, Examples: memoryPhase.examples,
+            EvidenceChunks: nonConceptChunks, OpenContradictions: openContradictions,
+            StructuralNodes: visibleStructuralNodes, StructuralEdges: conceptPhase.Subgraph.Edges,
+            Budget: budget, IncludeSynonymsInPrompt: includeSynonymsInPrompt,
+            InstanceInstructionsBlock: instanceCtx.Block, InstanceConstraintConflictNotices: conflictNotices,
+            DuplicateConceptsCollapsed: duplicateConceptsCollapsed, ContextUser: params.ContextUser,
         });
-        for (const cap of assembled.BudgetStats.CapsHit) {
-            capsHit.add(cap);
-        }
-        const mergedBudgetStats = {
-            ...assembled.BudgetStats,
-            CapsHit: Array.from(capsHit),
-        };
+        for (const cap of assembled.BudgetStats.CapsHit) capsHit.add(cap);
+        const mergedBudgetStats = { ...assembled.BudgetStats, CapsHit: Array.from(capsHit) };
 
         // Persist D13 / Frozen Test #7 telemetry rows, D44 gap alerts (Findings 488 & 495), and D62 conflict requests
         const targetGapGraph = usableGraphs[0] ?? readableGraphs[0] ?? null;
@@ -298,39 +224,26 @@ export class CanonContextResolver {
         const unknownTermTargets = new Map<string, { readonly GraphID: string; readonly GraphName: string }>();
         for (const [termKey, withheldGraphId] of conceptPhase.WithheldGraphByTermKey.entries()) {
             const readableGraph = readableGraphsById.Get(withheldGraphId);
-            unknownTermTargets.set(termKey, {
-                GraphID: withheldGraphId,
-                GraphName: readableGraph?.Name ?? 'Canon',
-            });
+            unknownTermTargets.set(termKey, { GraphID: withheldGraphId, GraphName: readableGraph?.Name ?? 'Canon' });
         }
         const shouldRaiseConflictRequests =
-            params.RaiseConflictRequests !== false &&
-            Boolean(instanceCtx.OwnerUserID) &&
-            Boolean(params.ContextUser.ID) &&
-            UUIDsEqual(instanceCtx.OwnerUserID!, params.ContextUser.ID) &&
+            params.RaiseConflictRequests !== false && Boolean(instanceCtx.OwnerUserID) &&
+            Boolean(params.ContextUser.ID) && UUIDsEqual(instanceCtx.OwnerUserID!, params.ContextUser.ID) &&
             detectedConflicts.Conflicts.length > 0;
         const [contextItemIDs, gapAlertAuditLogIDs, instanceConflictRequestIDs] = await Promise.all([
             PersistCanonContextItems({
-                AgentRunID: params.AgentRunID,
-                AgentRunStepID: params.AgentRunStepID,
-                AgentSessionID: params.AgentSessionID,
-                ConversationDetailID: params.ConversationDetailID,
-                InjectedConcepts: assembled.Concepts,
-                WithheldConcepts: withheldTraces,
-                RetrievedConcepts: allVisibleConcepts,
-                RecordRetrieved: params.RecordRetrievedTelemetry === true,
-                ContextUser: params.ContextUser,
-                Provider: provider,
+                AgentRunID: params.AgentRunID, AgentRunStepID: params.AgentRunStepID,
+                AgentSessionID: params.AgentSessionID, ConversationDetailID: params.ConversationDetailID,
+                InjectedConcepts: assembled.Concepts, InjectedStructuralNodes: assembled.StructuralNodes,
+                WithheldConcepts: withheldTraces, RetrievedConcepts: allVisibleConcepts,
+                RecordRetrieved: params.RecordRetrievedTelemetry === true, ContextUser: params.ContextUser, Provider: provider,
             }),
             params.EmitGapAlerts === false
                 ? Promise.resolve<string[]>([])
                 : EmitCanonGapAlerts({
-                      UnknownTerms: unknownTermsForAlerts,
-                      AmbiguousTerms: answerability.AmbiguousTerms,
-                      TargetGraph: targetGapGraph,
-                      UnknownTermTargets: unknownTermTargets,
-                      ContextUser: params.ContextUser,
-                      Provider: provider,
+                      UnknownTerms: unknownTermsForAlerts, AmbiguousTerms: answerability.AmbiguousTerms,
+                      TargetGraph: targetGapGraph, UnknownTermTargets: unknownTermTargets,
+                      ContextUser: params.ContextUser, Provider: provider,
                   }),
             shouldRaiseConflictRequests
                 ? RaiseRuntimeConstraintConflictRequests(detectedConflicts.Conflicts, params.ContextUser, provider)
@@ -338,22 +251,14 @@ export class CanonContextResolver {
         ]);
 
         return {
-            PromptText: assembled.PromptText,
-            Concepts: assembled.Concepts,
-            ConstraintNotes: assembled.ConstraintNotes,
-            CanonicalBehaviorNotes: assembled.CanonicalBehaviorNotes,
-            ProvisionalNotes: assembled.ProvisionalNotes,
-            EstablishedNotes: assembled.EstablishedNotes,
-            Examples: assembled.Examples,
-            EvidenceChunks: assembled.EvidenceChunks,
-            ScopedPromptParts: scopedPromptParts,
-            RAGResult: ragResult,
-            Subgraph: conceptPhase.Subgraph,
-            Answerability: answerability,
-            ContextItemIDs: contextItemIDs,
-            GapAlertAuditLogIDs: gapAlertAuditLogIDs,
-            BudgetStats: mergedBudgetStats,
-            InstanceConstraintConflicts: detectedConflicts.Conflicts,
+            PromptText: assembled.PromptText, Concepts: assembled.Concepts,
+            ConstraintNotes: assembled.ConstraintNotes, CanonicalBehaviorNotes: assembled.CanonicalBehaviorNotes,
+            ProvisionalNotes: assembled.ProvisionalNotes, EstablishedNotes: assembled.EstablishedNotes,
+            Examples: assembled.Examples, EvidenceChunks: assembled.EvidenceChunks,
+            ScopedPromptParts: scopedPromptParts, RAGResult: ragResult, Subgraph: conceptPhase.Subgraph,
+            StructuralNodes: assembled.StructuralNodes, StructuralEdges: assembled.StructuralEdges,
+            Answerability: answerability, ContextItemIDs: contextItemIDs, GapAlertAuditLogIDs: gapAlertAuditLogIDs,
+            BudgetStats: mergedBudgetStats, InstanceConstraintConflicts: detectedConflicts.Conflicts,
             InstanceConflictRequestIDs: instanceConflictRequestIDs,
         };
     }
@@ -430,7 +335,7 @@ export class CanonContextResolver {
         const seedRefs: GraphNodeRef[] = [];
         const seedKeys = new Set<string>();
         const pushSeed = (ref: GraphNodeRef): void => {
-            const key = `${ref.EntityName.trim().toLowerCase()}:${ref.RecordID.trim().toLowerCase()}`;
+            const key = `${ref.EntityName.trim().toLowerCase()}:${NormalizeUUID(ref.RecordID)}`;
             if (!seedKeys.has(key)) {
                 seedKeys.add(key);
                 seedRefs.push(ref);
@@ -538,6 +443,16 @@ export class CanonContextResolver {
                 } else {
                     // D44: term matched nothing visible (including hidden-only hits!) -> report as unknown.
                     unknownTerms.push(term);
+                }
+            }
+
+            // Finding 546: for metadata-projected graphs (e.g. MJ Canon with EntityMetadataEdgeProvider),
+            // match visible MJ: Entities named in Question (caller + audience) with ZERO oracle seeds.
+            // Concepts remain 100% pure semantic-by-meaning (zero lexical fallback per D63 / D64).
+            if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds)) {
+                const principals = [params.ContextUser, ...(audienceReaders ?? [])];
+                for (const entitySeed of matchVisibleEntitySeedsFromQuestion(params.Question, provider, principals)) {
+                    pushSeed(entitySeed);
                 }
             }
         }
@@ -829,50 +744,30 @@ export class CanonContextResolver {
         const [notes, examples] = await Promise.all([
             injectNotes
                 ? injector.GetNotesForContext({
-                      agentId: params.Agent.ID,
-                      userId,
-                      companyId: params.CompanyID,
+                      agentId: params.Agent.ID, userId, companyId: params.CompanyID,
                       currentInput: params.Question ?? '',
                       strategy: (effectiveMem?.NoteInjectionStrategy ?? params.Agent.NoteInjectionStrategy) as 'Relevant' | 'Recent' | 'All',
-                      maxNotes,
-                      contextUser: params.ContextUser,
-                      rerankerConfig,
-                      primaryScopeEntityId: params.PrimaryScopeEntityID,
-                      primaryScopeRecordId: params.PrimaryScopeRecordID,
-                      secondaryScopes: params.SecondaryScopes,
-                      secondaryScopeConfig: params.SecondaryScopeConfig,
-                      SharedOnly: sharedOnly,
-                      conversationId: params.ConversationID,
-                      observability: params.MemoryObservability,
+                      maxNotes, contextUser: params.ContextUser, rerankerConfig,
+                      primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
+                      secondaryScopes: params.SecondaryScopes, secondaryScopeConfig: params.SecondaryScopeConfig,
+                      SharedOnly: sharedOnly, conversationId: params.ConversationID, observability: params.MemoryObservability,
                   })
                 : Promise.resolve<MJAIAgentNoteEntity[]>([]),
             injectExamples
                 ? injector.GetExamplesForContext({
-                      agentId: params.Agent.ID,
-                      userId,
-                      companyId: params.CompanyID,
+                      agentId: params.Agent.ID, userId, companyId: params.CompanyID,
                       currentInput: params.Question ?? '',
                       strategy: (effectiveMem?.ExampleInjectionStrategy ?? params.Agent.ExampleInjectionStrategy) as 'Semantic' | 'Recent' | 'Rated',
-                      maxExamples,
-                      contextUser: params.ContextUser,
-                      rerankerConfig,
-                      primaryScopeEntityId: params.PrimaryScopeEntityID,
-                      primaryScopeRecordId: params.PrimaryScopeRecordID,
-                      secondaryScopes: params.SecondaryScopes,
-                      secondaryScopeConfig: params.SecondaryScopeConfig,
-                      SharedOnly: sharedOnly,
-                      observability: params.MemoryObservability,
+                      maxExamples, contextUser: params.ContextUser, rerankerConfig,
+                      primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
+                      secondaryScopes: params.SecondaryScopes, secondaryScopeConfig: params.SecondaryScopeConfig,
+                      SharedOnly: sharedOnly, observability: params.MemoryObservability,
                   })
                 : Promise.resolve<MJAIAgentExampleEntity[]>([]),
         ]);
 
-        if (injectNotes && maxNotes > 0 && notes.length >= maxNotes) {
-            capsHit.add('maxNotes');
-        }
-        if (injectExamples && maxExamples > 0 && examples.length >= maxExamples) {
-            capsHit.add('maxExamples');
-        }
-
+        if (injectNotes && maxNotes > 0 && notes.length >= maxNotes) capsHit.add('maxNotes');
+        if (injectExamples && maxExamples > 0 && examples.length >= maxExamples) capsHit.add('maxExamples');
         return { notes, examples };
     }
 
@@ -882,9 +777,7 @@ export class CanonContextResolver {
         config: CanonContextConfig,
         capsHit: Set<string>,
     ): Promise<AgentPreExecutionRAGResult | null> {
-        if (!params.Agent || params.IncludePreExecutionRAG === false || !params.Question?.trim()) {
-            return null;
-        }
+        if (!params.Agent || params.IncludePreExecutionRAG === false || !params.Question?.trim()) return null;
         try {
             const maxConvMessages = config.MaxConversationMessages;
             let recentMessages = params.ConversationMessages;
@@ -892,55 +785,178 @@ export class CanonContextResolver {
                 capsHit.add('maxConversationMessages');
                 recentMessages = maxConvMessages > 0 ? recentMessages.slice(-maxConvMessages) : [];
             }
-            const rag = new AgentPreExecutionRAG();
-            return await rag.Execute({
-                agent: params.Agent,
-                lastUserMessage: params.Question,
-                recentMessages,
-                payload: params.Payload,
-                primaryScopeEntityId: params.PrimaryScopeEntityID,
-                primaryScopeRecordId: params.PrimaryScopeRecordID,
-                secondaryScopes: params.SecondaryScopes,
-                contextUser: params.ContextUser,
-                activeSkillIDs: params.ActiveSkillIDs,
-                audienceReaders: audienceReaders ? [...audienceReaders] : undefined,
+            return await new AgentPreExecutionRAG().Execute({
+                agent: params.Agent, lastUserMessage: params.Question, recentMessages, payload: params.Payload,
+                primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
+                secondaryScopes: params.SecondaryScopes, contextUser: params.ContextUser,
+                activeSkillIDs: params.ActiveSkillIDs, audienceReaders: audienceReaders ? [...audienceReaders] : undefined,
             });
         } catch (err: unknown) {
-            LogWarning(
-                `CanonContextResolver: pre-execution RAG failed non-fatally: ${err instanceof Error ? err.message : String(err)}`,
-            );
+            LogWarning(`CanonContextResolver: pre-execution RAG failed non-fatally: ${err instanceof Error ? err.message : String(err)}`);
             return null;
         }
     }
 
     private resolveScopedPromptParts(params: CanonContextResolverParams): MJScopedPromptPartEntity[] {
-        if (!params.Agent || params.IncludeScopedPromptParts === false) {
-            return [];
-        }
+        if (!params.Agent || params.IncludeScopedPromptParts === false) return [];
         try {
             const engine = AIEngine.Instance;
-            const prompts =
-                typeof engine.GetEffectiveAgentPrompts === 'function'
-                    ? engine.GetEffectiveAgentPrompts(params.Agent.ID, 'Active')
-                    : (engine.AgentPrompts ?? []).filter(
-                          (ap) => UUIDsEqual(ap.AgentID, params.Agent!.ID) && ap.Status === 'Active',
-                      );
-            if (prompts.length === 0) {
-                return [];
-            }
-            const resolver =
-                MJGlobal.Instance.ClassFactory.CreateInstance<PromptComponentResolver>(PromptComponentResolver) ??
-                new PromptComponentResolver();
+            const prompts = typeof engine.GetEffectiveAgentPrompts === 'function'
+                ? engine.GetEffectiveAgentPrompts(params.Agent.ID, 'Active')
+                : (engine.AgentPrompts ?? []).filter((ap) => UUIDsEqual(ap.AgentID, params.Agent!.ID) && ap.Status === 'Active');
+            if (prompts.length === 0) return [];
+            const resolver = MJGlobal.Instance.ClassFactory.CreateInstance<PromptComponentResolver>(PromptComponentResolver) ?? new PromptComponentResolver();
             return resolver.Resolve(prompts[0].PromptID, {
                 primaryScopeEntityId: params.PrimaryScopeEntityID,
                 primaryScopeRecordId: params.PrimaryScopeRecordID,
                 secondaryScopes: params.SecondaryScopes,
             });
         } catch (err: unknown) {
-            LogWarning(
-                `CanonContextResolver: scoped prompt parts resolution failed: ${err instanceof Error ? err.message : String(err)}`,
-            );
+            LogWarning(`CanonContextResolver: scoped prompt parts resolution failed: ${err instanceof Error ? err.message : String(err)}`);
             return [];
         }
     }
+
+    private hasActiveEntityMetadataProvider(usableGraphIds: UUIDSet): boolean {
+        return (GraphEngine.Instance.EdgeProviders ?? []).some(
+            (ep) => ep.IsActive && usableGraphIds.Has(ep.GraphID) && (ep.DriverClass ?? '').trim().toLowerCase() === ENTITY_METADATA_PROVIDER_CLASS_LOWER,
+        );
+    }
+
+    private async hydrateVisibleStructuralNodes(input: {
+        readonly nodes: readonly GraphNodeView[];
+        readonly contextUser: UserInfo;
+        readonly audienceReaders: readonly UserInfo[] | undefined;
+        readonly includeProposed: boolean;
+        readonly effectiveAsOf: Date | string;
+        readonly provider: IMetadataProvider;
+    }): Promise<CanonStructuralNodeItem[]> {
+        const candidates = input.nodes.filter((n) => n.EntityName.trim().toLowerCase() !== GRAPH_CONCEPTS_ENTITY_LOWER && !n.IsRedacted);
+        if (candidates.length === 0) return [];
+        const refs: GraphNodeRef[] = candidates.map((n) => ({
+            EntityName: n.EntityName,
+            EntityID: n.EntityID ?? input.provider.EntityByName(n.EntityName)?.ID,
+            RecordID: n.RecordID,
+        }));
+        const visible = await GraphEngine.Instance.FilterNodesForUser(refs, input.contextUser, input.audienceReaders, {
+            IncludeProposed: input.includeProposed, Provider: input.provider, AsOfDate: input.effectiveAsOf,
+        });
+        const principals = [input.contextUser, ...(input.audienceReaders ?? [])];
+        const entitiesEntity = input.provider.EntityByName(ENTITIES_ENTITY);
+        const canReadBaseTable = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'BaseTable', principals) : false;
+        const canReadBaseView = entitiesEntity ? IsFieldReadableByAll(entitiesEntity, 'BaseView', principals) : false;
+        const entitiesById = IndexByUUID(input.provider.Entities ?? []);
+        const items: CanonStructuralNodeItem[] = [];
+        for (const node of candidates) {
+            const resolvedEntityId = node.EntityID ?? input.provider.EntityByName(node.EntityName)?.ID ?? '';
+            const view =
+                visible.get(node.Key) ??
+                (resolvedEntityId ? visible.get(FormatGraphNodeKey(resolvedEntityId, node.RecordID)) : undefined) ??
+                visible.get(FormatGraphNodeKey(node.EntityName, node.RecordID));
+            if (!view || view.IsRedacted || view.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) continue;
+            const entityId = view.EntityID ?? resolvedEntityId;
+            let baseTable: string | null | undefined;
+            let baseView: string | null | undefined;
+            if (view.EntityName.trim().toLowerCase() === ENTITIES_ENTITY_LOWER) {
+                const target = input.provider.EntityByID?.(view.RecordID) ?? entitiesById.Get(view.RecordID);
+                if (target && !principals.every((p) => CanUserReadEntity(target, p))) continue;
+                if (target) {
+                    baseTable = canReadBaseTable ? (target.BaseTable ?? null) : null;
+                    baseView = canReadBaseView ? (target.BaseView ?? null) : null;
+                }
+            }
+            items.push({
+                Key: view.Key, EntityID: entityId, EntityName: view.EntityName, RecordID: view.RecordID,
+                Label: view.Label, Description: view.Description ?? null,
+                CitationToken: FormatStructuralNodeCitationToken(view.EntityName, view.RecordID, view.Label),
+                ...(baseTable !== undefined ? { BaseTable: baseTable } : {}),
+                ...(baseView !== undefined ? { BaseView: baseView } : {}),
+                ...(view.CanonState ? { CanonState: view.CanonState } : {}),
+                ...(view.StaleWarning ? { StaleWarning: view.StaleWarning } : {}),
+                ...(typeof view.PathWeight === 'number' ? { PathWeight: view.PathWeight } : {}),
+            });
+        }
+        return items;
+    }
+}
+
+function isWordChar(ch: string | undefined): boolean {
+    if (!ch) return false;
+    const c = ch.charCodeAt(0);
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+}
+
+function findWholePhraseSpans(haystackLower: string, needleLower: string): Array<{ start: number; end: number }> {
+    const spans: Array<{ start: number; end: number }> = [];
+    let from = 0;
+    while (from <= haystackLower.length - needleLower.length) {
+        const idx = haystackLower.indexOf(needleLower, from);
+        if (idx === -1) break;
+        const end = idx + needleLower.length;
+        if (!isWordChar(haystackLower[idx - 1]) && !isWordChar(haystackLower[end])) spans.push({ start: idx, end });
+        from = idx + 1;
+    }
+    return spans;
+}
+
+/**
+ * Matches visible `MJ: Entities` explicitly named in `question` for metadata-projected graphs
+ * (`EntityMetadataEdgeProvider`, Finding 546). Requires whole-phrase boundaries, unambiguous
+ * stripped names (multi-word or quoted), and `CanUserReadEntity` for caller and every audience reader.
+ */
+function matchVisibleEntitySeedsFromQuestion(
+    question: string,
+    provider: IMetadataProvider,
+    principals: readonly UserInfo[],
+): GraphNodeRef[] {
+    const qLower = question.slice(0, MAX_ENTITY_MATCH_QUESTION_LENGTH).toLowerCase();
+    const entities = provider.Entities ?? [];
+    if (qLower.trim().length < MIN_ENTITY_MATCH_LENGTH || entities.length === 0) return [];
+    const entitiesEntity = provider.EntityByName(ENTITIES_ENTITY);
+    if (entitiesEntity && !IsFieldReadableByAll(entitiesEntity, 'Name', principals)) return [];
+
+    const strippedCounts = new Map<string, number>();
+    for (const e of entities) {
+        const n = e.Name?.trim().toLowerCase() ?? '';
+        if (!n) continue;
+        strippedCounts.set(n, (strippedCounts.get(n) ?? 0) + 1);
+        if (n.startsWith(MJ_PREFIX_LOWER)) {
+            const s = n.slice(MJ_PREFIX_LOWER.length).trim();
+            if (s) strippedCounts.set(s, (strippedCounts.get(s) ?? 0) + 1);
+        }
+    }
+
+    const candidates: Array<{ start: number; end: number; entity: EntityInfo }> = [];
+    for (const entity of entities) {
+        const nameLower = entity.Name?.trim().toLowerCase() ?? '';
+        if (nameLower.length < MIN_ENTITY_MATCH_LENGTH) continue;
+        if (!principals.every((p) => CanUserReadEntity(entity, p))) continue;
+        for (const span of findWholePhraseSpans(qLower, nameLower)) {
+            candidates.push({ start: span.start, end: span.end, entity });
+        }
+        if (nameLower.startsWith(MJ_PREFIX_LOWER)) {
+            const stripped = nameLower.slice(MJ_PREFIX_LOWER.length).trim();
+            if (stripped.length >= MIN_ENTITY_MATCH_LENGTH && strippedCounts.get(stripped) === 1) {
+                const isMultiWord = stripped.includes(' ');
+                for (const span of findWholePhraseSpans(qLower, stripped)) {
+                    const prev = qLower[span.start - 1];
+                    const next = qLower[span.end];
+                    const isQuoted = (prev === '\'' && next === '\'') || (prev === '"' && next === '"');
+                    if (isMultiWord || isQuoted) candidates.push({ start: span.start, end: span.end, entity });
+                }
+            }
+        }
+    }
+    candidates.sort((a, b) => (b.end - b.start) - (a.end - a.start) || a.start - b.start || a.entity.Name.localeCompare(b.entity.Name));
+    const acceptedSpans: Array<{ start: number; end: number }> = [];
+    const seenEntityIds = new UUIDSet();
+    const refs: GraphNodeRef[] = [];
+    for (const cand of candidates) {
+        if (acceptedSpans.some((s) => cand.start < s.end && cand.end > s.start)) continue;
+        acceptedSpans.push({ start: cand.start, end: cand.end });
+        if (seenEntityIds.Has(cand.entity.ID)) continue;
+        seenEntityIds.Add(cand.entity.ID);
+        refs.push({ EntityName: ENTITIES_ENTITY, EntityID: entitiesEntity?.ID, RecordID: cand.entity.ID });
+    }
+    return refs;
 }

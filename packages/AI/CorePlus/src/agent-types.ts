@@ -2264,6 +2264,10 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     canonContextOptions?: {
         graphName?: string;
         graphNames?: readonly string[];
+        /**
+         * SERVER-CALLER-ONLY explicit graph seed references. Never expose as a model-facing tool
+         * input or populate from test/fixture answer keys; question-driven runs must omit `seeds`.
+         */
         seeds?: ReadonlyArray<{ entityName: string; recordId: string; entityId?: string }>;
         maxDepth?: number;
         maxNodes?: number;

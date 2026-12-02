@@ -21,6 +21,7 @@ import type {
     AgentConstraintConflict,
     ConceptMatchKind,
     GraphNodeRef,
+    GraphNodeView,
     GraphSubgraph,
     MJAIAgentContextItemEntity,
     MJAIAgentContextItemEntity_IAgentContextItemDetails,
@@ -112,6 +113,39 @@ export interface CanonResolvedConceptItem {
     readonly ApprovalMode?: MJGraphConceptEntity['ApprovalMode'];
 }
 
+/** One admitted visible non-concept structural subgraph node ready for budgeted prompt rendering & D13 telemetry (Finding 542). */
+export interface CanonStructuralNodeItem {
+    readonly Key: string;
+    readonly EntityID: string;
+    readonly EntityName: string;
+    readonly RecordID: string;
+    readonly Label: string;
+    readonly Description: string | null;
+    /** Shipped inline wiki citation token `[[<EntityName>|<RecordID>|<Label>]]` via `FormatDocRecordLink`. */
+    readonly CitationToken: string;
+    /** Optional base table name for `MJ: Entities` nodes when readable by caller and audience. */
+    readonly BaseTable?: string | null;
+    /** Optional base view name for `MJ: Entities` nodes when readable by caller and audience. */
+    readonly BaseView?: string | null;
+    /** Optional unified Canon membership state (e.g. `'Stale'`). */
+    readonly CanonState?: GraphNodeView['CanonState'];
+    /** Optional D20 stale warning when `CanonState === 'Stale'`. */
+    readonly StaleWarning?: string;
+    /** Optional path weight / score carried from subgraph expansion. */
+    readonly PathWeight?: number;
+}
+
+/** One structural subgraph edge connecting two admitted nodes (Finding 542). */
+export interface CanonStructuralEdgeItem {
+    readonly ID: string;
+    readonly TypeName: string;
+    readonly Source: GraphNodeRef;
+    readonly Target: GraphNodeRef;
+    readonly IsDirected: boolean;
+    readonly Weight: number;
+    readonly Description: string | null;
+}
+
 /** A question term that resolved unambiguously to a visible Canon concept (D44). */
 export interface CanonResolvedTerm {
     readonly Term: string;
@@ -187,6 +221,8 @@ export interface CanonContextBudgetStats {
     readonly DroppedNotes: number;
     readonly DroppedExamples: number;
     readonly DroppedChunks: number;
+    /** Structural subgraph nodes/edges dropped due to item or character budget ceilings (Finding 542 / D38). */
+    readonly DroppedStructuralItems?: number;
     readonly DuplicateConceptsCollapsed: number;
     /** Total candidate items dropped due to item or character budget ceilings (D38 / Finding 487). */
     readonly ItemsDroppedForBudget: number;
@@ -203,8 +239,10 @@ export interface CanonContextResolverParams {
     /** Optional explicit terms to evaluate for D44 answerability (overrides automatic term extraction). */
     Terms?: readonly string[];
     /**
-     * Explicit seed concepts or records. Per U5 Rule 4, when seeds are supplied the resolver
-     * skips inferring concepts from `Question` and expands directly from `Seeds`.
+     * **SERVER-CALLER-ONLY** explicit seed concepts or records. Per U5 Rule 4, when seeds are
+     * supplied the resolver skips inferring concepts from `Question` and expands directly from
+     * `Seeds`. Never expose `Seeds` as a model-facing tool input or populate from test/fixture
+     * answer keys; question-driven runs must omit `Seeds`.
      */
     Seeds?: readonly GraphNodeRef[];
     /** Optional single graph name or ID to scope concept resolution to. */
@@ -335,6 +373,10 @@ export interface CanonContextResult {
     readonly RAGResult: AgentPreExecutionRAGResult | null;
     /** Expanded visible subgraph covering resolved seeds and concepts. */
     readonly Subgraph: GraphSubgraph;
+    /** Admitted non-concept structural subgraph nodes included in `PromptText` (Finding 542). */
+    readonly StructuralNodes?: readonly CanonStructuralNodeItem[];
+    /** Admitted structural subgraph edges included in `PromptText` (Finding 542). */
+    readonly StructuralEdges?: readonly CanonStructuralEdgeItem[];
     /** Structured D44 answerability metadata (zero hidden-concept leaks). */
     readonly Answerability: CanonAnswerability;
     /** IDs of persisted `MJ: AI Agent Context Items` rows (`Injected`, `Withheld`, `Retrieved`). */
@@ -351,10 +393,12 @@ export interface CanonContextResult {
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */
 export interface RecordCitedContextItemsParams {
-    /** Agent response text containing inline `[[MJ: Graph Concepts|ID|Name]]` citations (D11). */
+    /** Agent response text containing inline `[[<EntityName>|<ID>|<Name>]]` citations (D11 / Finding 542). */
     ResponseText: string;
     /** Concepts that were injected during this run (from {@link CanonContextResult.Concepts}). */
     InjectedConcepts: readonly CanonResolvedConceptItem[];
+    /** Optional structural subgraph nodes injected during this run (from {@link CanonContextResult.StructuralNodes}). */
+    InjectedStructuralNodes?: readonly CanonStructuralNodeItem[];
     /** Run ID (`AgentRunID` or `AgentSessionID` required to persist rows). */
     AgentRunID?: string | null;
     /** Optional run step ID. */
@@ -379,6 +423,8 @@ export interface CanonCitationRecordResult {
     readonly UncitedInjectedConceptIDs: readonly string[];
     /** Cited concept tokens not present in the injected approved set (for Wave 7 scorecard). */
     readonly UnapprovedOrUnknownCitations: readonly { readonly RecordID: string; readonly DisplayName: string }[];
+    /** Structural node keys (`EntityName|RecordID`) that were injected and cited in `ResponseText` (Finding 542). */
+    readonly CitedStructuralNodeKeys?: readonly string[];
     /** IDs of persisted `'Cited'` rows in `MJ: AI Agent Context Items`. */
     readonly CreatedContextItemIDs: readonly string[];
 }

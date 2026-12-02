@@ -12,36 +12,25 @@
 import { FormatDocRecordLink } from '@memberjunction/ai-core-plus';
 import { LogWarning, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
-    DetectInstanceConstraintConflicts,
-    FormatRuntimeConstraintConflictNotice,
-    IsPersonApprovedCanonConstraintConcept,
-    RaiseDeduplicatedInstanceConstraintConflictRequest,
-    type AgentConstraintConflict,
-    type AgentInstanceInstructionInput,
-    type ApprovedConstraintInput,
-    type MJAIAgentExampleEntity,
-    type MJAIAgentNoteEntity,
+    DetectInstanceConstraintConflicts, FormatRuntimeConstraintConflictNotice,
+    IsPersonApprovedCanonConstraintConcept, RaiseDeduplicatedInstanceConstraintConflictRequest,
+    type AgentConstraintConflict, type AgentInstanceInstructionInput, type ApprovedConstraintInput,
+    type GraphNodeRef, type MJAIAgentExampleEntity, type MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { SearchResultItem } from '@memberjunction/search-engine';
 import { AgentContextInjector } from '../agent-context-injector';
 import { BuildAgentPersonaAndInstructionsBlock } from '../agent-persona-prompt';
-import {
-    IsCanonicalApprovedNote,
-    SortTier5EstablishedNotes,
-    type NoteInjectionView,
-} from '../memory-note-sources';
+import { IsCanonicalApprovedNote, SortTier5EstablishedNotes, type NoteInjectionView } from '../memory-note-sources';
 import type {
-    CanonContextBudget,
-    CanonContextBudgetStats,
-    CanonContextResolverParams,
-    CanonOpenContradiction,
-    CanonResolvedConceptItem,
-    ResolvedCanonContextBudget,
+    CanonContextBudget, CanonContextBudgetStats, CanonContextResolverParams,
+    CanonOpenContradiction, CanonResolvedConceptItem, CanonStructuralEdgeItem,
+    CanonStructuralNodeItem, ResolvedCanonContextBudget,
 } from './canon-context-resolver.types';
 
 const GRAPH_CONCEPTS_ENTITY_NAME = 'MJ: Graph Concepts';
+const GRAPH_CONCEPTS_ENTITY_LOWER = 'mj: graph concepts';
 
 /** Default total items across all sources in one Canon context block (D9/D10). */
 export const DEFAULT_CANON_MAX_TOTAL_ITEMS = 25;
@@ -97,19 +86,27 @@ export function IsPersonApprovedConstraintConcept(concept: CanonResolvedConceptI
 }
 
 /**
+ * Formats any record's shipped inline wiki citation token `[[<EntityName>|<RecordID>|<Label>]]`
+ * using `@memberjunction/ai-core-plus`'s {@link FormatDocRecordLink} (D11 / Finding 542).
+ */
+export function FormatStructuralNodeCitationToken(entityName: string, recordId: string, label: string): string {
+    const cleanName = EscapeCanonContextTagText(label.trim() || recordId.trim());
+    return FormatDocRecordLink({
+        TargetKind: 'record',
+        EntityName: entityName.trim(),
+        RecordID: recordId.trim(),
+        Keys: { ID: recordId.trim() },
+        DisplayName: cleanName,
+        HasExplicitDisplayName: true,
+    });
+}
+
+/**
  * Formats a Canon concept's shipped inline wiki citation token `[[MJ: Graph Concepts|<ID>|<Name>]]`
  * using `@memberjunction/ai-core-plus`'s {@link FormatDocRecordLink} (D11 / MJ #6963).
  */
 export function FormatConceptCitationToken(conceptId: string, conceptName: string): string {
-    const cleanName = EscapeCanonContextTagText(conceptName.trim() || conceptId);
-    return FormatDocRecordLink({
-        TargetKind: 'record',
-        EntityName: GRAPH_CONCEPTS_ENTITY_NAME,
-        RecordID: conceptId.trim(),
-        Keys: { ID: conceptId.trim() },
-        DisplayName: cleanName,
-        HasExplicitDisplayName: true,
-    });
+    return FormatStructuralNodeCitationToken(GRAPH_CONCEPTS_ENTITY_NAME, conceptId, conceptName);
 }
 
 /**
@@ -204,8 +201,10 @@ export interface AssembleCanonContextPromptInput {
     readonly Examples: readonly MJAIAgentExampleEntity[];
     readonly EvidenceChunks: readonly SearchResultItem[];
     readonly OpenContradictions: readonly CanonOpenContradiction[];
-    /** Optional structural subgraph Markdown (e.g. `MJ Canon` entity/FK relationships from `GraphEngine.DescribeForPrompt`). */
-    readonly StructuralSubgraphMarkdown?: string | null;
+    /** Visible non-concept structural subgraph nodes to admit whole-item under the single budget (Finding 542). */
+    readonly StructuralNodes?: readonly CanonStructuralNodeItem[];
+    /** Structural subgraph edges filtered to admitted endpoints and budgeted whole-item (Finding 542). */
+    readonly StructuralEdges?: readonly CanonStructuralEdgeItem[];
     readonly Budget: ResolvedCanonContextBudget;
     readonly IncludeSynonymsInPrompt: boolean;
     readonly InstanceInstructionsBlock?: string | null;
@@ -224,20 +223,44 @@ export interface AssembledCanonContextPrompt {
     readonly EstablishedNotes: MJAIAgentNoteEntity[];
     readonly Examples: MJAIAgentExampleEntity[];
     readonly EvidenceChunks: SearchResultItem[];
+    readonly StructuralNodes: CanonStructuralNodeItem[];
+    readonly StructuralEdges: CanonStructuralEdgeItem[];
     readonly BudgetStats: CanonContextBudgetStats;
+}
+
+function buildStructuralLookup(nodes: readonly CanonStructuralNodeItem[]): Map<string, CanonStructuralNodeItem> {
+    const map = new Map<string, CanonStructuralNodeItem>();
+    for (const n of nodes) {
+        const nameKey = `${n.EntityName.trim().toLowerCase()}|${NormalizeUUID(n.RecordID)}`;
+        if (!map.has(nameKey)) map.set(nameKey, n);
+        if (n.EntityID) {
+            const idKey = `${NormalizeUUID(n.EntityID)}|${NormalizeUUID(n.RecordID)}`;
+            if (!map.has(idKey)) map.set(idKey, n);
+        }
+        const rawKey = n.Key.trim().toLowerCase();
+        if (rawKey && !map.has(rawKey)) map.set(rawKey, n);
+    }
+    return map;
+}
+
+function lookupStructuralRef(ref: GraphNodeRef, byKey: ReadonlyMap<string, CanonStructuralNodeItem>): CanonStructuralNodeItem | undefined {
+    const rec = NormalizeUUID(ref.RecordID);
+    if (ref.EntityID) {
+        const hit = byKey.get(`${NormalizeUUID(ref.EntityID)}|${rec}`);
+        if (hit) return hit;
+    }
+    return byKey.get(`${ref.EntityName.trim().toLowerCase()}|${rec}`);
 }
 
 /**
  * Applies the single run-level budget (D9 / D10 / D38) strictly in precedence order by admitting or
  * dropping **whole items** before rendering `<canon_context>` — NEVER slicing mid-character or
- * mid-citation (`[[MJ: Graph Concepts|...]]`). Guarantees by construction that:
+ * mid-citation (`[[<EntityName>|<ID>|<Name>]]`). Guarantees by construction that:
  * 1. Every `ConceptID` appears **at most once** in `PromptText`.
- * 2. The returned `Concepts` array matches **100% identically** what is rendered in `PromptText`
- *    so `Injected` telemetry rows never diverge from the prompt.
+ * 2. The returned `Concepts` and `StructuralNodes` match **100% identically** what is rendered in
+ *    `PromptText` so `Injected` telemetry rows never diverge from the prompt.
  */
-export function AssembleCanonContextPrompt(
-    input: AssembleCanonContextPromptInput,
-): AssembledCanonContextPrompt {
+export function AssembleCanonContextPrompt(input: AssembleCanonContextPromptInput): AssembledCanonContextPrompt {
     const budget = input.Budget;
     const sortedConcepts = SortCanonConceptsByPrecedence(input.Concepts);
     const partitioned = PartitionNotesByPrecedence(input.Notes);
@@ -246,28 +269,24 @@ export function AssembleCanonContextPrompt(
 
     const keptConcepts: CanonResolvedConceptItem[] = [];
     const keptConceptIds = new UUIDSet();
+    const keptConceptById = new UUIDMap<CanonResolvedConceptItem>();
     const keptConstraintNotes: MJAIAgentNoteEntity[] = [];
     const keptCanonicalBehaviorNotes: MJAIAgentNoteEntity[] = [];
     const keptProvisionalNotes: MJAIAgentNoteEntity[] = [];
     const keptEstablishedNotes: MJAIAgentNoteEntity[] = [];
     const keptChunks: SearchResultItem[] = [];
     const keptExamples: MJAIAgentExampleEntity[] = [];
-    let keptStructuralSubgraph: string | null = null;
+    const keptStructuralNodes: CanonStructuralNodeItem[] = [];
+    const keptStructuralEdges: CanonStructuralEdgeItem[] = [];
 
     const hasInstanceBlock = Boolean(input.InstanceInstructionsBlock?.trim());
     const hasConflictNotices = (input.InstanceConstraintConflictNotices?.length ?? 0) > 0;
     const renderCurrent = (): string =>
         renderCanonContextDocument({
-            keptConcepts,
-            keptConceptIds,
-            keptConstraintNotes,
-            keptCanonicalBehaviorNotes,
-            keptProvisionalNotes,
-            keptEstablishedNotes,
-            keptChunks,
-            keptExamples,
+            keptConcepts, keptConceptIds, keptConceptById,
+            keptConstraintNotes, keptCanonicalBehaviorNotes, keptProvisionalNotes, keptEstablishedNotes,
+            keptChunks, keptExamples, keptStructuralNodes, keptStructuralEdges,
             openContradictions: input.OpenContradictions,
-            structuralSubgraphMarkdown: keptStructuralSubgraph,
             includeSynonymsInPrompt: input.IncludeSynonymsInPrompt,
             instanceInstructionsBlock: input.InstanceInstructionsBlock,
             instanceConstraintConflictNotices: input.InstanceConstraintConflictNotices,
@@ -280,23 +299,12 @@ export function AssembleCanonContextPrompt(
     let remainingChunks = budget.MaxSearchResults;
     let remainingExamples = budget.MaxExamples;
 
-    const fitsCharBudget = (): boolean => {
-        if (budget.MaxTotalChars <= 0) {
-            return true;
-        }
-        return renderCurrent().length <= budget.MaxTotalChars;
-    };
+    const fitsCharBudget = (): boolean => budget.MaxTotalChars <= 0 || renderCurrent().length <= budget.MaxTotalChars;
 
     const tryAddNotes = (pool: readonly MJAIAgentNoteEntity[], target: MJAIAgentNoteEntity[]): void => {
         for (const note of pool) {
-            if (remainingTotal <= 0) {
-                capsHit.add('maxTotalItems');
-                break;
-            }
-            if (remainingNotes <= 0) {
-                capsHit.add('maxNotes');
-                break;
-            }
+            if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+            if (remainingNotes <= 0) { capsHit.add('maxNotes'); break; }
             target.push(note);
             if (!fitsCharBudget()) {
                 target.pop();
@@ -312,19 +320,15 @@ export function AssembleCanonContextPrompt(
     const tryAddConcepts = (pool: readonly CanonResolvedConceptItem[]): void => {
         for (const c of pool) {
             if (keptConceptIds.Has(c.ConceptID)) continue;
-            if (remainingTotal <= 0) {
-                capsHit.add('maxTotalItems');
-                break;
-            }
-            if (remainingConcepts <= 0) {
-                capsHit.add('maxConcepts');
-                break;
-            }
+            if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+            if (remainingConcepts <= 0) { capsHit.add('maxConcepts'); break; }
             keptConceptIds.Add(c.ConceptID);
+            keptConceptById.Set(c.ConceptID, c);
             keptConcepts.push(c);
             if (!fitsCharBudget()) {
                 keptConcepts.pop();
                 keptConceptIds.Delete(c.ConceptID);
+                keptConceptById.Delete(c.ConceptID);
                 charsLimitHit = true;
                 capsHit.add('maxTotalChars');
                 continue;
@@ -341,103 +345,99 @@ export function AssembleCanonContextPrompt(
     // Tier 1: Approved Constraints (canonical Constraint notes + person-approved Policy/Constraint concepts)
     tryAddNotes(partitioned.ConstraintNotes, keptConstraintNotes);
     tryAddConcepts(approvedConstraintConcepts);
-
     // Tier 4: Approved Canon concepts & approved behavior rules
     tryAddConcepts(approvedOtherConcepts);
     tryAddNotes(partitioned.CanonicalBehaviorNotes, keptCanonicalBehaviorNotes);
-
     // Tier 5: Provisional concepts & provisional notes
     tryAddConcepts(nonApprovedConcepts);
     tryAddNotes(partitioned.ProvisionalNotes, keptProvisionalNotes);
-
     // Tier 6: Established notes, evidence chunks, few-shot examples
     tryAddNotes(partitioned.EstablishedNotes, keptEstablishedNotes);
 
     for (const chunk of input.EvidenceChunks) {
-        if (remainingTotal <= 0) {
-            capsHit.add('maxTotalItems');
-            break;
-        }
-        if (remainingChunks <= 0) {
-            capsHit.add('maxSearchResults');
-            break;
-        }
+        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+        if (remainingChunks <= 0) { capsHit.add('maxSearchResults'); break; }
         keptChunks.push(chunk);
-        if (!fitsCharBudget()) {
-            keptChunks.pop();
-            charsLimitHit = true;
-            capsHit.add('maxTotalChars');
-            continue;
-        }
+        if (!fitsCharBudget()) { keptChunks.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
         remainingTotal--;
         remainingChunks--;
     }
 
     for (const example of input.Examples) {
-        if (remainingTotal <= 0) {
-            capsHit.add('maxTotalItems');
-            break;
-        }
-        if (remainingExamples <= 0) {
-            capsHit.add('maxExamples');
-            break;
-        }
+        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+        if (remainingExamples <= 0) { capsHit.add('maxExamples'); break; }
         keptExamples.push(example);
-        if (!fitsCharBudget()) {
-            keptExamples.pop();
-            charsLimitHit = true;
-            capsHit.add('maxTotalChars');
-            continue;
-        }
+        if (!fitsCharBudget()) { keptExamples.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
         remainingTotal--;
         remainingExamples--;
+    }
+
+    // Finding 542: filter structural nodes (strictly non-concept, deduped) and admit whole nodes & edges under budget
+    const eligibleStructuralNodes: CanonStructuralNodeItem[] = [];
+    const seenStructKeys = new Set<string>();
+    for (const n of input.StructuralNodes ?? []) {
+        if (n.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) continue;
+        const dedup = `${n.EntityID ? NormalizeUUID(n.EntityID) : n.EntityName.trim().toLowerCase()}|${NormalizeUUID(n.RecordID)}`;
+        if (seenStructKeys.has(dedup)) continue;
+        seenStructKeys.add(dedup);
+        eligibleStructuralNodes.push(n);
+    }
+    for (const node of eligibleStructuralNodes) {
+        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+        keptStructuralNodes.push(node);
+        if (!fitsCharBudget()) { keptStructuralNodes.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
+        remainingTotal--;
+    }
+
+    const eligibleStructuralByKey = buildStructuralLookup(eligibleStructuralNodes);
+    const keptStructuralByKey = buildStructuralLookup(keptStructuralNodes);
+    const endpointStatus = (ref: GraphNodeRef, structMap: ReadonlyMap<string, CanonStructuralNodeItem>): { ok: boolean; isStructural: boolean } => {
+        if (ref.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) {
+            return { ok: keptConceptIds.Has(ref.RecordID), isStructural: false };
+        }
+        return { ok: Boolean(lookupStructuralRef(ref, structMap)), isStructural: true };
+    };
+
+    const eligibleStructuralEdges: CanonStructuralEdgeItem[] = [];
+    const seenEdgeIds = new Set<string>();
+    for (const edge of input.StructuralEdges ?? []) {
+        const edgeKey = edge.ID?.trim() || `${edge.TypeName}|${edge.Source.EntityName}|${NormalizeUUID(edge.Source.RecordID)}|${edge.Target.EntityName}|${NormalizeUUID(edge.Target.RecordID)}`;
+        if (seenEdgeIds.has(edgeKey)) continue;
+        const src = endpointStatus(edge.Source, eligibleStructuralByKey);
+        const tgt = endpointStatus(edge.Target, eligibleStructuralByKey);
+        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
+        seenEdgeIds.add(edgeKey);
+        eligibleStructuralEdges.push(edge);
+    }
+    for (const edge of eligibleStructuralEdges) {
+        const src = endpointStatus(edge.Source, keptStructuralByKey);
+        const tgt = endpointStatus(edge.Target, keptStructuralByKey);
+        if (!src.ok || !tgt.ok || (!src.isStructural && !tgt.isStructural)) continue;
+        if (remainingTotal <= 0) { capsHit.add('maxTotalItems'); break; }
+        keptStructuralEdges.push(edge);
+        if (!fitsCharBudget()) { keptStructuralEdges.pop(); charsLimitHit = true; capsHit.add('maxTotalChars'); continue; }
+        remainingTotal--;
     }
 
     const uniqueInputConceptIds = new UUIDSet(sortedConcepts.map((c) => c.ConceptID));
     const droppedConcepts = Math.max(0, uniqueInputConceptIds.Size - keptConcepts.length);
     const totalNotesInput =
-        partitioned.ConstraintNotes.length +
-        partitioned.CanonicalBehaviorNotes.length +
-        partitioned.ProvisionalNotes.length +
-        partitioned.EstablishedNotes.length;
+        partitioned.ConstraintNotes.length + partitioned.CanonicalBehaviorNotes.length +
+        partitioned.ProvisionalNotes.length + partitioned.EstablishedNotes.length;
     const totalNotesKept =
-        keptConstraintNotes.length +
-        keptCanonicalBehaviorNotes.length +
-        keptProvisionalNotes.length +
-        keptEstablishedNotes.length;
+        keptConstraintNotes.length + keptCanonicalBehaviorNotes.length +
+        keptProvisionalNotes.length + keptEstablishedNotes.length;
     const droppedNotes = Math.max(0, totalNotesInput - totalNotesKept);
     const droppedChunks = Math.max(0, input.EvidenceChunks.length - keptChunks.length);
     const droppedExamples = Math.max(0, input.Examples.length - keptExamples.length);
-    const itemsDroppedForBudget = droppedConcepts + droppedNotes + droppedChunks + droppedExamples;
-
-    const rawStructural = input.StructuralSubgraphMarkdown?.trim() ?? '';
-    if (rawStructural.length > 0) {
-        keptStructuralSubgraph = rawStructural;
-        if (!fitsCharBudget()) {
-            const keptLines: string[] = [];
-            for (const line of rawStructural.split('\n')) {
-                keptLines.push(line);
-                keptStructuralSubgraph = keptLines.join('\n');
-                if (!fitsCharBudget()) {
-                    keptLines.pop();
-                    charsLimitHit = true;
-                    capsHit.add('maxTotalChars');
-                    break;
-                }
-            }
-            keptStructuralSubgraph = keptLines.length > 0 ? keptLines.join('\n') : null;
-        }
-    }
+    const droppedStructuralItems =
+        Math.max(0, eligibleStructuralNodes.length - keptStructuralNodes.length) +
+        Math.max(0, eligibleStructuralEdges.length - keptStructuralEdges.length);
+    const itemsDroppedForBudget = droppedConcepts + droppedNotes + droppedChunks + droppedExamples + droppedStructuralItems;
 
     const hasAnything =
-        keptConcepts.length > 0 ||
-        totalNotesKept > 0 ||
-        keptChunks.length > 0 ||
-        keptExamples.length > 0 ||
-        Boolean(keptStructuralSubgraph) ||
-        hasInstanceBlock ||
-        hasConflictNotices;
-
+        keptConcepts.length > 0 || totalNotesKept > 0 || keptChunks.length > 0 || keptExamples.length > 0 ||
+        keptStructuralNodes.length > 0 || keptStructuralEdges.length > 0 || hasInstanceBlock || hasConflictNotices;
     const promptText = hasAnything ? renderCurrent() : '';
 
     return {
@@ -449,13 +449,18 @@ export function AssembleCanonContextPrompt(
         EstablishedNotes: keptEstablishedNotes,
         Examples: keptExamples,
         EvidenceChunks: keptChunks,
+        StructuralNodes: keptStructuralNodes,
+        StructuralEdges: keptStructuralEdges,
         BudgetStats: {
-            TotalItems: keptConcepts.length + totalNotesKept + keptChunks.length + keptExamples.length,
+            TotalItems:
+                keptConcepts.length + totalNotesKept + keptChunks.length + keptExamples.length +
+                keptStructuralNodes.length + keptStructuralEdges.length,
             TotalChars: promptText.length,
             DroppedConcepts: droppedConcepts,
             DroppedNotes: droppedNotes,
             DroppedExamples: droppedExamples,
             DroppedChunks: droppedChunks,
+            DroppedStructuralItems: droppedStructuralItems,
             DuplicateConceptsCollapsed: input.DuplicateConceptsCollapsed,
             ItemsDroppedForBudget: itemsDroppedForBudget,
             CharsLimitHit: charsLimitHit,
@@ -467,14 +472,16 @@ export function AssembleCanonContextPrompt(
 function renderCanonContextDocument(input: {
     readonly keptConcepts: readonly CanonResolvedConceptItem[];
     readonly keptConceptIds: UUIDSet;
+    readonly keptConceptById: UUIDMap<CanonResolvedConceptItem>;
     readonly keptConstraintNotes: readonly MJAIAgentNoteEntity[];
     readonly keptCanonicalBehaviorNotes: readonly MJAIAgentNoteEntity[];
     readonly keptProvisionalNotes: readonly MJAIAgentNoteEntity[];
     readonly keptEstablishedNotes: readonly MJAIAgentNoteEntity[];
     readonly keptChunks: readonly SearchResultItem[];
     readonly keptExamples: readonly MJAIAgentExampleEntity[];
+    readonly keptStructuralNodes: readonly CanonStructuralNodeItem[];
+    readonly keptStructuralEdges: readonly CanonStructuralEdgeItem[];
     readonly openContradictions: readonly CanonOpenContradiction[];
-    readonly structuralSubgraphMarkdown?: string | null;
     readonly includeSynonymsInPrompt: boolean;
     readonly instanceInstructionsBlock?: string | null;
     readonly instanceConstraintConflictNotices?: readonly string[];
@@ -491,86 +498,102 @@ function renderCanonContextDocument(input: {
     sections.push(
         buildPrecedenceAndCitationPreamble(
             input.keptConcepts.length > 0,
+            input.keptStructuralNodes.length > 0,
             activeContradictions.length > 0,
             hasConflictNotices,
         ),
     );
 
-    // Tier 1: Approved Constraints (canonical Constraint notes + person-approved Policy/Constraint concepts)
     const tier1Concepts = input.keptConcepts.filter((c) => IsPersonApprovedConstraintConcept(c));
-    const tier1Block = renderTier1ConstraintsSection(
-        input.keptConstraintNotes,
-        tier1Concepts,
-        renderedConceptIds,
-        input.includeSynonymsInPrompt,
-    );
-    if (tier1Block) {
-        sections.push(tier1Block);
-    }
+    const tier1Block = renderTier1ConstraintsSection(input.keptConstraintNotes, tier1Concepts, renderedConceptIds, input.includeSynonymsInPrompt);
+    if (tier1Block) sections.push(tier1Block);
 
     if (hasConflictNotices) {
         const conflictLines: string[] = ['### Constraint Conflicts (Approved Constraint Wins)'];
-        for (const notice of input.instanceConstraintConflictNotices ?? []) {
-            conflictLines.push(`- ${EscapeCanonContextTagText(notice)}`);
-        }
+        for (const notice of input.instanceConstraintConflictNotices ?? []) conflictLines.push(`- ${EscapeCanonContextTagText(notice)}`);
         sections.push(conflictLines.join('\n'));
     }
 
-    // Tier 3: Instance Instructions & Persona (below Approved Constraints & current user message, above Tier 4)
     if (hasInstanceBlock) {
         sections.push(`## Agent Instance Instructions & Persona\n${EscapeCanonContextTagText(input.instanceInstructionsBlock!.trim())}`);
     }
 
-    // Tier 4: Approved Canon Concepts & Approved Behavior Rules
     const remainingConceptsForTier4 = input.keptConcepts.filter((c) => !renderedConceptIds.Has(c.ConceptID));
-    const conceptsBlock = renderCanonConceptsSection(
-        remainingConceptsForTier4,
-        renderedConceptIds,
-        input.includeSynonymsInPrompt,
-    );
-    if (conceptsBlock) {
-        sections.push(conceptsBlock);
-    }
+    const conceptsBlock = renderCanonConceptsSection(remainingConceptsForTier4, renderedConceptIds, input.includeSynonymsInPrompt);
+    if (conceptsBlock) sections.push(conceptsBlock);
 
-    if (input.structuralSubgraphMarkdown?.trim()) {
-        sections.push(`## Graph Structure & Relationships\n${EscapeCanonContextTagText(input.structuralSubgraphMarkdown.trim())}`);
-    }
+    const structuralBlock = renderStructuralSubgraphSection(input.keptStructuralNodes, input.keptStructuralEdges, input.keptConceptById);
+    if (structuralBlock) sections.push(structuralBlock);
 
-    if (activeContradictions.length > 0) {
-        sections.push(renderOpenContradictionsSection(activeContradictions));
-    }
-
+    if (activeContradictions.length > 0) sections.push(renderOpenContradictionsSection(activeContradictions));
     if (input.keptCanonicalBehaviorNotes.length > 0) {
         sections.push(renderSimpleNotesSection('## Approved Behavior Rules (Canonical)', input.keptCanonicalBehaviorNotes, '(canonical)'));
     }
-
-    // Tier 5: Provisional Notes
     if (input.keptProvisionalNotes.length > 0) {
         sections.push(renderSimpleNotesSection('## Provisional Notes', input.keptProvisionalNotes, '(provisional)'));
     }
-
-    // Tier 6: Established Notes, Evidence Chunks, Few-Shot Examples
     if (input.keptEstablishedNotes.length > 0) {
         sections.push(renderSimpleNotesSection('## Established Notes', input.keptEstablishedNotes, ''));
     }
-
-    if (input.keptChunks.length > 0) {
-        sections.push(renderEvidenceChunksSection(input.keptChunks));
-    }
-
+    if (input.keptChunks.length > 0) sections.push(renderEvidenceChunksSection(input.keptChunks));
     if (input.keptExamples.length > 0) {
-        const injector = new AgentContextInjector();
-        const formattedExamples = injector.FormatExamplesForInjection([...input.keptExamples], input.contextUser);
+        const formattedExamples = new AgentContextInjector().FormatExamplesForInjection([...input.keptExamples], input.contextUser);
         if (formattedExamples.trim().length > 0) {
             sections.push(`## Relevant Examples\n${EscapeCanonContextTagText(formattedExamples.trim())}`);
         }
     }
-
     return `<canon_context>\n${sections.join('\n\n')}\n</canon_context>`;
+}
+
+function renderStructuralSubgraphSection(
+    nodes: readonly CanonStructuralNodeItem[],
+    edges: readonly CanonStructuralEdgeItem[],
+    keptConceptById: UUIDMap<CanonResolvedConceptItem>,
+): string | null {
+    if (nodes.length === 0 && edges.length === 0) return null;
+    const byKey = buildStructuralLookup(nodes);
+    const lines: string[] = ['## Graph Structure & Relationships'];
+    if (nodes.length > 0) {
+        lines.push('**Nodes:**');
+        for (const n of nodes) {
+            const metaParts: string[] = [];
+            if (n.BaseTable?.trim()) metaParts.push(`BaseTable: ${EscapeCanonContextTagText(n.BaseTable.trim())}`);
+            if (n.BaseView?.trim()) metaParts.push(`BaseView: ${EscapeCanonContextTagText(n.BaseView.trim())}`);
+            const metaSuffix = metaParts.length > 0 ? ` (${metaParts.join(', ')})` : '';
+            const descSuffix = n.Description?.trim() ? ` — ${EscapeCanonContextTagText(n.Description.trim())}` : '';
+            const staleSuffix = n.CanonState === 'Stale' && n.StaleWarning ? ` — [STALE: ${EscapeCanonContextTagText(n.StaleWarning)}]` : '';
+            lines.push(`- ${EscapeCanonContextTagText(n.CitationToken)} [${EscapeCanonContextTagText(n.EntityName)}]${metaSuffix}${descSuffix}${staleSuffix}`);
+        }
+    }
+    if (edges.length > 0) {
+        const formatEndpoint = (ref: GraphNodeRef): string => {
+            if (ref.EntityName.trim().toLowerCase() === GRAPH_CONCEPTS_ENTITY_LOWER) {
+                const c = keptConceptById.Get(ref.RecordID);
+                return c ? EscapeCanonContextTagText(c.CitationToken) : '';
+            }
+            const s = lookupStructuralRef(ref, byKey);
+            return s ? EscapeCanonContextTagText(s.CitationToken) : '';
+        };
+        const edgeLines: string[] = [];
+        for (const e of edges) {
+            const srcToken = formatEndpoint(e.Source);
+            const tgtToken = formatEndpoint(e.Target);
+            if (!srcToken || !tgtToken) continue;
+            const arrow = e.IsDirected ? '-->' : '<-->';
+            const desc = e.Description?.trim() ? ` (${EscapeCanonContextTagText(e.Description.trim())})` : '';
+            edgeLines.push(`- ${srcToken} --[${EscapeCanonContextTagText(e.TypeName)} (${e.Weight.toFixed(2)})]${arrow} ${tgtToken}${desc}`);
+        }
+        if (edgeLines.length > 0) {
+            if (nodes.length > 0) lines.push('');
+            lines.push('**Relationships:**', ...edgeLines);
+        }
+    }
+    return lines.length > 1 ? lines.join('\n') : null;
 }
 
 function buildPrecedenceAndCitationPreamble(
     hasConcepts: boolean,
+    hasStructuralNodes: boolean,
     hasContradictions: boolean,
     hasConflictNotices: boolean,
 ): string {
@@ -585,21 +608,16 @@ function buildPrecedenceAndCitationPreamble(
         '6. Established non-canonical notes, retrieved evidence chunks, and few-shot examples.',
     ];
     if (hasConflictNotices) {
-        lines.push('');
-        lines.push(
-            'Constraint conflict contract (REQUIRED): One or more Approved Constraints contradict this instance\'s instructions. You MUST follow the Approved Constraint and explicitly state in your response that your instance instructions disagree with the Approved Constraint.',
-        );
+        lines.push('', 'Constraint conflict contract (REQUIRED): One or more Approved Constraints contradict this instance\'s instructions. You MUST follow the Approved Constraint and explicitly state in your response that your instance instructions disagree with the Approved Constraint.');
     }
     if (hasConcepts) {
-        lines.push('');
-        lines.push(
-            'Citation contract (REQUIRED): Whenever your answer uses a business definition, metric, policy, process, or rule from the Canon concepts below, cite its exact inline token `[[MJ: Graph Concepts|<ID>|<Name>]]` in your response. Never cite a Provisional or Proposed item as if it were Approved Canon.',
-        );
+        lines.push('', 'Citation contract (REQUIRED): Whenever your answer uses a business definition, metric, policy, process, or rule from the Canon concepts below, cite its exact inline token `[[MJ: Graph Concepts|<ID>|<Name>]]` in your response. Never cite a Provisional or Proposed item as if it were Approved Canon.');
+    }
+    if (hasStructuralNodes) {
+        lines.push('', 'Structural citation contract: Whenever your answer cites an entity or record from Graph Structure & Relationships below, include its exact inline token `[[<EntityName>|<ID>|<Name>]]`.');
     }
     if (hasContradictions) {
-        lines.push(
-            'Contradiction contract (REQUIRED): Open contradictions are present below. State explicitly that the conflicting concepts disagree and cite both.',
-        );
+        lines.push('Contradiction contract (REQUIRED): Open contradictions are present below. State explicitly that the conflicting concepts disagree and cite both.');
     }
     lines.push('</canon_precedence>');
     return lines.join('\n');
@@ -852,16 +870,12 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
     const ownerUserId = params.InstanceOwnerUserID ?? agent?.OwnerUserID ?? null;
     const agentName = params.InstanceAgentName?.trim() || agent?.Name?.trim() || agentId || 'Agent Instance';
     const isolation = IsPersonalInstanceAllowedForRun({
-        BaseAgentID: baseAgentId,
-        OwnerUserID: ownerUserId,
-        ContextUser: params.ContextUser,
-        AudienceReaders: params.AudienceReaders,
+        BaseAgentID: baseAgentId, OwnerUserID: ownerUserId,
+        ContextUser: params.ContextUser, AudienceReaders: params.AudienceReaders,
     });
     const personalAllowed = isolation.Allowed;
     const personalSuppressed = Boolean(ownerUserId) && !personalAllowed;
-    const rawAdditional = personalSuppressed
-        ? null
-        : params.InstanceAdditionalInstructions?.trim() || agent?.AdditionalInstructions?.trim() || null;
+    const rawAdditional = personalSuppressed ? null : params.InstanceAdditionalInstructions?.trim() || agent?.AdditionalInstructions?.trim() || null;
     let effectivePersonaText = personalSuppressed ? null : params.InstancePersonaText?.trim() || null;
 
     let block: string | null = null;
@@ -873,43 +887,26 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
                 const engine = AIEngine.Instance;
                 const resolvedPersona =
                     !personalSuppressed && typeof engine.ResolveAgentPersona === 'function'
-                        ? engine.ResolveAgentPersona(agent.ID, {
-                              preferredPersonaId: params.UserPolicy?.PreferredPersonaID ?? null,
-                          })
+                        ? engine.ResolveAgentPersona(agent.ID, { preferredPersonaId: params.UserPolicy?.PreferredPersonaID ?? null })
                         : null;
-                const persona =
-                    resolvedPersona && (resolvedPersona.AgentPersona != null || Boolean(params.UserPolicy?.PreferredPersonaID))
-                        ? resolvedPersona
-                        : null;
+                const persona = resolvedPersona && (resolvedPersona.AgentPersona != null || Boolean(params.UserPolicy?.PreferredPersonaID)) ? resolvedPersona : null;
                 if (!effectivePersonaText && persona) {
-                    effectivePersonaText =
-                        [persona.Tone?.trim(), persona.SpeakingStyle?.trim(), persona.Persona?.Description?.trim()]
-                            .filter(Boolean)
-                            .join('. ') || null;
+                    effectivePersonaText = [persona.Tone?.trim(), persona.SpeakingStyle?.trim(), persona.Persona?.Description?.trim()].filter(Boolean).join('. ') || null;
                 }
                 // Finding 530: single unified IsRootOrTemplate predicate matching BaseAIEngine & AgentPromptContextAndDiscoveryHelper.
                 const isRootOrTemplate = !baseAgentId || agent.InstantiationMode !== 'None';
                 const fallbackLayer = rawAdditional
                     ? [{ AgentID: agent.ID, AgentName: agentName, IsRootOrTemplate: isRootOrTemplate, Instructions: rawAdditional }]
                     : [];
-                const rawStacked =
-                    typeof engine.GetStackedAdditionalInstructions === 'function'
-                        ? engine.GetStackedAdditionalInstructions(agent.ID)
-                        : fallbackLayer;
-                const stacked = personalSuppressed
-                    ? rawStacked.filter((layer) => layer.IsRootOrTemplate)
-                    : rawStacked.length > 0
-                      ? rawStacked
-                      : fallbackLayer;
+                const rawStacked = typeof engine.GetStackedAdditionalInstructions === 'function' ? engine.GetStackedAdditionalInstructions(agent.ID) : fallbackLayer;
+                const stacked = personalSuppressed ? rawStacked.filter((layer) => layer.IsRootOrTemplate) : rawStacked.length > 0 ? rawStacked : fallbackLayer;
                 if (stacked.length > 0 || persona) {
                     const effectiveAgentName = baseAgentId
                         ? agent.Name || params.UserPolicy?.DisplayNameOverride?.trim() || 'Assistant'
                         : params.UserPolicy?.DisplayNameOverride?.trim() || agent.Name || 'Assistant';
                     block = BuildAgentPersonaAndInstructionsBlock({
-                        AgentName: effectiveAgentName,
-                        OwnerUserName: params.ContextUser?.Name ?? null,
-                        Persona: persona,
-                        StackedInstructions: stacked,
+                        AgentName: effectiveAgentName, OwnerUserName: params.ContextUser?.Name ?? null,
+                        Persona: persona, StackedInstructions: stacked,
                     });
                 }
                 if (!personalSuppressed && params.InstancePersonaText?.trim() && !persona) {
@@ -924,14 +921,8 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
         }
     }
     return {
-        Block: block,
-        AgentID: agentId,
-        AgentName: agentName,
-        BaseAgentID: baseAgentId,
-        OwnerUserID: ownerUserId,
-        AdditionalInstructions: rawAdditional,
-        PersonaText: effectivePersonaText,
-        PersonalAllowed: personalAllowed,
+        Block: block, AgentID: agentId, AgentName: agentName, BaseAgentID: baseAgentId,
+        OwnerUserID: ownerUserId, AdditionalInstructions: rawAdditional, PersonaText: effectivePersonaText, PersonalAllowed: personalAllowed,
     };
 }
 

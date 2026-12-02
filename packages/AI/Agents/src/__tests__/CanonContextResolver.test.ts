@@ -34,11 +34,14 @@ import {
     EscapeCanonContextTagText,
     ExtractQuestionTerms,
     FormatConceptCitationToken,
+    FormatStructuralNodeCitationToken,
     IsCanonContextResolverEnabled,
     ResolveCanonContextBudget,
     ResolveCanonContextConfig,
     SortCanonConceptsByPrecedence,
     type CanonResolvedConceptItem,
+    type CanonStructuralEdgeItem,
+    type CanonStructuralNodeItem,
 } from '../index';
 
 const GRAPH_ID = '11111111-1111-1111-1111-111111111111';
@@ -1202,49 +1205,379 @@ describe('CanonContextResolver (Slice 4.3 / U5)', () => {
             expect(superDeleteSpy).toHaveBeenCalledTimes(2);
         });
 
-        it('renders structural non-concept subgraph Markdown (e.g. MJ Canon entity/FK metadata) under the single MaxTotalChars budget', () => {
-            const structuralMd = [
-                '### Semantic Graph Context',
-                '**Nodes:**',
-                '- **[MJ: Entities] MJ: Graph Decision Classes** (`id-1`)',
-                '**Relationships:**',
-                '- "MJ: Graph Decision Classes" --[References (1.00)]--> "MJ: Graphs" (GraphID)',
-                '- "MJ: Graph Decision Classes" --[References (1.00)]--> "MJ: Users" (LastChangedByUserID)',
-            ].join('\n');
+        it('Finding 542: renders structured non-concept subgraph with wiki citations, drops whole items under MaxTotalItems & MaxTotalChars, excludes concepts & unadmitted endpoints', () => {
+            const entitiesEntityId = '99999999-0000-4000-8000-000000000001';
+            const decisionClassId = '99999999-0000-4000-8000-000000000002';
+            const graphsTargetId = '99999999-0000-4000-8000-000000000003';
+            const usersTargetId = '99999999-0000-4000-8000-000000000004';
+
+            const nodeDecisionClass: CanonStructuralNodeItem = {
+                Key: FormatGraphNodeKey(entitiesEntityId, decisionClassId),
+                EntityID: entitiesEntityId,
+                EntityName: 'MJ: Entities',
+                RecordID: decisionClassId,
+                Label: 'MJ: Graph Decision Classes',
+                Description: 'Decision class metadata entity.',
+                CitationToken: FormatStructuralNodeCitationToken('MJ: Entities', decisionClassId, 'MJ: Graph Decision Classes'),
+                BaseTable: 'GraphDecisionClass',
+                BaseView: 'vwGraphDecisionClasses',
+            };
+            const nodeGraphs: CanonStructuralNodeItem = {
+                Key: FormatGraphNodeKey(entitiesEntityId, graphsTargetId),
+                EntityID: entitiesEntityId,
+                EntityName: 'MJ: Entities',
+                RecordID: graphsTargetId,
+                Label: 'MJ: Graphs',
+                Description: 'Graphs entity.',
+                CitationToken: FormatStructuralNodeCitationToken('MJ: Entities', graphsTargetId, 'MJ: Graphs'),
+                BaseTable: 'Graph',
+                BaseView: 'vwGraphs',
+            };
+            const nodeUsers: CanonStructuralNodeItem = {
+                Key: FormatGraphNodeKey(entitiesEntityId, usersTargetId),
+                EntityID: entitiesEntityId,
+                EntityName: 'MJ: Entities',
+                RecordID: usersTargetId,
+                Label: 'MJ: Users',
+                Description: 'Users entity.',
+                CitationToken: FormatStructuralNodeCitationToken('MJ: Entities', usersTargetId, 'MJ: Users'),
+                BaseTable: 'User',
+                BaseView: 'vwUsers',
+            };
+            // Concept node smuggled into StructuralNodes must be strictly excluded!
+            const leakedConceptAsStruct: CanonStructuralNodeItem = {
+                Key: FormatGraphNodeKey(CONCEPT_ENTITY_ID, HIDDEN_CONCEPT_ID),
+                EntityID: CONCEPT_ENTITY_ID,
+                EntityName: 'MJ: Graph Concepts',
+                RecordID: HIDDEN_CONCEPT_ID,
+                Label: 'Withheld Concept Leak',
+                Description: 'Must never appear.',
+                CitationToken: FormatConceptCitationToken(HIDDEN_CONCEPT_ID, 'Withheld Concept Leak'),
+            };
+            const edges: CanonStructuralEdgeItem[] = [
+                {
+                    ID: 'e-ref-graphs', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'GraphID',
+                    Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassId },
+                    Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: graphsTargetId },
+                },
+                {
+                    ID: 'e-ref-users', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'LastChangedByUserID',
+                    Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassId },
+                    Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: usersTargetId },
+                },
+                // Edge pointing to a budget-dropped/withheld concept must NEVER appear!
+                {
+                    ID: 'e-unadmitted-concept', TypeName: 'ImplementedBy', IsDirected: true, Weight: 1, Description: 'HiddenLink',
+                    Source: { EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: HIDDEN_CONCEPT_ID },
+                    Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassId },
+                },
+            ];
 
             const full = AssembleCanonContextPrompt({
-                Concepts: [],
-                Notes: [],
-                Examples: [],
-                EvidenceChunks: [],
-                OpenContradictions: [],
-                StructuralSubgraphMarkdown: structuralMd,
+                Concepts: [], Notes: [], Examples: [], EvidenceChunks: [], OpenContradictions: [],
+                StructuralNodes: [nodeDecisionClass, nodeGraphs, nodeUsers, leakedConceptAsStruct],
+                StructuralEdges: edges,
                 Budget: ResolveCanonContextBudget(),
                 IncludeSynonymsInPrompt: false,
                 DuplicateConceptsCollapsed: 0,
             });
             expect(full.PromptText).toContain('<canon_context>');
             expect(full.PromptText).toContain('## Graph Structure & Relationships');
-            expect(full.PromptText).toContain('MJ: Graph Decision Classes');
+            expect(full.PromptText).toContain(`[[MJ: Entities|${decisionClassId}|MJ: Graph Decision Classes]]`);
+            expect(full.PromptText).toContain('BaseTable: GraphDecisionClass');
             expect(full.PromptText).toContain('LastChangedByUserID');
-            expect(full.PromptText.endsWith('</canon_context>')).toBe(true);
+            expect(full.PromptText).not.toContain('Withheld Concept Leak');
+            expect(full.PromptText).not.toContain('HiddenLink');
+            expect(full.StructuralNodes).toHaveLength(3);
+            expect(full.StructuralEdges).toHaveLength(2);
+            expect(full.BudgetStats.TotalItems).toBe(5);
+            expect(full.BudgetStats.DroppedStructuralItems).toBe(0);
 
-            // Tight char budget trims by whole lines without breaking XML tags
-            const tight = AssembleCanonContextPrompt({
-                Concepts: [],
-                Notes: [],
-                Examples: [],
-                EvidenceChunks: [],
-                OpenContradictions: [],
-                StructuralSubgraphMarkdown: structuralMd,
+            // MaxTotalItems drops whole structural nodes/edges and records ItemsDroppedForBudget
+            const itemCapped = AssembleCanonContextPrompt({
+                Concepts: [], Notes: [], Examples: [], EvidenceChunks: [], OpenContradictions: [],
+                StructuralNodes: [nodeDecisionClass, nodeGraphs, nodeUsers],
+                StructuralEdges: edges.slice(0, 2),
+                Budget: ResolveCanonContextBudget({ MaxTotalItems: 2 }),
+                IncludeSynonymsInPrompt: false,
+                DuplicateConceptsCollapsed: 0,
+            });
+            expect(itemCapped.StructuralNodes.map((n) => n.RecordID)).toEqual([decisionClassId, graphsTargetId]);
+            expect(itemCapped.StructuralEdges).toHaveLength(0);
+            expect(itemCapped.BudgetStats.TotalItems).toBe(2);
+            expect(itemCapped.BudgetStats.DroppedStructuralItems).toBe(3);
+            expect(itemCapped.BudgetStats.ItemsDroppedForBudget).toBe(3);
+            expect(itemCapped.BudgetStats.CapsHit).toContain('maxTotalItems');
+
+            // Tight MaxTotalChars drops whole structural items without splitting citation tokens or XML tags
+            const charCapped = AssembleCanonContextPrompt({
+                Concepts: [], Notes: [], Examples: [], EvidenceChunks: [], OpenContradictions: [],
+                StructuralNodes: [nodeDecisionClass, nodeGraphs, nodeUsers],
+                StructuralEdges: edges.slice(0, 2),
                 Budget: ResolveCanonContextBudget({ MaxTotalChars: full.PromptText.length - 40 }),
                 IncludeSynonymsInPrompt: false,
                 DuplicateConceptsCollapsed: 0,
             });
-            expect(tight.PromptText.length).toBeLessThanOrEqual(full.PromptText.length - 40);
-            expect(tight.PromptText.endsWith('</canon_context>')).toBe(true);
-            expect(tight.BudgetStats.CharsLimitHit).toBe(true);
-            expect(tight.BudgetStats.CapsHit).toContain('maxTotalChars');
+            expect(charCapped.PromptText.length).toBeLessThanOrEqual(full.PromptText.length - 40);
+            expect(charCapped.PromptText.endsWith('</canon_context>')).toBe(true);
+            expect(charCapped.BudgetStats.CharsLimitHit).toBe(true);
+            expect(charCapped.BudgetStats.ItemsDroppedForBudget).toBeGreaterThan(0);
+            expect(charCapped.BudgetStats.DroppedStructuralItems).toBeGreaterThan(0);
+            expect(charCapped.BudgetStats.CapsHit).toContain('maxTotalChars');
+        });
+
+        it('Finding 542 (Fix 1–4): excludes hidden/redacted structural nodes and budget-dropped concepts from prompt & Injected rows, and records Injected + Cited telemetry for admitted structural nodes', async () => {
+            const entitiesEntityId = '99999999-1111-4000-8000-000000000001';
+            const visibleStructId = '99999999-1111-4000-8000-000000000002';
+            const hiddenStructId = '99999999-1111-4000-8000-000000000003';
+            const redactedStructId = '99999999-1111-4000-8000-000000000004';
+            const savedItems: Array<Record<string, unknown>> = [];
+            const restricted = makeUser('55555555-1111-4555-8555-555555555555', 'Restricted Reader');
+
+            const conceptEntity = {
+                ID: CONCEPT_ENTITY_ID, Name: 'MJ: Graph Concepts',
+                Fields: [{ Name: 'Name' }, { Name: 'Description' }, { Name: 'Specification' }, { Name: 'Synonyms' }, { Name: 'AuthorityTier' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const entitiesEntity = {
+                ID: entitiesEntityId, Name: 'MJ: Entities',
+                Fields: [{ Name: 'Name' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const visibleTargetEntity = {
+                ID: visibleStructId, Name: 'MJ: Graph Decision Classes',
+                BaseTable: 'GraphDecisionClass', BaseView: 'vwGraphDecisionClasses',
+                GetUserPermisions: () => ({ CanRead: true }),
+            };
+            const ctxItemsEntity = { ID: '44444444-1111-4444-8444-444444444444', Name: 'MJ: AI Agent Context Items', Fields: [] };
+            let nextSeq = 1;
+            const provider = {
+                Entities: [conceptEntity, entitiesEntity, visibleTargetEntity, ctxItemsEntity],
+                Applications: [],
+                AuditLogTypes: [],
+                EntityByID: (id: string) => [conceptEntity, entitiesEntity, visibleTargetEntity, ctxItemsEntity].find((e) => e.ID === id),
+                EntityByName: (name: string) => {
+                    const l = name.toLowerCase();
+                    if (l === 'mj: graph concepts') return conceptEntity;
+                    if (l === 'mj: entities') return entitiesEntity;
+                    if (l === 'mj: ai agent context items') return ctxItemsEntity;
+                    return undefined;
+                },
+                GetEntityObject: async () => {
+                    const row: Record<string, unknown> = {
+                        ID: `00000000-1111-4000-8000-${String(nextSeq++).padStart(12, '0')}`,
+                        NewRecord: () => {},
+                        Save: async () => { savedItems.push({ ...row }); return true; },
+                    };
+                    return row as unknown as MJAIAgentContextItemEntity;
+                },
+            } as unknown as IMetadataProvider;
+
+            const graph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            const keptConcept = { ID: ARR_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Kept Concept', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: 'Person', AuthorityTierID: 'tier-hi' } as unknown as MJGraphConceptEntity;
+            const droppedConcept = { ID: PROV_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Dropped Concept', ConceptType: 'Metric', Status: 'Approved', ApprovalMode: null, AuthorityTierID: null } as unknown as MJGraphConceptEntity;
+            const hiddenConcept = { ID: HIDDEN_CONCEPT_ID, GraphID: GRAPH_ID, Name: 'Secret Withheld Concept', ConceptType: 'Policy', Status: 'Approved', ApprovalMode: null } as unknown as MJGraphConceptEntity;
+            const cMap = new UUIDMap<MJGraphConceptEntity>();
+            cMap.Set(ARR_CONCEPT_ID, keptConcept);
+            cMap.Set(PROV_CONCEPT_ID, droppedConcept);
+            cMap.Set(HIDDEN_CONCEPT_ID, hiddenConcept);
+
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([graph]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(cMap);
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([{ ID: 'tier-hi', Name: 'Board', Rank: 90 } as never]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockResolvedValue({
+                Nodes: [
+                    { Key: FormatGraphNodeKey(CONCEPT_ENTITY_ID, ARR_CONCEPT_ID), EntityID: CONCEPT_ENTITY_ID, EntityName: 'MJ: Graph Concepts', RecordID: ARR_CONCEPT_ID, Label: 'Kept Concept', Icon: null, Description: null, IsRedacted: false },
+                    { Key: FormatGraphNodeKey(CONCEPT_ENTITY_ID, PROV_CONCEPT_ID), EntityID: CONCEPT_ENTITY_ID, EntityName: 'MJ: Graph Concepts', RecordID: PROV_CONCEPT_ID, Label: 'Dropped Concept', Icon: null, Description: null, IsRedacted: false },
+                    { Key: FormatGraphNodeKey(CONCEPT_ENTITY_ID, HIDDEN_CONCEPT_ID), EntityID: CONCEPT_ENTITY_ID, EntityName: 'MJ: Graph Concepts', RecordID: HIDDEN_CONCEPT_ID, Label: 'Secret Withheld Concept', Icon: null, Description: null, IsRedacted: false },
+                    { Key: FormatGraphNodeKey(entitiesEntityId, visibleStructId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: visibleStructId, Label: 'MJ: Graph Decision Classes', Icon: null, Description: 'Decision classes', IsRedacted: false, PathWeight: 0.9 },
+                    { Key: FormatGraphNodeKey(entitiesEntityId, hiddenStructId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: hiddenStructId, Label: 'Hidden Entity Node', Icon: null, Description: 'Secret table', IsRedacted: false },
+                    { Key: FormatGraphNodeKey(entitiesEntityId, redactedStructId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: redactedStructId, Label: 'Redacted Entity Node', Icon: null, Description: null, IsRedacted: false },
+                ],
+                Edges: [
+                    { ID: 'e-ok', GraphName: 'MJ Canon', TypeName: 'ImplementedBy', IsDirected: true, Weight: 1, Description: 'Kept link', Attributes: null, Origin: 'Declared', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: ARR_CONCEPT_ID }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: visibleStructId } },
+                    { ID: 'e-hidden', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'HiddenEdge', Attributes: null, Origin: 'Derived', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: visibleStructId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: hiddenStructId } },
+                    { ID: 'e-redacted', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'RedactedEdge', Attributes: null, Origin: 'Derived', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: visibleStructId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: redactedStructId } },
+                    { ID: 'e-dropped-c', GraphName: 'MJ Canon', TypeName: 'ImplementedBy', IsDirected: true, Weight: 1, Description: 'DroppedConceptEdge', Attributes: null, Origin: 'Declared', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: PROV_CONCEPT_ID }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: visibleStructId } },
+                    { ID: 'e-withheld-c', GraphName: 'MJ Canon', TypeName: 'ImplementedBy', IsDirected: true, Weight: 1, Description: 'WithheldConceptEdge', Attributes: null, Origin: 'Declared', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: HIDDEN_CONCEPT_ID }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: visibleStructId } },
+                ],
+            });
+            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockImplementation(async (refs) => {
+                const map = new Map<string, GraphNodeView>();
+                for (const r of refs) {
+                    if (r.RecordID === ARR_CONCEPT_ID) {
+                        const k = FormatGraphNodeKey(CONCEPT_ENTITY_ID, ARR_CONCEPT_ID);
+                        map.set(k, { Key: k, EntityID: CONCEPT_ENTITY_ID, EntityName: 'MJ: Graph Concepts', RecordID: ARR_CONCEPT_ID, Label: 'Kept Concept', Icon: null, Description: null, IsRedacted: false });
+                    } else if (r.RecordID === PROV_CONCEPT_ID) {
+                        const k = FormatGraphNodeKey(CONCEPT_ENTITY_ID, PROV_CONCEPT_ID);
+                        map.set(k, { Key: k, EntityID: CONCEPT_ENTITY_ID, EntityName: 'MJ: Graph Concepts', RecordID: PROV_CONCEPT_ID, Label: 'Dropped Concept', Icon: null, Description: null, IsRedacted: false });
+                    } else if (r.RecordID === visibleStructId) {
+                        const k = FormatGraphNodeKey(entitiesEntityId, visibleStructId);
+                        map.set(k, { Key: k, EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: visibleStructId, Label: 'MJ: Graph Decision Classes', Icon: null, Description: 'Decision classes', IsRedacted: false, PathWeight: 0.9 });
+                    } else if (r.RecordID === redactedStructId) {
+                        const k = FormatGraphNodeKey(entitiesEntityId, redactedStructId);
+                        map.set(k, { Key: k, EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: redactedStructId, Label: 'Redacted Entity Node', Icon: null, Description: null, IsRedacted: true });
+                    }
+                    // hiddenStructId and HIDDEN_CONCEPT_ID intentionally omitted (filtered out by FilterNodesForUser!)
+                }
+                return map;
+            });
+
+            const resolver = new CanonContextResolver();
+            const res = await resolver.Resolve({
+                Seeds: [{ EntityName: 'MJ: Graph Concepts', EntityID: CONCEPT_ENTITY_ID, RecordID: ARR_CONCEPT_ID }],
+                AgentRunID: AGENT_RUN_ID,
+                Budget: { MaxConcepts: 1 },
+                EmitGapAlerts: false,
+                ContextUser: restricted,
+                Provider: provider,
+            });
+
+            // Kept concept + visible structural node + valid edge only
+            expect(res.Concepts.map((c) => c.ConceptID)).toEqual([ARR_CONCEPT_ID]);
+            expect(res.StructuralNodes?.map((n) => n.RecordID)).toEqual([visibleStructId]);
+            expect(res.StructuralEdges?.map((e) => e.ID)).toEqual(['e-ok']);
+            expect(res.PromptText).toContain(`[[MJ: Entities|${visibleStructId}|MJ: Graph Decision Classes]]`);
+            expect(res.PromptText).toContain('BaseTable: GraphDecisionClass');
+
+            // ZERO leakage of hidden node, redacted node, withheld concept, or budget-dropped concept
+            for (const forbidden of ['Hidden Entity Node', hiddenStructId, 'Redacted Entity Node', redactedStructId, 'Dropped Concept', 'DroppedConceptEdge', 'Secret Withheld Concept', 'WithheldConceptEdge', 'HiddenEdge', 'RedactedEdge']) {
+                expect(res.PromptText).not.toContain(forbidden);
+            }
+
+            // Injected telemetry row recorded for admitted structural node ONLY (never hidden or redacted)
+            const structInjected = savedItems.filter((r) => r.EventType === 'Injected' && r.ItemType === 'Other');
+            expect(structInjected).toHaveLength(1);
+            expect(structInjected[0].ItemEntityID).toBe(entitiesEntityId);
+            expect(structInjected[0].ItemRecordID).toBe(visibleStructId);
+            expect(structInjected[0].GraphConceptID).toBeUndefined();
+            const structDetails = JSON.parse(String(structInjected[0].Details)) as { VisibilityOutcome: string; OriginRoute: string };
+            expect(structDetails.VisibilityOutcome).toBe('Allowed');
+            expect(structDetails.OriginRoute).toBe('Subgraph');
+
+            // Cited telemetry recorded for cited structural node via ParseDocRecordLinks
+            const citeRes = await resolver.RecordCitedContextItems({
+                ResponseText: `See [[MJ: Entities|${visibleStructId}|MJ: Graph Decision Classes]] for metadata.`,
+                InjectedConcepts: res.Concepts,
+                InjectedStructuralNodes: res.StructuralNodes,
+                AgentRunID: AGENT_RUN_ID,
+                ContextUser: restricted,
+                Provider: provider,
+            });
+            expect(citeRes.CitedStructuralNodeKeys).toEqual([`MJ: Entities|${visibleStructId}`]);
+            const structCited = savedItems.find((r) => r.EventType === 'Cited' && r.ItemType === 'Other');
+            expect(structCited?.ItemEntityID).toBe(entitiesEntityId);
+            expect(structCited?.ItemRecordID).toBe(visibleStructId);
+        });
+
+        it('Finding 546 Readiness: question-only retrieval on EntityMetadataEdgeProvider graph resolves visible MJ: Entities with ZERO seeds and leaks ZERO hidden entities', async () => {
+            const entitiesEntityId = '88888888-0000-4000-8000-000000000001';
+            const decisionClassesId = '88888888-0000-4000-8000-000000000002';
+            const graphsTargetId = '88888888-0000-4000-8000-000000000003';
+            const secretEntityId = '88888888-0000-4000-8000-000000000004';
+            const reader = makeUser('55555555-2222-4555-8555-555555555555', 'Schema Reader');
+
+            const entitiesEntity = {
+                ID: entitiesEntityId, Name: 'MJ: Entities', BaseTable: 'Entity', BaseView: 'vwEntities',
+                Fields: [{ Name: 'Name' }, { Name: 'BaseTable' }, { Name: 'BaseView' }],
+                GetUserPermisions: () => ({ CanRead: true }), IsFieldReadableByUser: () => true,
+            };
+            const decisionClassesEntity = {
+                ID: decisionClassesId, Name: 'MJ: Graph Decision Classes',
+                BaseTable: 'GraphDecisionClass', BaseView: 'vwGraphDecisionClasses',
+                Description: 'Decision classes governed by a graph.',
+                GetUserPermisions: () => ({ CanRead: true }),
+            };
+            const graphsTargetEntity = {
+                ID: graphsTargetId, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs',
+                GetUserPermisions: () => ({ CanRead: true }),
+            };
+            const secretEntity = {
+                ID: secretEntityId, Name: 'MJ: Secret Deals', BaseTable: 'SecretDeal', BaseView: 'vwSecretDeals',
+                GetUserPermisions: () => ({ CanRead: false }),
+            };
+            const allEntities = [entitiesEntity, decisionClassesEntity, graphsTargetEntity, secretEntity];
+            const provider = {
+                Entities: allEntities,
+                Applications: [],
+                AuditLogTypes: [],
+                EntityByID: (id: string) => allEntities.find((e) => e.ID === id),
+                EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
+            } as unknown as IMetadataProvider;
+
+            const mjCanonGraph = { ID: GRAPH_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue();
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveReadableActiveGraphs').mockResolvedValue([mjCanonGraph]);
+            vi.spyOn(GraphEngine.Instance, 'CanUserUseGraph').mockResolvedValue(true);
+            vi.spyOn(GraphEngine.Instance, 'ConceptsByID', 'get').mockReturnValue(new UUIDMap<MJGraphConceptEntity>());
+            vi.spyOn(GraphEngine.Instance, 'AuthorityTiers', 'get').mockReturnValue([]);
+            vi.spyOn(GraphEngine.Instance, 'EdgeProviders', 'get').mockReturnValue([
+                { ID: 'ep-1', GraphID: GRAPH_ID, DriverClass: 'EntityMetadataEdgeProvider', IsActive: true } as never,
+            ]);
+            CanonGraphEngine.Instance.RegisterSemanticSearchProvider({ SearchConcepts: async () => ({ Ok: true, Hits: [] }) });
+
+            const capturedSeeds: Array<Array<{ EntityName: string; RecordID: string }>> = [];
+            vi.spyOn(GraphEngine.Instance, 'Subgraph').mockImplementation(async (_gid, seeds) => {
+                capturedSeeds.push(seeds.map((s) => ({ EntityName: s.EntityName, RecordID: s.RecordID })));
+                if (seeds.some((s) => s.RecordID === decisionClassesId)) {
+                    return {
+                        Nodes: [
+                            { Key: FormatGraphNodeKey(entitiesEntityId, decisionClassesId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: decisionClassesId, Label: 'MJ: Graph Decision Classes', Icon: null, Description: 'Decision classes governed by a graph.', IsRedacted: false },
+                            { Key: FormatGraphNodeKey(entitiesEntityId, graphsTargetId), EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: graphsTargetId, Label: 'MJ: Graphs', Icon: null, Description: 'Graphs table.', IsRedacted: false },
+                        ],
+                        Edges: [
+                            { ID: 'e-fk-graph', GraphName: 'MJ Canon', TypeName: 'References', IsDirected: true, Weight: 1, Description: 'GraphID', Attributes: null, Origin: 'Derived', Status: 'Approved', Confidence: 1, Source: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: decisionClassesId }, Target: { EntityName: 'MJ: Entities', EntityID: entitiesEntityId, RecordID: graphsTargetId } },
+                        ],
+                    };
+                }
+                return { Nodes: [], Edges: [] };
+            });
+            vi.spyOn(GraphEngine.Instance, 'FilterNodesForUser').mockImplementation(async (refs) => {
+                const map = new Map<string, GraphNodeView>();
+                for (const r of refs) {
+                    const ent = allEntities.find((e) => e.ID === r.RecordID);
+                    if (ent && ent.GetUserPermisions().CanRead) {
+                        const k = FormatGraphNodeKey(entitiesEntityId, ent.ID);
+                        map.set(k, { Key: k, EntityID: entitiesEntityId, EntityName: 'MJ: Entities', RecordID: ent.ID, Label: ent.Name, Icon: null, Description: null, IsRedacted: false });
+                    }
+                }
+                return map;
+            });
+
+            const resolver = new CanonContextResolver();
+            // (a) Visible entity named in question with ZERO Seeds -> expands structural subgraph, does NOT falsely match MJ: Entities from "entities"
+            const visibleRes = await resolver.Resolve({
+                Question: "What is the base table name for the 'MJ: Graph Decision Classes' entity and what are its foreign key target entities?",
+                GraphNames: ['MJ Canon'],
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(capturedSeeds).toHaveLength(1);
+            expect(capturedSeeds[0]).toEqual([{ EntityName: 'MJ: Entities', RecordID: decisionClassesId }]);
+            expect(visibleRes.Concepts).toHaveLength(0); // Zero lexical fallback for concepts!
+            expect(visibleRes.StructuralNodes?.map((n) => n.RecordID)).toEqual([decisionClassesId, graphsTargetId]);
+            expect(visibleRes.PromptText).toContain('## Graph Structure & Relationships');
+            expect(visibleRes.PromptText).toContain(`[[MJ: Entities|${decisionClassesId}|MJ: Graph Decision Classes]]`);
+            expect(visibleRes.PromptText).toContain('BaseTable: GraphDecisionClass');
+            expect(visibleRes.PromptText).toContain('BaseView: vwGraphDecisionClasses');
+            expect(visibleRes.PromptText).toContain('GraphID');
+
+            // (b) Hidden entity named in question with ZERO Seeds -> ZERO seeds, ZERO structural nodes, ZERO leakage!
+            const hiddenRes = await resolver.Resolve({
+                Question: "What is the base table name for 'MJ: Secret Deals'?",
+                GraphNames: ['MJ Canon'],
+                EmitGapAlerts: false,
+                ContextUser: reader,
+                Provider: provider,
+            });
+            expect(capturedSeeds).toHaveLength(1); // Subgraph not called again because seedRefs was empty!
+            expect(hiddenRes.StructuralNodes).toHaveLength(0);
+            expect(hiddenRes.PromptText).not.toContain('Secret Deals');
+            expect(hiddenRes.PromptText).not.toContain('SecretDeal');
         });
     });
 });

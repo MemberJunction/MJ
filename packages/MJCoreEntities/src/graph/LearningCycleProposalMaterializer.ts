@@ -45,6 +45,7 @@ import {
     type CanonProposalSettlementMetadata,
     FindProposalForApprovalRequest,
     GRAPH_PROPOSAL_HUMAN_TASK_PROVIDER_SETTLEMENT_OPERATION,
+    LockAndReadAgentRequestStatusInTx,
     LockAndReadProposalStatusInTx,
     PROPOSAL_LEDGER_ENTITY,
     type ProposalJsonObject,
@@ -80,13 +81,6 @@ export interface ProposalSettlementResponseData {
 export interface SettleCanonProposalOptions {
     readonly ResponseData?: ProposalSettlementResponseData | null;
     readonly HumanOverruleReason?: string | null;
-    /**
-     * Internal flag set by {@link SettleProposalFromAgentRequest} when settlement is driven by
-     * `MJAIAgentRequestEntityServer.Save()`, which is already transitioning the linked approval
-     * request to a terminal status. Direct {@link SettleCanonProposal} callers leave this unset so
-     * any still-open linked approval request is closed atomically in the same transaction.
-     */
-    readonly SkipApprovalRequestClose?: boolean;
 }
 
 /** Outcome returned by {@link SettleCanonProposal} and {@link SettleProposalFromAgentRequest}. */
@@ -346,6 +340,12 @@ async function closeLinkedApprovalRequestInTx(
         return;
     }
     const adminUser = (await resolveSystemUser(provider)) ?? contextUser;
+    // Finding 543: acquire a row-locking read on the linked AIAgentRequest inside the settlement
+    // transaction BEFORE loading or closing it so concurrent responders cannot interleave.
+    const storedRequestStatus = await LockAndReadAgentRequestStatusInTx(requestID, adminUser, provider, 'settlement');
+    if (storedRequestStatus !== 'Requested') {
+        return;
+    }
     const request = await provider.GetEntityObject<MJAIAgentRequestEntity>(AGENT_REQUESTS_ENTITY, adminUser);
     if (!(await request.InnerLoad(CompositeKey.FromID(requestID)))) { // first-pk-ok: MJ: AI Agent Requests single PK ID
         return;
@@ -405,6 +405,23 @@ export async function SettleCanonProposal(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options?: SettleCanonProposalOptions,
+): Promise<ProposalSettlementResult> {
+    return settleCanonProposalInternal(proposal, decision, contextUser, provider, options, false);
+}
+
+/**
+ * Module-internal settlement entry point (Finding 543): `skipApprovalRequestClose` is NEVER exposed
+ * on public {@link SettleCanonProposalOptions} and is set to `true` ONLY by
+ * {@link SettleProposalFromAgentRequest} when `MJAIAgentRequestEntityServer.Save()` is already
+ * transitioning the linked approval request inside the same transaction.
+ */
+async function settleCanonProposalInternal(
+    proposal: MJAIAgentLearningCycleProposalEntity,
+    decision: ProposalSettlementDecision,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    options: SettleCanonProposalOptions | undefined,
+    skipApprovalRequestClose: boolean,
 ): Promise<ProposalSettlementResult> {
     // Findings 424 & 463: require a direct human client CRUD boundary OR a server-only verified
     // human-task provider authority frame scoped to this exact proposal's ApprovalRequestID.
@@ -473,7 +490,7 @@ export async function SettleCanonProposal(
                     decision === 'Rejected'
                         ? await settleRejected(proposal, contextUser, provider, options)
                         : await settleApprovedOrProvisional(proposal, decision, rawPayload, contextUser, provider, options);
-                if (!options?.SkipApprovalRequestClose) {
+                if (!skipApprovalRequestClose) {
                     await closeLinkedApprovalRequestInTx(proposal, decision, contextUser, provider, options);
                 }
                 return result;
@@ -1074,11 +1091,17 @@ export async function SettleProposalFromAgentRequest(
     }
 
     try {
-        return await SettleCanonProposal(proposal, decision, contextUser, provider, {
-            ResponseData: parsedData,
-            HumanOverruleReason: parsedData?.humanOverruleReason ?? request.Response ?? null,
-            SkipApprovalRequestClose: true,
-        });
+        return await settleCanonProposalInternal(
+            proposal,
+            decision,
+            contextUser,
+            provider,
+            {
+                ResponseData: parsedData,
+                HumanOverruleReason: parsedData?.humanOverruleReason ?? request.Response ?? null,
+            },
+            true,
+        );
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         LogError(`SettleProposalFromAgentRequest failed for request '${request.ID}' / proposal '${proposal.ID}': ${message}`);

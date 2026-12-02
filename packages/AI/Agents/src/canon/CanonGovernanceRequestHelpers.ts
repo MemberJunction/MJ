@@ -10,6 +10,7 @@
 
 import {
     LogError,
+    RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
     UserInfo,
@@ -21,6 +22,8 @@ import {
 import {
     CanUserApproveGraph,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
+    GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+    GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
     ParseConstraintDisputeSchema,
@@ -32,6 +35,35 @@ import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@member
 import { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION } from '../agent-request-human-task';
 
 export { AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION };
+
+/**
+ * Returns the trusted `userId` from an active {@link GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION}
+ * server scope frame for `'MJ: AI Agent Requests'`, or `null` outside that scope (Finding 541).
+ */
+export function GetActiveCanonGovernanceCreateUserId(): string | null {
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION],
+        'MJ: AI Agent Requests',
+    );
+    const uid = frame?.userId?.trim();
+    return uid && uid.length > 0 ? uid : null;
+}
+
+/**
+ * Returns the settling `userId` when closing a linked approval request inside direct
+ * `SettleCanonProposal` (`GRAPH_PROPOSAL_SETTLEMENT_OPERATION` scoped to `requestId`), or `null`
+ * otherwise (Findings 535 & 555).
+ */
+export function GetActiveDirectSettlementUserId(requestId: string | null | undefined): string | null {
+    if (!requestId) return null;
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_SETTLEMENT_OPERATION],
+        'MJ: AI Agent Requests',
+    );
+    const targetId = frame?.targetRecordId;
+    const uid = frame?.userId?.trim();
+    return targetId && uid && uid.length > 0 && UUIDsEqual(targetId, requestId) ? uid : null;
+}
 
 /** True only inside {@link GRAPH_PROPOSAL_WITHDRAW_OPERATION} scoped to `requestId` (Findings 450 & 460). */
 export function IsInCanonWithdrawScope(requestId: string | null | undefined): boolean {
@@ -71,6 +103,14 @@ export function ResolveMetadataProvider(
     provider: IEntityDataProvider | null | undefined,
 ): (IEntityDataProvider & IMetadataProvider) | undefined {
     return IsMetadataProvider(provider) ? provider : undefined;
+}
+
+export function ResolveTransactionProvider(
+    md: IMetadataProvider | undefined,
+): Parameters<typeof RunInEntityTransaction>[0] {
+    return md && 'SupportsEntityTransactions' in md && 'BeginEntityTransaction' in md
+        ? (md as Parameters<typeof RunInEntityTransaction>[0])
+        : undefined;
 }
 
 /** A human-task provider's answer mark bound to one `MJAIAgentRequestEntity` instance for its next `Save()`. */
