@@ -85,6 +85,7 @@ export class ProfilePredictionTargetAction extends BasePredictiveStudioAction {
   public static async Profile(unit: UnitDraft, features: readonly string[], deps: ProfileTargetDeps): Promise<ProfileOutcome> {
     const read = await deps.ReadDevelopmentRows(unit);
     if (read.Status !== 'read') return { Kind: 'refused', Reason: read.Reason, HoldoutRowsRead: 0 };
+    if (unit.TaskType.kind === 'continuous') return ProfilePredictionTargetAction.ContinuousProfile(read.Rows.length, read.HoldoutRowsExcluded);
     const counts = ProfilePredictionTargetAction.ClassCounts(read.Rows);
     const minority = Math.min(...Object.values(counts), read.Rows.length);
     const small = ProfileVerdict.SmallData(read.Rows.length, Object.keys(counts).length < 2 ? 0 : minority);
@@ -95,6 +96,22 @@ export class ProfilePredictionTargetAction extends BasePredictiveStudioAction {
     return {
       Kind: 'profiled',
       Result: { ...base, fields, leakSuspects: fields.filter((f) => f.leakSuspect).map((f) => f.name), glmVsDummy: answer.glmVsDummy, computeSeconds: answer.computeSeconds, verdict: ProfileVerdict.NoSignal(answer.glmVsDummy) },
+    };
+  }
+
+  /**
+   * The profile of a regression (continuous) unit (F-030): its labels are values, not classes, so only the resolved-row
+   * floor applies (the minority-class floor is met by every row) and the sidecar's `/profile`, a classification profile
+   * (log-loss of a logistic GLM against the class-prior dummy), is not called; no signal verdict is drawn.
+   */
+  public static ContinuousProfile(resolvedRows: number, holdoutRowsExcluded: number): ProfileOutcome {
+    const verdict = ProfileVerdict.SmallData(resolvedRows, resolvedRows);
+    return {
+      Kind: 'profiled',
+      Result: {
+        resolvedRows, minorityRows: resolvedRows, classCounts: {}, holdoutRowsRead: 0, holdoutRowsExcluded,
+        fields: [], leakSuspects: [], glmVsDummy: null, computeSeconds: 0, verdict,
+      },
     };
   }
 

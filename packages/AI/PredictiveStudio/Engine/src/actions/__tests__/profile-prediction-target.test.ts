@@ -212,3 +212,33 @@ describe('A4 attack 10 (the Engine half): the Action writes no row and records t
     expect(d.Calls).toHaveLength(0);
   });
 });
+
+describe('F-030: a regression (continuous) unit is not profiled as classes', () => {
+  /** `n` development rows with a distinct numeric label each (a continuous target). */
+  function continuousRows(n: number): AgentRowSet {
+    const read = rows(n, 0);
+    if (read.Status !== 'read') throw new Error('the fixture reads');
+    return { ...read, Rows: read.Rows.map((r, i) => ({ ...r, Label: String(100 + i * 1.5) })) };
+  }
+  async function continuousUnit(): Promise<UnitDraft> {
+    return { ...(await yearsUnit()), TaskType: { kind: 'continuous' } };
+  }
+
+  it('400 rows with 400 distinct values → no verdict and no class counts, no classification profile on the sidecar', async () => {
+    const d = deps(continuousRows(400), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await continuousUnit(), ['EventsAttended'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.verdict).toBeNull();
+    expect(out.Result.resolvedRows).toBe(400);
+    expect(out.Result.classCounts).toEqual({});
+    expect(d.Calls).toHaveLength(0);
+  });
+
+  it('fewer than 200 resolved rows → the small-data refusal on the row count alone', async () => {
+    const d = deps(continuousRows(150), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await continuousUnit(), ['EventsAttended'], d);
+    expect(out.Kind === 'profiled' ? out.Result.verdict : null).toEqual({ kind: 'small-data', resolvedRows: 150, minorityRows: 150, minResolved: 200, minMinority: 50 });
+    expect(d.Calls).toHaveLength(0);
+  });
+});
