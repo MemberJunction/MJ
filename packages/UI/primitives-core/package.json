@@ -1,0 +1,136 @@
+{
+  "name": "@memberjunction/ui-primitives-core",
+  "version": "6.3.0-edge.2",
+  "description": "MemberJunction UI Primitives shared framework-agnostic UI primitives core (surface & row), publishable design tokens/CSS, 4-surface tracer bindings (Angular, Web React, ComponentSpec, React Native), catalog generator, and gates G1-G7.",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles",
+    "/catalog",
+    "/schemas",
+    "README.md",
+    "NAMING.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "default": "./dist/core/index.js"
+    },
+    "./angular": {
+      "types": "./dist/angular/index.d.ts",
+      "default": "./dist/angular/index.js"
+    },
+    "./react": {
+      "types": "./dist/react/index.d.ts",
+      "default": "./dist/react/index.js"
+    },
+    "./component-spec": {
+      "types": "./dist/component-spec/index.d.ts",
+      "default": "./dist/component-spec/index.js"
+    },
+    "./react-native": {
+      "types": "./dist/react-native/index.d.ts",
+      "default": "./dist/react-native/index.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog/index.d.ts",
+      "default": "./dist/catalog/index.js"
+    },
+    "./tokens.css": "./styles/tokens.css",
+    "./primitives.css": "./styles/primitives.css",
+    "./styles/*": "./styles/*",
+    "./components.json": "./catalog/components.json",
+    "./tokens.json": "./catalog/tokens.json"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build:core": "tsc -p tsconfig.core.json",
+    "build:catalog": "tsc -p tsconfig.catalog.json",
+    "build:react": "tsc -p tsconfig.react.json",
+    "build:angular": "ngc -p tsconfig.angular.json",
+    "build": "pnpm run clean && pnpm run build:core && pnpm run build:catalog && pnpm run build:react && pnpm run build:angular",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:types": "tsc --noEmit -p tsconfig.core.json && tsc --noEmit -p tsconfig.catalog.json && tsc --noEmit -p tsconfig.react.json && ngc --noEmit -p tsconfig.angular.json",
+    "test:integration": "vitest run --project parity",
+    "test:e2e": "playwright test --config tests/playwright/playwright.config.ts",
+    "catalog:generate": "node dist/catalog/cli.js generate",
+    "gates:run": "node dist/catalog/cli.js gates"
+  },
+  "keywords": [
+    "MemberJunction",
+    "UI",
+    "Primitives",
+    "DesignSystem",
+    "MJ UI Primitives"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "ajv": "^8.18.0",
+    "css-tree": "^3.2.1",
+    "tslib": "^2.8.1"
+  },
+  "peerDependencies": {
+    "@angular/core": "21.2.22",
+    "react": "^19.1.0",
+    "react-aria": "^3.53.1",
+    "react-dom": "^19.1.0",
+    "react-native": "0.81.5"
+  },
+  "peerDependenciesMeta": {
+    "@angular/core": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-aria": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@analogjs/vite-plugin-angular": "^2.6.1",
+    "@angular/compiler": "21.2.22",
+    "@angular/compiler-cli": "21.2.22",
+    "@angular/core": "21.2.22",
+    "@angular/platform-browser": "21.2.22",
+    "@axe-core/playwright": "^4.10.2",
+    "@playwright/test": "^1.58.1",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/react-native": "^13.3.3",
+    "@types/node": "24.10.11",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
+    "@vitest/coverage-v8": "^4.0.18",
+    "esbuild": "^0.28.2",
+    "jsdom": "^26.1.0",
+    "react": "19.1.0",
+    "react-aria": "^3.53.1",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-test-renderer": "19.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

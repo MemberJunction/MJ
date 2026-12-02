@@ -231,7 +231,7 @@ describe('InstallApp dependency orchestration', () => {
 
         expect(result.Success).toBe(true);
         // Resolved during graph construction only, not again at install time.
-        expect(vi.mocked(ListGitHubTags)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(ListGitHubTags).mock.calls.filter(([url]) => url === 'https://github.com/test/app-common')).toHaveLength(1);
         const commonFetches = vi.mocked(FetchManifestFromGitHub).mock.calls
             .filter(([repoUrl]) => repoUrl === 'https://github.com/test/app-common')
             .map(([, version]) => version);
@@ -352,6 +352,8 @@ describe('HandleMigrations — platform-aware dialect directory', () => {
         vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined as never);
         vi.mocked(FindInstalledApp).mockResolvedValue(null);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockResolvedValue('id-hubspot');
         vi.mocked(FetchManifestFromGitHub).mockResolvedValue({ Success: true, ManifestJSON: fullAppJSON });
         vi.mocked(DownloadMigrations).mockResolvedValue({ Success: true, LocalPath: '/tmp/m', Files: ['V1__x.sql'] });
@@ -451,6 +453,8 @@ describe('InstallApp — compensation when migrations fail', () => {
         vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(FindInstalledApp).mockResolvedValue(null);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined as never);
         // No teardown scripts on disk — enough to prove the teardown path was entered
         // without needing real files.
@@ -615,6 +619,8 @@ describe('InstallApp — compensation teardown runs the downloaded scripts (#350
         });
         vi.mocked(FindInstalledApp).mockResolvedValue(null);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined as never);
         vi.mocked(FetchManifestFromGitHub).mockResolvedValue({ Success: true, ManifestJSON: manifestJson });
         // Only the teardown folder carries a script; the migration download stays empty.
@@ -751,6 +757,8 @@ describe('InstallApp — post-install summary (#4238: no CodeGen step for a sche
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -796,6 +804,8 @@ describe('InstallApp — reinstall over a prior install (B17: Error apps are rei
         vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined);
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -857,6 +867,8 @@ describe('InstallApp — npm-install failure disables the app AND its dynamicPac
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -905,6 +917,8 @@ describe('InstallApp — schema rollback tracks actual creation (B18)', () => {
         vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined);
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -1322,6 +1336,8 @@ describe('reserved-schema guard on the adopt-an-existing-schema path', () => {
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined); // nothing installed yet
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -1536,6 +1552,8 @@ describe('adopting a schema another installed app already owns', () => {
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
             return `id-${manifest.name}`;
@@ -1595,6 +1613,8 @@ describe('creating the app schema — core schema owner (#4756)', () => {
         vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(CheckSchemaSharedByOtherApps).mockResolvedValue({ Shared: false, CheckFailed: false });
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
             installSequence.push(manifest.name);
@@ -1720,6 +1740,8 @@ describe('InstallApp — public page slug owned by another app', () => {
         installSequence.length = 0;
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
         vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
     });
 
     it('fails with the conflict message before any database or config change', async () => {
@@ -1775,6 +1797,8 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
         vi.mocked(AddClientDynamicPackages).mockReturnValue({ Success: true });
         vi.mocked(AddEntityPackageMapping).mockReturnValue({ Success: true });
         vi.mocked(ReplaceAppDependenciesAtomically).mockResolvedValue(true);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
         vi.mocked(ValidateGitHubTag).mockResolvedValue({ Exists: true });
         vi.mocked(FindInstalledApp).mockResolvedValue(null);
         vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
@@ -1788,7 +1812,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
             installedRow('app-tasks', tasksAtInstalledVersion),
             installedRow('app-common', manifestJSON('app-common', {})),
         ]);
-        serveRefs({ [repoUrl('app-root')]: root, [repoUrl('app-tasks')]: tasksOnDefaultBranch });
+        serveRefs({ [`${repoUrl('app-root')}@1.0.0`]: root, [repoUrl('app-tasks')]: tasksOnDefaultBranch });
 
         const result = await InstallApp({ Source: repoUrl('app-root') }, ctx);
 
@@ -1821,7 +1845,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
             installedRow('app-common', manifestJSON('app-common', {})),
         ]);
         serveRefs({
-            [repoUrl('app-root')]: root,
+            [`${repoUrl('app-root')}@1.0.0`]: root,
             [repoUrl('app-tasks')]: tasksOnDefaultBranch,
             [`${repoUrl('app-tasks')}@1.0.0`]: tasksAtInstalledVersion,
         });
@@ -1839,7 +1863,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
             installedRow('app-tasks', record),
             installedRow('app-common', manifestJSON('app-common', {})),
         ]);
-        serveRefs({ [repoUrl('app-root')]: root, ...refs });
+        serveRefs({ [`${repoUrl('app-root')}@1.0.0`]: root, ...refs });
         return InstallApp({ Source: repoUrl('app-root') }, ctx);
     }
     const recordWith = (changes: Record<string, unknown>) => JSON.stringify({ ...JSON.parse(manifestJSON('app-tasks', {})), ...changes });
@@ -1900,7 +1924,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
             { ...installedRow('app-tasks', '{not json'), Subpath: 'apps/tasks' },
             installedRow('app-common', manifestJSON('app-common', {})),
         ]);
-        serveRefs({ [repoUrl('app-root')]: root, [`${repoUrl('app-tasks')}@1.0.0`]: tasksAtInstalledVersion });
+        serveRefs({ [`${repoUrl('app-root')}@1.0.0`]: root, [`${repoUrl('app-tasks')}@1.0.0`]: tasksAtInstalledVersion });
 
         await InstallApp({ Source: repoUrl('app-root') }, ctx);
 
@@ -1945,5 +1969,177 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
 
         expect(result.Success).toBe(true);
         expect(warnings.filter((w) => w.includes("installed app 'app-root'"))).toEqual([]);
+    });
+
+    describe('--dependencies-from-head', () => {
+        const extra = manifestJSON('app-extra', {});
+        /** app-tasks on its default branch: same version, one dependency more. */
+        const tasksWithExtra = manifestJSON('app-tasks', { ...needs('app-common', '^1.0.0'), ...needs('app-extra', '*') });
+
+        it('install: installs a dependency that only the default branch of an installed app declares', async () => {
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                installedRow('app-tasks', tasksAtInstalledVersion),
+                installedRow('app-common', manifestJSON('app-common', {})),
+            ]);
+            serveRefs({
+                [`${repoUrl('app-root')}@1.0.0`]: root, [repoUrl('app-tasks')]: tasksWithExtra,
+                [repoUrl('app-common')]: manifestJSON('app-common', {}), [`${repoUrl('app-extra')}@1.0.0`]: extra,
+            });
+
+            const result = await InstallApp({ Source: repoUrl('app-root'), DependenciesFromHead: 'all' }, ctx);
+
+            expect(result.ErrorMessage).toBeUndefined();
+            expect(installSequence).toEqual(['app-extra', 'app-root']);
+            expect(fetchedVersions(repoUrl('app-tasks'))).toEqual([undefined]);
+        });
+
+        it('upgrade: holds an installed app to its default branch', async () => {
+            const rootRow = installedRow('app-root', root, '0.9.0');
+            vi.mocked(FindInstalledApp).mockResolvedValue(rootRow);
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                rootRow, installedRow('app-tasks', tasksAtInstalledVersion), installedRow('app-common', manifestJSON('app-common', {})),
+            ]);
+            serveRefs({
+                [`${repoUrl('app-root')}@1.0.0`]: root, [repoUrl('app-tasks')]: tasksOnDefaultBranch,
+                [repoUrl('app-common')]: manifestJSON('app-common', {}),
+            });
+
+            const result = await UpgradeApp({ AppName: 'app-root', Version: '1.0.0', DependenciesFromHead: 'all' }, ctx);
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain("Dependency 'app-common' is installed (v1.0.0) but does not satisfy required range '>=1.5.0 <2.0.0'");
+        });
+
+        it('reads only the named apps from their default branches', async () => {
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                installedRow('app-tasks', tasksAtInstalledVersion),
+                installedRow('app-common', manifestJSON('app-common', {})),
+            ]);
+            // The default branch of app-tasks would refuse this install.
+            serveRefs({ [`${repoUrl('app-root')}@1.0.0`]: root, [repoUrl('app-tasks')]: tasksOnDefaultBranch, [repoUrl('app-common')]: manifestJSON('app-common', {}) });
+
+            const result = await InstallApp({ Source: repoUrl('app-root'), DependenciesFromHead: ['app-common'] }, ctx);
+
+            expect(result.ErrorMessage).toBeUndefined();
+            expect(fetchedVersions(repoUrl('app-common'))).toEqual([undefined]);
+            expect(fetchedVersions(repoUrl('app-tasks'))).toEqual([]);
+        });
+
+        it.each([
+            ['is not installed', 'app-typo', 'Active'],
+            ['is installed but did not finish installing', 'app-stuck', 'Error'],
+        ])('refuses a named app that %s, and changes nothing', async (_name, name, status) => {
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                installedRow('app-tasks', tasksAtInstalledVersion),
+                installedRow('app-common', manifestJSON('app-common', {})),
+                { ...installedRow('app-stuck', manifestJSON('app-stuck', {})), Status: status } as InstalledAppInfo,
+            ]);
+            serveRefs({ [`${repoUrl('app-root')}@1.0.0`]: root });
+
+            const result = await InstallApp({ Source: repoUrl('app-root'), DependenciesFromHead: ['app-tasks', name] }, ctx);
+
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain(`'${name}'`);
+            expect(result.ErrorMessage).not.toContain("'app-tasks'");
+            expect(installSequence).toEqual([]);
+        });
+
+        describe('an app without dependencies', () => {
+            const leaf = manifestJSON('app-leaf', {});
+            const leafRow = installedRow('app-leaf', leaf, '0.9.0');
+
+            beforeEach(() => {
+                vi.mocked(ListInstalledApps).mockResolvedValue([leafRow, installedRow('app-tasks', tasksAtInstalledVersion)]);
+                serveRefs({ [repoUrl('app-leaf')]: leaf, [`${repoUrl('app-leaf')}@1.0.0`]: leaf });
+            });
+
+            it('install: refuses a name that is not installed, and changes nothing', async () => {
+                const result = await InstallApp({ Source: repoUrl('app-leaf'), DependenciesFromHead: ['app-tasks', 'app-typo'] }, ctx);
+
+                expect(result.Success).toBe(false);
+                expect(result.ErrorMessage).toContain("'app-typo'");
+                expect(result.ErrorMessage).not.toContain("'app-tasks'");
+                expect(installSequence).toEqual([]);
+            });
+
+            it.each([
+                ['a name that is not installed', 'app-typo'],
+                ['its own name', 'app-leaf'],
+            ])('upgrade: refuses %s, and changes nothing', async (_name, name) => {
+                vi.mocked(FindInstalledApp).mockResolvedValue(leafRow);
+
+                const result = await UpgradeApp({ AppName: 'app-leaf', Version: '1.0.0', DependenciesFromHead: [name] }, ctx);
+
+                expect(result.Success).toBe(false);
+                expect(result.ErrorMessage).toContain(`'${name}'`);
+                expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalled();
+                expect(vi.mocked(AddAppPackages)).not.toHaveBeenCalled();
+            });
+
+            it.each([['all', 'all' as const], ['the name of an installed app', ['app-tasks']]])('installs with %s, and reads no default branch', async (_name, value) => {
+                const result = await InstallApp({ Source: repoUrl('app-leaf'), DependenciesFromHead: value }, ctx);
+
+                expect(result.ErrorMessage).toBeUndefined();
+                expect(installSequence).toEqual(['app-leaf']);
+                expect(fetchedVersions(repoUrl('app-tasks'))).toEqual([]);
+            });
+
+            it('does not list the installed apps without the flag', async () => {
+                const result = await InstallApp({ Source: repoUrl('app-leaf') }, ctx);
+
+                expect(result.ErrorMessage).toBeUndefined();
+                expect(vi.mocked(ListInstalledApps)).not.toHaveBeenCalled();
+            });
+        });
+
+        it('uses the record, with a warning, when the default branch declares a file: dependency that a GitHub app may not', async () => {
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                installedRow('app-tasks', tasksAtInstalledVersion),
+                installedRow('app-common', manifestJSON('app-common', {})),
+            ]);
+            serveRefs({
+                [`${repoUrl('app-root')}@1.0.0`]: root,
+                [repoUrl('app-tasks')]: manifestJSON('app-tasks', { 'app-local': { version: '^1.0.0', repository: 'file:apps/app-local' } }),
+            });
+
+            const result = await InstallApp({ Source: repoUrl('app-root'), DependenciesFromHead: ['app-tasks'] }, ctx);
+
+            expect(result.ErrorMessage).toBeUndefined();
+            expect(installSequence).toEqual(['app-root']);
+            expect(tasksWarnings()).toHaveLength(1);
+            expect(tasksWarnings()[0]).toContain('recorded dependencies are used');
+        });
+
+        it('says that the default branch is read, not the installed version, when the record is unreadable', async () => {
+            vi.mocked(ListInstalledApps).mockResolvedValue([
+                installedRow('app-tasks', '{not json'), installedRow('app-common', manifestJSON('app-common', {})),
+            ]);
+            serveRefs({
+                [`${repoUrl('app-root')}@1.0.0`]: root, [repoUrl('app-tasks')]: tasksAtInstalledVersion,
+                [repoUrl('app-common')]: manifestJSON('app-common', {}),
+            });
+
+            await InstallApp({ Source: repoUrl('app-root'), DependenciesFromHead: 'all' }, ctx);
+
+            expect(tasksWarnings()).toHaveLength(1);
+            expect(tasksWarnings()[0]).toContain('on its default branch');
+        });
+    });
+
+    it('includes app name and effective version in Step 3 MJ version compatibility error', async () => {
+        vi.mocked(ValidateGitHubTag).mockResolvedValue({ Exists: true });
+        vi.mocked(FetchManifestFromGitHub).mockResolvedValue({
+            Success: true,
+            ManifestJSON: JSON.stringify({
+                ...JSON.parse(manifestJSON('my-incompatible-app', {})),
+                version: '2.4.0',
+                mjVersionRange: '>=6.0.0 <7.0.0',
+            }),
+        });
+
+        const result = await InstallApp({ Source: 'https://github.com/test/my-incompatible-app', Version: '2.4.0' }, context);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain("'my-incompatible-app' (v2.4.0)");
     });
 });

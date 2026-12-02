@@ -15,7 +15,7 @@
  */
 import type { DependencyValue, InstalledAppMap } from './dependency-resolver.js';
 import type { ResolvedDependency } from '../types/open-app-types.js';
-import { CheckDependencyVersionCompatibility } from './version-checker.js';
+import { CheckDependencyVersionCompatibility, IsOnCompatibleMajorLine } from './version-checker.js';
 
 /**
  * Minimal manifest shape needed for graph construction. The full manifest carries
@@ -45,19 +45,22 @@ export type ManifestFetcher = (
     repoUrl: string,
     subpath?: string,
     version?: string,
-    appName?: string
+    appName?: string,
+    ref?: string
 ) => Promise<{ Success: boolean; Manifest?: FetchedManifest; ErrorMessage?: string }>;
 
 /**
- * Resolves the concrete version a not-yet-installed dependency should install at,
- * given its declared range. Returns `{ Version: undefined }` when the range puts
- * no constraint on the version (the default-branch manifest is used), or
- * `{ ErrorMessage }` when no published version satisfies the range.
+ * Resolves the concrete version (or explicit git ref) a not-yet-installed dependency should
+ * install at, given its declared range. Returns `{ Version: undefined }` when the range puts
+ * no constraint on the version (the default-branch manifest is used), `{ Ref }` when installing
+ * from an explicit branch/tag/SHA ref, or `{ ErrorMessage }` when resolution fails.
  */
 export type DependencyVersionResolver = (
     repoUrl: string,
-    versionRange: string
-) => Promise<{ Version?: string; ErrorMessage?: string }>;
+    versionRange: string,
+    subpath?: string,
+    appName?: string
+) => Promise<{ Version?: string; Ref?: string; ErrorMessage?: string }>;
 
 /**
  * The app being installed, used as the root of the dependency graph.
@@ -101,6 +104,8 @@ interface GraphNode {
     RequiredBy: string;
     /** Concrete version resolved for an uninstalled node; undefined = no constraint (default branch) */
     ResolvedVersion?: string;
+    /** Explicit git ref (branch, tag, or commit SHA) resolved for an uninstalled node */
+    ResolvedRef?: string;
     /** Version later edges are checked against: the resolved version, else the fetched manifest's version */
     EffectiveVersion?: string;
     /** In-repo subpath for a dependency that lives in a multi-app repo (undefined = repo root) */
@@ -178,6 +183,7 @@ export async function ResolveDependencyGraph(
                 AlreadyInstalled: node.AlreadyInstalled,
                 InstalledVersion: node.InstalledVersion,
                 ResolvedVersion: node.ResolvedVersion,
+                ResolvedRef: node.ResolvedRef,
             };
         });
 
@@ -257,7 +263,7 @@ async function ProcessEdge(
         // A repeat edge to an uninstalled node: the version chosen for the first
         // parent must also satisfy this parent's range.
         if (!existing.AlreadyInstalled) {
-            CheckRepeatEdge(existing, edge.parent, versionRange, errors);
+            CheckRepeatEdge(existing, edge.parent, versionRange, errors, warnings);
         }
         return;
     }
@@ -276,8 +282,10 @@ async function ProcessEdge(
     graph.set(depName, node);
 
     // The installed version's own record. A repository cannot answer this reliably: its default
-    // branch moves ahead of the release, and the installed version may have no tag (#6877).
-    if (installed?.Dependencies) {
+    // branch moves ahead of the release, and the installed version may have no tag (#6877). Only
+    // a developer who runs the app from its default branch wants that branch instead.
+    const fromHead = installed?.FromHead === true && resolvedRepo !== '';
+    if (installed?.Dependencies && !fromHead) {
         SetNodeDependencies(node, installed.Dependencies, queue);
         return;
     }
@@ -289,10 +297,10 @@ async function ProcessEdge(
         return;
     }
 
-    // Resolve an uninstalled dependency's version before fetching, so its own
-    // dependencies come from the manifest of the version that will be installed.
+    // Resolve an uninstalled dependency's version (or git ref) before fetching, so its own
+    // dependencies come from the manifest of the version/ref that will be installed.
     if (!node.AlreadyInstalled && resolveVersion) {
-        const resolved = await resolveVersion(resolvedRepo, versionRange);
+        const resolved = await resolveVersion(resolvedRepo, versionRange, node.Subpath, depName);
         if (resolved.ErrorMessage) {
             errors.push(
                 `Cannot resolve dependency '${depName}' ('${edge.parent}' requires '${versionRange}'): ${resolved.ErrorMessage}`
@@ -300,17 +308,23 @@ async function ProcessEdge(
             return;
         }
         node.ResolvedVersion = resolved.Version;
+        node.ResolvedRef = resolved.Ref;
     }
 
-    const fetched = await fetchManifest(
-        resolvedRepo,
-        node.Subpath,
-        node.ResolvedVersion ?? node.InstalledVersion,
-        installed ? depName : undefined
-    );
+    const fetchVersion = fromHead || node.ResolvedRef ? undefined : node.ResolvedVersion ?? node.InstalledVersion;
+    const fetchAppName = installed ? depName : undefined;
+    const fetched = node.ResolvedRef
+        ? await fetchManifest(resolvedRepo, node.Subpath, fetchVersion, fetchAppName, node.ResolvedRef)
+        : await fetchManifest(resolvedRepo, node.Subpath, fetchVersion, fetchAppName);
     if (fetched.Success && fetched.Manifest) {
         node.EffectiveVersion = node.ResolvedVersion ?? fetched.Manifest.version;
         SetNodeDependencies(node, fetched.Manifest.dependencies ?? {}, queue);
+    } else if (fromHead && installed?.Dependencies) {
+        warnings.push(
+            `The default branch of installed app '${depName}' (v${node.InstalledVersion}) could not be read from ` +
+            `${resolvedRepo} (${fetched.ErrorMessage ?? 'unknown error'}): its recorded dependencies are used`
+        );
+        SetNodeDependencies(node, installed.Dependencies, queue);
     } else if (node.AlreadyInstalled) {
         // A leaf: the app is already in place, so this does not stop the operation.
         warnings.push(
@@ -345,12 +359,19 @@ function IsUnconstrainedRange(range: string): boolean {
  * The root node and nodes with no known version (no repository, or a failed
  * fetch already reported) are skipped.
  */
-function CheckRepeatEdge(node: GraphNode, parent: string, versionRange: string, errors: string[]): void {
+function CheckRepeatEdge(node: GraphNode, parent: string, versionRange: string, errors: string[], warnings: string[]): void {
     if (!node.RequiredBy || !node.EffectiveVersion || IsUnconstrainedRange(versionRange)) {
         return;
     }
     const compat = CheckDependencyVersionCompatibility(node.EffectiveVersion, versionRange);
     if (!compat.Compatible) {
+        if (node.ResolvedRef && IsOnCompatibleMajorLine(node.EffectiveVersion, versionRange)) {
+            warnings.push(
+                `Dependency '${node.AppName}' resolved from ref '${node.ResolvedRef}' (v${node.EffectiveVersion}) ` +
+                `does not strictly satisfy '${parent}' range '${versionRange}', but matches the major release line — continuing`
+            );
+            return;
+        }
         errors.push(
             `Conflicting version requirements for dependency '${node.AppName}': ` +
             `'${node.RequiredBy}' requires '${node.RequiredVersionRange || '*'}' (resolved to v${node.EffectiveVersion}) ` +

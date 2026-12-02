@@ -2,7 +2,7 @@ import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -20,6 +20,7 @@ import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
+import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -1192,11 +1193,43 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     public async GetRecordChanges(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): Promise<RecordChange[]> {
         try {
-            const safeEntityName = entityName.replace(/'/g, "''");
-            const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
+            const safeEntityName = EscapeSQLString(entityName);
+            const safeRecordID = EscapeSQLString(compositeKey.ToConcatenatedString());
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
-            return this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            if (!rows || rows.length === 0) {
+                return rows;
+            }
+            const hooks = GetDataHooks<PostRunViewHook>('PostRunView');
+            if (hooks.length === 0) {
+                return rows;
+            }
+            const effectiveUser = contextUser ?? this.CurrentUser;
+            const hookParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `Entity='${safeEntityName}' AND RecordID='${safeRecordID}'`,
+                ResultType: 'simple' as const,
+            };
+            let hookResult: RunViewResult<RecordChange> = {
+                Success: true,
+                Results: rows,
+                RowCount: rows.length,
+                TotalRowCount: rows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            for (const hook of hooks) {
+                hookResult = (await hook(hookParams, hookResult, effectiveUser, this)) as RunViewResult<RecordChange>;
+                if (!hookResult.Success) {
+                    LogError(
+                        `DatabaseProviderBase.GetRecordChanges: PostRunView hook failed for '${entityName}' (${compositeKey.ToConcatenatedString()}): ${hookResult.ErrorMessage || 'unknown error'}`,
+                    );
+                    return [];
+                }
+            }
+            return hookResult.Results ?? [];
         } catch (e) {
             LogError(e);
             throw e;
@@ -3325,9 +3358,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             fullRecordJSON = JSON.stringify(this.EscapeQuotesInProperties(dataForFullJSON, quoteToEscape));
         }
         const changesJSON = changes !== null ? JSON.stringify(changes) : '';
-        const changesDescription = (oldData && newData)
+        const baseChangesDescription = (oldData && newData)
             ? this.CreateUserDescriptionOfChanges(changes!)
             : (!oldData ? 'Record Created' : 'Record Deleted');
+        const impCtx = user?.ImpersonationContext;
+        const changesDescription = impCtx
+            ? `${baseChangesDescription} [Impersonated by ActorUserID=${impCtx.ActorUserID ?? 'unknown'}, APIKeyID=${impCtx.APIKeyID}, Mode=${impCtx.Mode}]`
+            : baseChangesDescription;
 
         const source: RecordChangeSource = restoreContext
             ? 'Restore'
