@@ -527,6 +527,26 @@ describe('Multi-Tenancy Security Edge Cases', () => {
       expect(status).not.toHaveBeenCalled();
     });
 
+    it('should point req.mjUser (read by the REST routes) at the stamped copy as well', () => {
+      const middleware = createTenantMiddleware(makeConfig());
+      const sharedUserRecord = { ID: 'u1' } as Record<string, unknown>;
+      const req = {
+        headers: { 'x-tenant-id': 'tenant-rest' },
+        userPayload: { userRecord: sharedUserRecord, email: 'test@test.com', sessionId: 's1' },
+        mjUser: sharedUserRecord,
+      } as unknown as Parameters<typeof middleware>[0];
+      const res = {} as Parameters<typeof middleware>[1];
+      const next = vi.fn();
+
+      middleware(req, res, next);
+
+      const record = req as unknown as { mjUser: UserInfo; userPayload: { userRecord: UserInfo } };
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(record.mjUser).toBe(record.userPayload.userRecord);
+      expect(record.mjUser.TenantContext?.TenantID).toBe('tenant-rest');
+      expect((sharedUserRecord as unknown as UserInfo).TenantContext).toBeUndefined();
+    });
+
     it('should reject a repeated header (array value) with 400 rather than guessing which value applies', () => {
       const middleware = createTenantMiddleware(makeConfig());
       const userRecord = { ID: 'u1' } as Record<string, unknown>;
