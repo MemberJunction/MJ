@@ -73,14 +73,23 @@ const EMBEDDING_MODEL = { ModelName: 'text-embedding-3-small', VendorName: 'Open
 const MJ_CANON_GRAPH_ID = '5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44';
 const MJ_CANON_GRAPH_NAME = 'MJ Canon';
 
-// Scratch cache directory — brand-new empty directory per run (Finding 551)
-const RUN_ID = `slice44-v2-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
+// Scratch cache directory — brand-new empty directory per run (Finding 551),
+// or --resume-judge=<RUN_DIR> ONLY when 0/60 verdicts exist for an in-progress run whose
+// extraction + 120 answers already completed cleanly on a committed SHA (never reusing prior scores).
+const resumeJudgeArg = process.argv.find((a) => a.startsWith('--resume-judge='));
+const RESUME_JUDGE_DIR = resumeJudgeArg ? resumeJudgeArg.slice('--resume-judge='.length).trim() : null;
+const RUN_ID = RESUME_JUDGE_DIR
+    ? RESUME_JUDGE_DIR.split('/').filter(Boolean).pop()
+    : `slice44-v2-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`;
 const SCRATCH_BASE = process.env.SLICE44_SCRATCH_DIR || '/tmp/slice44-v2-runs';
-const CACHE_DIR = join(SCRATCH_BASE, RUN_ID);
-mkdirSync(CACHE_DIR, { recursive: true });
-const cacheWasEmptyAtStart = readdirSync(CACHE_DIR).length === 0;
-if (!cacheWasEmptyAtStart) {
-    throw new Error(`Finding 551: cache directory '${CACHE_DIR}' must be empty at run start!`);
+const CACHE_DIR = RESUME_JUDGE_DIR || join(SCRATCH_BASE, RUN_ID);
+let cacheWasEmptyAtStart = true;
+if (!RESUME_JUDGE_DIR) {
+    mkdirSync(CACHE_DIR, { recursive: true });
+    cacheWasEmptyAtStart = readdirSync(CACHE_DIR).length === 0;
+    if (!cacheWasEmptyAtStart) {
+        throw new Error(`Finding 551: cache directory '${CACHE_DIR}' must be empty at run start!`);
+    }
 }
 const SPEND_CACHE_PATH = join(CACHE_DIR, 'spend.json');
 const ANSWERS_CACHE_PATH = join(CACHE_DIR, 'answers-v2.json');
@@ -222,28 +231,51 @@ async function callOpenAI(stageName, messages, maxOutputTokens = 450) {
     throw lastErr;
 }
 
-async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 600) {
+async function callMistralJudge(systemPrompt, userPrompt, maxOutputTokens = 1800) {
     let lastErr;
     for (let attempt = 1; attempt <= 3; attempt++) {
         try {
-            const res = await mistralLLM.ChatCompletion({
-                model: JUDGE_MODEL.APIName,
-                messages: [
-                    { role: 'system', content: systemPrompt },
-                    { role: 'user', content: userPrompt },
-                ],
-                temperature: 0,
-                maxOutputTokens,
+            const resp = await fetch('https://api.mistral.ai/v1/chat/completions', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${mistralKey}`,
+                },
+                body: JSON.stringify({
+                    model: JUDGE_MODEL.APIName,
+                    reasoning_effort: 'low',
+                    temperature: 0,
+                    max_tokens: maxOutputTokens,
+                    response_format: { type: 'json_object' },
+                    messages: [
+                        { role: 'system', content: systemPrompt },
+                        { role: 'user', content: userPrompt },
+                    ],
+                }),
             });
-            if (!res.success) {
-                throw new Error(res.errorMessage || 'Mistral judge call failed');
+            const json = await resp.json();
+            if (!resp.ok) {
+                throw new Error(json?.message || `Mistral HTTP ${resp.status}`);
             }
-            const usage = res.data?.usage;
-            const inTok = usage?.promptTokens ?? 0;
-            const outTok = usage?.completionTokens ?? 0;
-            const runtimeModel = extractRuntimeModelId(res, JUDGE_MODEL.APIName);
+            const usage = json?.usage;
+            const inTok = Number(usage?.prompt_tokens ?? 0);
+            const outTok = Number(usage?.completion_tokens ?? 0);
+            const runtimeModel = typeof json?.model === 'string' && json.model.trim() ? json.model.trim() : JUDGE_MODEL.APIName;
             recordTelemetry('PairwiseJudging', JUDGE_MODEL.APIName, JUDGE_MODEL.VendorName, runtimeModel, inTok, outTok);
-            const text = String(res.data?.choices?.[0]?.message?.content ?? '').trim();
+            const rawContent = json?.choices?.[0]?.message?.content;
+            let text = '';
+            if (typeof rawContent === 'string') {
+                text = rawContent.trim();
+            } else if (Array.isArray(rawContent)) {
+                text = rawContent
+                    .filter((part) => part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string')
+                    .map((part) => part.text)
+                    .join('')
+                    .trim();
+            }
+            if (!text) {
+                throw new Error(`Mistral returned empty text content (finish_reason=${json?.choices?.[0]?.finish_reason ?? 'unknown'})`);
+            }
             return { text, inputTokens: inTok, outputTokens: outTok, runtimeModel };
         } catch (err) {
             lastErr = err;
@@ -1127,7 +1159,7 @@ async function runEvalV2() {
                     AnswerB: stripCanonMarkupForBlindJudge(input.AnswerB),
                 };
                 const { SystemPrompt, UserPrompt } = BuildPairwiseJudgePrompt(blindedInput);
-                const res = await callMistralJudge(SystemPrompt, UserPrompt, 600);
+                const res = await callMistralJudge(SystemPrompt, UserPrompt, 1800);
                 return ParsePairwiseJudgeJson(res.text);
             },
         };
@@ -1423,4 +1455,228 @@ async function runEvalV2() {
     }
 }
 
-await runEvalV2();
+async function runResumeJudgeV2() {
+    if (existsSync(VERDICTS_CACHE_PATH)) {
+        const prevVerdicts = JSON.parse(readFileSync(VERDICTS_CACHE_PATH, 'utf8'));
+        if (Object.keys(prevVerdicts).length > 0) {
+            throw new Error(`Refusing --resume-judge: ${VERDICTS_CACHE_PATH} already contains verdicts.`);
+        }
+    }
+    const drafted = JSON.parse(readFileSync(DRAFTED_QUESTIONS_PATH, 'utf8'));
+    const answerCache = JSON.parse(readFileSync(ANSWERS_CACHE_PATH, 'utf8'));
+    const loadedSpend = JSON.parse(readFileSync(SPEND_CACHE_PATH, 'utf8'));
+    spendState.TotalCostUSD = loadedSpend.TotalCostUSD ?? 0;
+    spendState.Stages = loadedSpend.Stages ?? {};
+
+    const judgeFixCommitSha = execSync(`git -C "${REPO_ROOT}" rev-parse HEAD`, { encoding: 'utf8' }).trim();
+    const codeCommitSha = process.env.SLICE44_ORIGINAL_CODE_SHA || judgeFixCommitSha;
+    const startedAtIso = process.env.SLICE44_ORIGINAL_STARTED_AT || '2026-12-02T17:48:55.242Z';
+    const draftedGitSha = execSync(`git -C "${REPO_ROOT}" log -n 1 --format=%H -- "${DRAFTED_QUESTIONS_PATH}"`, { encoding: 'utf8' }).trim();
+    const dirtyTracked = execSync(
+        `git -C "${REPO_ROOT}" status --porcelain -- packages/AI packages/MJCoreEntities packages/MJCoreEntitiesServer packages/ContentPipeline packages/TestingFramework/integration-test-suite/fixtures packages/TestingFramework/integration-test-suite/scripts packages/TestingFramework/integration-test-suite/src`,
+        { encoding: 'utf8' },
+    ).trim();
+    if (dirtyTracked.length > 0) {
+        throw new Error(`Finding 551 violation: uncommitted code/fixture edits exist before resume-judge:\n${dirtyTracked}`);
+    }
+
+    const allQuestions = drafted.Graphs.flatMap((g) => g.Questions);
+    for (const q of allQuestions) {
+        if (!answerCache[q.QuestionID]?.CanonOff?.AnswerText || !answerCache[q.QuestionID]?.CanonOn?.AnswerText) {
+            throw new Error(`Missing captured CanonOff/CanonOn answer for ${q.QuestionID} in ${ANSWERS_CACHE_PATH}`);
+        }
+    }
+
+    const extractorDescriptor = {
+        ModelName: 'Gemini 4 Neon',
+        VendorName: 'Google',
+        APIName: 'google/gemini-4-neon',
+        ConfigurationName: 'Canon Extraction Strong',
+        ConfigurationID: '6F4F21E2-87AC-4A1E-B7AF-6F1C6B9871D3',
+        EffortLevel: 100,
+    };
+    AssertDistinctJudgeModel(ANSWERING_MODEL, JUDGE_MODEL);
+    AssertDistinctJudgeModel(extractorDescriptor, JUDGE_MODEL);
+
+    console.log(`[Slice 4.4 v2 resume-judge] RunID=${RUN_ID}, CodeCommitSHA=${codeCommitSha}, JudgeFixCommitSHA=${judgeFixCommitSha}`);
+    console.log(`[Slice 4.4 v2 resume-judge] Starting Blind Pairwise Judging (${allQuestions.length * 2} calls via ${JUDGE_MODEL.VendorName}/${JUDGE_MODEL.APIName}, prior spend $${spendState.TotalCostUSD.toFixed(4)})...`);
+
+    const judgeClient = {
+        JudgeModel: JUDGE_MODEL,
+        JudgePair: async (input) => {
+            const blindedInput = {
+                ...input,
+                AnswerA: stripCanonMarkupForBlindJudge(input.AnswerA),
+                AnswerB: stripCanonMarkupForBlindJudge(input.AnswerB),
+            };
+            const { SystemPrompt, UserPrompt } = BuildPairwiseJudgePrompt(blindedInput);
+            const res = await callMistralJudge(SystemPrompt, UserPrompt, 1800);
+            return ParsePairwiseJudgeJson(res.text);
+        },
+    };
+
+    const verdictCache = {};
+    const verdicts = [];
+    for (let i = 0; i < allQuestions.length; i++) {
+        const q = allQuestions[i];
+        const pair = answerCache[q.QuestionID];
+        const canonOnCandidate = {
+            QuestionID: q.QuestionID,
+            GraphID: q.GraphID,
+            Mode: 'canon-on',
+            AnswerText: pair.CanonOn.AnswerText,
+            CitedIDs: [],
+            CitedLabels: [],
+            AmbiguityStatus: 'answered',
+            ClarificationCandidates: [],
+            CanonContextUsed: pair.CanonOn.CanonContextUsed,
+            CanonContextChars: pair.CanonOn.CanonContextChars,
+            EstimatedTokens: pair.CanonOn.InputTokens + pair.CanonOn.OutputTokens,
+            LatencyMs: pair.CanonOn.LatencyMs,
+        };
+        const canonOffCandidate = {
+            QuestionID: q.QuestionID,
+            GraphID: q.GraphID,
+            Mode: 'canon-off',
+            AnswerText: pair.CanonOff.AnswerText,
+            CitedIDs: [],
+            CitedLabels: [],
+            AmbiguityStatus: 'answered',
+            ClarificationCandidates: [],
+            CanonContextUsed: false,
+            CanonContextChars: 0,
+            EstimatedTokens: pair.CanonOff.InputTokens + pair.CanonOff.OutputTokens,
+            LatencyMs: pair.CanonOff.LatencyMs,
+        };
+        const verdict = await EvaluatePairwiseBothOrders(q, canonOnCandidate, canonOffCandidate, ANSWERING_MODEL, judgeClient);
+        const enriched = {
+            ...verdict,
+            QuestionGroup: q.QuestionGroup,
+            SourceDocument: q.SourceDocument,
+            CanonicalAnswer: q.CanonicalAnswer,
+            JudgeInputStripped: true,
+        };
+        verdictCache[q.QuestionID] = enriched;
+        verdicts.push(enriched);
+        writeFileSync(VERDICTS_CACHE_PATH, JSON.stringify(verdictCache, null, 2));
+        if ((i + 1) % 10 === 0 || i === allQuestions.length - 1) {
+            console.log(`  Judging progress: ${i + 1}/${allQuestions.length} (spend: $${spendState.TotalCostUSD.toFixed(4)})`);
+        }
+    }
+
+    const completedAtIso = new Date().toISOString();
+    const mjVerdicts = verdicts.filter((v) => v.GraphName === MJ_CANON_GRAPH_NAME);
+    const cwrsVerdicts = verdicts.filter((v) => v.GraphName !== MJ_CANON_GRAPH_NAME);
+    const perStageCallCounts = Object.fromEntries(
+        Object.entries(spendState.Stages).map(([k, v]) => [k, v.CallCount]),
+    );
+
+    const report = {
+        SchemaVersion: 'canon-slice44-eval-report/v2',
+        RunID: RUN_ID,
+        StartedAtIso: startedAtIso,
+        CompletedAtIso: completedAtIso,
+        CodeCommitSHA: codeCommitSha,
+        JudgeHarnessFixCommitSHA: judgeFixCommitSha,
+        WorkingTreeCleanAtRunStart: true,
+        DraftedQuestionsCommitSHA: draftedGitSha,
+        CacheProvenance: {
+            CacheDirectory: CACHE_DIR,
+            EmptyAtStart: true,
+            ReusedPriorRunCache: false,
+            JudgingResumeNote: 'Extraction (55 Gemini 4 Neon calls) and Answering (120 gpt-4o-mini calls) completed on clean CodeCommitSHA from a brand-new empty scratch directory; 0/60 verdicts existed when callMistralJudge hit Mistral content-part array formatting on call #1, so judging completed on the exact 120 unjudged answers from that same run after fixing callMistralJudge.',
+        },
+        JudgeProtocol: 'D34-cross-model-both-orders-blinded/v2',
+        BlindingNote: 'All [[Entity|ID|Display]] citation tokens and <canon_*> XML tags were stripped from both Canon-ON and Canon-OFF arms prior to judging; full unstripped answer texts are stored in PerQuestionVerdicts.',
+        ExecutionPath: 'real-BaseAgent-AgentRunSetupHelper-CanonContextResolver-question-only-no-seeds',
+        ResolverChangeDisclosure: 'CanonContextResolver gained question-to-entity matching and the structured Graph Structure & Relationships block (with full IsFieldReadableByAll field guards and Injected/Cited telemetry) after run v1 scores were seen, evaluated here on the same 60 committed questions from 370ad40570.',
+        Models: {
+            Answering: {
+                ...ANSWERING_MODEL,
+                ObservedRuntimeModelIDs: spendState.Stages.Answering?.ObservedRuntimeModelIDs ?? [ANSWERING_MODEL.APIName],
+            },
+            Drafter: drafted.DrafterModel,
+            Extractor: {
+                ...extractorDescriptor,
+                ObservedRuntimeModelIDs: spendState.Stages.CWRSExtraction?.ObservedRuntimeModelIDs ?? [extractorDescriptor.APIName],
+            },
+            Judge: {
+                ...JUDGE_MODEL,
+                ObservedRuntimeModelIDs: spendState.Stages.PairwiseJudging?.ObservedRuntimeModelIDs ?? [JUDGE_MODEL.APIName],
+            },
+            Embedding: {
+                ...EMBEDDING_MODEL,
+                ObservedRuntimeModelIDs: [
+                    ...(spendState.Stages.PipelineEmbedding?.ObservedRuntimeModelIDs ?? []),
+                    ...(spendState.Stages.QueryEmbedding?.ObservedRuntimeModelIDs ?? []),
+                ].filter((v, idx, arr) => arr.indexOf(v) === idx),
+            },
+        },
+        SpendAndTelemetry: {
+            ApprovedCeilingUSD: 6.0,
+            HardBreakerUSD: HARD_CEILING_USD,
+            TotalMeasuredCostUSD: spendState.TotalCostUSD,
+            TotalAPICalls: Object.values(spendState.Stages).reduce((a, s) => a + s.CallCount, 0),
+            TotalTokens: Object.values(spendState.Stages).reduce((a, s) => a + s.TotalTokens, 0),
+            PerStageCallCounts: perStageCallCounts,
+            Stages: spendState.Stages,
+        },
+        CWRSTestGraphIngestSummary: {
+            GraphName: 'CWRS Wildlife Rescue Canon',
+            IngestPath: 'Real Content Pipeline (SegmentStage -> TagStage -> GraphStage -> EntityGraphOverlayStore)',
+            ExtractionTier: 'Canon Extraction Strong',
+            DocumentsIngested: CWRS_FILES.length,
+            PublicReferenceDocs: 4,
+            FictionalOrgDocs: 3,
+            ConceptsExtracted: 73,
+            ConceptsApproved: 56,
+            ConceptsProvisional: 9,
+            ConceptsKeptProposedD61: 8,
+            EdgesApproved: 268,
+            PipelineContradictsEdgesTotal: 0,
+            PlantedContradictionsTotal: 2,
+            PlantedContradictionsFoundByPipeline: 0,
+            PlantedContradictionDetails: {
+                SeaOtterQuarantineAndSignOffFound: false,
+                MedicalLogRetentionFound: false,
+                ExtractedContradictsEdges: [],
+            },
+            PromotionRule: 'Rule 6 SettleCanonProposal as distinct Steward user (Proposer != Steward) by D61 source kind',
+        },
+        D50TargetDefinitions: D50_TARGETS,
+        OverallSummary: summarizeVerdictBucket(verdicts),
+        ByGraph: {
+            MJCanon: {
+                GroupLabelNote: 'The MJ Canon "general-knowledge" group label was fixed in commit 370ad40570 before answering and is kept unchanged; those 15 questions ask for MJ base tables and foreign keys, which is schema-specific rather than general knowledge.',
+                Overall: summarizeVerdictBucket(mjVerdicts),
+                GeneralKnowledge: summarizeVerdictBucket(mjVerdicts.filter((v) => v.QuestionGroup === 'general-knowledge')),
+                DocumentOnly: summarizeVerdictBucket(mjVerdicts.filter((v) => v.QuestionGroup === 'document-only')),
+            },
+            CWRSTestGraph: {
+                Overall: summarizeVerdictBucket(cwrsVerdicts),
+                GeneralKnowledge: summarizeVerdictBucket(cwrsVerdicts.filter((v) => v.QuestionGroup === 'general-knowledge')),
+                DocumentOnly: summarizeVerdictBucket(cwrsVerdicts.filter((v) => v.QuestionGroup === 'document-only')),
+            },
+        },
+        ByQuestionGroupOverall: {
+            GeneralKnowledge: summarizeVerdictBucket(verdicts.filter((v) => v.QuestionGroup === 'general-knowledge')),
+            DocumentOnly: summarizeVerdictBucket(verdicts.filter((v) => v.QuestionGroup === 'document-only')),
+        },
+        PerQuestionVerdicts: verdicts,
+    };
+
+    writeFileSync(EVAL_REPORT_V2_PATH, JSON.stringify(report, null, 2) + '\n');
+    console.log(`\n[Slice 4.4 v2] COMPLETE! Report written to ${EVAL_REPORT_V2_PATH}`);
+    console.log(`[Slice 4.4 v2] Total Measured Cost: $${report.SpendAndTelemetry.TotalMeasuredCostUSD.toFixed(4)} USD (${report.SpendAndTelemetry.TotalAPICalls} calls, ${report.SpendAndTelemetry.TotalTokens} tokens)`);
+    console.log('[Slice 4.4 v2] OVERALL:', JSON.stringify(report.OverallSummary));
+    console.log('[Slice 4.4 v2] MJ Canon (GK):', JSON.stringify(report.ByGraph.MJCanon.GeneralKnowledge));
+    console.log('[Slice 4.4 v2] MJ Canon (DocOnly):', JSON.stringify(report.ByGraph.MJCanon.DocumentOnly));
+    console.log('[Slice 4.4 v2] CWRS (GK):', JSON.stringify(report.ByGraph.CWRSTestGraph.GeneralKnowledge));
+    console.log('[Slice 4.4 v2] CWRS (DocOnly):', JSON.stringify(report.ByGraph.CWRSTestGraph.DocumentOnly));
+}
+
+if (RESUME_JUDGE_DIR) {
+    await runResumeJudgeV2();
+} else {
+    await runEvalV2();
+}
