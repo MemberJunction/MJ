@@ -1,0 +1,542 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversations",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversations&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:36.980Z",
+      "checksum": "cea5216bcc3a399b28e345c550d6e08e6537f8f25d40ea670d3cdd7e7740a9eb"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversations",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversations&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:36.992Z",
+      "checksum": "bfbc4b4e18e6e4c9858b2507889752854f94505529f5c88727fece47c32f0d45"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversations",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C901"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.098Z",
+      "checksum": "6d5a47cd7ee3809e3ba0676504107a003851581f68626c2a5053b8231935b43d"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Details",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.126Z",
+      "checksum": "3502ea9ded0c0898484948745660b25f4b4aaf9a0506fa01cfffb4cef119dd40"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Details",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.143Z",
+      "checksum": "1b08299866e03d91f43dafad709a88e965123fed9b380a52b75fb001b93a1fc9"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Details",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C902"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.199Z",
+      "checksum": "3987d8f8df4b7ed4c969cf082bda68636fe812da3c5f9508c343969eb29697ec"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.225Z",
+      "checksum": "d3ebcaedc55ca4c2dca8dcf91b3d2b416c3d9705f225e2932cc3957262be9b55"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.243Z",
+      "checksum": "deaf81ff9b6afce25a03d8a1a69988f7f6641e408dc9c6f7d00dad601780b4f6"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Attachments",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C903"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.290Z",
+      "checksum": "ccec81abf67a604751fa18a40721f767f4f2171f8c65e1bee094fe631532dd2e"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.315Z",
+      "checksum": "b0a376c1709857d1211f0aad0cf1c6590b92eb1b8678d06837eef74fb924bd8a"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.329Z",
+      "checksum": "59d618414b39d8e6f86a181d008f1a5da033e4abefb3146eac85d299cd0729ef"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Artifacts",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C904"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.375Z",
+      "checksum": "361676bfd631d767fe542c2c50d07e378ff600a42e2b9b5dab16e3fe864da339"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.394Z",
+      "checksum": "e11373b3559300c1a9b02fcf333e6ed9baf4dae5427aeee5351940d47c30349b"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.405Z",
+      "checksum": "9c8ef6125f726ac1cd966665319497d9e3fa749f0aeb84a59ceceda4e63e4b79"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Detail Ratings",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C905"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.441Z",
+      "checksum": "ddf44f54e4feb16ac80c4529b8d81ecd42f5ac9acd386f76305e5297d9a6b043"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Artifacts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.461Z",
+      "checksum": "4d7794899697a2d078b984aaed048530ab013edf6c67f88dc8c0b24599734691"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Artifacts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.472Z",
+      "checksum": "3698cc9a8d7824a707af8dc59374f91d2d9ded4a651468fae1657da0b55c666b"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Artifacts",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C906"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.512Z",
+      "checksum": "76c797083ac7b74e16111dd16241af21a5cc0664034eae786e54220de6fa82f5"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Branches",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Branches&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.532Z",
+      "checksum": "6eb3a2344f5be7df77cc23e50f5027d7f610e55d92cfc1078ea0c47962065c1c"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Branches",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Branches&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.547Z",
+      "checksum": "57503d84999589dec8971515a1c35e67c05de1837943a4d48641625a9066d41a"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Branches",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C907"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.594Z",
+      "checksum": "da8f7bf502573c513684d64dc21abd9f0d0aa452ff2f26979c9fc93ebc66aef1"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Skills",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Skills&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.618Z",
+      "checksum": "aa86faee88d132cc7722bfe2a83838c71d4add72d837652f301b76b93755faea"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Skills",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Skills&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.632Z",
+      "checksum": "8fddbabf2ac5f79ee405691ed8c00cd75bfdf0f9d17a0421ddb3f1ba6d789baa"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Skills",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C908"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.683Z",
+      "checksum": "91cb64501d707a2a6c5ea1e352caebbd3d2182ac78ead718dc5b82fb72483906"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Comments",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Comments&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.707Z",
+      "checksum": "0a7257ac4b6f07611cc90dbe812d8417d2af2c5184af2fd36cdbf74fe4b4ab96"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Comments",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Comments&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.721Z",
+      "checksum": "80a82cfd9d473a4cd6733b70fad7c0418e83dd3521120f2a184a75a9c30b4ff8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Comments",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C909"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.763Z",
+      "checksum": "8b57f19e335d64afa231f2adf3714d2f3dbf284007df2aac08c219c0dc9df7ab"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.781Z",
+      "checksum": "495765541de3445aafda74aeceae3ec3d8c40dca7fd9122a9a44659b8086eed8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": false,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.791Z",
+      "checksum": "dc735c609b58bcf2aec50810f52b2b965458bf6579dfb73f531a0fa0d6bbb9b8"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions",
+      "RoleID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "D7B2F410-9E6A-4C83-B512-7A3E8F04C910"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:37.826Z",
+      "checksum": "90a444fc65aa9d74981b5664c0cac7f0176f87c48632011dfe5fbbe8e8cb9a1d"
+    }
+  }
+]

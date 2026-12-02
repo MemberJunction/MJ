@@ -80,6 +80,19 @@ export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave' | 'PostSave' | '
 
 const DATA_HOOKS_KEY = '__mj_dataHooks';
 const POST_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_postRunViewProtectedEntities';
+const SINGLE_RECORD_READ_CHECKERS_KEY = '__mj_entitySingleRecordReadCheckers';
+
+/**
+ * Callback registered by server packages (e.g. `@memberjunction/core-entities-server`) to
+ * authorize single-record reads (GraphQL single-record resolvers, `findBy`, etc.) for entities
+ * whose row-level authorization is enforced in TypeScript rather than SQL RLS.
+ */
+export type SingleRecordReadAuthorizationChecker = (
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityName: string,
+    record: Record<string, unknown>
+) => Promise<boolean>;
 
 /**
  * Memoized result of {@link GetGlobalObjectStore}. `undefined` means "not resolved yet";
@@ -232,5 +245,62 @@ export function ClearPostRunViewProtectedEntities(): void {
     const gos = globalStore();
     if (gos) {
         gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+    }
+}
+
+function getOrCreateSingleRecordReadCheckerMap(): Map<string, SingleRecordReadAuthorizationChecker> | null {
+    const gos = globalStore();
+    if (!gos) {
+        return null;
+    }
+    let map = gos[SINGLE_RECORD_READ_CHECKERS_KEY] as Map<string, SingleRecordReadAuthorizationChecker> | undefined;
+    if (!map) {
+        map = new Map<string, SingleRecordReadAuthorizationChecker>();
+        gos[SINGLE_RECORD_READ_CHECKERS_KEY] = map;
+    }
+    return map;
+}
+
+/**
+ * Registers a single-record read authorization checker for `entityName` (case-insensitive).
+ * Consumed by `ResolverBase` without coupling `@memberjunction/server` to server entity barrels.
+ */
+export function RegisterEntitySingleRecordReadChecker(
+    entityName: string,
+    checker: SingleRecordReadAuthorizationChecker
+): void {
+    const normalized = entityName.trim().toLowerCase();
+    if (!normalized) {
+        return;
+    }
+    const map = getOrCreateSingleRecordReadCheckerMap();
+    if (map) {
+        map.set(normalized, checker);
+    }
+}
+
+/**
+ * Returns the registered single-record read authorization checker for `entityName` (case-insensitive),
+ * or `null` when none is registered.
+ */
+export function GetEntitySingleRecordReadChecker(
+    entityName: string
+): SingleRecordReadAuthorizationChecker | null {
+    const normalized = entityName?.trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    const gos = globalStore();
+    const map = gos?.[SINGLE_RECORD_READ_CHECKERS_KEY] as Map<string, SingleRecordReadAuthorizationChecker> | undefined;
+    return map?.get(normalized) ?? null;
+}
+
+/**
+ * Clears all registered single-record read authorization checkers. For testing only.
+ */
+export function ClearEntitySingleRecordReadCheckers(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[SINGLE_RECORD_READ_CHECKERS_KEY] = new Map<string, SingleRecordReadAuthorizationChecker>();
     }
 }
