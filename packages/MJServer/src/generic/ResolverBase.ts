@@ -63,7 +63,12 @@ import {
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
-import { GetAPIKeyEngine } from '@memberjunction/api-keys';
+import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
+import {
+  GetImpersonationSession,
+  IMPERSONATION_FORBIDDEN_ENTITY_NAMES,
+  IsEntityForbiddenDuringImpersonation,
+} from '../auth/impersonationGuard.js';
 import sql from 'mssql';
 import { httpTransport, CloudEvent, emitterFor } from 'cloudevents';
 
@@ -95,9 +100,18 @@ import { Subscription } from 'rxjs';
  * `mj: diagnostic sender registrations` is refused a change to its guarded fields by a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
  *
- * `mj: graph edges` gates approval on the stored `Status`, on `Dirty` identity and content columns, and on the
- * stored review stamp in `Attributes` (`MJGraphEdgeEntityServer`), so it must hold even if a host stops
- * tracking the entity's changes.
+ * `mj: graph edges` and `mj: graph concepts` gate approval/deprecation on the stored `Status` and on `Dirty`
+ * governed columns (and `Attributes` review stamp on edges) in `MJGraphEdgeEntityServer` /
+ * `MJGraphConceptEntityServer`, so the baseline must always come from the stored row even if a host stops
+ * tracking changes.
+ *
+ * `mj: actions` gates code approval on `Dirty` (`Code`, `UserPrompt`, `Type`, `RuntimeActionConfiguration`)
+ * and stored `CodeApprovalStatus` in `MJActionEntityServer`, so the baseline must always come from the
+ * stored row rather than client-supplied prior values.
+ *
+ * `mj: ai agent notes` gates canonical authority and material-field approval invalidation on `Dirty`
+ * and stored `IsCanonical`/`Status`/material columns in `MJAIAgentNoteEntityServer` (Finding 60), so
+ * the baseline must always come from the stored row even when `TrackRecordChanges` is off.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -106,9 +120,12 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: conversations',
   'mj: ai agent sessions',
   'mj: ai agent runs',
+  'mj: ai agent notes',
   'mj: projects',
   'mj: diagnostic sender registrations',
   'mj: graph edges',
+  'mj: graph concepts',
+  'mj: actions',
   'mj: artifacts',
   'mj: artifact versions',
   'mj: artifact permissions',
@@ -118,6 +135,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: collection artifacts',
   'mj: artifact working states',
   'mj: artifact guest share links',
+  'mj: api keys',
 ]);
 
 interface ActiveEntitySessionListener {
@@ -352,10 +370,58 @@ export class ResolverBase {
       ArtifactID?: string | null;
       CollectionID?: string | null;
       ArtifactVersionID?: string | null;
+      ConversationID?: string | null;
+      AnchorType?: string | null;
+      UserID?: string | null;
     },
     contextUser?: UserInfo,
     provider?: IMetadataProvider
   ): Promise<boolean> {
+    const impersonationSession = GetImpersonationSession(contextUser);
+    if (impersonationSession) {
+      const entityMeta = (provider ?? contextUser?.OwningProvider)?.EntityByName?.(entityName);
+      if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
+        return false;
+      }
+      if (entityName === 'MJ: Conversations') {
+        if (
+          !dataObject.AnchorType &&
+          (!dataObject.UserID || !UUIDsEqual(dataObject.UserID, impersonationSession.targetUserId))
+        ) {
+          return false;
+        }
+      } else if (entityName === 'MJ: Conversation Details') {
+        const convId = typeof dataObject.ConversationID === 'string' ? dataObject.ConversationID.trim() : '';
+        if (!IsValidUUID(convId)) {
+          return false;
+        }
+        const aclProvider = provider ?? contextUser?.OwningProvider ?? Metadata.Provider;
+        const systemUser = UserCache.Instance.GetSystemUser();
+        if (!aclProvider || !systemUser) {
+          return false;
+        }
+        const rv = RunView.FromMetadataProvider(aclProvider);
+        const convRes = await rv.RunView<{ ID: string; UserID?: string | null; AnchorType?: string | null }>(
+          {
+            EntityName: 'MJ: Conversations',
+            ExtraFilter: `ID='${EscapeSQLString(convId)}'`,
+            Fields: ['ID', 'UserID', 'AnchorType'],
+            SkipTotalRowCount: true,
+            ResultType: 'simple',
+          },
+          systemUser
+        );
+        const parentConv = convRes.Success ? convRes.Results?.[0] : undefined;
+        if (
+          !parentConv ||
+          (!parentConv.AnchorType &&
+            (!parentConv.UserID || !UUIDsEqual(parentConv.UserID, impersonationSession.targetUserId)))
+        ) {
+          return false;
+        }
+      }
+    }
+
     if (
       entityName === 'MJ: Artifact Working States' ||
       entityName === 'MJ: Artifact Guest Share Links'
@@ -617,6 +683,24 @@ export class ResolverBase {
     }
     if (entityName === 'MJ: Artifact Working States') {
       return [];
+    }
+    if (GetImpersonationSession(contextUser)) {
+      const entityMeta = (provider ?? contextUser?.OwningProvider)?.EntityByName?.(entityName);
+      if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
+        return [];
+      }
+      if (entityName === 'MJ: Conversations' || entityName === 'MJ: Conversation Details') {
+        const permittedRows: typeof dataObjectArray = [];
+        for (let i = 0; i < dataObjectArray.length; i++) {
+          if (await this.canMapEntityRecordForUser(entityName, dataObjectArray[i], contextUser, provider)) {
+            permittedRows.push(dataObjectArray[i]);
+          }
+        }
+        if (permittedRows.length === 0) {
+          return [];
+        }
+        dataObjectArray = permittedRows;
+      }
     }
     const isGuestShareLinks = entityName === 'MJ: Artifact Guest Share Links';
     let isSystem = false;
@@ -1309,11 +1393,20 @@ export class ResolverBase {
       // for per-session synthesized identities. Fall back to the cache lookup when the payload
       // user has no roles attached (older/edge auth paths).
       const payloadUser = this.GetUserFromPayload(userPayload);
-      const userInfo = (payloadUser && payloadUser.UserRoles && payloadUser.UserRoles.length > 0)
+      const isImpersonatedRequest = GetImpersonationSession(userPayload) !== null;
+      const userInfo = isImpersonatedRequest
         ? payloadUser
-        : UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload.email.toLowerCase().trim());
+        : (payloadUser && payloadUser.UserRoles && payloadUser.UserRoles.length > 0)
+          ? payloadUser
+          : UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload.email.toLowerCase().trim());
       if (!userInfo) {
         throw new Error(`User ${userPayload.email} not found in metadata`);
+      }
+
+      if (isImpersonatedRequest && IsEntityForbiddenDuringImpersonation(entityInfo.Name, userInfo, entityInfo)) {
+        throw new AuthorizationError(
+          `Access to '${entityInfo.Name}' is prohibited during user impersonation sessions.`
+        );
       }
 
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
@@ -1345,68 +1438,14 @@ export class ResolverBase {
     if (!userPayload.apiKeyHash) {
       return;
     }
-
-    // Get system user for authorization call
-    // NOTE: We use system user here because Authorize() needs to run internal
-    // database queries (loading scope rules, logging decisions). The system user
-    // ensures these queries work regardless of what permissions the API key's
-    // user has. The API key's associated user (in userPayload.userRecord) is
-    // used later when the actual operation executes - their permissions are
-    // the ultimate ceiling that scopes can only narrow, never expand.
-    const systemUser = UserCache.Instance.GetSystemUser();
-    if (!systemUser) {
-      throw new Error('System user not found');
-    }
-
-    const apiKeyEngine = GetAPIKeyEngine();
-
-    // Check for full_access scope first (god power - bypasses all other checks).
-    // Use skipLogging to avoid polluting the usage log with expected denials —
-    // this is a fast-path optimization, not the real authorization decision.
-    const fullAccessResult = await apiKeyEngine.Authorize(
+    // One implementation for every transport: the REST routes run the same check.
+    await AssertAPIKeyScopeForRequest(
       userPayload.apiKeyHash,
-      'MJAPI',
-      'full_access',
-      '*',
-      systemUser,
-      { endpoint: '/graphql', method: 'POST' },
-      { skipLogging: true }
-    );
-
-    if (fullAccessResult.Allowed) {
-      // full_access granted - skip specific scope check
-      return;
-    }
-
-    // Check specific scope. The acting context stamped on the session user (set
-    // server-side in context.ts, never client-supplied) rides along so filtered
-    // rules with {{Acting*}} tokens can validate their required values — without
-    // it, a filtered rule fails closed even for a session carrying valid context.
-    const sessionUser = this.GetUserFromPayload(userPayload);
-    const result = await apiKeyEngine.Authorize(
-      userPayload.apiKeyHash,
-      'MJAPI',
       scopePath,
       resource,
-      systemUser,
-      {
-        endpoint: '/graphql',
-        method: 'POST'
-      },
-      {
-        actingContext: sessionUser?.APIKeyActingContext
-      }
+      this.GetUserFromPayload(userPayload),
+      { endpoint: '/graphql', method: 'POST' }
     );
-
-    if (!result.Allowed) {
-      // Provide specific, actionable error message
-      throw new AuthorizationError(
-        `Access denied. This API key requires the '${scopePath}' scope ` +
-        `for resource '${resource}' to perform this operation. ` +
-        `Please update the API key's scopes or use an API key with appropriate permissions. ` +
-        `Denial reason: ${result.Reason}`
-      );
-    }
   }
 
   /**
@@ -1466,6 +1505,51 @@ export class ResolverBase {
     }
 
     ClientClauseScreen.AssertClauseUsesEntityBaseViews(clause, label, provider?.Entities ?? [], dialect, user, options);
+    this.assertClauseSubqueriesAllowedForImpersonation(clause, dialect, provider, user, label);
+  }
+
+  /**
+   * Blocks SQL subquery smuggling (e.g. `ExtraFilter: "EXISTS (SELECT 1 FROM __mj.vwCredentials ...)"`)
+   * against sensitive entities during user impersonation sessions, even if the target user's role
+   * otherwise holds unscoped `CanRead` on that entity.
+   */
+  private assertClauseSubqueriesAllowedForImpersonation(
+    clause: string,
+    dialect: SQLParserDialect,
+    provider: IMetadataProvider | undefined,
+    user: UserInfo | undefined,
+    label: string
+  ): void {
+    if (!GetImpersonationSession(user) || !/\bselect\b/i.test(clause)) {
+      return;
+    }
+    const wrapped = `SELECT 1 WHERE (${clause})`;
+    const parsed = StrictFragmentValidator.ValidateReadOnlyStatement(wrapped, dialect, { CollectReads: true });
+    if (!parsed.IsValid || !parsed.Reads) {
+      throw new Error(`Invalid ${label}: subquery rejected under user impersonation`);
+    }
+    const allowed = this.entityBaseViewAllowList(provider);
+    for (const relation of parsed.Reads.Relations) {
+      if (relation.IsCTEReference) continue;
+      this.assertRelationNotForbiddenForImpersonation(allowed, relation, user, label);
+    }
+  }
+
+  private assertRelationNotForbiddenForImpersonation(
+    allowed: EntityBaseViewAllowList,
+    relation: StrictStatementReads['Relations'][number],
+    user: UserInfo | undefined,
+    label: string
+  ): void {
+    if (!GetImpersonationSession(user)) {
+      return;
+    }
+    const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
+    if (entity && IsEntityForbiddenDuringImpersonation(entity.Name, user, entity)) {
+      throw new Error(
+        `Invalid ${label}: reading '${entity.Name}' is prohibited during user impersonation sessions`
+      );
+    }
   }
 
   /**
@@ -1505,6 +1589,11 @@ export class ResolverBase {
     for (const relation of reads.Relations) {
       if (relation.IsCTEReference) continue;
       const entity = ClientClauseScreen.AssertRelationReadable(allowed, relation, label, user);
+      if (entity && GetImpersonationSession(user) && IsEntityForbiddenDuringImpersonation(entity.Name, user, entity)) {
+        throw new Error(
+          `Invalid ${label}: reading '${entity.Name}' is prohibited during user impersonation sessions`
+        );
+      }
       if (entity) this.assertUnscopedRead(entity, user, label);
     }
   }
@@ -2034,7 +2123,32 @@ export class ResolverBase {
       if (status?.trim().toLowerCase() === 'success') auditLog.Status = 'Success';
       else auditLog.Status = 'Failed';
 
-      if (details) auditLog.Details = details;
+      const impersonationSession = GetImpersonationSession(userPayload) ?? GetImpersonationSession(userInfo);
+      if (impersonationSession) {
+        const impersonationMeta = {
+          actorUserId: impersonationSession.actorUserId,
+          targetUserId: impersonationSession.targetUserId,
+          apiKeyId: impersonationSession.apiKeyId,
+          mode: impersonationSession.mode,
+        };
+        let mergedDetails: Record<string, unknown> = { impersonation: impersonationMeta };
+        if (details) {
+          try {
+            const parsed: unknown = JSON.parse(details);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              mergedDetails = { ...(parsed as Record<string, unknown>), impersonation: impersonationMeta };
+            } else {
+              mergedDetails = { originalDetails: details, impersonation: impersonationMeta };
+            }
+          } catch {
+            mergedDetails = { originalDetails: details, impersonation: impersonationMeta };
+          }
+        }
+        auditLog.Details = JSON.stringify(mergedDetails);
+        auditLog.Description = `${auditLogTypeName} [Impersonated by ActorUserID=${impersonationSession.actorUserId ?? 'unknown'}, APIKeyID=${impersonationSession.apiKeyId}, Mode=${impersonationSession.mode}]`;
+      } else if (details) {
+        auditLog.Details = details;
+      }
 
       auditLog.EntityID = entityId;
 

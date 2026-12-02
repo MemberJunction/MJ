@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { Component } from '@angular/core';
 import { Subject } from 'rxjs';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 import { renderComponentFixture, query, queryAll, capture, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { ComponentBrowserComponent } from './component-browser.component';
 import { ComponentStudioStateService } from '../../services/component-studio-state.service';
@@ -31,7 +32,7 @@ function fakeState(): ComponentStudioStateService {
 
 const render = () =>
   renderComponentFixture(ComponentBrowserComponent, {
-    imports: [MJButtonDirective, MJEmptyStateComponent, StubLoadingComponent],
+    imports: [MJButtonDirective, MJEmptyStateComponent, StubLoadingComponent, MJCardComponent, MJBadgeComponent],
     declarations: [ComponentBrowserComponent],
     providers: [{ provide: ComponentStudioStateService, useValue: fakeState() }],
   });

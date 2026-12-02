@@ -18,7 +18,8 @@ import { ChatMessage } from '@memberjunction/ai';
 import {
     ExecuteAgentResult, ExecuteAgentParams, MediaOutput, FileOutputRef, InputArtifact, ArtifactDirective, ResolvePromptRunUserID,
     WithAgentRunDataTrustApplied, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended,
-    AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback
+    AgentHandoffResult, AgentExecutionProgressCallback, AgentExecutionStreamingCallback,
+    CreateWorkflowBudget, SynchronizeWorkflowBudget,
 } from '@memberjunction/ai-core-plus';
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
@@ -26,6 +27,7 @@ import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
 import { HostAllowedAgentIDs } from './decision-discovery';
 import { ResolveHandoffTarget, HandoffRefusalReasonText } from './handoff-target';
+import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
     MJConversationEntity, MJConversationDetailEntity, MJConversationDetailEntityExtended, MJArtifactEntity, MJArtifactVersionEntity,
     MJArtifactPermissionEntity, MJConversationDetailArtifactEntity, MJAIAgentRunMediaEntity, MJAIAgentConfigurationEntity,
@@ -248,6 +250,12 @@ export class AgentRunner {
                 Message: byUser ? 'Stopped by user' : `Stopped: ${run.ErrorMessage || 'the run was cancelled'}`,
             };
         }
+        if (run?.Status === 'Paused' || agentResult.paused) {
+            return {
+                Status: 'Complete',
+                Message: run?.Message || 'Paused awaiting human approval',
+            };
+        }
         return {
             Status: agentResult.success ? 'Complete' : 'Error',
             Message: run?.Message || (agentResult.success ? '✅ Completed' : run?.ErrorMessage || '❌ Failed'),
@@ -316,16 +324,23 @@ export class AgentRunner {
             // Ensure AIEngine is configured
             await AIEngine.Instance.Config(false, params.contextUser);
             
+            // Resolve effective TypeID and DriverClass along the BaseAgentID inheritance chain when derived
+            const effectiveProps = typeof AIEngine.Instance.ResolveEffectiveAgentProperties === 'function'
+                ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
+                : null;
+            const effectiveTypeID = effectiveProps?.TypeID ?? params.agent.TypeID;
+
             // The agent must have a known type
-            const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, params.agent.TypeID));
+            const agentType = AIEngine.Instance.AgentTypes.find(at => UUIDsEqual(at.ID, effectiveTypeID));
             if (!agentType) {
-                throw new Error(`Agent type not found for ID: ${params.agent.TypeID}`);
+                throw new Error(`Agent type not found for ID: ${effectiveTypeID}`);
             }
             
-            // The agent's own DriverClass, or the plain BaseAgent when it declares none. Never the
-            // agent type's DriverClass (a BaseAgentType key), and an unregistered key throws (#4112).
+            // The agent's own (or inherited) DriverClass, or the plain BaseAgent when neither declares one.
+            // Never the agent type's DriverClass (a BaseAgentType key), and an unregistered key throws (#4112).
+            const effectiveDriverClass = effectiveProps?.DriverClass?.trim() || params.agent.DriverClass?.trim() || 'BaseAgent';
             LogStatusEx({
-                message: `AgentRunner: Using driver class: ${params.agent.DriverClass?.trim() || 'BaseAgent'}`,
+                message: `AgentRunner: Using driver class: ${effectiveDriverClass}`,
                 verboseOnly: true,
                 isVerboseEnabled: () => params.verbose === true || IsVerboseLoggingEnabled()
             });
@@ -334,16 +349,25 @@ export class AgentRunner {
             // Ensure caller params carries the shared AgentTreeBudget reference before any shallow
             // clone occurs in hydrateConversationArtifacts or Execute.
             if (!params.treeBudget) {
-                params.treeBudget = {
-                    maxTreeSteps: params.maxTreeSteps,
-                    maxTreeTokens: params.maxTreeTokens,
-                    maxTreeCost: params.maxTreeCost,
-                    maxTreeDurationMs: params.maxTreeDurationMs,
-                    totalSteps: 0,
-                    totalTokens: 0,
-                    totalCost: 0,
-                    startedAtMs: Date.now()
-                };
+                params.treeBudget = CreateWorkflowBudget({
+                    MaxTreeSteps: params.maxTreeSteps,
+                    MaxTreeTokens: params.maxTreeTokens,
+                    MaxTreeCost: params.maxTreeCost,
+                    MaxTreeDurationMs: params.maxTreeDurationMs,
+                    WorkflowMaxCostUsd: params.workflowMaxCostUsd,
+                    WorkflowMaxDurationMs: params.workflowMaxDurationMs,
+                    WorkflowStartedAtMs: params.workflowStartedAtMs,
+                });
+            } else {
+                SynchronizeWorkflowBudget(params.treeBudget, {
+                    MaxTreeSteps: params.maxTreeSteps,
+                    MaxTreeTokens: params.maxTreeTokens,
+                    MaxTreeCost: params.maxTreeCost,
+                    MaxTreeDurationMs: params.maxTreeDurationMs,
+                    WorkflowMaxCostUsd: params.workflowMaxCostUsd,
+                    WorkflowMaxDurationMs: params.workflowMaxDurationMs,
+                    WorkflowStartedAtMs: params.workflowStartedAtMs,
+                });
             }
 
             // A conversation-linked run must see the conversation's artifacts no matter which
@@ -512,6 +536,12 @@ export class AgentRunner {
 
         let agentResponseDetail: MJConversationDetailEntityExtended | undefined;
         let saveGeneratedName: (() => Promise<void>) | undefined;
+        // Declared outside try so both the normal final-status update and the error-status catch
+        // path can stop queued progress writes and await any in-flight save before writing final status.
+        let agentExecutionCompleted = false;
+        let progressSaves: Promise<void> = Promise.resolve();
+        let pendingProgressMessage: string | null = null;
+        let progressSaveInFlight = false;
 
         try {
             let conversationId: string;
@@ -661,41 +691,25 @@ export class AgentRunner {
             // Step 4: Execute the agent with conversation context
             LogStatus(`Executing agent ${params.agent.Name} in conversation context`);
 
-            // Flag to prevent late progress callbacks from overwriting final status
-            // Progress callbacks fire async and may complete AFTER agent returns
-            let agentExecutionCompleted = false;
-            // Progress saves run one at a time on this chain, and the final update awaits it.
-            // EnsureSaveComplete() alone is not enough: it resolves on the entity's 'save' event,
-            // which BaseEntity raises before the save finishes committing, so a progress save
-            // can still be in flight when the final update calls Save(). BaseEntity.Save() hands
-            // a concurrent caller the in-flight save's promise, so the final status was dropped
-            // and the detail stayed 'In-Progress' with the last progress message.
-            let progressSaves: Promise<void> = Promise.resolve();
-
-            // Wrap progress callback to update agent response detail
-            const originalOnProgress = params.onProgress;
-            const wrappedOnProgress: AgentExecutionProgressCallback | undefined = agentResponseDetail
-                ? async (progress: Parameters<AgentExecutionProgressCallback>[0]) => {
-                    // Skip DB save if agent already completed - prevents race condition
-                    // where late progress overwrites final Status='Complete'
-                    if (agentExecutionCompleted) {
-                        // Still call original callback for PubSub streaming
-                        if (originalOnProgress) {
-                            await originalOnProgress(progress);
-                        }
-                        return;
-                    }
-
-                    // Update the agent response detail with progress message
-                    if (agentResponseDetail && progress.message) {
-                        const detail = agentResponseDetail;
-                        const message: string = progress.message;
-                        progressSaves = progressSaves.then(async () => {
-                            if (agentExecutionCompleted) {
-                                return;
-                            }
+            // Progress saves run one at a time in the background and coalesce intermediate messages
+            // while a Save() is in flight, so the agent loop never blocks on DB progress writes.
+            // Both updateDetail() and the error catch path await progressSaves before writing final
+            // status. EnsureSaveComplete() alone is not enough: it resolves on the entity's 'save'
+            // event, which BaseEntity raises before the save finishes committing, so a progress save
+            // can still be in flight when the final update calls Save().
+            const scheduleProgressSave = (detail: MJConversationDetailEntityExtended, message: string): void => {
+                pendingProgressMessage = message;
+                if (progressSaveInFlight) {
+                    return;
+                }
+                progressSaveInFlight = true;
+                progressSaves = (async () => {
+                    try {
+                        while (!agentExecutionCompleted && pendingProgressMessage !== null) {
+                            const nextMessage = pendingProgressMessage;
+                            pendingProgressMessage = null;
                             try {
-                                detail.Message = message;
+                                detail.Message = nextMessage;
                                 if (!(await detail.Save())) {
                                     LogError(`Failed to save agent response detail progress update: ${AgentRunner.saveFailureReason(detail)}`);
                                 }
@@ -703,14 +717,33 @@ export class AgentRunner {
                                 // A failed progress save must not break the chain the final update awaits
                                 LogError(`Failed to save agent response detail progress update: ${error}`, undefined, error);
                             }
-                        });
+                        }
+                    } finally {
+                        progressSaveInFlight = false;
+                        pendingProgressMessage = null;
                     }
-                    // Call original callback immediately if provided so WebSocket progress is emitted without waiting on DB save
+                })();
+            };
+
+            // Wrap progress callback to emit live updates immediately and persist progress asynchronously
+            const originalOnProgress = params.onProgress;
+            const wrappedOnProgress: AgentExecutionProgressCallback | undefined = agentResponseDetail
+                ? async (progress: Parameters<AgentExecutionProgressCallback>[0]) => {
+                    // Emit live WebSocket/PubSub progress immediately without waiting on DB writes
                     if (originalOnProgress) {
                         await originalOnProgress(progress);
                     }
-                    // Wait for in-flight progress saves to settle so callers that await onProgress still wait for the save
-                    await progressSaves;
+
+                    // Skip DB save if agent already completed - prevents race condition
+                    // where late progress overwrites final Status='Complete'
+                    if (agentExecutionCompleted) {
+                        return;
+                    }
+
+                    // Queue coalesced background DB progress write without blocking agent execution
+                    if (agentResponseDetail && progress.message) {
+                        scheduleProgressSave(agentResponseDetail, progress.message);
+                    }
                 }
                 : originalOnProgress;
 
@@ -755,8 +788,9 @@ export class AgentRunner {
 
             const agentResult = await this.RunAgent<C, R>(modifiedParams);
 
-            // Mark execution as completed to stop progress saves
+            // Mark execution as completed to stop any queued progress saves
             agentExecutionCompleted = true;
+            pendingProgressMessage = null;
 
             // LATENCY OPTIMIZATION (Opt #5): Steps 5, 6, and 7 are now parallelized.
             //
@@ -772,10 +806,14 @@ export class AgentRunner {
             // - Step 7 (media) creates new AIAgentRunMedia and ConversationDetailAttachment records —
             //   entirely separate from steps 5 and 6
             //
-            // IMPORTANT: All of these MUST complete before the resolver publishes the 'complete'
-            // event, because the client reloads all conversation data from the DB when it receives
-            // that event. If any write hasn't flushed yet, the client would see stale data. They run
-            // SEQUENTIALLY (not in parallel) — see the dispatch note below the definitions.
+            // IMPORTANT: All user-visible writes MUST complete before the resolver publishes the
+            // 'complete' event, because the client reloads all conversation data from the DB when
+            // it receives that event. If any write hasn't flushed yet, the client would see stale
+            // data. They run SEQUENTIALLY (not in parallel) — see the dispatch note below.
+            // Exception: internal 'System Only' payload-only artifacts (not user-visible) are
+            // deliberately deferred asynchronously after user-visible writes settle so they never
+            // block completion, and leave `artifactInfo` undefined so no client artifact notification
+            // is sent for an internal payload record.
 
             // Step 5: Update agent response detail with final result.
             const updateDetail = async () => {
@@ -855,13 +893,17 @@ export class AgentRunner {
                     return [];
                 }
                 if (agentResult.success && agentResponseDetailId && agentResult.fileOutputs?.length) {
+                    const effectiveFileProps =
+                        typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
+                            ? AIEngine.Instance.ResolveEffectiveAgentProperties(params.agent)
+                            : null;
                     return this.ProcessFileArtifacts(
                         agentResult.fileOutputs,
                         agentResponseDetailId,
                         contextUser,
                         agentResult.resolvedStorageAccountId,
                         md,
-                        params.agent.AcceptUnregisteredFiles
+                        effectiveFileProps?.AcceptUnregisteredFiles ?? params.agent.AcceptUnregisteredFiles
                     );
                 }
                 return [];
@@ -1035,10 +1077,28 @@ export class AgentRunner {
                 }
                 throw replySaveError;
             }
-            const payloadArtifact = await processArtifacts();
+            const deferSystemOnlyPayloadArtifact = await this.shouldDeferSystemOnlyPayloadArtifact(
+                params.agent,
+                agentResult,
+                contextUser
+            );
+            let payloadArtifact: CreatedArtifactInfo | undefined;
+            if (!deferSystemOnlyPayloadArtifact) {
+                payloadArtifact = await processArtifacts();
+            }
             const fileArtifacts = await processFileArtifacts();
             const touchedArtifacts = await processTouchedArtifacts();
             await saveMedia();
+
+            if (deferSystemOnlyPayloadArtifact) {
+                // Persist internal 'System Only' payload artifacts asynchronously AFTER all
+                // user-visible artifact/media transactions have finished so they never interleave
+                // on the DB connection and never block the user-facing completion event.
+                void processArtifacts().catch((artifactError) => {
+                    const msg = artifactError instanceof Error ? artifactError.message : String(artifactError);
+                    LogError(`Deferred System Only payload artifact persistence failed for agent run ${agentResult.agentRun?.ID}: ${msg}`, undefined, artifactError);
+                });
+            }
 
             // A file or workspace-touched collaborative artifact wins over raw JSON payload state.
             const artifactInfo = SelectPrimaryArtifact([...fileArtifacts, ...touchedArtifacts], payloadArtifact);
@@ -1054,6 +1114,10 @@ export class AgentRunner {
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
             LogError(`RunAgentInConversation failed: ${errorMessage}`, undefined, error);
+            // Stop any queued progress saves and drain an in-flight save before writing Error status.
+            pendingProgressMessage = null;
+            agentExecutionCompleted = true;
+            await progressSaves;
             if (agentResponseDetail && agentResponseDetail.Status === 'In-Progress') {
                 try {
                     await agentResponseDetail.EnsureSaveComplete();
@@ -1851,6 +1915,58 @@ export class AgentRunner {
      * }
      * ```
      */
+    /**
+     * Resolves the effective agent and ArtifactCreationMode for payload artifact persistence,
+     * applying the specialist sub-agent delegation promotion rule shared with `ProcessAgentArtifacts`.
+     */
+    private async resolveEffectiveArtifactCreationConfig(
+        fallbackAgent: MJAIAgentEntityExtended | undefined,
+        agentRun: MJAIAgentRunEntityExtended | undefined,
+        contextUser: UserInfo
+    ): Promise<{ agent: MJAIAgentEntityExtended | undefined; creationMode: MJAIAgentEntityExtended['ArtifactCreationMode'] | undefined }> {
+        await AIEngine.Instance.Config(false, contextUser);
+        const agentsById = IndexByUUID(AIEngine.Instance.Agents);
+        let agent = (agentRun?.AgentID ? agentsById.Get(agentRun.AgentID) : undefined) ?? fallbackAgent;
+        const initEff = agent ? SafeResolveEffectiveAgentProperties(agent) : undefined;
+        let creationMode = initEff?.ArtifactCreationMode ?? agent?.ArtifactCreationMode;
+        if ((creationMode === 'Never' || creationMode === 'System Only' || !(initEff?.DefaultArtifactTypeID ?? agent?.DefaultArtifactTypeID)) && agentRun?.Steps?.length) {
+            for (let i = agentRun.Steps.length - 1; i >= 0; i--) {
+                const step = agentRun.Steps[i];
+                if (step.StepType === 'Sub-Agent' && step.Success && !AgentRunner.isRelatedSubAgentStep(step)) {
+                    const subAgentId = step.TargetID || step.SubAgentRun?.AgentID;
+                    const delegatedAgent = subAgentId ? agentsById.Get(subAgentId) : undefined;
+                    const delEff = delegatedAgent ? SafeResolveEffectiveAgentProperties(delegatedAgent) : undefined;
+                    const delMode = delEff?.ArtifactCreationMode ?? delegatedAgent?.ArtifactCreationMode;
+                    const delTypeId = delEff?.DefaultArtifactTypeID ?? delegatedAgent?.DefaultArtifactTypeID;
+                    if (delegatedAgent && delMode !== 'Never' && (delTypeId != null || delMode === 'Always')) {
+                        agent = delegatedAgent;
+                        creationMode = delMode;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return { agent, creationMode };
+    }
+
+    /**
+     * Returns true when `RunAgentInConversation` can safely defer internal `'System Only'` payload
+     * artifact persistence off the reply critical path: the run carries no explicit `artifactDirective`
+     * and the effective artifact creation mode (after sub-agent delegation resolution) is `'System Only'`.
+     */
+    private async shouldDeferSystemOnlyPayloadArtifact<R>(
+        agent: MJAIAgentEntityExtended,
+        agentResult: ExecuteAgentResult<R>,
+        contextUser: UserInfo
+    ): Promise<boolean> {
+        if (!agentResult.success || !agentResult.payload || agentResult.artifactDirective != null) {
+            return false;
+        }
+        const { creationMode } = await this.resolveEffectiveArtifactCreationConfig(agent, agentResult.agentRun, contextUser);
+        return creationMode === 'System Only';
+    }
+
     public async ProcessAgentArtifacts<R = AgentRunnerJsonObject>(
         agentResult: ExecuteAgentResult<R>,
         conversationDetailId: string | undefined,
@@ -1866,39 +1982,8 @@ export class AgentRunner {
             return undefined;
         }
 
-        // Check agent's ArtifactCreationMode
-        await AIEngine.Instance.Config(false, contextUser);
-        const agentsById = IndexByUUID(AIEngine.Instance.Agents);
-        let agent = agentsById.Get(agentRun.AgentID);
-        let creationMode = agent?.ArtifactCreationMode;
-
-        // When an orchestrator with ArtifactCreationMode='Never' or 'System Only' (or no
-        // DefaultArtifactTypeID, such as Sage) delegates a folded single-node task graph (or
-        // sub-agent step) to a specialist agent (such as Query Builder or Research Agent) that
-        // DOES produce user-visible artifacts, resolve the artifact creation mode and
-        // DefaultArtifactTypeID from the last completed Sub-Agent step's specialist agent so
-        // the specialist's deliverable artifact is persisted with the specialist's
-        // DefaultArtifactTypeID and visibility.
-        if ((creationMode === 'Never' || creationMode === 'System Only' || !agent?.DefaultArtifactTypeID) && agentRun?.Steps?.length) {
-            for (let i = agentRun.Steps.length - 1; i >= 0; i--) {
-                const step = agentRun.Steps[i];
-                if (step.StepType === 'Sub-Agent' && step.Success && !AgentRunner.isRelatedSubAgentStep(step)) {
-                    const subAgentId = step.TargetID || step.SubAgentRun?.AgentID;
-                    const delegatedAgent = subAgentId
-                        ? agentsById.Get(subAgentId)
-                        : undefined;
-                    if (
-                        delegatedAgent &&
-                        delegatedAgent.ArtifactCreationMode !== 'Never' &&
-                        (delegatedAgent.DefaultArtifactTypeID != null || delegatedAgent.ArtifactCreationMode === 'Always')
-                    ) {
-                        agent = delegatedAgent;
-                        creationMode = delegatedAgent.ArtifactCreationMode;
-                        break;
-                    }
-                }
-            }
-        }
+        // Check agent's ArtifactCreationMode (including delegated specialist promotion)
+        const { agent, creationMode } = await this.resolveEffectiveArtifactCreationConfig(undefined, agentRun, contextUser);
 
         if (creationMode === 'Never') {
             LogStatus(`Skipping artifact creation - agent "${agent?.Name}" has ArtifactCreationMode='Never'`);
@@ -2760,7 +2845,7 @@ export class AgentRunner {
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
         artifact.TypeID = payloadArtifactTypeID
-            || agent?.DefaultArtifactTypeID
+            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
             || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
 
         artifact.UserID = contextUser.ID;
@@ -3554,6 +3639,10 @@ export class AgentRunner {
      * conversation is ever scanned twice.
      */
     private async hydrateConversationArtifacts<C>(params: ExecuteAgentParams<C>): Promise<ExecuteAgentParams<C>> {
+        // Callers that already resolved artifacts (RunAgentInConversation, BaseAgent sub-agent
+        // delegation) pass `inputArtifacts` (at least `[]`), avoiding duplicate DB scans while
+        // callers that pass `parentRun` with `inputArtifacts: undefined` (e.g. realtime delegation
+        // without client artifact summaries) still scan the conversation.
         if (params.inputArtifacts !== undefined || !params.contextUser) {
             return params;
         }

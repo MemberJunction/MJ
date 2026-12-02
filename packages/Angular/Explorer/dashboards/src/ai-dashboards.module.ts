@@ -14,6 +14,18 @@ import { SharedPipesModule } from './shared/shared-pipes.module';
 import { SearchModule } from '@memberjunction/ng-search';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
 import { MJButtonDirective, MJClickableDirective, MJComboboxComponent, MJDropdownComponent, MJSwitchComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJFilterPopoverComponent, MJPageSearchComponent, MJFilterPanelComponent, MJFilterFieldComponent, MJFilterChipComponent, MJTabNavComponent, MJViewToggleComponent, MJStatBadgeComponent, MJRefreshButtonComponent, MJLeftNavComponent, MJLeftNavContentComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, MJAlertComponent, MJAccordionModule, MjSlidePanelComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJMetricComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
 
 // AI Components
@@ -27,6 +39,11 @@ import { ModelPromptPriorityMatrixComponent } from './AI/components/prompts/mode
 import { PromptVersionControlComponent } from './AI/components/prompts/prompt-version-control.component';
 // AI Instrumentation Widgets (KPICard and TimeSeriesChart are in SharedDashboardWidgetsModule)
 import { LiveExecutionWidgetComponent } from './AI/components/widgets/live-execution-widget.component';
+import {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+} from './AI/components/widgets/ai-agent-activity-widget.component';
 import { PerformanceHeatmapComponent } from './AI/components/charts/performance-heatmap.component';
 import { AgentRequestsResourceComponent } from './AI/components/requests/agent-requests-resource.component';
 import { AutotaggingPipelineResourceComponent } from './AI/components/autotagging/autotagging-pipeline-resource.component';
@@ -73,6 +90,7 @@ import { AIOverviewHubComponent, LoadAIOverviewHub } from './AI/components/overv
 import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
 import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 
 // Knowledge Hub components
 import {
@@ -178,6 +196,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIOverviewHubComponent,
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent
   ],
   imports: [
@@ -225,6 +244,17 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     MJAlertComponent,
     MJAccordionModule,
     MjSlidePanelComponent,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJMetricComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    AIAgentActivityWidgetComponent,
     ClusteringModule,
     SchedulingModule,
     MJWordCloudComponent,
@@ -241,6 +271,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ExecutionMonitoringComponent,
     SystemConfigurationComponent,
     LiveExecutionWidgetComponent,
+    AIAgentActivityWidgetComponent,
     PerformanceHeatmapComponent,
     AgentRequestsResourceComponent,
     AutotaggingPipelineResourceComponent,
@@ -272,6 +303,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIOverviewHubComponent,
     ChiefOfStaffOverviewComponent,
     ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     SharedDashboardWidgetsModule
   ]
@@ -302,6 +334,14 @@ export class AIDashboardsModule {
         LoadAIOverviewHub();
         LoadChiefOfStaffOverview();
         LoadChiefOfStaffApprovals();
+        LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
+        LoadAIAgentActivityWidget();
     }
 }
+
+export {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+};

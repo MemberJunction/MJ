@@ -21,8 +21,8 @@
  */
 
 import {
-    CompositeKey, EntityInfo, EntityPermissionType, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, RunView, RunViewParams,
-    RunViewResult, UserInfo
+    CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, ResolveVisibilityRuleForEntity, RunView, RunViewParams,
+    RunViewResult, UserInfo, type VisibilityDecision, type VisibilityNodeRef
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
@@ -31,7 +31,9 @@ import {
     MJSearchExecutionLogEntity,
     MJAIAgentEntity,
     MJAISkillEntity,
-    ScopeBundle
+    ScopeBundle,
+    LoadCoreVisibilityRules,
+    NeutralGraphNodeLabel,
 } from '@memberjunction/core-entities';
 import { BaseSingleton, EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine, StorageAccessEvaluator } from '@memberjunction/storage';
@@ -54,7 +56,7 @@ import {
     SearchAudience,
 } from './search.types';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
-import { SearchFusion, LabeledResultList, ApplySemanticFloor } from './SearchFusion';
+import { SearchFusion, LabeledResultList, ApplySemanticFloor, StampOriginatingScope } from './SearchFusion';
 import { SearchEnricher } from './SearchEnricher';
 import { ProjectSearchResultForReader } from './ResultFieldProjection';
 import { FullTextSearchProvider } from './FullTextSearchProvider';
@@ -66,7 +68,7 @@ import { RerankerBudgetGuard } from '../rerankers/RerankerBudgetGuard';
 import { RenderScopeTemplate, RenderScopeJsonTemplate } from './ScopeTemplateRenderer';
 import { LaneKindForIndexType } from './ScopeValueEscaper';
 import { CheckRenderedFolderPath, CheckRenderedTemplate, CheckRequiredMetadataKeys, ParseRequiredMetadataKeys } from './ScopeFilterGuard';
-import { ScopeDimensionResolver } from './ScopeDimensionResolver';
+import { ScopeDimensionResolverBase, GetScopeDimensionResolver } from './ScopeDimensionResolver';
 import {
     ScopeExplanation,
     ExplainScopeInput,
@@ -177,36 +179,20 @@ function refusedLanesDiagnostic(skipped: LaneExplanation[]): string {
 LoadNoopReRanker();
 LoadGraphSearchProvider();
 
+/**
+ * Non-serializable stamp placed on hits already verified by `hitsInsideLaneFilter`
+ * against both the entity's lane `ExtraFilter` AND the reader's effective RLS clause.
+ * Own enumerable Symbol properties survive `{ ...r }` shallow copies during fusion/dedup,
+ * are omitted from `JSON.stringify`/`Object.keys`, and cannot be forged via JSON metadata.
+ */
+const VERIFIED_OWNER_STAMP = Symbol('mjSearchVerifiedOwner');
+
+interface StampedSearchResultItem extends SearchResultItem {
+    [VERIFIED_OWNER_STAMP]?: string;
+}
+
 /** Where a content entity sits in the derived-content family (see `SearchEngine.VerifyOriginRecords`). */
 type ContentFamilyLevel = 'chunk' | 'item';
-
-/** The MJ record a content row was derived from, as its Entity Record Document names it. */
-interface ContentOriginRef {
-    EntityName: string;
-    /**
-     * A key segment: compact (bare value) today, possibly `ID|…` from writers that move to `ToRecordID()`.
-     * Parsed with `CompositeKey.FromURLSegment`, which reads both.
-     */
-    RecordID: string;
-}
-
-/**
- * The columns of `MJ: Content Items` the origin walk reads. For a root item (no `ParentID`) the view gives
- * `RootParentID` the row's own id; for a child it is null when the view cannot walk the `ParentID` chain.
- */
-interface ContentItemRow {
-    ID: string;
-    ParentID: string | null;
-    RootParentID: string | null;
-    EntityRecordDocumentID: string | null;
-}
-
-/** The columns of `MJ: Entity Record Documents` the origin walk reads. `Entity` is the view's join to the entity's name. */
-interface EntityRecordDocumentRow {
-    ID: string;
-    Entity: string | null;
-    RecordID: string | null;
-}
 
 /** One origin entity's readability check, asked in the `RunViews` batch of `SearchEngine.ReadableOriginRecordIDs`. */
 interface OriginReadCheck {
@@ -355,14 +341,14 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
     private _cache: Map<string, { result: SearchResult; expires: number }> = new Map();
 
-    private _dimensionResolver = new ScopeDimensionResolver();
-
     /**
-     * Resolver for a scope's declared Search Context dimensions. Overridable so a host can
-     * supply additional derivation sources (e.g. an external signal) without forking the engine.
+     * Resolver for a scope's declared Search Context dimensions. Defaults to the `ClassFactory`
+     * registration for {@link ScopeDimensionResolverBase} (via {@link GetScopeDimensionResolver}),
+     * and stays overridable on subclasses so a host can supply additional derivation sources
+     * without forking the engine.
      */
-    protected get dimensionResolver(): ScopeDimensionResolver {
-        return this._dimensionResolver;
+    protected get dimensionResolver(): ScopeDimensionResolverBase {
+        return GetScopeDimensionResolver();
     }
 
     /** Access the cached provider metadata from SearchEngineBase */
@@ -570,6 +556,10 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 sourceCounts = this.countSources(labeledLists);
                 const defaultFusionWeights = params.FusionWeightsOverride;
                 fusedResults = this._fusion.Fuse(labeledLists, providerTopK, defaultFusionWeights);
+                if (resolvedScopes.length === 1) {
+                    const explicitScope = resolvedScopes[0].Scope;
+                    fusedResults = fusedResults.map(r => StampOriginatingScope(r, explicitScope.ID, explicitScope.Name));
+                }
             } else {
                 // Run each scope independently, then cross-scope RRF
                 const perScopeRunResults = await Promise.all(resolvedScopes.map(bundle =>
@@ -645,7 +635,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             const beforePermCount = results.length;
             const permissionStats = { OriginGateRemoved: 0 };
-            results = await this.filterByPermissions(results, contextUser, permissionStats);
+            const requestAuditCollector = new Map<string, VisibilityDecision>();
+            results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
             if (permissionStats.OriginGateRemoved > 0) {
                 // By design, not a push-down gap: content derived from a record the user may not read.
                 const removed = permissionStats.OriginGateRemoved;
@@ -658,7 +649,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 // number should be zero (the safety net should never trim anything).
                 LogStatus(`SearchEngine: Residual permission filter removed ${lateFilteredCount} result(s) — consider tightening provider push-down.`);
             }
-            results = await this.FilterForAudience(results, params, contextUser);
+            results = await this.FilterForAudience(results, params, contextUser, requestAuditCollector);
+            const auditPrincipals = [contextUser, ...this.distinctReaders(params.Audience, contextUser)];
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.Search', auditPrincipals, requestAuditCollector, this.ProviderToUse);
 
             // MinScore was applied to the semantic lane before fusion (ApplySemanticFloor). The
             // fused Score is rank-based RRF, so it is deliberately not compared to MinScore here.
@@ -666,10 +659,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // Trim to caller's requested topK (we overfetched earlier)
             if (results.length > topK) results = results.slice(0, topK);
 
-            // Always run enrichment (entity icons, entity display names, record names) on the final topK results,
-            // including preview searches (where topK <= 8, resolving names in a single fast batched query).
+            // Run enrichment (entity icons, entity display names, and optionally batched record names)
+            // on the final topK results.
             this._enricher.Provider = this.ProviderToUse;
-            await this._enricher.Enrich(results, contextUser);
+            await this._enricher.Enrich(results, contextUser, {
+                SkipNameEnrichment: params.SkipNameEnrichment,
+            });
 
             LogStatus(`SearchEngine: Search complete in ${Date.now() - startTime}ms - ${results.length} result(s)${resolvedScopes.length ? ` across ${resolvedScopes.length} scope(s)` : ''}`);
 
@@ -942,6 +937,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             MaxResults: params.MaxResults ?? this._defaultMaxResults,
             MinScore: params.MinScore ?? 0,
             Mode: params.Mode ?? undefined,
+            SkipNameEnrichment: params.SkipNameEnrichment ?? undefined,
             // Order-SENSITIVE — do not sort (see doc comment).
             ScopeIDs: params.ScopeIDs ?? undefined,
             SearchContext: params.SearchContext
@@ -1088,7 +1084,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async FilterForAudience(
         results: SearchResultItem[],
         params: SearchParams,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         const readers = this.distinctReaders(params.Audience, contextUser);
         if (readers.length === 0 || results.length === 0) return results;
@@ -1099,15 +1096,96 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 'storage hits are re-checked for the caller only; per-reader storage checks are a follow-up.');
         }
 
-        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader)));
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
+        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader, undefined, auditCollector)));
         this.logAudienceNarrowing(readers, survivors, checkable.length);
         const keptByEveryReader = survivors.map(list => new Set(list.map(r => this.audienceIdentity(r))));
         const kept = checkable.filter(r => {
             const identity = this.audienceIdentity(r);
             return keptByEveryReader.every(set => set.has(identity));
         });
+        // U3 / D6: Run unified ResolveVisibility across the full audience [contextUser, ...readers]
+        // for derived/provenance/delegated entities (Content Items/Chunks, Graph Concepts, Artifacts,
+        // AI Agents, AI Skills, Queries) so shared-source audience intersection and redaction match
+        // GraphEngine identically.
+        const audienceVerified = await this.verifyAudienceUnifiedVisibility(kept, [contextUser, ...readers], auditCollector);
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterForAudience', [contextUser, ...readers], auditCollector, this.ProviderToUse);
+        }
         // Every reader sees the same results, so each one's denied fields come out of all of them.
-        return readers.reduce((projected, reader) => this.projectResultsForReader(projected, reader), kept);
+        return readers.reduce((projected, reader) => this.projectResultsForReader(projected, reader), audienceVerified);
+    }
+
+    /**
+     * Evaluates derived-content, concept-provenance, and delegated-artifact hits against the full
+     * audience `[contextUser, ...readers]` through core {@link ResolveVisibility} so shared-source
+     * intersection and redaction match `GraphEngine` identically (U3 / D6).
+     */
+    private async verifyAudienceUnifiedVisibility(
+        results: SearchResultItem[],
+        principals: UserInfo[],
+        auditCollector?: Map<string, VisibilityDecision>,
+    ): Promise<SearchResultItem[]> {
+        if (results.length === 0 || principals.length <= 1) {
+            return results;
+        }
+        LoadCoreVisibilityRules();
+        const trackedItems: Array<{ Index: number; Item: SearchResultItem; Entity: EntityInfo; Key: string; Ref: VisibilityNodeRef }> = [];
+        for (let i = 0; i < results.length; i++) {
+            const item = results[i];
+            const entity = this.entityOrNull(item.EntityName);
+            if (!entity || !this.requiresUnifiedVisibilityGate(entity)) {
+                continue;
+            }
+            const ref: VisibilityNodeRef = { EntityName: entity.Name, EntityID: entity.ID, RecordID: item.RecordID };
+            trackedItems.push({
+                Index: i,
+                Item: item,
+                Entity: entity,
+                Key: FormatVisibilityNodeKey(ref, this.ProviderToUse),
+                Ref: ref,
+            });
+        }
+        if (trackedItems.length === 0) {
+            return results;
+        }
+        try {
+            const decisions = await ResolveVisibility(
+                trackedItems.map((t) => t.Ref),
+                principals,
+                {
+                    Provider: this.ProviderToUse,
+                    Caller: 'SearchEngine.FilterForAudience',
+                    SkipBaseRowCheck: true,
+                    AuditCollector: auditCollector,
+                    RunViewFactory: (p) => RunView.FromMetadataProvider(p),
+                },
+            );
+            const dropIndices = new Set<number>();
+            const replacements = new Map<number, SearchResultItem>();
+            for (const entry of trackedItems) {
+                const dec = decisions.get(entry.Key);
+                if (!dec || dec.Outcome === 'Hidden') {
+                    dropIndices.add(entry.Index);
+                } else if (dec.Outcome === 'Redacted') {
+                    replacements.set(entry.Index, this.redactSearchResultItem(entry.Entity, entry.Item));
+                }
+            }
+            if (dropIndices.size === 0 && replacements.size === 0) {
+                return results;
+            }
+            const out: SearchResultItem[] = [];
+            for (let i = 0; i < results.length; i++) {
+                if (dropIndices.has(i)) continue;
+                out.push(replacements.get(i) ?? results[i]);
+            }
+            return out;
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`SearchEngine: audience ResolveVisibility check failed; dropping ${trackedItems.length} derived hit(s): ${msg}`);
+            const dropSet = new Set(trackedItems.map((t) => t.Index));
+            return results.filter((_, idx) => !dropSet.has(idx));
+        }
     }
 
     /**
@@ -1887,17 +1965,18 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     ),
                     minScore,
                 );
-                // Stamp provider metadata onto each result
-                for (const r of providerResults) {
+                // Stamp provider metadata and originating scope attribution onto each result
+                const attributedResults = providerResults.map(r => {
                     r.ProviderId = entry.ID;
                     r.ProviderLabel = entry.DisplayName;
                     r.ProviderIcon = entry.Icon;
-                }
+                    return StampOriginatingScope(r, scope.ID, scope.Name);
+                });
                 if (onProviderResolved) {
                     try {
                         onProviderResolved({
                             sourceType: entry.Provider.SourceType,
-                            results: providerResults,
+                            results: attributedResults,
                             durationMs: Date.now() - providerStart,
                             scopeID: scope.ID,
                         });
@@ -1906,7 +1985,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                         LogError(`SearchEngine: onProviderResolved callback threw for "${entry.Provider.SourceType}" in scope "${scope.Name}": ${cbMsg}`);
                     }
                 }
-                return { Source: entry.Provider.SourceType, Results: providerResults };
+                return { Source: entry.Provider.SourceType, Results: attributedResults };
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(`SearchEngine: Provider "${entry.Provider.SourceType}" failed in scope "${scope.Name}": ${msg}`);
@@ -2075,7 +2154,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         return kept;
     }
 
-    /** `hits` (all of `bound`'s entity) whose record satisfies the lane filter, read as the user; none when the read fails. */
+    /**
+     * Builds the verification stamp binding a hit to `(entity, reader, rlsClause)` so `admitOwnRows`
+     * can avoid repeating an identical ownership + RLS RunView after `hitsInsideLaneFilter`.
+     * Returns `null` when `contextUser.ID` is absent so anonymous/incomplete contexts always re-verify.
+     */
+    private buildVerifiedOwnerStamp(entity: EntityInfo, contextUser: UserInfo, rlsClause: string): string | null {
+        if (!contextUser?.ID) return null;
+        return `${entity.Name.toLowerCase()}|${NormalizeUUID(contextUser.ID)}|${rlsClause}`;
+    }
+
+    /** `hits` (all of `bound`'s entity) whose record satisfies the lane filter AND the reader's RLS, read as the user; none when the read fails. */
     private async hitsInsideLaneFilter(
         bound: LaneEntityBound,
         hits: SearchResultItem[],
@@ -2085,13 +2174,29 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         try {
             const entity = this.ProviderToUse.EntityByName(bound.EntityName);
             if (!entity) throw new Error('the entity is not in metadata');
+            const perms = entity.GetUserPermisions(contextUser);
+            if (!perms || !perms.CanRead) return [];
+            const rlsClause = entity.GetEffectiveRowFilterWhereClause(
+                contextUser,
+                EntityPermissionType.Read,
+                ''
+            );
+            const effectiveClause = rlsClause ? `(${bound.Clause}) AND (${rlsClause})` : bound.Clause;
             const recordIDs = Array.from(new Set(hits.map(h => h.RecordID)));
-            const keys = await this.readableRecordKeys(entity, recordIDs, bound.Clause, contextUser);
+            const keys = await this.readableRecordKeys(entity, recordIDs, effectiveClause, contextUser);
             if (!keys) throw new Error('the read failed');
-            return hits.filter(h => {
+            const stamp = this.buildVerifiedOwnerStamp(entity, contextUser, rlsClause);
+            const matched: SearchResultItem[] = [];
+            for (const h of hits) {
                 const key = this.recordMatchKey(entity, h.RecordID);
-                return key !== null && keys.has(key);
-            });
+                if (key !== null && keys.has(key)) {
+                    if (stamp !== null && !h.PromotedFromContentItemID) {
+                        (h as StampedSearchResultItem)[VERIFIED_OWNER_STAMP] = stamp;
+                    }
+                    matched.push(h);
+                }
+            }
+            return matched;
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             LogError(`SearchEngine: scope "${scopeName}" — ${hits.length} hit(s) of "${bound.EntityName}" ` +
@@ -2697,7 +2802,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async filterByPermissions(
         results: SearchResultItem[],
         contextUser: UserInfo,
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
 
@@ -2708,14 +2814,19 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
         const byEntity = this.groupResultsByEntity(entityResults);
         const permitted: SearchResultItem[] = [];
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
 
         const promises: Promise<void>[] = [this.filterStorageResults(storageResults, contextUser, permitted)];
         for (const [entityName, groupResults] of byEntity) {
             promises.push(
-                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats)
+                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats, auditCollector)
             );
         }
         await Promise.all(promises);
+
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterByPermissions', [contextUser], auditCollector, this.ProviderToUse);
+        }
 
         // Preserve the input order (which is the RRF/re-rank order). groupResultsByEntity
         // scrambles by entity; re-sort by original position so consumers still see the
@@ -2876,7 +2987,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         entityResults: SearchResultItem[],
         contextUser: UserInfo,
         permitted: SearchResultItem[],
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<void> {
         try {
             const md = this.ProviderToUse;
@@ -2903,7 +3015,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // A row the user may read is not yet a row they may be shown: content derived from a record they
             // cannot read is still theirs to miss, so the admitted rows pass the origin gate next.
             const ownRows = await this.admitOwnRows(entity, entityResults, rlsClause, contextUser);
-            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser);
+            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser, auditCollector);
             if (stats) stats.OriginGateRemoved += Math.max(0, ownRows.length - kept.length);
             permitted.push(...this.projectEntityResultsForReader(entity, kept, contextUser));
         } catch (error) {
@@ -2951,13 +3063,25 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         contextUser: UserInfo
     ): Promise<SearchResultItem[]> {
         const ownRows: SearchResultItem[] = [];
+        const expectedStamp = this.buildVerifiedOwnerStamp(entity, contextUser, rlsClause);
+        const alreadyVerifiedForReader = (item: SearchResultItem): boolean => {
+            if (expectedStamp === null || item.PromotedFromContentItemID) return false;
+            return (item as StampedSearchResultItem)[VERIFIED_OWNER_STAMP] === expectedStamp;
+        };
+
         if (rlsClause) {
-            await this.verifyOwnershipAndRowFilters(entity, entityResults, rlsClause, contextUser, ownRows);
+            const unverified: SearchResultItem[] = [];
+            for (const item of entityResults) {
+                (alreadyVerifiedForReader(item) ? ownRows : unverified).push(item);
+            }
+            if (unverified.length > 0) {
+                await this.verifyOwnershipAndRowFilters(entity, unverified, rlsClause, contextUser, ownRows);
+            }
             return ownRows;
         }
         const unverified: SearchResultItem[] = [];
         for (const item of entityResults) {
-            (this.isSelfEvidentRow(item) ? ownRows : unverified).push(item);
+            ((this.isSelfEvidentRow(item) || alreadyVerifiedForReader(item)) ? ownRows : unverified).push(item);
         }
         if (unverified.length > 0) {
             await this.verifyOwnershipAndRowFilters(entity, unverified, undefined, contextUser, ownRows);
@@ -3209,19 +3333,120 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async VerifyOriginRecords(
         entity: EntityInfo,
         results: SearchResultItem[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
-        const level = this.contentFamilyLevel(entity);
-        if (!level) return results;
+        if (!this.requiresUnifiedVisibilityGate(entity)) return results;
+        LoadCoreVisibilityRules();
+        // Derived content (`MJ: Content Items`, `MJ: Content Item Chunks` and subtypes) ALWAYS requires
+        // origin-record visibility verification even on self-evident RunView hits. For non-content
+        // entities (Finding 390), skip the gate on a self-evident RunView hit ONLY when the entity has
+        // no registered visibility rule OR its rule declares `EnforcedByRunView === true` (concepts and
+        // artifacts, which enforce visibility inside RunView hooks). Entities whose rule is NOT enforced
+        // by RunView (`MJ: AI Agents`, `MJ: AI Skills`, `MJ: Queries`) are ALWAYS verified even on
+        // entity/fulltext hits; external-index, vector, SemanticGraph, promoted, and unattributed hits
+        // are ALWAYS verified; and FilterForAudience always verifies all hits across multiple readers.
+        const isContentFamily = this.contentFamilyLevel(entity) !== null;
+        const rule = ResolveVisibilityRuleForEntity(entity, this.ProviderToUse);
+        const canSkipSelfEvident = !isContentFamily && (rule === null || rule.EnforcedByRunView === true);
+        const verifyIndices: number[] = [];
+        const toVerify: SearchResultItem[] = [];
+        for (let i = 0; i < results.length; i++) {
+            if (!canSkipSelfEvident || !this.isSelfEvidentRow(results[i])) {
+                verifyIndices.push(i);
+                toVerify.push(results[i]);
+            }
+        }
+        if (toVerify.length === 0) {
+            return results;
+        }
         try {
-            const origins = await this.resolveContentOrigins(entity, level, results, contextUser);
-            return await this.keepReadableOrigins(entity, results, origins, contextUser);
-        } catch (error) {
+            const refs: VisibilityNodeRef[] = toVerify.map((r) => ({
+                EntityName: entity.Name,
+                EntityID: entity.ID,
+                RecordID: r.RecordID,
+            }));
+            const decisions = await ResolveVisibility(refs, contextUser, {
+                Provider: this.ProviderToUse,
+                Caller: 'SearchEngine.VerifyOriginRecords',
+                SkipBaseRowCheck: true,
+                AuditCollector: auditCollector,
+                RunViewFactory: (p) => RunView.FromMetadataProvider(p),
+            });
+            const verifiedByIndex = new Map<number, SearchResultItem | null>();
+            for (let j = 0; j < toVerify.length; j++) {
+                const item = toVerify[j];
+                const key = FormatVisibilityNodeKey(
+                    { EntityName: entity.Name, EntityID: entity.ID, RecordID: item.RecordID },
+                    this.ProviderToUse,
+                );
+                const decision = decisions.get(key);
+                if (!decision || decision.Outcome === 'Hidden') {
+                    verifiedByIndex.set(verifyIndices[j], null);
+                } else if (decision.Outcome === 'Redacted') {
+                    verifiedByIndex.set(verifyIndices[j], this.redactSearchResultItem(entity, item));
+                } else {
+                    verifiedByIndex.set(verifyIndices[j], item);
+                }
+            }
+            const kept: SearchResultItem[] = [];
+            for (let i = 0; i < results.length; i++) {
+                if (!verifiedByIndex.has(i)) {
+                    kept.push(results[i]);
+                } else {
+                    const resolved = verifiedByIndex.get(i);
+                    if (resolved) {
+                        kept.push(resolved);
+                    }
+                }
+            }
+            return kept;
+        } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`SearchEngine: origin-record check failed for entity "${entity.Name}": ${msg}`);
             return [];
         }
+    }
+
+    /** True when `entity` requires the unified U3 visibility gate (content family or any entity with a registered BaseVisibilityRule). */
+    private requiresUnifiedVisibilityGate(entity: EntityInfo): boolean {
+        LoadCoreVisibilityRules();
+        if (this.contentFamilyLevel(entity) !== null) {
+            return true;
+        }
+        return HasRegisteredVisibilityRule(entity, this.ProviderToUse);
+    }
+
+    /**
+     * Constructs a redacted SearchResultItem from an explicit allow-list of non-sensitive fields
+     * whenever `ResolveVisibility` returns `'Redacted'` (Finding 353 — no spread, no Tags, no
+     * RelevantSpans, no RawMetadata, no Snippet, neutral Title/RecordName).
+     */
+    private redactSearchResultItem(entity: EntityInfo, item: SearchResultItem): SearchResultItem {
+        const neutral = NeutralGraphNodeLabel(entity.Name, item.RecordID);
+        return {
+            ID: item.ID,
+            EntityName: item.EntityName,
+            RecordID: item.RecordID,
+            SourceType: item.SourceType,
+            Title: neutral,
+            Snippet: '',
+            Score: item.Score,
+            ScoreBreakdown: item.ScoreBreakdown,
+            Tags: [],
+            MatchedAt: item.MatchedAt,
+            ResultType: item.ResultType,
+            ...(item.EntityIcon !== undefined ? { EntityIcon: item.EntityIcon } : {}),
+            ...(item.RecordName !== undefined ? { RecordName: neutral } : {}),
+            ...(item.ProviderId !== undefined ? { ProviderId: item.ProviderId } : {}),
+            ...(item.ProviderLabel !== undefined ? { ProviderLabel: item.ProviderLabel } : {}),
+            ...(item.ProviderIcon !== undefined ? { ProviderIcon: item.ProviderIcon } : {}),
+            ...(item.FusionLane !== undefined ? { FusionLane: item.FusionLane } : {}),
+            ...(item.OriginatingScopeID !== undefined ? { OriginatingScopeID: item.OriginatingScopeID } : {}),
+            ...(item.OriginatingScopeName !== undefined ? { OriginatingScopeName: item.OriginatingScopeName } : {}),
+            ...(item.OriginatingScopes !== undefined ? { OriginatingScopes: item.OriginatingScopes } : {}),
+        };
     }
 
     /**
@@ -3240,207 +3465,6 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             current = current.ParentID ? provider.EntityByID(current.ParentID) : undefined;
         }
         return null;
-    }
-
-    /**
-     * A content result's `RecordID` as the key value the origin lookups query and the origin map is keyed by.
-     * Read as a key segment, exactly as gate 1 reads it, so a prefixed `ID|value` id resolves to its value.
-     * Empty when the segment does not name the entity's key.
-     */
-    private contentRecordKey(entity: EntityInfo, recordID: string): string {
-        // canonicalKeyValues of a single-column key is the NormalizeUUID'd value itself.
-        const key = CompositeKey.FromURLSegment(entity, recordID);
-        return this.canonicalKeyValues(entity, key); // first-pk-ok: the content family is single-column by design (IS-A subtypes share the base key)
-    }
-
-    /**
-     * Resolve each result to its origin record. The returned map is keyed by {@link contentRecordKey}; a
-     * value of `null` means "a content row with no origin" (it passes); a missing key means a link in the
-     * chain could not be read as this user (it is dropped).
-     *
-     * Failures are scoped to the rows that depended on the failed hop. Every row depends on the chunk
-     * and item hops, so a failed lookup there throws and the caller drops the group. Only split children
-     * depend on the root hop, and only document-bearing items on the Entity Record Document hop, so a
-     * failure there leaves just those rows unresolved and lets the rest through on their own merits.
-     */
-    private async resolveContentOrigins(
-        entity: EntityInfo,
-        level: ContentFamilyLevel,
-        results: SearchResultItem[],
-        contextUser: UserInfo
-    ): Promise<Map<string, ContentOriginRef | null>> {
-        const recordIDs = Array.from(new Set(results.map(r => this.contentRecordKey(entity, r.RecordID)))).filter(id => id !== '');
-        const itemOfRecord = level === 'chunk'
-            ? await this.lookupChunkItems(entity, recordIDs, contextUser)
-            : new Map(recordIDs.map(id => [id, id]));
-        const itemIDs = Array.from(new Set(itemOfRecord.values()));
-        const erdOfItem = await this.lookupItemOrigins(itemIDs, contextUser);
-        const erdIDs = Array.from(new Set(Array.from(erdOfItem.values()).filter((id): id is string => id !== null)));
-        const originOfErd = await this.lookupEntityRecordDocuments(erdIDs, contextUser);
-
-        const origins = new Map<string, ContentOriginRef | null>();
-        for (const id of recordIDs) {
-            const itemID = itemOfRecord.get(id);
-            if (itemID === undefined) continue;             // the chunk is not a row the user can read
-            const erdID = erdOfItem.get(itemID);
-            if (erdID === undefined) continue;              // the item (or its root) is not a row the user can read
-            if (erdID === null) { origins.set(id, null); continue; } // external content: no origin
-            const origin = originOfErd.get(erdID);
-            if (origin) origins.set(id, origin);            // else: the document is not readable → dropped
-        }
-        return origins;
-    }
-
-    /**
-     * chunk id → owning Content Item id, read through the chunk entity's own view as the user. Every
-     * chunk result depends on this hop, so a failed lookup throws and the group is dropped.
-     */
-    private async lookupChunkItems(entity: EntityInfo, chunkIDs: string[], contextUser: UserInfo): Promise<Map<string, string>> {
-        const pkName = entity.FirstPrimaryKey.Name; // first-pk-ok: IS-A family shares the parent's single-column key
-        const rows = await this.runLookup<Record<string, unknown>>(entity.Name, [pkName, 'ContentItemID'], pkName, chunkIDs, contextUser);
-        if (!rows) throw new Error(`lookup of "${entity.Name}" failed; every result depends on it`);
-        const map = new Map<string, string>();
-        for (const row of rows) {
-            const itemID = row['ContentItemID'];
-            if (typeof row[pkName] === 'string' && typeof itemID === 'string') {
-                map.set(NormalizeUUID(row[pkName]), NormalizeUUID(itemID));
-            }
-        }
-        return map;
-    }
-
-    /**
-     * Content Item id → its Entity Record Document id, `null` when it has none.
-     *
-     * Always read through the base `MJ: Content Items`, whatever entity the result was labelled with:
-     * `RootParentID` is a view-computed column, and an IS-A subtype's view projects only its parent's
-     * base columns, so reading a subtype would silently lose the root link and let a split child
-     * through as "no origin". The key is shared across the family, so the base view holds every row.
-     *
-     * A split child is judged by its own document first and by its root's only when it has none — one more
-     * hop, taken once. A failed root lookup leaves only those children unresolved (dropped); a failed item
-     * lookup throws, since every row depends on it.
-     */
-    private async lookupItemOrigins(itemIDs: string[], contextUser: UserInfo): Promise<Map<string, string | null>> {
-        const fields = ['ID', 'ParentID', 'RootParentID', 'EntityRecordDocumentID'];
-        const rows = await this.runLookup<ContentItemRow>('MJ: Content Items', fields, 'ID', itemIDs, contextUser);
-        if (!rows) throw new Error('lookup of "MJ: Content Items" failed; every result depends on it');
-
-        const map = new Map<string, string | null>();
-        const rootOfChild = this.classifyItemRows(rows, map);
-        if (rootOfChild.size === 0) return map;
-
-        const roots = Array.from(new Set(rootOfChild.values()));
-        const rootRows = (await this.runLookup<ContentItemRow>('MJ: Content Items', fields, 'ID', roots, contextUser)) ?? [];
-        const docOfRoot = new Map(rootRows.map(r => [NormalizeUUID(r.ID), r.EntityRecordDocumentID ? NormalizeUUID(r.EntityRecordDocumentID) : null]));
-        for (const [child, root] of rootOfChild) {
-            const doc = docOfRoot.get(root);
-            if (doc !== undefined) map.set(child, doc); // an unreadable root leaves the child unresolved → dropped
-        }
-        return map;
-    }
-
-    /**
-     * Sort item rows: an item with its own document, or a root (no `ParentID`) with none, goes straight into
-     * `map`; a split child with no document of its own is returned as child → root, to be judged by its root.
-     * The view gives a root its own id as `RootParentID`, so a root is never re-read. A child whose
-     * `RootParentID` is missing or names itself (the view could not walk its `ParentID` chain) goes nowhere:
-     * unresolved, so dropped, rather than passed as "no origin".
-     */
-    private classifyItemRows(rows: ContentItemRow[], map: Map<string, string | null>): Map<string, string> {
-        const rootOfChild = new Map<string, string>();
-        for (const row of rows) {
-            const id = NormalizeUUID(row.ID);
-            const root = row.RootParentID ? NormalizeUUID(row.RootParentID) : null;
-            if (row.EntityRecordDocumentID) map.set(id, NormalizeUUID(row.EntityRecordDocumentID));
-            else if (!row.ParentID) map.set(id, null);                 // a root with no document: no origin
-            else if (root && root !== id) rootOfChild.set(id, root);   // a split child: judged by its root
-            else LogError(`SearchEngine: content item ${id} has a ParentID but no resolvable root; its hits are dropped`);
-        }
-        return rootOfChild;
-    }
-
-    /**
-     * Entity Record Document id → the (entity, record) it documents, read as the user. Only document-bearing
-     * items depend on this hop, so a failed lookup resolves nothing here and drops those rows alone. A
-     * document that names no entity or record resolves nothing either.
-     */
-    private async lookupEntityRecordDocuments(erdIDs: string[], contextUser: UserInfo): Promise<Map<string, ContentOriginRef>> {
-        const map = new Map<string, ContentOriginRef>();
-        if (erdIDs.length === 0) return map;
-        const fields = ['ID', 'Entity', 'RecordID'];
-        const rows = (await this.runLookup<EntityRecordDocumentRow>('MJ: Entity Record Documents', fields, 'ID', erdIDs, contextUser)) ?? [];
-        for (const row of rows) {
-            if (row.Entity && row.RecordID) map.set(NormalizeUUID(row.ID), { EntityName: row.Entity, RecordID: row.RecordID });
-        }
-        return map;
-    }
-
-    /**
-     * One `Fields` projection of `entityName` where `keyField IN (ids)`, as the user. `null` (logged) when the
-     * RunView fails, or when a row comes back without one of `fields`: field-level security drops a denied
-     * column from the projection silently, and reading the absent column as null would turn "may not see the
-     * link" into "has no origin" and let the hit through. The caller decides how far the failure reaches.
-     * `MaxRows` is the number of ids (each matches at most one row), so `UserViewMaxRows` cannot truncate it.
-     */
-    private async runLookup<T extends object>(
-        entityName: string,
-        fields: string[],
-        keyField: string,
-        ids: string[],
-        contextUser: UserInfo
-    ): Promise<T[] | null> {
-        if (ids.length === 0) return [];
-        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-        const result = await rv.RunView<T>({
-            EntityName: entityName,
-            Fields: fields,
-            ExtraFilter: `${keyField} IN (${ids.map(id => `'${EscapeSQLString(id)}'`).join(',')})`,
-            ResultType: 'simple',
-            MaxRows: ids.length,
-            SkipTotalRowCount: true
-        }, contextUser);
-        if (!result.Success) {
-            LogError(`SearchEngine: origin lookup of "${entityName}" failed for user ${contextUser.ID}: ${result.ErrorMessage ?? 'unknown error'}`);
-            return null;
-        }
-        const missing = fields.find(field => result.Results.some(row => !Object.prototype.hasOwnProperty.call(row, field)));
-        if (missing) {
-            LogError(`SearchEngine: origin lookup of "${entityName}" returned no "${missing}" column for user ${contextUser.ID} ` +
-                '(denied by field-level security?); the rows that depend on it are dropped');
-            return null;
-        }
-        return result.Results;
-    }
-
-    /**
-     * Keep the results whose origin record the user may read. Origins are verified through
-     * {@link ReadableOriginRecordIDs}: one batch, one view per origin entity.
-     */
-    private async keepReadableOrigins(
-        entity: EntityInfo,
-        results: SearchResultItem[],
-        origins: Map<string, ContentOriginRef | null>,
-        contextUser: UserInfo
-    ): Promise<SearchResultItem[]> {
-        const idsByEntity = new Map<string, Set<string>>();
-        for (const origin of origins.values()) {
-            if (!origin) continue;
-            const ids = idsByEntity.get(origin.EntityName) ?? new Set<string>();
-            ids.add(origin.RecordID);
-            idsByEntity.set(origin.EntityName, ids);
-        }
-        const readable = await this.ReadableOriginRecordIDs(
-            new Map(Array.from(idsByEntity, ([entityName, ids]) => [entityName, Array.from(ids)])),
-            contextUser
-        );
-
-        return results.filter(r => {
-            const origin = origins.get(this.contentRecordKey(entity, r.RecordID));
-            if (origin === undefined) return false;
-            if (origin === null) return true;
-            return readable.get(origin.EntityName)?.has(origin.RecordID) ?? false;
-        });
     }
 
     /**

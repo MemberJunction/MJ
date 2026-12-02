@@ -1,7 +1,7 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
-import { AggregateExpression, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
+import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
 import { ViewPropertyValuesKey } from "../views/viewProperties";
 import { CompositeFilter } from "./filters/compositeFilter";
@@ -3092,6 +3092,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             parts.push(`rls:${this.HashSecuritySegment(rls)}`);
         }
 
+        // Server-authored PreRunView security predicates (Finding 427): attached via the
+        // unforgeable AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint
+        // so callers with different server security predicates never share a cache slot, and
+        // hasNarrowingSegment classifies the slot as filtered.
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        if (serverSecurityPredicates.length > 0) {
+            parts.push(`sec:${this.HashSecuritySegment(serverSecurityPredicates.join(' AND '))}`);
+        }
+
         // Field-Level-Security segment — the column counterpart of `rls:`.
         //
         // A slot holds the columns one permission class may read, on both tiers: the server
@@ -5068,14 +5077,17 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
-     * True when the registry must stay in this process: the storage is shared with other
-     * processes, so a persisted registry would be one key every server overwrites with its own
-     * view (and publishes to every peer on each write), and a booting server would adopt another
-     * server's accounting. Entries written by other processes are found through the provider's
+     * True when the registry must stay in this process: either the storage is shared across a
+     * multi-server fleet (`SharedAcrossProcesses`), or the provider explicitly requests a
+     * process/tab-local registry (`ProcessLocalRegistry`, e.g. browser tabs sharing IndexedDB
+     * through a SharedWorker without multi-server fleet semantics). Keeping the registry in
+     * memory prevents peers/tabs from overwriting one shared registry key with their own
+     * accounting. Entries written by other processes are found through the provider's
      * per-entity index instead ({@link resolveFingerprintsForEntity}).
      */
     private registryIsProcessLocalOnly(): boolean {
-        return this._storageProvider?.SharedAcrossProcesses === true;
+        return this._storageProvider?.SharedAcrossProcesses === true
+            || this._storageProvider?.ProcessLocalRegistry === true;
     }
 
     /**

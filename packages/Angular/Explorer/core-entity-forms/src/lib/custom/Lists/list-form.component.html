@@ -1,92 +1,110 @@
-<!-- World-Class List Form -->
+<!-- World-class List Form (One Contract Container + Left-Nav + MJ UI Primitives) -->
 <div class="list-form-explorer">
-  <!-- Header -->
-  <header class="list-header">
-    <div class="header-content">
-      <div class="header-icon" [style.background-color]="'var(--mj-brand-primary)'">
-        <i [class]="entityIcon"></i>
-      </div>
-      <div class="header-info">
-        <div class="name-row">
-          @if (!isEditingName) {
-            <h1 class="list-name">{{record.Name || 'Untitled List'}}</h1>
-            @if (isCurrentUserOwner()) {
-              <button
-                class="edit-btn"
-                (click)="startEditingName()"
-                title="Edit name"
-                >
-                <i class="fa-solid fa-pen"></i>
-              </button>
-            }
-          }
-          @if (isEditingName) {
-            <input
-              type="text"
-              class="inline-edit-input name-input"
-              [(ngModel)]="editingName"
-              (keydown.enter)="saveNameEdit()"
-              (keydown.escape)="cancelNameEdit()"
-              #nameInput />
-            <button class="save-btn" (click)="saveNameEdit()">
-              <i class="fa-solid fa-check"></i>
-            </button>
-            <button class="cancel-btn" (click)="cancelNameEdit()">
-              <i class="fa-solid fa-times"></i>
-            </button>
-          }
+  <mj-record-form-container
+    #formContainer
+    [Record]="record"
+    [FormComponent]="this"
+    (Navigate)="OnFormNavigate($event)"
+    (DeleteRequested)="OnDeleteRequested()"
+    (FavoriteToggled)="OnFavoriteToggled()"
+    (HistoryRequested)="OnHistoryRequested()"
+    (ListManagementRequested)="OnListManagementRequested()"
+    (AfterSectionActivated)="OnContainerSectionActivated($event)">
+
+    <!-- Sticky List Header -->
+    <div before-toolbar>
+      <header class="list-header">
+        <div class="header-content">
+          <div class="header-icon">
+            <i [class]="entityIcon"></i>
+          </div>
+          <div class="header-info">
+            <div class="name-row">
+              @if (!isEditingName) {
+                <h1 class="list-name">{{record.Name || 'Untitled List'}}</h1>
+                @if (isCurrentUserOwner()) {
+                  <button
+                    class="edit-btn"
+                    (click)="startEditingName()"
+                    title="Edit name">
+                    <i class="fa-solid fa-pen"></i>
+                  </button>
+                }
+              }
+              @if (isEditingName) {
+                <input
+                  type="text"
+                  class="inline-edit-input name-input"
+                  [(ngModel)]="editingName"
+                  (keydown.enter)="saveNameEdit()"
+                  (keydown.escape)="cancelNameEdit()"
+                  #nameInput />
+                <button class="save-btn" (click)="saveNameEdit()">
+                  <i class="fa-solid fa-check"></i>
+                </button>
+                <button class="cancel-btn" (click)="cancelNameEdit()">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              }
+            </div>
+            <div class="header-meta-row">
+              <mj-badge Tone="info" Variant="subtle" Pill>
+                <i [class]="entityIcon"></i> {{entityDisplayName}}
+              </mj-badge>
+              @if (isCurrentUserOwner()) {
+                <mj-badge Tone="success" Variant="subtle" Pill>Owner</mj-badge>
+              }
+            </div>
+          </div>
         </div>
-        <div class="entity-badge">
-          <i [class]="entityIcon"></i>
-          <span>{{entityDisplayName}}</span>
+        <div class="header-stats">
+          <mj-stat-tile
+            Label="Items"
+            [Value]="formattedItemCount"
+            IconName="chart-line"
+            IconTone="info"
+            Tone="info"
+            Size="sm"
+            Level="elevated"
+            Elevation="sm"
+            Interactive
+            (AfterActivate)="SetActiveSection('items')" />
+          <mj-stat-tile
+            Label="Shares"
+            [Value]="stats.shareCount"
+            IconName="user"
+            IconTone="success"
+            Tone="success"
+            Size="sm"
+            Level="elevated"
+            Elevation="sm"
+            Interactive
+            (AfterActivate)="SetActiveSection('sharing')" />
+          <mj-stat-tile
+            Label="Updated"
+            [Value]="formattedLastUpdated"
+            IconName="activity"
+            IconTone="neutral"
+            Tone="neutral"
+            Size="sm"
+            Level="elevated"
+            Elevation="sm"
+            Interactive
+            (AfterActivate)="SetActiveSection('activity')" />
         </div>
-      </div>
+      </header>
     </div>
-    <div class="header-stats">
-      <div class="stat-item">
-        <span class="stat-value">{{formattedItemCount}}</span>
-        <span class="stat-label">Items</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-value">{{stats.shareCount}}</span>
-        <span class="stat-label">Shares</span>
-      </div>
-      <div class="stat-item">
-        <span class="stat-value">{{formattedLastUpdated}}</span>
-        <span class="stat-label">Updated</span>
-      </div>
-    </div>
-  </header>
 
-  <!-- Phone: the rail becomes one button that opens the Sections sheet -->
-  <mj-section-picker class="phone-section-picker"
-                     [Items]="SectionPickerItems"
-                     [ActiveKey]="ActiveSection"
-                     (ActiveKeyChange)="OnSectionPicked($event)"></mj-section-picker>
-
-  <!-- Navigation Rail -->
-  <nav class="nav-rail">
-    @for (nav of navItems; track nav) {
-      <button
-        class="nav-item"
-        [class.active]="activeSection === nav.id"
-        [class.disabled]="nav.disabled"
-        (click)="setActiveSection(nav.id)"
-        [title]="nav.label">
-        <i [class]="nav.icon"></i>
-        <span class="nav-label">{{nav.label}}</span>
-        @if (nav.badge && nav.badge > 0) {
-          <span class="nav-badge">{{nav.badge}}</span>
-        }
-      </button>
-    }
-  </nav>
-
-  <!-- Main Content -->
-  <main class="main-content">
-    <!-- Overview Section -->
-    @if (activeSection === 'overview') {
-      <section class="section overview-section">
+    <!-- 1. Overview Section -->
+    <mj-collapsible-panel
+      SectionKey="overview"
+      SectionName="Overview"
+      Icon="fa-solid fa-house"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface">
         @if (ShowSourceReview) {
           <mj-list-source-review
             class="overview-source-review"
@@ -115,19 +133,18 @@
         }
         <div class="overview-grid">
           <!-- Description Card -->
-          <div class="overview-card description-card">
-            <div class="card-header">
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="overview-card description-card">
+            <div mjCardHeader class="card-header">
               <h3><i class="fa-solid fa-align-left"></i> Description</h3>
               @if (isCurrentUserOwner() && !isEditingDescription) {
                 <button
                   class="edit-btn"
-                  (click)="startEditingDescription()"
-                  >
+                  (click)="startEditingDescription()">
                   <i class="fa-solid fa-pen"></i>
                 </button>
               }
             </div>
-            <div class="card-body">
+            <div mjCardBody class="card-body">
               @if (!isEditingDescription) {
                 @if (record.Description) {
                   <p class="description-text">{{record.Description}}</p>
@@ -142,83 +159,85 @@
                   [(ngModel)]="editingDescription"
                   placeholder="Add a description..."
                   rows="3"
-                (keydown.escape)="cancelDescriptionEdit()"></textarea>
+                  (keydown.escape)="cancelDescriptionEdit()"></textarea>
                 <div class="edit-actions">
                   <button class="btn-primary" (click)="saveDescriptionEdit()">Save</button>
                   <button class="btn-secondary" (click)="cancelDescriptionEdit()">Cancel</button>
                 </div>
               }
             </div>
-          </div>
+          </mj-card>
+
           <!-- Details Card -->
-          <div class="overview-card details-card">
-            <div class="card-header">
-              <h3><i class="fa-solid fa-info-circle"></i> Details</h3>
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="overview-card details-card">
+            <div mjCardHeader class="card-header">
+              <h3><i class="fa-solid fa-circle-info"></i> Details</h3>
             </div>
-            <div class="card-body">
-              <div class="detail-row">
-                <span class="detail-label">Entity</span>
-                <span class="detail-value">
+            <div mjCardBody class="card-body">
+              <mj-row Density="sm" class="detail-row">
+                <span mjRowContent class="detail-label">Entity</span>
+                <span mjRowTrailing class="detail-value">
                   <i [class]="entityIcon" class="detail-icon"></i>
                   {{entityDisplayName}}
                 </span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">Category</span>
-                @if (!isCurrentUserOwner()) {
-                  <span class="detail-value">
+              </mj-row>
+              <mj-row Density="sm" class="detail-row">
+                <span mjRowContent class="detail-label">Category</span>
+                <span mjRowTrailing class="detail-value">
+                  @if (!isCurrentUserOwner()) {
                     <i class="fa-solid fa-folder detail-icon"></i>
                     {{categoryName}}
-                  </span>
-                }
-                @if (isCurrentUserOwner()) {
-                  <select
-                    class="category-select"
-                    [ngModel]="record.CategoryID"
-                    (ngModelChange)="onCategoryChange($event)">
-                    <option [ngValue]="null">Uncategorized</option>
-                    @for (cat of categories; track cat) {
-                      <option [ngValue]="cat.ID">{{cat.Name}}</option>
-                    }
-                  </select>
-                }
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">Owner</span>
-                <span class="detail-value">
+                  }
+                  @if (isCurrentUserOwner()) {
+                    <select
+                      class="category-select"
+                      [ngModel]="record.CategoryID"
+                      (ngModelChange)="onCategoryChange($event)">
+                      <option [ngValue]="null">Uncategorized</option>
+                      @for (cat of categories; track cat) {
+                        <option [ngValue]="cat.ID">{{cat.Name}}</option>
+                      }
+                    </select>
+                  }
+                </span>
+              </mj-row>
+              <mj-row Density="sm" class="detail-row">
+                <span mjRowContent class="detail-label">Owner</span>
+                <span mjRowTrailing class="detail-value">
                   <i class="fa-solid fa-user detail-icon"></i>
                   {{getOwnerName()}}
                   @if (isCurrentUserOwner()) {
-                    <span class="owner-badge">You</span>
+                    <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>You</mj-badge>
                   }
                 </span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">Created</span>
-                <span class="detail-value">
+              </mj-row>
+              <mj-row Density="sm" class="detail-row">
+                <span mjRowContent class="detail-label">Created</span>
+                <span mjRowTrailing class="detail-value">
                   <i class="fa-solid fa-calendar detail-icon"></i>
                   {{record.__mj_CreatedAt | date:'mediumDate'}}
                 </span>
-              </div>
+              </mj-row>
             </div>
-          </div>
+          </mj-card>
+
           <!-- Quick Actions Card -->
-          <div class="overview-card actions-card">
-            <div class="card-header">
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="overview-card actions-card">
+            <div mjCardHeader class="card-header">
               <h3><i class="fa-solid fa-bolt"></i> Quick Actions</h3>
             </div>
-            <div class="card-body">
+            <div mjCardBody class="card-body">
               <button class="action-btn" (click)="setActiveSection('items')">
                 <i class="fa-solid fa-list"></i>
                 <span>View Items</span>
-                <span class="action-count">{{stats.itemCount}}</span>
+                <mj-badge Tone="neutral" Variant="subtle" Size="xs" Pill>{{stats.itemCount}}</mj-badge>
               </button>
               @if (isCurrentUserOwner()) {
                 <button class="action-btn" (click)="openShareDialog()">
                   <i class="fa-solid fa-share-nodes"></i>
                   <span>Share List</span>
                   @if (stats.shareCount > 0) {
-                    <span class="action-count">{{stats.shareCount}}</span>
+                    <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>{{stats.shareCount}}</mj-badge>
                   }
                 </button>
               }
@@ -231,22 +250,30 @@
               <button class="action-btn" [disabled]="true" title="Coming soon">
                 <i class="fa-solid fa-file-export"></i>
                 <span>Export Data</span>
-                <span class="coming-soon">Soon</span>
+                <mj-badge Tone="neutral" Variant="outline" Size="xs">Soon</mj-badge>
               </button>
             </div>
-          </div>
+          </mj-card>
         </div>
-      </section>
-    }
+      </mj-surface>
+    </mj-collapsible-panel>
 
-    <!-- Items Section -->
-    @if (activeSection === 'items') {
-      <section class="section items-section">
+    <!-- 2. Items Section -->
+    <mj-collapsible-panel
+      SectionKey="items"
+      SectionName="Items"
+      Icon="fa-solid fa-list"
+      Variant="related-entity"
+      [BadgeCount]="stats.itemCount > 0 ? stats.itemCount : undefined"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface" class="section items-section">
         <div class="section-header">
           <h2>List Items</h2>
           <div class="section-actions">
             <div class="search-box">
-              <i class="fa-solid fa-search"></i>
+              <i class="fa-solid fa-magnifying-glass"></i>
               <input
                 type="text"
                 placeholder="Search this page..."
@@ -263,29 +290,26 @@
               </div>
             }
             <button class="btn-icon" (click)="refreshItems()" title="Refresh">
-              <i class="fa-solid fa-refresh"></i>
+              <i class="fa-solid fa-arrows-rotate"></i>
             </button>
           </div>
         </div>
-        <!-- Loading State -->
         @if (isLoadingItems) {
           <div class="loading-state">
             <mj-loading text="Loading items..." size="medium"></mj-loading>
           </div>
         }
-        <!-- Empty State -->
         @if (!isLoadingItems && listItems.length === 0) {
           <mj-empty-state
             Icon="fa-solid fa-inbox"
             Title="No Items Yet"
             [Message]="'This list doesn\'t have any items. Add records from the ' + entityDisplayName + ' entity.'" />
         }
-        <!-- Items Table -->
         @if (!isLoadingItems && listItems.length > 0) {
-          <div class="items-table-container">
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="items-table-container">
             @if (selectedItems.size > 0) {
               <div class="items-toolbar">
-                <span class="selection-count">{{selectedItems.size}} selected</span>
+                <mj-badge Tone="info" Variant="subtle" Pill>{{selectedItems.size}} selected</mj-badge>
                 <button class="btn-danger" (click)="removeSelectedItems()">
                   <i class="fa-solid fa-trash"></i>
                   Remove from List
@@ -309,8 +333,7 @@
               </thead>
               <tbody>
                 @for (item of filteredItems; track item) {
-                  <tr
-                    [class.selected]="selectedItems.has(item.detail.ID)">
+                  <tr [class.selected]="selectedItems.has(item.detail.ID)">
                     <td class="col-checkbox">
                       <input
                         type="checkbox"
@@ -344,7 +367,7 @@
                 }
               </tbody>
             </table>
-            <div class="items-footer">
+            <div mjCardFooter class="items-footer">
               <span class="items-count">
                 Showing {{filteredItems.length}} of {{stats.itemCount}} items
               </span>
@@ -360,14 +383,21 @@
                 </div>
               }
             </div>
-          </div>
+          </mj-card>
         }
-      </section>
-    }
+      </mj-surface>
+    </mj-collapsible-panel>
 
-    <!-- Refresh History Section -->
-    @if (activeSection === 'refresh') {
-      <section class="section refresh-section">
+    <!-- 3. Refresh History Section -->
+    <mj-collapsible-panel
+      SectionKey="refresh"
+      SectionName="Refresh history"
+      Icon="fa-solid fa-rotate"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface" class="section refresh-section">
         <div class="section-header">
           <h2>Refresh history</h2>
         </div>
@@ -376,12 +406,20 @@
           [ListID]="record.ID"
           [ReloadToken]="RefreshReloadToken">
         </mj-list-refresh-history>
-      </section>
-    }
+      </mj-surface>
+    </mj-collapsible-panel>
 
-    <!-- Sharing Section -->
-    @if (activeSection === 'sharing') {
-      <section class="section sharing-section">
+    <!-- 4. Sharing Section -->
+    <mj-collapsible-panel
+      SectionKey="sharing"
+      SectionName="Sharing"
+      Icon="fa-solid fa-share-nodes"
+      Variant="related-entity"
+      [BadgeCount]="(stats.shareCount + stats.invitationCount) > 0 ? (stats.shareCount + stats.invitationCount) : undefined"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface" class="section sharing-section">
         <div class="section-header">
           <h2>Sharing</h2>
           @if (isCurrentUserOwner()) {
@@ -392,32 +430,30 @@
             </div>
           }
         </div>
-        <!-- Sharing summary -->
         @if (stats.shareCount > 0 || stats.invitationCount > 0) {
           <div class="sharing-summary">
-            <div class="summary-card">
-              <div class="summary-icon">
-                <i class="fa-solid fa-users"></i>
-              </div>
-              <div class="summary-content">
-                <span class="summary-value">{{stats.shareCount}}</span>
-                <span class="summary-label">Active Share{{stats.shareCount !== 1 ? 's' : ''}}</span>
-              </div>
-            </div>
+            <mj-stat-tile
+              [Label]="'Active Share' + (stats.shareCount !== 1 ? 's' : '')"
+              [Value]="stats.shareCount"
+              IconName="user"
+              IconTone="info"
+              Tone="info"
+              Size="sm"
+              Level="elevated"
+              Elevation="sm" />
             @if (stats.invitationCount > 0) {
-              <div class="summary-card">
-                <div class="summary-icon pending">
-                  <i class="fa-solid fa-envelope"></i>
-                </div>
-                <div class="summary-content">
-                  <span class="summary-value">{{stats.invitationCount}}</span>
-                  <span class="summary-label">Pending Invitation{{stats.invitationCount !== 1 ? 's' : ''}}</span>
-                </div>
-              </div>
+              <mj-stat-tile
+                [Label]="'Pending Invitation' + (stats.invitationCount !== 1 ? 's' : '')"
+                [Value]="stats.invitationCount"
+                IconName="info"
+                IconTone="warning"
+                Tone="warning"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm" />
             }
           </div>
         }
-        <!-- Empty state for no shares -->
         @if (stats.shareCount === 0 && stats.invitationCount === 0) {
           <mj-empty-state
             Icon="fa-solid fa-share-nodes"
@@ -427,62 +463,73 @@
             ActionIcon="fa-solid fa-user-plus"
             (Action)="openShareDialog()" />
         }
-        <!-- Read-only notice for non-owners -->
         @if (!isCurrentUserOwner() && (stats.shareCount > 0 || stats.invitationCount > 0)) {
-          <div class="readonly-notice">
-            <i class="fa-solid fa-info-circle"></i>
+          <mj-card Level="sunken" Padding="sm" class="readonly-notice">
+            <i class="fa-solid fa-circle-info"></i>
             <span>Only the list owner can manage sharing settings.</span>
-          </div>
+          </mj-card>
         }
-      </section>
-    }
+      </mj-surface>
+    </mj-collapsible-panel>
 
-    <!-- Activity Section -->
-    @if (activeSection === 'activity') {
-      <section class="section activity-section">
+    <!-- 5. Activity Section -->
+    <mj-collapsible-panel
+      SectionKey="activity"
+      SectionName="Activity"
+      Icon="fa-solid fa-clock-rotate-left"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface" class="section activity-section">
         <div class="section-header">
           <h2>Activity</h2>
         </div>
-        <div class="activity-timeline">
-          <div class="timeline-item">
-            <div class="timeline-icon">
-              <i class="fa-solid fa-edit"></i>
-            </div>
-            <div class="timeline-content">
+        <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="activity-timeline">
+          <mj-row Density="md" class="timeline-item">
+            <span mjRowLeading class="timeline-icon">
+              <i class="fa-solid fa-pen-to-square"></i>
+            </span>
+            <span mjRowContent class="timeline-content">
               <p class="timeline-text">List updated</p>
               <span class="timeline-date">{{record.__mj_UpdatedAt | date:'medium'}}</span>
-            </div>
-          </div>
-          <div class="timeline-item">
-            <div class="timeline-icon create">
+            </span>
+          </mj-row>
+          <mj-row Density="md" class="timeline-item">
+            <span mjRowLeading class="timeline-icon create">
               <i class="fa-solid fa-plus"></i>
-            </div>
-            <div class="timeline-content">
+            </span>
+            <span mjRowContent class="timeline-content">
               <p class="timeline-text">List created</p>
               <span class="timeline-date">{{record.__mj_CreatedAt | date:'medium'}}</span>
-            </div>
-          </div>
-        </div>
-        <div class="activity-info">
+            </span>
+          </mj-row>
+        </mj-card>
+        <mj-card Level="sunken" Padding="sm" class="activity-info">
           <p>Detailed activity tracking coming soon. You'll be able to see who added items, when shares were created, and more.</p>
-        </div>
-      </section>
-    }
+        </mj-card>
+      </mj-surface>
+    </mj-collapsible-panel>
 
-    <!-- Settings Section -->
-    @if (activeSection === 'settings') {
-      <section class="section settings-section">
+    <!-- 6. Settings Section (sub-cards inside Settings rather than nested collapsible panels) -->
+    <mj-collapsible-panel
+      SectionKey="settings"
+      SectionName="Settings"
+      Icon="fa-solid fa-gear"
+      Variant="related-entity"
+      [Form]="this"
+      [FormContext]="formContext"
+      [DefaultExpanded]="true">
+      <mj-surface Level="base" Padding="md" Radius="surface" class="section settings-section">
         <div class="section-header">
           <h2>Settings</h2>
         </div>
         <div class="settings-form">
-          <mj-collapsible-panel
-            SectionKey="listSettings"
-            SectionName="List Settings"
-            Icon="fa fa-cog"
-            [Form]="this"
-            [FormContext]="formContext">
-            <div class="form-body">
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="settings-subcard">
+            <div mjCardHeader class="card-header">
+              <h3><i class="fa-solid fa-gear"></i> List Settings</h3>
+            </div>
+            <div mjCardBody class="form-body">
               <mj-form-field
                 [Record]="record"
                 [ShowLabel]="true"
@@ -510,14 +557,12 @@
                 LinkComponentType="Search">
               </mj-form-field>
             </div>
-          </mj-collapsible-panel>
-          <mj-collapsible-panel
-            SectionKey="systemInfo"
-            SectionName="System Information"
-            Icon="fa fa-info-circle"
-            [Form]="this"
-            [FormContext]="formContext">
-            <div class="form-body">
+          </mj-card>
+          <mj-card Level="elevated" Elevation="sm" Padding="none" Gap="none" class="settings-subcard">
+            <div mjCardHeader class="card-header">
+              <h3><i class="fa-solid fa-circle-info"></i> System Information</h3>
+            </div>
+            <div mjCardBody class="form-body">
               <mj-form-field
                 [Record]="record"
                 [ShowLabel]="true"
@@ -551,11 +596,11 @@
                 [FormContext]="formContext">
               </mj-form-field>
             </div>
-          </mj-collapsible-panel>
+          </mj-card>
         </div>
-      </section>
-    }
-  </main>
+      </mj-surface>
+    </mj-collapsible-panel>
+  </mj-record-form-container>
 </div>
 
 <!-- Link Source Dialog -->
@@ -679,15 +724,10 @@
     <div class="dialog-content">
       @if (showAddFromViewLoader && fetchingRecordsToSave) {
         <div class="dialog-loading">
-          <mj-loading text="Loading records from views..." size="small"></mj-loading>
+          <mj-loading text="Adding records from views..." size="small"></mj-loading>
         </div>
       }
-      @if (showAddFromViewLoader && addFromViewTotal > 0 && !fetchingRecordsToSave) {
-        <div class="dialog-loading">
-          <mj-loading [text]="'Adding ' + addFromViewTotal + ' records to list...'" size="small"></mj-loading>
-        </div>
-      }
-      @if (showAddFromViewLoader && !fetchingRecordsToSave && addFromViewTotal === 0) {
+      @if (showAddFromViewLoader && !fetchingRecordsToSave) {
         <div class="dialog-loading">
           <mj-loading text="Loading views..." size="small"></mj-loading>
         </div>

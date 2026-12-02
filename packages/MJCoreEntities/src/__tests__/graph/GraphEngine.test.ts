@@ -9,13 +9,21 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
-import { BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, BaseEntity, StartupManager, WellKnownUserSource, type BaseEntityEvent, type UserInfo } from '@memberjunction/core';
 import { MJGraphEdgeEntity } from '../../generated/entity_subclasses';
-import { GraphEngine, ClampGraphDepth, ClampGraphMaxNodes, CanUserReadEntity, GRAPH_MAX_STORED_EDGES_PER_STEP } from '../../graph/GraphEngine';
+import {
+    GraphEngine,
+    ClampGraphDepth,
+    ClampGraphMaxNodes,
+    CanUserApproveGraph,
+    CanUserReadEntity,
+    GRAPH_APPROVE_EDGES_AUTHORIZATION,
+    GRAPH_MAX_STORED_EDGES_PER_STEP,
+} from '../../graph/GraphEngine';
 import { BaseGraphEdgeProvider, LoadGraphEdgeProviders, type GraphEdgeRequest, type GraphEdgeView, type GraphProviderContext } from '../../graph';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJQueryEntityExtended } from '../../custom/MJQueryEntityExtended';
-import { CanonMetadataRows, FakeGraphProvider, IDS, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
+import { CanonMetadataRows, FakeGraphProvider, IDS, MakeFakeApprovedQuery, MakeUser, NODE, StoredEdge, StandardEntitySpecs, type FakeRow } from './graphTestFixtures';
 
 const analyst = MakeUser('u-analyst', ['Analyst']);
 const executive = MakeUser('u-exec', ['Analyst', 'Executive']);
@@ -62,21 +70,13 @@ class PerUserEdgeProvider extends BaseGraphEdgeProvider {
 }
 MJGlobal.Instance.ClassFactory.Register(BaseGraphEdgeProvider, PerUserEdgeProvider, PER_USER_PROVIDER);
 
-function fakeQuery(id: string, name: string, canRun: boolean): MJQueryEntityExtended {
-    return {
-        ID: id,
-        Name: name,
-        Description: `${name} description`,
-        UserCanRun: () => ({ canRun, deniedEntities: canRun ? [] : ['Invoices'] }),
-    } as unknown as MJQueryEntityExtended;
-}
-
 function stubQueries(queries: MJQueryEntityExtended[]): void {
+    vi.spyOn(QueryEngine.Instance, 'Queries', 'get').mockReturnValue(queries);
     vi.spyOn(QueryEngine.Instance, 'FindQueryByID').mockImplementation((id: string) => queries.find((q) => q.ID.toLowerCase() === id.toLowerCase()));
 }
 
 async function configure(provider: FakeGraphProvider, user: UserInfo = analyst): Promise<GraphEngine> {
-    await GraphEngine.Instance.Config(true, user, provider as unknown as IMetadataProvider);
+    await GraphEngine.Instance.Config(true, user, provider);
     return GraphEngine.Instance;
 }
 
@@ -90,9 +90,14 @@ function providerWith(extra: Record<string, FakeRow[]>, specs = StandardEntitySp
 const canonSeed = [{ EntityName: 'MJ: Graph Concepts', RecordID: IDS.ConceptOpenAr }];
 
 describe('GraphEngine', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         LoadGraphEdgeProviders();
-        stubQueries([fakeQuery(IDS.QueryArAging, 'AR Aging by Customer', true), fakeQuery(IDS.QueryRestricted, 'Restricted Executive Query', false)]);
+        stubQueries(
+            await Promise.all([
+                MakeFakeApprovedQuery({ ID: IDS.QueryArAging, Name: 'AR Aging by Customer', CanRunFor: () => true }),
+                MakeFakeApprovedQuery({ ID: IDS.QueryRestricted, Name: 'Restricted Executive Query', CanRunFor: () => false }),
+            ]),
+        );
     });
 
     describe('loading', () => {
@@ -185,14 +190,14 @@ describe('GraphEngine', () => {
             const engine = await configure(providerWith(extra));
             const requestProvider = new FakeGraphProvider().Reset({ ...CanonMetadataRows(), ...extra });
             sharedProvider.ReadLog = [];
-            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            const sub = await engine.Subgraph('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(sub.Nodes.map((n) => n.RecordID).sort()).toEqual(['a1', 'a2']);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(requestProvider.ReadsOf('MJ: Graph Edges', analyst.ID).length).toBeGreaterThan(0);
 
             requestProvider.ReadLog = [];
-            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider as unknown as IMetadataProvider);
+            await engine.Expand('Member Network', [{ EntityName: 'Accounts', RecordID: 'a1' }], { Depth: 1 }, analyst, requestProvider);
             expect(requestProvider.ReadsOf('Accounts', analyst.ID).length).toBeGreaterThan(0);
             expect(sharedProvider.ReadLog.filter((r) => r.UserID === analyst.ID)).toEqual([]);
         });
@@ -412,7 +417,7 @@ describe('GraphEngine', () => {
             expect(edgeReads.every((r) => r.UserID === analyst.ID)).toBe(true);
             expect(edgeReads[0].Filter).toContain(`[GraphID] = '${IDS.GraphCanon}'`);
             expect(edgeReads[0].MaxRows).toBe(GRAPH_MAX_STORED_EDGES_PER_STEP);
-            expect(edgeReads[0].OrderBy).toBe('[ID]');
+            expect(edgeReads[0].OrderBy).toBe('ID ASC');
         });
 
         it('serves an RLS-exempt caller from the cache with no per-step edge reads', async () => {
@@ -556,6 +561,55 @@ describe('GraphEngine', () => {
             expect(ClampGraphMaxNodes(-3)).toBe(1);
         });
 
+        describe('FindPath', () => {
+            const n3 = NODE.Account('n3');
+
+            it('returns the fewest-hop path, in order, with the edge joining each pair', async () => {
+                const chainProv = chainProvider();
+                const engine = await configure(chainProv);
+                const path = await engine.FindPath('MJ Canon', canonSeed[0], n3, {}, analyst);
+                expect(path.Found).toBe(true);
+                expect(path.Nodes.map((n) => n.RecordID)).toEqual([IDS.ConceptOpenAr, 'n1', 'n2', 'n3']);
+                expect(path.Edges).toHaveLength(3);
+                expect(path.Edges[2].Source.RecordID).toBe('n2');
+                expect(path.PathWeight).toBeCloseTo(path.Nodes[3].PathWeight ?? 0);
+                expect(engine.DescribePathForPrompt(path)).toContain('### Graph Path (3 hops');
+                expect(engine.DescribePathForPrompt(path, chainProv)).toContain('### Graph Path (3 hops');
+            });
+
+            it('says no path when the end is beyond the depth limit', async () => {
+                const engine = await configure(chainProvider());
+                const path = await engine.FindPath('MJ Canon', canonSeed[0], n3, { Depth: 2 }, analyst);
+                expect(path.Found).toBe(false);
+                expect(path.Nodes).toEqual([]);
+                expect(path.Message).toBe('No path found within 2 hops.');
+                expect(engine.DescribePathForPrompt(path)).toContain('No graph path found');
+            });
+
+            it('never routes through a node the caller cannot see, and gives a hidden end the same answer as an unconnected one', async () => {
+                const provider = chainProvider();
+                provider.HiddenFor[analyst.ID] = ['Accounts|n2'];
+                const engine = await configure(provider);
+                const around = await engine.FindPath('MJ Canon', canonSeed[0], n3, {}, analyst);
+                expect(around.Nodes.map((n) => n.RecordID)).toEqual([IDS.ConceptOpenAr, 'n1', 'n5', 'n4', 'n3']);
+                const hidden = await engine.FindPath('MJ Canon', canonSeed[0], NODE.Account('n2'), {}, analyst);
+                const missing = await engine.FindPath('MJ Canon', canonSeed[0], NODE.Account('no-such-row'), {}, analyst);
+                expect(hidden.Found).toBe(false);
+                expect(hidden.Message).toBe(missing.Message);
+            });
+
+            it('treats a path from a node to itself as found with no edges, and reports an unknown graph', async () => {
+                const engine = await configure(chainProvider());
+                const self = await engine.FindPath('MJ Canon', n3, n3, {}, analyst);
+                expect(self.Found).toBe(true);
+                expect(self.Nodes.map((n) => n.RecordID)).toEqual(['n3']);
+                expect(self.Edges).toEqual([]);
+                const unknown = await engine.FindPath('No Such Graph', canonSeed[0], n3, {}, analyst);
+                expect(unknown.Found).toBe(false);
+                expect(unknown.Message).toContain('was not found or is not active');
+            });
+        });
+
         it('returns the same nodes in the same order every run, with path provenance', async () => {
             const engine = await configure(chainProvider());
             const a = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 3 }, analyst);
@@ -565,6 +619,34 @@ describe('GraphEngine', () => {
             expect(n2?.ParentKey).toBe(a.Nodes.find((n) => n.RecordID === 'n1')?.Key);
             expect(n2?.ViaEdgeID).toBeTruthy();
             expect(engine.DescribeForPrompt(a)).toContain('### Semantic Graph Context');
+        });
+    });
+
+    describe('CanUserApproveGraph', () => {
+        function makeAuthList(grantedRoleId: string, name: string = GRAPH_APPROVE_EDGES_AUTHORIZATION): AuthorizationInfo[] {
+            const authId = 'auth-graph-approve';
+            const owningProvider = new FakeGraphProvider();
+            owningProvider.AuthorizationRoles = [
+                new AuthorizationRoleInfo({ ID: 'ar-graph-approve', AuthorizationID: authId, RoleID: grantedRoleId, Type: 'Allow' }),
+            ];
+            return [new AuthorizationInfo({ ID: authId, Name: name, ParentID: null, IsActive: true }, owningProvider)];
+        }
+
+        it('fails closed when user, authorizations, or the seeded authorization are missing', () => {
+            const execRoleId = executive.UserRoles[1].RoleID;
+            const auths = makeAuthList(execRoleId);
+            expect(CanUserApproveGraph(undefined, auths)).toBe(false);
+            expect(CanUserApproveGraph(null, auths)).toBe(false);
+            expect(CanUserApproveGraph(executive, undefined)).toBe(false);
+            expect(CanUserApproveGraph(executive, [])).toBe(false);
+            expect(CanUserApproveGraph(executive, makeAuthList(execRoleId, 'Some Other Authorization'))).toBe(false);
+        });
+
+        it('allows callers holding the granted role (or Owner) and denies callers without it', () => {
+            const execRoleId = executive.UserRoles[1].RoleID;
+            const auths = makeAuthList(execRoleId);
+            expect(CanUserApproveGraph(analyst, auths)).toBe(false);
+            expect(CanUserApproveGraph(executive, auths)).toBe(true);
         });
     });
 });

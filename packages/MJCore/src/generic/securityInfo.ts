@@ -88,6 +88,25 @@ export interface APIKeyActingContext {
 }
 
 /**
+ * Per-request server-stamped user impersonation context, carried on a cloned {@link UserInfo}
+ * so record-change tracking (`MJ: Record Changes`) and audit logs can permanently record the
+ * impersonating actor alongside the impersonated target user.
+ *
+ * TRUST BOUNDARY: populated strictly server-side from verified impersonation API keys;
+ * never a database/GraphQL field and never client-settable.
+ */
+export interface ImpersonationSessionContext {
+    /** Authenticated actor user ID who initiated the impersonation session (null for legacy keys). */
+    readonly ActorUserID: string | null;
+    /** Target user ID being impersonated. */
+    readonly TargetUserID: string;
+    /** `MJ: API Keys.ID` of the temporary impersonation key. */
+    readonly APIKeyID: string;
+    /** Impersonation execution mode (`'ViewAs'` read-only or `'ActAs'` write-enabled). */
+    readonly Mode: 'ViewAs' | 'ActAs';
+}
+
+/**
  * One API-key row-filter binding carried on {@link UserInfo}: for the named
  * entity and permission type, the referenced Row Level Security Filter applies
  * IN ADDITION TO (AND-composed with) role RLS — and independently of the
@@ -300,6 +319,21 @@ export class UserInfo extends BaseInfo {
     }
     public set APIKeyActingContext(value: APIKeyActingContext | undefined) {
         this._aPIKeyActingContext = value;
+    }
+
+    private _impersonationContext?: ImpersonationSessionContext = undefined;
+
+    /**
+     * Per-request impersonation attribution context stamped server-side onto cloned `UserInfo`
+     * instances for active impersonation sessions. Consumed by `DatabaseProviderBase.BuildRecordChangePayload`
+     * so `MJ: Record Changes` rows written during `ActAs` record both the target user and the
+     * impersonating actor. Not a DB/GraphQL field and never exposed to clients.
+     */
+    public get ImpersonationContext(): ImpersonationSessionContext | undefined {
+        return this._impersonationContext;
+    }
+    public set ImpersonationContext(value: ImpersonationSessionContext | undefined) {
+        this._impersonationContext = value;
     }
 
     private _aPIKeyRowFilters?: APIKeyRowFilterBinding[] = undefined;
@@ -572,7 +606,8 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
      * @returns {string} The filter text with all user tokens replaced with actual values
      */
     public MarkupFilterText(user: UserInfo, options?: MarkupFilterOptions): string {
-        const ret = this.substituteTokens(this.FilterText, user);
+        const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
+        const ret = this.substituteTokens(rawFilterText, user);
         const unresolvedMatch = ret.match(/\{\{(?:User|Acting)\w+\}\}/);
         if (unresolvedMatch) {
             if (options?.unresolvedBehavior === 'match-nothing') {
@@ -580,10 +615,10 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                 // safe for equality shapes (Col <> '' or LIKE '%%' match everything), so an
                 // unresolved token collapses the ENTIRE filter to a predicate that matches
                 // nothing regardless of the expression's operators.
-                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + this.FilterText);
+                LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
                 return '(1=0)';
             }
-            LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + this.FilterText);
+            LogError('RLS filter has unresolved token after markup: ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
         }
         return ret;
     }
@@ -606,7 +641,8 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         if (!user || (literal === '(1=0)' && options?.unresolvedBehavior === 'match-nothing')) {
             return literal;
         }
-        return this.substituteTokens(this.bindWholeLiteralTokens(this.FilterText, user, binder), user);
+        const rawFilterText = options?.platform ? this.GetPlatformFilterText(options.platform) : this.FilterText;
+        return this.substituteTokens(this.bindWholeLiteralTokens(rawFilterText, user, binder), user);
     }
 
     /** Substitutes every token the user resolves as escaped literal text; unresolved tokens are left in place. */
@@ -815,6 +851,13 @@ export interface MarkupFilterOptions {
      *   expression's operator shapes.
      */
     unresolvedBehavior?: 'legacy' | 'match-nothing';
+    /**
+     * Optional target database platform (`'sqlserver'` | `'postgresql'`).
+     * When provided, resolves `PlatformVariants.FilterText[platform]` via
+     * {@link RowLevelSecurityFilterInfo.GetPlatformFilterText} before token substitution,
+     * falling back to base `FilterText` when no platform variant is defined.
+     */
+    platform?: DatabasePlatform;
 }
 
 /**

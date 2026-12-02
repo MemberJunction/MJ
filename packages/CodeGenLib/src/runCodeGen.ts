@@ -10,7 +10,7 @@
 import path from 'path';
 import { GraphQLServerGeneratorBase } from './Misc/graphql_server_codegen';
 import { SQLCodeGenBase, EntitiesNotInExcludedSchemas } from './Database/sql_codegen';
-import { UnhealedSQLPassFailures } from './Database/sqlPassFailures';
+import { SQLPassFailureSummary, UnhealedSQLPassFailures } from './Database/sqlPassFailures';
 import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';
 import { ApplyIncludeSchemaScope } from './Database/schema-scope';
@@ -405,11 +405,21 @@ export class RunCodeGenBase {
           );
           if (!sqlSuccess) {
             FailSpinner('Error managing SQL scripts and execution');
-            this.RecordStepFailure(SQL_PASS_FAILURE_CONTEXT, 'SQL generation/execution reported a failure; see the errors logged above');
+            this.RecordStepFailure(SQL_PASS_FAILURE_CONTEXT, SQLPassFailureSummary(sqlCodeGenObject.SQLPassFailures));
             sqlGenerationSucceeded = false;
             pipelineSuccess = false;
           } else {
             SucceedSpinner('SQL scripts and execution completed');
+            // Re-sync EntityIndex rows after SQL execution so any newly created
+            // IDX_AUTO_MJ_FKEY_* indexes are recorded in the same CodeGen pass
+            // (preserving warm-twice idempotency).
+            const postSqlIndexSyncOk = await reporter.phase('syncEntityIndexesPostSql', () =>
+              manageMD.SyncEntityIndexes(conn),
+            );
+            if (!postSqlIndexSyncOk) {
+              this.RecordStepFailure('SYNC_ENTITY_INDEXES_POST_SQL', 'Post-SQL entity index sync failed');
+              pipelineSuccess = false;
+            }
           }
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');

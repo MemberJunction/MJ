@@ -20,6 +20,7 @@ import {
     RunQuerySQLFilterManager,
     RestoreContext,
     CloneContext,
+    SyncContext,
     RecordChangeSource,
     RecordChangePayload,
     EntityDeleteOptions,
@@ -44,6 +45,7 @@ import {
     ExecuteSQLBatchOptions,
     NamedQueryParameter,
     RecordChangeSnapshotColumnKindOf,
+    DoomedTransactionError,
 } from '@memberjunction/generic-database-provider';
 import type { DatabasePoolStats, DescribeStatementResult } from '@memberjunction/generic-database-provider';
 import {
@@ -53,7 +55,7 @@ import {
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import { BytesToBase64, EscapeSQLString, IsByteArray, TryBase64ToBytes } from '@memberjunction/global';
 import { PostgreSQLDialect, AutoQuotePostgreSQLIdentifiers } from '@memberjunction/sql-dialect';
-import { PGConnectionManager } from './pgConnectionManager.js';
+import { PGConnectionManager, type PGConnectionConfig } from './pgConnectionManager.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
 import { PostgreSQLProviderConfigData } from './types.js';
 import { PostgreSQLTransactionGroup } from './PostgreSQLTransactionGroup.js';
@@ -99,20 +101,71 @@ export const POSTGRESQL_PROCEDURE_PARAM_LIMIT = 90;
  * - Identifier quoting uses "double quotes" instead of [brackets]
  */
 /**
- * The `ChangeContext` column and its `$n` placeholder for a Record Change insert, or nothing when
- * there is no context. Only clones set it, so every other tracked write keeps working on a database
- * whose RecordChange table doesn't have the column yet (the PostgreSQL migration ships at release).
+ * Optional `ChangeContext` and `IntegrationID` columns and their `$n` placeholders for a Record Change
+ * insert, or nothing when neither is set. Only clones and sync operations set them, so every other
+ * tracked write keeps working on a database whose RecordChange table doesn't have the columns yet.
  */
-function changeContextSQL(changeContext: string | null | undefined, placeholder: number): { column: string; value: string; parameters: string[] } {
-    if (!changeContext) return { column: '', value: '', parameters: [] };
-    return { column: ', "ChangeContext"', value: `, $${placeholder}::text`, parameters: [changeContext] };
+function changeContextSQL(
+    changeContext: string | null | undefined,
+    placeholder: number,
+    integrationID?: string | null,
+): { column: string; value: string; parameters: string[] } {
+    let column = '';
+    let value = '';
+    const parameters: string[] = [];
+    let nextPlaceholder = placeholder;
+    if (changeContext) {
+        column += ', "ChangeContext"';
+        value += `, $${nextPlaceholder++}::text`;
+        parameters.push(changeContext);
+    }
+    if (integrationID) {
+        column += ', "IntegrationID"';
+        value += `, $${nextPlaceholder++}::uuid`;
+        parameters.push(integrationID);
+    }
+    return { column, value, parameters };
 }
 
 export class PostgreSQLDataProvider extends GenericDatabaseProvider implements IColocatedVectorHost {
+    private static readonly PG_VERSION_MAJOR_DIVISOR = 10000; // PostgreSQL encodes server_version_num as major * 10000 + minor
+    private static readonly DEFAULT_PG_PORT = 5432; // Standard PostgreSQL TCP port when PGConnectionConfig.Port is omitted
+
+    /**
+     * Per-pool memoized server version probe results (both succeeded version numbers and
+     * attempted-but-failed `null` entries) so per-request providers sharing a pool never
+     * re-probe or spam `LogError` on repeated `Config()` / `ConfigWithSharedPool()` calls (Finding 180).
+     */
+    private static readonly _serverVersionByPool = new WeakMap<pg.Pool, { VersionNum: number | null }>();
+    /**
+     * Per-target (`host:port:database`) memoized server version probe results so independent
+     * providers opening pools against the same target also probe and log at most once (Finding 180).
+     */
+    private static readonly _serverVersionByTarget = new Map<string, { VersionNum: number | null }>();
+    /** Deduplicates concurrent initial `SHOW server_version_num` probes on the same pool. */
+    private static readonly _inFlightServerVersionByPool = new WeakMap<pg.Pool, Promise<number | null>>();
+
     private _connectionManager: PGConnectionManager = new PGConnectionManager();
     private _configData: PostgreSQLProviderConfigData | null = null;
     private _schemaName: string = '__mj';
     private _transaction: pg.PoolClient | null = null;
+    /** Detected PostgreSQL server_version_num (e.g., 150008, 160004), or null when unprobed or detection failed. */
+    private _pgServerVersionNum: number | null = null;
+
+    /** Raw PostgreSQL `server_version_num` detected from the live pool, or `null` if unprobed/unavailable. */
+    public get ServerVersionNum(): number | null {
+        return this._pgServerVersionNum;
+    }
+
+    /**
+     * Detected PostgreSQL major version (e.g. 15, 16, 17), or `null` when unprobed or detection failed.
+     * Unknown is NEVER coerced to a default version number (Finding 170).
+     */
+    public get ServerMajorVersion(): number | null {
+        return this._pgServerVersionNum !== null
+            ? Math.floor(this._pgServerVersionNum / PostgreSQLDataProvider.PG_VERSION_MAJOR_DIVISOR)
+            : null;
+    }
 
     // ─── Platform Identity ───────────────────────────────────────────
 
@@ -374,12 +427,92 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         cfg.ConcurrencyCheck = this.ConcurrencyCheck;
         cfg.DeltaUpdates = this.DeltaUpdates;
         cfg.LoadQueryMetadata = this.LoadsQueryMetadata;
+        child._pgServerVersionNum = this._pgServerVersionNum;
         await child.ConfigWithSharedPool(cfg, this.DatabaseConnection);
         return child;
     }
 
     protected get Metadata(): IMetadataProvider {
         return this as unknown as IMetadataProvider;
+    }
+
+    private static serverVersionTargetKey(config: PGConnectionConfig | null | undefined): string | null {
+        const host = config?.Host?.trim().toLowerCase();
+        const database = config?.Database?.trim();
+        if (!host || !database) {
+            return null;
+        }
+        const port = config?.Port ?? PostgreSQLDataProvider.DEFAULT_PG_PORT;
+        return `${host}:${port}:${database}`;
+    }
+
+    /**
+     * Probes `SHOW server_version_num` on the active pool at most once per pool/connection target
+     * so callers (e.g. Canon graph building) can detect PostgreSQL < 16 cleanly. Memoizes both
+     * successful versions and attempted-but-failed (`null`) results so repeated `Config()` refreshes
+     * and per-request providers never re-probe or spam `LogError` (Findings 170 & 180).
+     */
+    private async detectServerVersion(): Promise<void> {
+        const pool = this._connectionManager.Pool;
+        const targetKey = PostgreSQLDataProvider.serverVersionTargetKey(
+            this._configData?.ConnectionConfig ?? this._connectionManager.Config,
+        );
+
+        const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(pool);
+        if (cachedByPool !== undefined) {
+            this._pgServerVersionNum = cachedByPool.VersionNum;
+            return;
+        }
+        if (targetKey !== null) {
+            const cachedByTarget = PostgreSQLDataProvider._serverVersionByTarget.get(targetKey);
+            if (cachedByTarget !== undefined) {
+                this._pgServerVersionNum = cachedByTarget.VersionNum;
+                PostgreSQLDataProvider._serverVersionByPool.set(pool, cachedByTarget);
+                return;
+            }
+        }
+
+        const inFlight = PostgreSQLDataProvider._inFlightServerVersionByPool.get(pool);
+        if (inFlight) {
+            this._pgServerVersionNum = await inFlight;
+            return;
+        }
+
+        const probePromise = (async (): Promise<number | null> => {
+            let detectedVersionNum: number | null = null;
+            try {
+                const res = await pool.query<{ server_version_num?: string | number }>(
+                    'SHOW server_version_num',
+                );
+                const raw = res?.rows?.[0]?.server_version_num;
+                const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    detectedVersionNum = parsed;
+                } else {
+                    LogError(
+                        `PostgreSQLDataProvider.detectServerVersion: unexpected server_version_num '${String(raw ?? '')}'; leaving ServerMajorVersion unknown (null).`,
+                    );
+                }
+            } catch (err) {
+                LogError(
+                    `PostgreSQLDataProvider.detectServerVersion: failed querying SHOW server_version_num (${err instanceof Error ? err.message : String(err)}); leaving ServerMajorVersion unknown (null).`,
+                );
+            }
+
+            const entry = { VersionNum: detectedVersionNum };
+            PostgreSQLDataProvider._serverVersionByPool.set(pool, entry);
+            if (targetKey !== null) {
+                PostgreSQLDataProvider._serverVersionByTarget.set(targetKey, entry);
+            }
+            return detectedVersionNum;
+        })();
+
+        PostgreSQLDataProvider._inFlightServerVersionByPool.set(pool, probePromise);
+        try {
+            this._pgServerVersionNum = await probePromise;
+        } finally {
+            PostgreSQLDataProvider._inFlightServerVersionByPool.delete(pool);
+        }
     }
 
     async Config(configData: PostgreSQLProviderConfigData): Promise<boolean> {
@@ -400,6 +533,10 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             const sameConn = cm.IsConnected && this.connectionConfigsEqual(cm.Config, configData.ConnectionConfig);
             if (!sameConn) {
                 await cm.Initialize(configData.ConnectionConfig);
+                this._pgServerVersionNum = null;
+            }
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
             }
 
             // Set the platform so RunQuerySQLFilterManager produces PG-appropriate
@@ -450,6 +587,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         this._configData = configData;
         this._schemaName = configData.MJCoreSchemaName || '__mj';
         this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+        const globalProvider = Metadata.Provider; // global-provider-ok: ConfigureFromGlobalSync clones from global provider metadata without extra I/O
+        if (globalProvider instanceof PostgreSQLDataProvider) {
+            this._pgServerVersionNum = globalProvider._pgServerVersionNum;
+        } else {
+            const cachedByPool = PostgreSQLDataProvider._serverVersionByPool.get(existingPool);
+            if (cachedByPool !== undefined) {
+                this._pgServerVersionNum = cachedByPool.VersionNum;
+            }
+        }
         RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
         return true;
     }
@@ -463,6 +609,9 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             this._configData = configData;
             this._schemaName = configData.MJCoreSchemaName || '__mj';
             this._connectionManager.InitializeWithExistingPool(existingPool, configData.ConnectionConfig);
+            if (this._pgServerVersionNum === null) {
+                await this.detectServerVersion();
+            }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
             return await super.Config(configData);
         } catch (err) {
@@ -1088,9 +1237,16 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         }
         const client = this._transaction;
         // On COMMIT failure leave the client published so AbandonPhysicalTransaction can ROLLBACK then release.
-        await client.query('COMMIT');
+        const result = await client.query('COMMIT');
         this._transaction = null;
         client.release();
+        // COMMIT on a transaction an earlier statement aborted does not fail: PostgreSQL rolls it back
+        // and answers ROLLBACK. Reporting that as a commit would tell the caller its writes persisted.
+        if (result?.command === 'ROLLBACK') {
+            throw new DoomedTransactionError(
+                'PostgreSQL rolled the transaction back instead of committing it: an earlier statement in it failed, so none of its writes persisted',
+            );
+        }
     }
 
     protected override async RollbackPhysicalTransaction(): Promise<void> {
@@ -1166,6 +1322,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * keyword, producing `syntax error at or near "ESCAPE"`). PostgreSQL's default
      * backslash-escape behavior in LIKE makes the explicit ESCAPE clause unnecessary,
      * so we emit plain quoted literals with no `N` prefix and no `ESCAPE`.
+     *
+     * Matching is case-insensitive (`ILIKE`), as it is on SQL Server under its default
+     * case-insensitive collation: a user searching for "acme" must find "Acme Corp" on both
+     * platforms. `Exact` uses `ILIKE` without wildcards for the same reason, with the term's
+     * LIKE metacharacters escaped so they match literally.
      */
     protected override buildPerFieldSearchPredicate(field: EntityFieldInfo, escapedTerm: string, rawSafeTerm: string): string {
         if (field.UserSearchParamFormatAPI && field.UserSearchParamFormatAPI.length > 0) {
@@ -1177,14 +1338,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const pred = (field.UserSearchPredicateAPI ?? 'Contains').trim();
         switch (pred) {
             case 'Exact':
-                return ` = '${rawSafeTerm}'`;
+                return ` ILIKE '${escapedTerm}'`;
             case 'BeginsWith':
-                return ` LIKE '${escapedTerm}%'`;
+                return ` ILIKE '${escapedTerm}%'`;
             case 'EndsWith':
-                return ` LIKE '%${escapedTerm}'`;
+                return ` ILIKE '%${escapedTerm}'`;
             case 'Contains':
             default:
-                return ` LIKE '%${escapedTerm}%'`;
+                return ` ILIKE '%${escapedTerm}%'`;
         }
     }
 
@@ -1207,30 +1368,35 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
-     * Translates the SQL Server date/time functions that show up in hand-written
+     * Translates the SQL Server scalar functions that show up in hand-written
      * `ExtraFilter` / `OrderBy` clauses across the codebase into their PostgreSQL
-     * equivalents. PG has no `GETUTCDATE`/`GETDATE`/`DATEADD` and there is no shim
-     * function, so an untranslated clause errors with
-     * `function getutcdate() does not exist`. This is the framework backstop —
-     * app-layer call sites should prefer dialect-neutral literals, but any clause
-     * that still carries these forms is rewritten here. Covers the forms actually
-     * used in MJ filters:
-     *   - `GETUTCDATE()`           -> `(NOW() AT TIME ZONE 'UTC')`
-     *   - `SYSDATETIMEOFFSET()`    -> `NOW()`
-     *   - `GETDATE()`              -> `CURRENT_TIMESTAMP`
-     *   - `DATEADD(unit, n, expr)` -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
+     * equivalents. PG 14–16 has no `GETUTCDATE`/`GETDATE`/`DATEADD`/`ISJSON`/`JSON_VALUE`
+     * or SQL Server `CONVERT(..., 126|127)` and there is no shim function, so an
+     * untranslated clause errors on PG. This is the framework backstop — app-layer
+     * call sites should prefer dialect-neutral literals, but any clause that still
+     * carries these forms is rewritten here:
+     *   - `GETUTCDATE()`                      -> `(NOW() AT TIME ZONE 'UTC')`
+     *   - `SYSDATETIMEOFFSET()`               -> `NOW()`
+     *   - `GETDATE()`                         -> `CURRENT_TIMESTAMP`
+     *   - `ISJSON(expr)`                      -> `pg_input_is_valid((expr)::text, 'jsonb')` (object/array guard matching SQL Server `ISJSON`; PG 16+)
+     *   - `JSON_VALUE(expr, '$.a.b')`         -> scalar-only JSONB extraction casting `(CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END)::jsonb` so both columns and malformed literals (`'{oops'`) never fail at plan time (Findings 170, 182 & 187)
+     *   - `CONVERT(VARCHAR(...), expr, 126)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS')`
+     *   - `CONVERT(VARCHAR(...), expr, 127)`  -> `to_char((expr), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
+     *   - `DATEADD(unit, n, expr)`            -> `(expr + (n) * INTERVAL '1 <pg-unit>')`
      *
-     * Public so it can be unit-tested directly (same convention as
-     * `autoQuoteIdentifiers`).
+     * Public so it can be unit-tested directly (same convention as `AutoQuoteIdentifiers`).
      */
     public TranslateTSQLDateFunctions(sql: string): string {
         if (!sql || sql.length === 0) return sql;
         let out = sql;
-        // Zero-arg "now" variants first, so a DATEADD's inner expression is
-        // already PG-native before the DATEADD rewrite walks it.
-        out = out.replace(/\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
-        out = out.replace(/\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
-        out = out.replace(/\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        // Zero-arg "now" variants first, so inner expressions of CONVERT/DATEADD
+        // are already PG-native before outer rewrites walk them.
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETUTCDATE\s*\(\s*\)/gi, "(NOW() AT TIME ZONE 'UTC')");
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bSYSDATETIMEOFFSET\s*\(\s*\)/gi, 'NOW()');
+        out = this.replaceOutsideSingleQuotedLiterals(out, /\bGETDATE\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+        out = this.translateIsJson(out);
+        out = this.translateJsonValue(out);
+        out = this.translateConvertIsoUtc(out);
         out = this.translateDateAdd(out);
         return out;
     }
@@ -1241,6 +1407,176 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Tracks single-quoted SQL string literal state (`'...'` with `''` escapes) in a single
+     * forward O(N) pass across monotonically increasing query positions. Replaces per-match
+     * rescans from index 0 so long filters with many function tokens stay strictly linear.
+     */
+    private createQuoteStateScanner(sql: string): (targetIndex: number) => boolean {
+        let pos = 0;
+        let inString = false;
+        return (targetIndex: number): boolean => {
+            while (pos < targetIndex) {
+                if (sql[pos] === "'") {
+                    if (inString && pos + 1 < sql.length && sql[pos + 1] === "'") {
+                        pos += 2; // escaped quote '' inside literal
+                        continue;
+                    }
+                    inString = !inString;
+                }
+                pos++;
+            }
+            return inString;
+        };
+    }
+
+    /**
+     * Replaces matches of a global `RegExp` only when the match falls outside single-quoted SQL
+     * string literals, scanning quote state once in O(N).
+     */
+    private replaceOutsideSingleQuotedLiterals(sql: string, pattern: RegExp, replacement: string): string {
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = pattern.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = m.index + m[0].length;
+        }
+        if (cursor === 0) {
+            return sql;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites single-argument SQL Server `ISJSON(expr)` in a single O(N) pass using PostgreSQL 16's
+     * built-in non-throwing `pg_input_is_valid((expr)::text, 'jsonb')` (matching `get-agent-run-tree.pg.sql`
+     * already shipped in core MJ), plus an object/array delimiter check matching SQL Server's `ISJSON`
+     * semantics (returns `NULL` for `NULL`, `1` for valid JSON objects/arrays, `0` for malformed strings
+     * or bare JSON scalars; Finding 170).
+     */
+    private translateIsJson(sql: string): string {
+        const re = /\bISJSON\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 1) {
+                continue;
+            }
+            const expr = this.translateIsJson(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const replacement = `(CASE WHEN (${expr}) IS NULL THEN NULL WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN 1 ELSE 0 END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites `JSON_VALUE(expr, '$.key1.key2')` in a single O(N) pass into a planner-safe,
+     * scalar-only PostgreSQL JSONB extraction matching SQL Server `JSON_VALUE` semantics: returns
+     * text for JSON string/number/boolean scalars and `NULL` for JSON objects, JSON arrays, JSON
+     * `null`, missing paths, malformed text, bare JSON scalars, or SQL `NULL` input (never
+     * regex-based; Findings 170 & 182).
+     *
+     * Guarded internally by wrapping `(expr)::text` inside `CASE WHEN pg_input_is_valid((expr)::text, 'jsonb') AND left(btrim((expr)::text), 1) IN ('{', '[') THEN (expr)::text ELSE NULL END`
+     * BEFORE casting to `::jsonb`, so PostgreSQL can NEVER throw on malformed column values OR
+     * constant-folded malformed literals (e.g. `JSON_VALUE('{oops', '$.a')`), even if the planner
+     * reorders outer `AND` predicates or skips CTE materialization (Findings 182 & 187).
+     *
+     * Complex JSON paths outside simple dot-separated object keys are left verbatim.
+     */
+    private translateJsonValue(sql: string): string {
+        const re = /\bJSON_VALUE\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 2) {
+                continue;
+            }
+            const pathMatch = /^N?'\$\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'$/i.exec(parsed.args[1].trim());
+            if (!pathMatch) {
+                continue;
+            }
+            const expr = this.translateJsonValue(parsed.args[0].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const arrayElements = pathMatch[1].split('.').map((seg) => `'${seg}'`).join(', ');
+            const safeJsonb = `(CASE WHEN pg_input_is_valid((${expr})::text, 'jsonb') AND left(btrim((${expr})::text), 1) IN ('{', '[') THEN (${expr})::text ELSE NULL END)::jsonb`;
+            const replacement = `(CASE WHEN jsonb_typeof((${safeJsonb} #> ARRAY[${arrayElements}])) IN ('object', 'array', 'null') THEN NULL ELSE (${safeJsonb} #>> ARRAY[${arrayElements}]) END)`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
+     * Rewrites SQL Server ISO-8601 `CONVERT(VARCHAR(n), expr, 126|127)` into PostgreSQL `to_char(...)`
+     * (compatible with PostgreSQL 14, 15, and 16+). Other `CONVERT` forms are left verbatim.
+     */
+    private translateConvertIsoUtc(sql: string): string {
+        const re = /\bCONVERT\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
+        let result = '';
+        let cursor = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
+            const openParen = m.index + m[0].length - 1;
+            const parsed = this.splitBalancedArgs(sql, openParen);
+            if (!parsed || parsed.args.length !== 3) {
+                continue;
+            }
+            const targetType = parsed.args[0].trim().replace(/^"|"$/g, '');
+            if (!/^N?VARCHAR(?:\s*\(\s*\d+\s*\))?$/i.test(targetType)) {
+                continue;
+            }
+            const style = parsed.args[2].trim();
+            if (style !== '126' && style !== '127') {
+                continue;
+            }
+            const expr = this.translateConvertIsoUtc(parsed.args[1].trim());
+            if (expr.length === 0) {
+                continue;
+            }
+            const formatMask = style === '127' ? `'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'` : `'YYYY-MM-DD"T"HH24:MI:SS'`;
+            const replacement = `to_char((${expr}), ${formatMask})`;
+            result += sql.slice(cursor, m.index) + replacement;
+            cursor = parsed.end + 1;
+            re.lastIndex = parsed.end + 1;
+        }
+        result += sql.slice(cursor);
+        return result;
+    }
+
+    /**
      * Rewrites every `DATEADD(unit, n, expr)` occurrence using balanced-paren
      * argument parsing (the 3rd argument can itself contain parentheses and even
      * a nested `DATEADD`). Unknown date-parts or unparseable calls are left
@@ -1248,10 +1584,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      */
     private translateDateAdd(sql: string): string {
         const re = /\bDATEADD\s*\(/gi;
+        const isInsideString = this.createQuoteStateScanner(sql);
         let result = '';
         let cursor = 0;
         let m: RegExpExecArray | null;
         while ((m = re.exec(sql)) !== null) {
+            if (isInsideString(m.index)) {
+                continue;
+            }
             const openParen = m.index + m[0].length - 1; // index of '('
             const parsed = this.splitBalancedArgs(sql, openParen);
             if (!parsed || parsed.args.length !== 3) {
@@ -1599,7 +1939,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             : bind(payload.fullRecordJSON, 'text');
         const restoredFromIDSQL = bind(payload.restoredFromID, 'uuid');
         const restoreReasonSQL = bind(payload.restoreReason, 'text');
-        const cc = changeContextSQL(payload.changeContext, parameters.length + 1);
+        const cc = changeContextSQL(payload.changeContext, parameters.length + 1, payload.integrationID);
         parameters.push(...cc.parameters);
         const fullSQL = `WITH save_result AS (
     ${saveSQL.sql}
@@ -1696,10 +2036,13 @@ SELECT ${resolvedReturn.finalSelectColumnsSQL} FROM save_result`;
                 user,
                 entity.RestoreContext,
                 "'",
+                entity.CloneContext,
+                false,
+                entity.SyncContext,
             );
             if (payload) {
                 const s = paramValues.length + 1;
-                const cc = changeContextSQL(payload.changeContext, s + 7);
+                const cc = changeContextSQL(payload.changeContext, s + 7, payload.integrationID);
                 paramValues.push(
                     payload.entityID,
                     payload.recordID,
@@ -2041,6 +2384,7 @@ SELECT * FROM delete_result`;
         user: UserInfo,
         restoreContext?: RestoreContext | null,
         cloneContext?: CloneContext | null,
+        syncContext?: SyncContext | null,
     ): { sql: string; parameters?: unknown[] } | null {
         const payload = this.BuildRecordChangePayload(
             newData,
@@ -2052,10 +2396,12 @@ SELECT * FROM delete_result`;
             restoreContext,
             "'",
             cloneContext,
+            false,
+            syncContext,
         );
         if (!payload) return null;
 
-        const cc = changeContextSQL(payload.changeContext, 11);
+        const cc = changeContextSQL(payload.changeContext, 11, payload.integrationID);
         const sql = `INSERT INTO ${this._schemaName}."RecordChange"
             ("EntityID", "RecordID", "UserID", "Type", "Source", "ChangesJSON", "ChangesDescription", "FullRecordJSON", "Status", "RestoredFromID", "RestoreReason"${cc.column})
             VALUES ($1::uuid, $2::varchar, $3::uuid, $4::varchar, $5::varchar, $6::text, $7::text, $8::text, 'Complete', $9::uuid, $10::text${cc.value})
@@ -2091,6 +2437,7 @@ SELECT * FROM delete_result`;
         safeUserId: string,
         source?: RecordChangeSource,
         changeContext?: string | null,
+        integrationID?: string | null,
     ): string {
         const schema = entityInfo.SchemaName || '__mj';
         const view = entityInfo.BaseView;
@@ -2103,8 +2450,10 @@ SELECT * FROM delete_result`;
 
         const sourceVal = source ?? 'Internal';
         // Named only when set, like the other sites: see changeContextSQL.
-        const changeContextColumn = changeContext ? ', "ChangeContext"' : '';
-        const changeContextValue = changeContext ? `,\n    '${EscapeSQLString(changeContext)}'::text` : '';
+        const changeContextColumn = `${changeContext ? ', "ChangeContext"' : ''}${integrationID ? ', "IntegrationID"' : ''}`;
+        const changeContextValue =
+            `${changeContext ? `,\n    '${EscapeSQLString(changeContext)}'::text` : ''}` +
+            `${integrationID ? `,\n    '${EscapeSQLString(integrationID)}'::uuid` : ''}`;
 
         return `
 INSERT INTO ${this._schemaName}."RecordChange"

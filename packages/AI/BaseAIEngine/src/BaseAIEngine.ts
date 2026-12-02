@@ -1,5 +1,5 @@
 import { PermissionConstrainedError } from '@memberjunction/core';
-import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
+import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, BaseEntityEvent, CompositeFilterDescriptor, IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from "@memberjunction/core";
 import { IsBrowser, UUIDsEqual, NormalizeUUID, MJGlobal, IndexByUUID, UUIDSet } from "@memberjunction/global";
 import { AIModelConfiguration, ApplyPlattCalibration, DecisionCalibrationEntry, ModelUsage, PlattCalibration, ModelUsageUnitKind, ParseModelConfiguration, ParseVendorConfiguration, ResolveEffectiveModelConfiguration } from "@memberjunction/ai";
 import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgentNoteTypeEntity, MJScopedPromptPartEntity, MJScopedPromptConfigEntity,
@@ -20,6 +20,7 @@ import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgent
          MJAIConfigurationParamEntity,
          MJAIAgentStepEntity,
          MJAIAgentStepPathEntity,
+         MJAIAgentStepTypeEntity,
          MJAIAgentRelationshipEntity,
          MJAIAgentPermissionEntity,
          MJAIAgentDataSourceEntity,
@@ -48,8 +49,130 @@ import { BasePriceUnitType, NormalizedUsage } from "./PriceUnitTypes";
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from "./AIAgentPermissionHelper";
 import { AISkillPermissionHelper, EffectiveSkillPermissions } from "./AISkillPermissionHelper";
 import { TemplateEngineBase } from "@memberjunction/templates-base-types";
-import { MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended, MJAIModelEntityExtended, MJAIAgentEntityExtended, type DecisionAnsweringModel, type DecisionCalibrationKey } from "@memberjunction/ai-core-plus";
+import {
+    MJAIPromptEntityExtended,
+    MJAIPromptCategoryEntityExtended,
+    MJAIModelEntityExtended,
+    MJAIAgentEntityExtended,
+    MAX_AGENT_INHERITANCE_DEPTH,
+    AGENT_ACCEPTS_SKILLS_RANK,
+    AGENT_ARTIFACT_CREATION_MODE_RANK,
+    AGENT_FINAL_VALIDATION_MODE_RANK,
+    AGENT_ISOLATION_RANK,
+    AGENT_MESSAGE_MODE_RANK,
+    AGENT_SEARCH_SCOPE_ACCESS_RANK,
+    AGENT_SKILL_ACTIVATION_RANK,
+    AGENT_STARTING_VALIDATION_MODE_RANK,
+    BuildAgentTypeConfigurationFromLegacyFields,
+    DeepMergeAgentConfigObjects,
+    DeepMergeAgentConfigurations,
+    DoesAgentAllowWidenFromBase,
+    FoldRebaseAwareChain,
+    HasPathTraversalSegment,
+    IntersectPayloadPathSets,
+    NARROW_ONLY_PROMPT_PARAM_GATES,
+    NarrowAttachmentRootPath,
+    NarrowPayloadScope,
+    NarrowScopeConfigObjects,
+    ParseAgentConfigJsonObject,
+    ParseAgentConfiguration,
+    ParseAgentHelperPlugins,
+    ParseAgentInstantiationConfig,
+    type AgentConfigJsonObject,
+    type AgentHelperPluginEntry,
+    type IAgentConfiguration,
+    type DecisionAnsweringModel,
+    type DecisionCalibrationKey
+} from "@memberjunction/ai-core-plus";
 import { IStartupSink, RegisterForStartup } from "@memberjunction/core";
+
+/**
+ * One layer of standing instructions accumulated down an agent's `BaseAgentID` prototype chain
+ * (ordered `[rootAgent, ..., leafAgent]`).
+ */
+export interface StackedAdditionalInstruction {
+    AgentID: string;
+    AgentName: string;
+    IsRootOrTemplate: boolean;
+    Instructions: string;
+}
+
+/**
+ * Effective scalar and merged JSON properties for an agent after walking its `BaseAgentID`
+ * prototype inheritance chain (`[rootAgent, ..., leafAgent]`).
+ */
+export interface EffectiveAgentProperties {
+    TypeID: string | null;
+    DriverClass: string | null;
+    ModelSelectionMode: MJAIAgentEntity['ModelSelectionMode'];
+    Isolation: MJAIAgentEntity['Isolation'];
+    ContextWindowMaxTokens: number | null;
+    CompactionTriggerPercent: number | null;
+    CompactionTargetPercent: number | null;
+    ConversationSummaryPromptID: string | null;
+    EnableContextCompression: boolean;
+    ContextCompressionMessageThreshold: number | null;
+    ContextCompressionPromptID: string | null;
+    ContextCompressionMessageRetentionCount: number | null;
+    RerankerConfiguration: string | null;
+    ScopeConfig: string | null;
+    DefaultPromptEffortLevel: number | null;
+    ChatHandlingOption: MJAIAgentEntity['ChatHandlingOption'];
+    DefaultArtifactTypeID: string | null;
+    ArtifactCreationMode: MJAIAgentEntity['ArtifactCreationMode'];
+    DeclareActionsAsNativeTools: boolean;
+    SupportsPlanMode: boolean;
+    RequirePlanMode: boolean;
+    AcceptsSkills: MJAIAgentEntity['AcceptsSkills'];
+    SkillActivationMode: MJAIAgentEntity['SkillActivationMode'];
+    SearchScopeAccess: MJAIAgentEntity['SearchScopeAccess'];
+    AllowMemoryWrite: boolean;
+    InjectNotes: boolean;
+    MaxNotesToInject: number | null;
+    NoteInjectionStrategy: MJAIAgentEntity['NoteInjectionStrategy'];
+    InjectExamples: boolean;
+    MaxExamplesToInject: number | null;
+    ExampleInjectionStrategy: MJAIAgentEntity['ExampleInjectionStrategy'];
+    NoteRetentionDays: number | null;
+    ExampleRetentionDays: number | null;
+    AutoArchiveEnabled: boolean;
+    PayloadDownstreamPaths: string[];
+    PayloadUpstreamPaths: string[];
+    PayloadSelfReadPaths: string[] | null;
+    PayloadSelfWritePaths: string[] | null;
+    PayloadScope: string | null;
+    StartingPayloadValidation: string | null;
+    StartingPayloadValidationSchemas: string[];
+    StartingPayloadValidationMode: MJAIAgentEntity['StartingPayloadValidationMode'];
+    FinalPayloadValidation: string | null;
+    FinalPayloadValidationSchemas: string[];
+    FinalPayloadValidationMode: MJAIAgentEntity['FinalPayloadValidationMode'];
+    FinalPayloadValidationMaxRetries: number;
+    ExecutionMode: MJAIAgentEntity['ExecutionMode'];
+    MinExecutionsPerRun: number | null;
+    MaxExecutionsPerRun: number | null;
+    MaxSubAgentConsultRounds: number | null;
+    MessageMode: MJAIAgentEntity['MessageMode'];
+    MaxMessages: number | null;
+    AttachmentRootPath: string | null;
+    InlineStorageThresholdBytes: number | null;
+    AcceptUnregisteredFiles: boolean;
+    AllowEphemeralClientTools: boolean;
+    RecordingDefault: MJAIAgentEntity['RecordingDefault'];
+    LogoURL: string | null;
+    IconClass: string | null;
+    TypeConfiguration: string | null;
+    AgentTypePromptParams: string | null;
+    /**
+     * Raw merged 3-table cascade JSON snapshot (`Instance -> BaseAgent Chain -> Categories -> AgentType`).
+     * Note: this field preserves raw last-writer-wins merged JSON; always read the narrowed scalar
+     * properties on `EffectiveAgentProperties` (e.g. `RequirePlanMode`, `AllowMemoryWrite`,
+     * `SearchScopeAccess`, `MaxSubAgentConsultRounds`) for security and narrow-only decisions.
+     */
+    Configuration: IAgentConfiguration;
+    /** Merged admin-configured `helperPlugins` across AgentType -> Category -> BaseAgent chain -> Agent. */
+    HelperPlugins: AgentHelperPluginEntry[];
+}
 
 /**
  * Represents the effective limits for a specific modality (e.g., Image, Audio).
@@ -202,14 +325,15 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentActions: MJAIAgentActionEntity[] = [];
     private _agentPrompts: MJAIAgentPromptEntity[] = [];
     private _agentNoteTypes: MJAIAgentNoteTypeEntity[] = [];
-    private _agentNotes: MJAIAgentNoteEntity[] = [];
+    protected _agentNotes: MJAIAgentNoteEntity[] = [];
     private _scopedPromptParts: MJScopedPromptPartEntity[] = [];
     private _scopedPromptConfigs: MJScopedPromptConfigEntity[] = [];
     private _agentExamples: MJAIAgentExampleEntity[] = [];
     private _agentDataSources: MJAIAgentDataSourceEntity[] = [];
-    private _agents: MJAIAgentEntityExtended[] = [];
+    protected _agents: MJAIAgentEntityExtended[] = [];
     private _agentRelationships: MJAIAgentRelationshipEntity[] = [];
     private _agentTypes: MJAIAgentTypeEntity[] = [];
+    private _agentStepTypes: MJAIAgentStepTypeEntity[] = [];
     private _agentRequestTypes: MJAIAgentRequestTypeEntity[] = [];
     private _vendorTypeDefinitions: MJAIVendorTypeDefinitionEntity[] = [];
     private _vendors: MJAIVendorEntity[] = [];
@@ -285,8 +409,11 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     private _agentsByID: Map<string, MJAIAgentEntityExtended> | null = null;
     private _agentsByName: Map<string, MJAIAgentEntityExtended> | null = null;
     private _childAgentsByParentID: Map<string, MJAIAgentEntityExtended[]> | null = null;
+    private _agentInheritanceChainCache: Map<string, MJAIAgentEntityExtended[]> = new Map();
     private _agentsIndexedRef: MJAIAgentEntityExtended[] | null = null;
     private _agentsIndexedLen = -1;
+    /** Tracks the most recently saved/invalidated primary agent ID per `(OwnerUserID, RootBaseAgentID)` group. */
+    private _preferredPrimaryByGroup: Map<string, string> = new Map();
 
     private _agentRelationshipsByAgentID: Map<string, MJAIAgentRelationshipEntity[]> | null = null;
     private _agentRelationshipsIndexedRef: MJAIAgentRelationshipEntity[] | null = null;
@@ -375,6 +502,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 PropertyName: '_agentNotes',
                 EntityName: 'MJ: AI Agent Notes',
                 CacheLocal: true,
+                Filter: AIEngineBase.INJECTABLE_NOTE_FILTER,
                 // Binary vector column: loaded server-side (the AIEngine reads it), skipped over the wire.
                 IncludeBinaryFields: 'DatabaseProviderOnly',
             },
@@ -615,6 +743,11 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 PropertyName: '_agentPersonas',
                 EntityName: 'MJ: AI Agent Personas',
                 CacheLocal: true
+            },
+            {
+                PropertyName: '_agentStepTypes',
+                EntityName: 'MJ: AI Agent Step Types',
+                CacheLocal: true
             }
         ];
         for (const config of conditional) {
@@ -640,14 +773,271 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *
      * If AdditionalLoading starts deriving anything from one of these, remove it from this set.
      */
-    private static readonly IMMEDIATE_MUTATION_PROPERTIES: ReadonlySet<string> = new Set(['_vectorIndexes']);
+    private static readonly INJECTABLE_NOTE_STATUSES: ReadonlyArray<MJAIAgentNoteEntity['Status']> = [
+        'Active',
+        'Provisional',
+    ];
+
+    /**
+     * Structured status filter limiting `_agentNotes` to injectable statuses (`Active` and `Provisional`)
+     * so `BaseEngine` can both filter startup `RunView` loads and evaluate in-place immediate mutations.
+     */
+    protected static readonly INJECTABLE_NOTE_FILTER: CompositeFilterDescriptor = {
+        logic: 'or',
+        filters: AIEngineBase.INJECTABLE_NOTE_STATUSES.map(status => ({
+            field: 'Status',
+            operator: 'eq',
+            value: status
+        }))
+    };
+
+    /**
+     * Config property names whose mutations can be applied immediately in memory without waiting for
+     * a full-table reload. `_agentNotes` is maintained alongside per-agent `agent.Notes` slices via
+     * `syncAgentNotesCollections()` inside `NotifyDataChange()`.
+     */
+    private static readonly IMMEDIATE_MUTATION_PROPERTIES: ReadonlySet<string> = new Set([
+        '_vectorIndexes',
+        '_agentPersonas',
+        '_agentPermissions',
+        '_agentNotes',
+    ]);
 
     protected override canUseImmediateMutation(config: BaseEnginePropertyConfig, skipAdditionalLoadingCheck: boolean = false): boolean {
         const independent = AIEngineBase.IMMEDIATE_MUTATION_PROPERTIES.has(config.PropertyName);
         return super.canUseImmediateMutation(config, skipAdditionalLoadingCheck || independent);
     }
 
+    protected override NotifyDataChange(
+        config: BaseEnginePropertyConfig,
+        data: Parameters<BaseEngine<AIEngineBase>['NotifyDataChange']>[1],
+        changeType: 'refresh' | 'add' | 'update' | 'delete' = 'refresh',
+        affectedEntity?: BaseEntity
+    ): void {
+        if (config.PropertyName === '_agentNotes' && changeType !== 'refresh') {
+            this.syncAgentNotesCollections();
+        }
+        super.NotifyDataChange(config, data, changeType, affectedEntity);
+    }
+
+    /**
+     * Maximum element count passed to `Array.prototype.splice(...items)` in a single spread call.
+     * V8 enforces an argument-stack cap (~65k–125k args depending on frame size); capping spread
+     * splices at 30,000 avoids `RangeError: Maximum call stack size exceeded` on large collections
+     * while keeping normal in-place swaps atomic.
+     */
+    private static readonly MAX_SPREAD_SPLICE_LENGTH = 30_000;
+
+    /**
+     * Re-synchronizes each cached agent's `.Notes` array from `this._agentNotes` in memory after an
+     * immediate or remote `_agentNotes` mutation without triggering a full-table reload.
+     */
+    private syncAgentNotesCollections(): void {
+        const notesByAgent = new Map<string, MJAIAgentNoteEntity[]>();
+        for (const note of this._agentNotes) {
+            const key = note.AgentID ? NormalizeUUID(note.AgentID) : '';
+            const bucket = notesByAgent.get(key);
+            if (bucket) {
+                bucket.push(note);
+            } else {
+                notesByAgent.set(key, [note]);
+            }
+        }
+        for (const agent of this._agents) {
+            if (!agent.Notes) continue;
+            const nextNotes = notesByAgent.get(NormalizeUUID(agent.ID)) ?? [];
+            if (nextNotes.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
+                agent.Notes.splice(0, agent.Notes.length, ...nextNotes);
+            } else {
+                agent.Notes.length = 0;
+                for (const item of nextNotes) agent.Notes.push(item);
+            }
+        }
+    }
+
+    /**
+     * Intercepts `MJ: AI Agents`, `MJ: AI Agent Personas`, and `MJ: AI Agent Permissions` events so
+     * in-memory caches (`_agents`, `_agentsByID`, `_userRunnableAgentDirectoryCache`, and sibling
+     * `IsPrimaryInstance` flags) update synchronously at `t = 0ms` without waiting for BaseEngine's
+     * 1.5s debounced full reload — enabling immediate UI reflection of avatar (`LogoURL` / `IconClass`),
+     * name, persona, and primary-instance edits without a browser refresh.
+     */
+    protected override async HandleIndividualBaseEntityEvent(event: BaseEntityEvent): Promise<boolean> {
+        let shouldEmitAgentsChange = false;
+        const isSave = event.type === 'save';
+        const isDelete = event.type === 'delete';
+        const isRemoteInvalidate = event.type === 'remote-invalidate';
+        const localEntityName = event.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+        const remoteEntityName = event.entityName?.trim().toLowerCase() ?? '';
+
+        if (isSave && localEntityName === 'mj: ai agents' && event.baseEntity) {
+            const savedAgent = event.baseEntity as MJAIAgentEntityExtended;
+            this.applyImmediateAgentUpsert(savedAgent);
+            if (this.isActiveDerivedPrimaryAgent(savedAgent)) {
+                this.demotePrimarySiblingsForAgent(savedAgent);
+            }
+            shouldEmitAgentsChange = true;
+        } else if (isDelete && localEntityName === 'mj: ai agents' && event.baseEntity) {
+            const deletedAgent = event.baseEntity as MJAIAgentEntityExtended;
+            shouldEmitAgentsChange = this.applyImmediateAgentDelete(deletedAgent.ID);
+        } else if (isRemoteInvalidate && remoteEntityName === 'mj: ai agents') {
+            this.recordPreferredPrimaryFromRemotePayload(event.payload);
+        } else if (
+            (isSave || isDelete || isRemoteInvalidate) &&
+            (localEntityName === 'mj: ai agent permissions' || remoteEntityName === 'mj: ai agent permissions')
+        ) {
+            this.invalidateUserRunnableAgentDirectoryCache();
+        }
+
+        const result = await super.HandleIndividualBaseEntityEvent(event);
+
+        if (shouldEmitAgentsChange) {
+            this.emitPropertyChange('_agents');
+        }
+
+        return result;
+    }
+
+    /**
+     * Synchronously patches or inserts a just-saved `MJ: AI Agents` entity into `this._agents` and
+     * invalidates derived agent indexes so `GetAgentByID` / `Agents` immediately reflect updated
+     * `LogoURL`, `IconClass`, `Name`, `Description`, `AdditionalInstructions`, `Status`, and
+     * `IsPrimaryInstance` before BaseEngine's background reload settles.
+     */
+    private applyImmediateAgentUpsert(savedAgent: MJAIAgentEntityExtended): void {
+        if (!savedAgent?.ID) {
+            return;
+        }
+        const existingIdx = this._agents.findIndex((a) => UUIDsEqual(a.ID, savedAgent.ID));
+        if (existingIdx >= 0) {
+            const existing = this._agents[existingIdx];
+            if (existing !== savedAgent) {
+                this.syncAgentScalarFieldsInPlace(existing, savedAgent);
+                if (typeof (savedAgent as Partial<MJAIAgentEntityExtended>).Actions !== 'undefined') {
+                    if (existing.Notes?.length && (!savedAgent.Notes || savedAgent.Notes.length === 0)) {
+                        savedAgent.Notes.splice(0, savedAgent.Notes.length, ...existing.Notes);
+                    }
+                    this._agents[existingIdx] = savedAgent;
+                }
+            }
+        } else {
+            this._agents.push(savedAgent);
+        }
+        this.invalidateAgentLookupIndexes();
+    }
+
+    private applyImmediateAgentDelete(agentId: string | null | undefined): boolean {
+        if (!agentId) {
+            return false;
+        }
+        const existingIdx = this._agents.findIndex((a) => UUIDsEqual(a.ID, agentId));
+        if (existingIdx < 0) {
+            return false;
+        }
+        this._agents.splice(existingIdx, 1);
+        this.invalidateAgentLookupIndexes();
+        return true;
+    }
+
+    private syncAgentScalarFieldsInPlace(
+        target: MJAIAgentEntityExtended,
+        source: Partial<MJAIAgentEntityExtended>,
+    ): void {
+        const touchedFields: string[] = [];
+        if (source.Name !== undefined) {
+            target.Name = source.Name;
+            touchedFields.push('Name');
+        }
+        if (source.Description !== undefined) {
+            target.Description = source.Description;
+            touchedFields.push('Description');
+        }
+        if (source.LogoURL !== undefined) {
+            target.LogoURL = source.LogoURL;
+            touchedFields.push('LogoURL');
+        }
+        if (source.IconClass !== undefined) {
+            target.IconClass = source.IconClass;
+            touchedFields.push('IconClass');
+        }
+        if (source.ParentID !== undefined) {
+            target.ParentID = source.ParentID;
+            touchedFields.push('ParentID');
+        }
+        if (source.BaseAgentID !== undefined) {
+            target.BaseAgentID = source.BaseAgentID;
+            touchedFields.push('BaseAgentID');
+        }
+        if (source.OwnerUserID !== undefined) {
+            target.OwnerUserID = source.OwnerUserID;
+            touchedFields.push('OwnerUserID');
+        }
+        if (source.InstantiationMode !== undefined) {
+            target.InstantiationMode = source.InstantiationMode;
+            touchedFields.push('InstantiationMode');
+        }
+        if (source.IsPrimaryInstance !== undefined) {
+            target.IsPrimaryInstance = source.IsPrimaryInstance;
+            touchedFields.push('IsPrimaryInstance');
+        }
+        if (source.AdditionalInstructions !== undefined) {
+            target.AdditionalInstructions = source.AdditionalInstructions;
+            touchedFields.push('AdditionalInstructions');
+        }
+        if (source.Status !== undefined) {
+            target.Status = source.Status;
+            touchedFields.push('Status');
+        }
+        if (source.TypeID !== undefined) {
+            target.TypeID = source.TypeID;
+            touchedFields.push('TypeID');
+        }
+        if (source.TypeConfiguration !== undefined) {
+            target.TypeConfiguration = source.TypeConfiguration;
+            touchedFields.push('TypeConfiguration');
+        }
+        if (source.InvocationMode !== undefined) {
+            target.InvocationMode = source.InvocationMode;
+            touchedFields.push('InvocationMode');
+        }
+        if (source.CategoryID !== undefined) {
+            target.CategoryID = source.CategoryID;
+            touchedFields.push('CategoryID');
+        }
+        if (source.IsRestricted !== undefined) {
+            target.IsRestricted = source.IsRestricted;
+            touchedFields.push('IsRestricted');
+        }
+        if (typeof target.GetFieldByName === 'function') {
+            for (const fieldName of touchedFields) {
+                target.GetFieldByName(fieldName)?.ResetOldValue();
+            }
+        }
+    }
+
+    private invalidateAgentLookupIndexes(): void {
+        this._agentsByID = null;
+        this._agentsByName = null;
+        this._childAgentsByParentID = null;
+        this._agentInheritanceChainCache.clear();
+        this._agentsIndexedRef = null;
+        this._agentsIndexedLen = -1;
+        this.invalidateUserRunnableAgentDirectoryCache();
+    }
+
+    private invalidateUserRunnableAgentDirectoryCache(): void {
+        this._userRunnableAgentDirectoryCache.clear();
+        this._userRunnableAgentsRef = null;
+        this._userRunnableAgentsLen = -1;
+        this._userRunnablePermissionsRef = null;
+        this._userRunnablePermissionsLen = -1;
+    }
+
     protected override async AdditionalLoading(contextUser?: UserInfo): Promise<void> {
+        // Ensure at most one active derived primary instance exists per (OwnerUserID, RootBaseAgentID)
+        this.normalizeExclusivePrimaryInstances();
+        this._preferredPrimaryByGroup.clear();
+
         // Clear the configuration chain cache and user runnable agent directory cache when data is reloaded
         this._configurationChainCache.clear();
         this._userRunnableAgentDirectoryCache.clear();
@@ -669,6 +1059,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         this._agentsByID = null;
         this._agentsByName = null;
         this._childAgentsByParentID = null;
+        this._agentInheritanceChainCache.clear();
         this._agentsIndexedRef = null;
         this._agentsIndexedLen = -1;
         this._agentRelationshipsByAgentID = null;
@@ -727,7 +1118,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         // them atomically with respect to any reader; the fallback path is for buckets large
         // enough to exceed the argument limit on a spread call.
         const replaceContents = <TChild>(target: TChild[], next: TChild[]): void => {
-            if (next.length <= 30000) {
+            if (next.length <= AIEngineBase.MAX_SPREAD_SPLICE_LENGTH) {
                 target.splice(0, target.length, ...next);
                 return;
             }
@@ -766,6 +1157,233 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         for (const model of this._models) {
             if (model.ModelVendors) replaceContents(model.ModelVendors, vendorsByModel.get(keyFor(model.ID)) ?? []);
         }
+    }
+
+    private isActiveDerivedPrimaryAgent(agent: Partial<Pick<MJAIAgentEntityExtended, 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>> | null | undefined): boolean {
+        return Boolean(
+            agent &&
+            agent.Status === 'Active' &&
+            agent.BaseAgentID != null &&
+            agent.BaseAgentID.length > 0 &&
+            agent.OwnerUserID != null &&
+            agent.OwnerUserID.length > 0 &&
+            agent.IsPrimaryInstance === true
+        );
+    }
+
+    /**
+     * Resolves the top-level root base agent ID for a derived agent by walking `BaseAgentID` links
+     * through `agentsById` with cycle protection. When an ancestor row is not present in `agentsById`,
+     * returns the highest referenced `BaseAgentID` so siblings pointing to the same template still match.
+     */
+    private resolveRootBaseAgentIdForSync(
+        agent: Pick<MJAIAgentEntityExtended, 'ID' | 'BaseAgentID'>,
+        agentsById: ReadonlyMap<string, MJAIAgentEntityExtended>
+    ): string | null {
+        let currentBaseId = agent.BaseAgentID;
+        if (!currentBaseId) {
+            return null;
+        }
+        const visited = new Set<string>([NormalizeUUID(agent.ID)]);
+        let depth = 0;
+        while (currentBaseId && depth < MAX_AGENT_INHERITANCE_DEPTH) {
+            const normCurrent = NormalizeUUID(currentBaseId);
+            if (visited.has(normCurrent)) {
+                break;
+            }
+            visited.add(normCurrent);
+            const parent = agentsById.get(normCurrent);
+            if (!parent || !parent.BaseAgentID) {
+                return currentBaseId;
+            }
+            currentBaseId = parent.BaseAgentID;
+            depth++;
+        }
+        return currentBaseId;
+    }
+
+    private primaryGroupKey(ownerUserId: string, rootBaseAgentId: string): string {
+        return `${NormalizeUUID(ownerUserId)}::${NormalizeUUID(rootBaseAgentId)}`;
+    }
+
+    /**
+     * Sets `IsPrimaryInstance = false` on a cached agent without leaving a real `BaseEntity` marked dirty.
+     */
+    private setCachedAgentPrimaryFlag(agent: MJAIAgentEntityExtended, isPrimary: boolean): void {
+        agent.IsPrimaryInstance = isPrimary;
+        if (typeof agent.GetFieldByName === 'function') {
+            agent.GetFieldByName('IsPrimaryInstance')?.ResetOldValue();
+        }
+    }
+
+    /**
+     * Records an incoming remote-invalidate save payload as the preferred primary winner for its
+     * `(OwnerUserID, RootBaseAgentID)` group before `applyRemoteRecordData` invokes `AdditionalLoading`.
+     */
+    private recordPreferredPrimaryFromRemotePayload(payload: BaseEntityEvent['payload']): void {
+        if (typeof payload !== 'object' || payload === null) {
+            return;
+        }
+        const remote = payload as { action?: string; recordData?: string };
+        if (remote.action !== 'save' || typeof remote.recordData !== 'string') {
+            return;
+        }
+        try {
+            const parsed = JSON.parse(remote.recordData) as Partial<
+                Pick<MJAIAgentEntityExtended, 'ID' | 'Status' | 'BaseAgentID' | 'OwnerUserID' | 'IsPrimaryInstance'>
+            > | null;
+            if (!parsed || !parsed.ID || !this.isActiveDerivedPrimaryAgent(parsed)) {
+                return;
+            }
+            const agentsById = new Map<string, MJAIAgentEntityExtended>();
+            for (const a of this._agents) {
+                agentsById.set(NormalizeUUID(a.ID), a);
+            }
+            const rootId = this.resolveRootBaseAgentIdForSync(
+                { ID: parsed.ID, BaseAgentID: parsed.BaseAgentID ?? null },
+                agentsById
+            );
+            if (rootId && parsed.OwnerUserID) {
+                this._preferredPrimaryByGroup.set(
+                    this.primaryGroupKey(parsed.OwnerUserID, rootId),
+                    NormalizeUUID(parsed.ID)
+                );
+            }
+        } catch {
+            // Ignore malformed remote payload JSON
+        }
+    }
+
+    /**
+     * Immediately demotes all active cached siblings sharing `(OwnerUserID, RootBaseAgentID)` with
+     * `savedAgent` and records `savedAgent.ID` as the preferred primary winner for upcoming reloads.
+     */
+    private demotePrimarySiblingsForAgent(savedAgent: MJAIAgentEntityExtended): boolean {
+        if (!this.isActiveDerivedPrimaryAgent(savedAgent) || !savedAgent.OwnerUserID) {
+            return false;
+        }
+
+        const agentsById = new Map<string, MJAIAgentEntityExtended>();
+        for (const a of this._agents) {
+            agentsById.set(NormalizeUUID(a.ID), a);
+        }
+        agentsById.set(NormalizeUUID(savedAgent.ID), savedAgent);
+
+        const targetRootId = this.resolveRootBaseAgentIdForSync(savedAgent, agentsById);
+        if (!targetRootId) {
+            return false;
+        }
+
+        const groupKey = this.primaryGroupKey(savedAgent.OwnerUserID, targetRootId);
+        this._preferredPrimaryByGroup.set(groupKey, NormalizeUUID(savedAgent.ID));
+
+        let mutated = false;
+        for (const candidate of this._agents) {
+            if (UUIDsEqual(candidate.ID, savedAgent.ID)) {
+                if (candidate.IsPrimaryInstance !== true) {
+                    this.setCachedAgentPrimaryFlag(candidate, true);
+                    mutated = true;
+                }
+                continue;
+            }
+            if (!this.isActiveDerivedPrimaryAgent(candidate) || !candidate.OwnerUserID) {
+                continue;
+            }
+            if (!UUIDsEqual(candidate.OwnerUserID, savedAgent.OwnerUserID)) {
+                continue;
+            }
+            const candidateRootId = this.resolveRootBaseAgentIdForSync(candidate, agentsById);
+            if (candidateRootId && UUIDsEqual(candidateRootId, targetRootId)) {
+                this.setCachedAgentPrimaryFlag(candidate, false);
+                mutated = true;
+            }
+        }
+        return mutated;
+    }
+
+    /**
+     * Ensures at most one active derived agent per `(OwnerUserID, RootBaseAgentID)` has
+     * `IsPrimaryInstance === true` inside `this._agents`. Prefers any agent recorded via
+     * `_preferredPrimaryByGroup` (from a just-saved or remote-invalidated row), otherwise keeps
+     * the most recently updated row (`__mj_UpdatedAt`, falling back to `__mj_CreatedAt`).
+     */
+    private normalizeExclusivePrimaryInstances(): boolean {
+        if (!this._agents || this._agents.length < 2) {
+            return false;
+        }
+
+        const agentsById = new Map<string, MJAIAgentEntityExtended>();
+        for (const agent of this._agents) {
+            agentsById.set(NormalizeUUID(agent.ID), agent);
+        }
+
+        const primaryGroups = new Map<string, MJAIAgentEntityExtended[]>();
+        for (const agent of this._agents) {
+            if (!this.isActiveDerivedPrimaryAgent(agent) || !agent.OwnerUserID) {
+                continue;
+            }
+            const rootId = this.resolveRootBaseAgentIdForSync(agent, agentsById);
+            if (!rootId) {
+                continue;
+            }
+            const key = this.primaryGroupKey(agent.OwnerUserID, rootId);
+            const bucket = primaryGroups.get(key);
+            if (bucket) {
+                bucket.push(agent);
+            } else {
+                primaryGroups.set(key, [agent]);
+            }
+        }
+
+        let mutated = false;
+        for (const [groupKey, bucket] of primaryGroups.entries()) {
+            if (bucket.length < 2) {
+                continue;
+            }
+
+            const preferredId = this._preferredPrimaryByGroup.get(groupKey);
+            let winner = preferredId
+                ? IndexByUUID(bucket).Get(preferredId)
+                : undefined;
+
+            if (!winner) {
+                const sorted = [...bucket].sort((a, b) => {
+                    const updatedDiff =
+                        this.agentTimestampMs(b.__mj_UpdatedAt) - this.agentTimestampMs(a.__mj_UpdatedAt);
+                    if (updatedDiff !== 0) {
+                        return updatedDiff;
+                    }
+                    const createdDiff =
+                        this.agentTimestampMs(b.__mj_CreatedAt) - this.agentTimestampMs(a.__mj_CreatedAt);
+                    if (createdDiff !== 0) {
+                        return createdDiff;
+                    }
+                    return a.ID.localeCompare(b.ID);
+                });
+                winner = sorted[0];
+            }
+
+            for (const agent of bucket) {
+                if (!UUIDsEqual(agent.ID, winner.ID)) {
+                    this.setCachedAgentPrimaryFlag(agent, false);
+                    mutated = true;
+                }
+            }
+        }
+
+        return mutated;
+    }
+
+    private agentTimestampMs(value: Date | string | null | undefined): number {
+        if (!value) {
+            return 0;
+        }
+        if (value instanceof Date) {
+            const ms = value.getTime();
+            return Number.isFinite(ms) ? ms : 0;
+        }
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
     }
 
     /**
@@ -1086,6 +1704,101 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * @returns MJAIAgentEntityExtended[] - Array of sub-agent entities matching the criteria (deduplicated by ID).
      * @memberof
      */
+    /**
+     * Resolves effective `MJAIAgentRelationshipEntity` rows for `agentID` along its `BaseAgentID`
+     * inheritance chain (root -> leaf, keyed by `SubAgentID`).
+     *
+     * - On derived hops without `allowWidenFromBase: true`, only vetoes (`Status !== relStatus`) or
+     *   narrowing overrides on already-inherited `SubAgentID`s are applied (`MessageMode` via min rank,
+     *   `MaxMessages` via `Math.min`, `SubAgentContextPaths` via glob intersection); net-new
+     *   `SubAgentID` rows are ignored.
+     * - On derived hops with `allowWidenFromBase: true`, active rows may add net-new `SubAgentID`s
+     *   and rebase per-relationship bounds.
+     */
+    public GetEffectiveAgentRelationships(
+        agentID: string,
+        relationshipStatus?: MJAIAgentRelationshipEntity['Status']
+    ): MJAIAgentRelationshipEntity[] {
+        this.ensureAgentsIndex();
+        this.ensureAgentRelationshipsIndex();
+
+        const chain = this.GetAgentInheritanceChain(agentID);
+        const relStatus = relationshipStatus ?? 'Active';
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: NormalizeUUID(a.ID),
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : [{ id: NormalizeUUID(agentID), canWiden: false }];
+
+        const parsePaths = (raw: string | null | undefined): string[] | null => {
+            if (!raw || raw.trim().length === 0) return null;
+            try {
+                const parsed: unknown = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.every((item): item is string => typeof item === 'string')) {
+                    return parsed;
+                }
+            } catch {
+                // Non-JSON legacy value treated as unset
+            }
+            return null;
+        };
+
+        const effectiveBySubId = new Map<string, MJAIAgentRelationshipEntity>();
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id: normChainAgentId, canWiden } = nodes[idx];
+            const isRoot = idx === 0;
+            const rawRelationships = this._agentRelationshipsByAgentID!.get(normChainAgentId) ?? [];
+            for (const ar of rawRelationships) {
+                if (!ar.SubAgentID) continue;
+                const normSubId = NormalizeUUID(ar.SubAgentID);
+                if (ar.Status !== relStatus) {
+                    effectiveBySubId.delete(normSubId);
+                    continue;
+                }
+                const prev = effectiveBySubId.get(normSubId);
+                if (!prev) {
+                    if (isRoot || canWiden) {
+                        effectiveBySubId.set(normSubId, ar);
+                    }
+                    continue;
+                }
+                if (canWiden) {
+                    effectiveBySubId.set(normSubId, ar);
+                    continue;
+                }
+                // Narrow per-relationship bounds without mutating cached entity instances
+                const narrowedMsgMode: MJAIAgentRelationshipEntity['MessageMode'] =
+                    AGENT_MESSAGE_MODE_RANK[ar.MessageMode] < AGENT_MESSAGE_MODE_RANK[prev.MessageMode]
+                        ? ar.MessageMode
+                        : prev.MessageMode;
+                const narrowedMaxMessages: number | null =
+                    typeof prev.MaxMessages === 'number' && typeof ar.MaxMessages === 'number'
+                        ? Math.min(prev.MaxMessages, ar.MaxMessages)
+                        : typeof ar.MaxMessages === 'number'
+                          ? ar.MaxMessages
+                          : prev.MaxMessages;
+                const prevCtx = parsePaths(prev.SubAgentContextPaths);
+                const nextCtx = parsePaths(ar.SubAgentContextPaths);
+                const narrowedCtx = IntersectPayloadPathSets(prevCtx, nextCtx);
+                const narrowed = Object.create(ar) as MJAIAgentRelationshipEntity;
+                Object.defineProperty(narrowed, 'MessageMode', { value: narrowedMsgMode, enumerable: true, configurable: true });
+                Object.defineProperty(narrowed, 'MaxMessages', { value: narrowedMaxMessages, enumerable: true, configurable: true });
+                if (narrowedCtx !== null) {
+                    Object.defineProperty(narrowed, 'SubAgentContextPaths', {
+                        value: JSON.stringify(narrowedCtx),
+                        enumerable: true,
+                        configurable: true,
+                    });
+                }
+                effectiveBySubId.set(normSubId, narrowed);
+            }
+        }
+
+        return Array.from(effectiveBySubId.values());
+    }
+
     public GetSubAgents(
         agentID: string,
         status?: MJAIAgentEntityExtended['Status'],
@@ -1093,45 +1806,1603 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     ): MJAIAgentEntityExtended[] {
         this.ensureAgentsIndex();
         this.ensureAgentRelationshipsIndex();
-        const normAgentId = NormalizeUUID(agentID);
 
-        // Get child agents (ParentID relationship)
-        const rawChildAgents = this._childAgentsByParentID!.get(normAgentId) ?? [];
-        const childAgents = status ? rawChildAgents.filter(a => a.Status === status) : rawChildAgents;
+        const chain = this.GetAgentInheritanceChain(agentID);
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: NormalizeUUID(a.ID),
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : [{ id: NormalizeUUID(agentID), canWiden: false }];
+        const relStatus = relationshipStatus ?? 'Active';
 
-        // Get related agents (AgentRelationships)
-        const relStatus = relationshipStatus ?? 'Active'; // Default to Active for relationships
-        const rawRelationships = this._agentRelationshipsByAgentID!.get(normAgentId) ?? [];
+        // Accumulate root -> leaf: derived hops without allowWidenFromBase can only subset/veto
+        // inherited sub-agents; derived hops with allowWidenFromBase: true may add net-new sub-agents.
+        const subAgentsById = new Map<string, MJAIAgentEntityExtended>();
 
-        // Combine and deduplicate by ID
-        const uniqueAgentIDs = new Set<string>();
-        const allSubAgents: MJAIAgentEntityExtended[] = [];
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id: normChainAgentId, canWiden } = nodes[idx];
+            const isRoot = idx === 0;
 
-        for (const agent of childAgents) {
-            const normId = NormalizeUUID(agent.ID);
-            if (!uniqueAgentIDs.has(normId)) {
-                uniqueAgentIDs.add(normId);
-                allSubAgents.push(agent);
+            // 1. Structural child agents (ParentID relationship)
+            if (isRoot || canWiden) {
+                const rawChildAgents = this._childAgentsByParentID!.get(normChainAgentId) ?? [];
+                const childAgents = status ? rawChildAgents.filter(a => a.Status === status) : rawChildAgents;
+                for (const child of childAgents) {
+                    const normChildId = NormalizeUUID(child.ID);
+                    if (!subAgentsById.has(normChildId)) {
+                        subAgentsById.set(normChildId, child);
+                    }
+                }
             }
-        }
 
-        for (const ar of rawRelationships) {
-            if (ar.Status !== relStatus || !ar.SubAgentID) continue;
-            const agent = this._agentsByID!.get(NormalizeUUID(ar.SubAgentID));
-            if (agent && (!status || agent.Status === status)) {
-                const normId = NormalizeUUID(agent.ID);
-                if (!uniqueAgentIDs.has(normId)) {
-                    uniqueAgentIDs.add(normId);
-                    allSubAgents.push(agent);
+            // 2. Explicit AIAgentRelationship rows (non-matching status vetoes; active adds only on root or allowWidenFromBase)
+            const rawRelationships = this._agentRelationshipsByAgentID!.get(normChainAgentId) ?? [];
+            for (const ar of rawRelationships) {
+                if (!ar.SubAgentID) continue;
+                const normSubId = NormalizeUUID(ar.SubAgentID);
+                if (ar.Status !== relStatus) {
+                    subAgentsById.delete(normSubId);
+                    continue;
+                }
+                if (!isRoot && !canWiden && !subAgentsById.has(normSubId)) {
+                    continue;
+                }
+                const subAgent = this._agentsByID!.get(normSubId);
+                if (subAgent && (!status || subAgent.Status === status)) {
+                    subAgentsById.set(normSubId, subAgent);
                 }
             }
         }
 
-        return allSubAgents;
+        return Array.from(subAgentsById.values());
+    }
+
+    /**
+     * Resolves the `BaseAgentID` prototype inheritance chain for `agentId`, ordered from
+     * outermost prototype root down to the agent itself: `[rootAgent, ..., leafAgent]`.
+     *
+     * Cycle-safe and bounded to `MAX_AGENT_INHERITANCE_DEPTH` (5 hops, up to 6 nodes).
+     * Memoized per loaded `_agents` snapshot.
+     */
+    public GetAgentInheritanceChain(agentId: string): MJAIAgentEntityExtended[] {
+        if (!agentId) {
+            return [];
+        }
+        this.ensureAgentsIndex();
+        const normId = NormalizeUUID(agentId);
+        const cached = this._agentInheritanceChainCache.get(normId);
+        if (cached) {
+            return cached.slice();
+        }
+
+        const leaf = this._agentsByID!.get(normId);
+        if (!leaf) {
+            return [];
+        }
+
+        const chainFromLeaf: MJAIAgentEntityExtended[] = [leaf];
+        const visited = new UUIDSet([leaf.ID]);
+        let currentBaseId = leaf.BaseAgentID;
+        let hops = 0;
+
+        while (currentBaseId && hops < MAX_AGENT_INHERITANCE_DEPTH) {
+            if (visited.Has(currentBaseId)) {
+                break;
+            }
+            visited.Add(currentBaseId);
+            const baseAgent = this._agentsByID!.get(NormalizeUUID(currentBaseId));
+            if (!baseAgent) {
+                break;
+            }
+            chainFromLeaf.push(baseAgent);
+            currentBaseId = baseAgent.BaseAgentID;
+            hops++;
+        }
+
+        const ordered = chainFromLeaf.reverse();
+        this._agentInheritanceChainCache.set(normId, ordered);
+        return ordered.slice();
+    }
+
+    /**
+     * Returns the top-level prototype root agent (`BaseAgentID == null`) for `agentId`,
+     * or the agent itself if it is already a root agent.
+     */
+    public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        return chain.length > 0 ? chain[0] : undefined;
+    }
+
+    /**
+     * Builds the root-to-leaf inheritance chain for an already-provided `MJAIAgentEntityExtended`
+     * instance, keeping `agent` itself as the leaf so caller-supplied in-memory field overrides
+     * (such as tests cloning a cached agent with different `AcceptsSkills` / `SkillActivationMode`)
+     * are never shadowed by the cached copy in `_agents`.
+     */
+    private resolveInheritanceNodesForAgent(agent: MJAIAgentEntityExtended): MJAIAgentEntityExtended[] {
+        if (!agent.BaseAgentID) {
+            return [agent];
+        }
+        const ancestors = this.GetAgentInheritanceChain(agent.BaseAgentID).filter(
+            (a) => !UUIDsEqual(a.ID, agent.ID)
+        );
+        return [...ancestors, agent];
+    }
+
+    /**
+     * Walks up the `AIAgentCategory.ParentID` hierarchy cycle-safely and returns
+     * `[rootCategory, ..., directCategory]` so defaults can merge root -> leaf.
+     */
+    private resolveCategoryChain(categoryId: string | null): MJAIAgentCategoryEntity[] {
+        if (!categoryId) {
+            return [];
+        }
+        const categoriesById = IndexByUUID(this.AgentCategories);
+        const chain: MJAIAgentCategoryEntity[] = [];
+        const visited = new UUIDSet();
+        let currentId: string | null = categoryId;
+        while (currentId && !visited.Has(currentId)) {
+            visited.Add(currentId);
+            const cat = categoriesById.Get(currentId);
+            if (!cat) {
+                break;
+            }
+            chain.push(cat);
+            currentId = cat.ParentID ?? null;
+        }
+        return chain.reverse();
+    }
+
+    /**
+     * Resolves effective scalar properties, 3-table `IAgentConfiguration` cascade
+     * (`Instance -> BaseAgent Chain -> Category -> Parent Categories -> AgentType -> System Default`),
+     * and deep-merged `TypeConfiguration` / `AgentTypePromptParams`.
+     *
+     * Dual-reads `Configuration` JSON with seamless fallback to deprecated legacy columns,
+     * and enforces narrow-only security invariants monotonically down the chain.
+     */
+    public ResolveEffectiveAgentProperties(
+        agentOrId: string | MJAIAgentEntityExtended
+    ): EffectiveAgentProperties {
+        const leaf = typeof agentOrId === 'string' ? this.GetAgentByID(agentOrId) : agentOrId;
+        const nodes: MJAIAgentEntityExtended[] = leaf ? this.resolveInheritanceNodesForAgent(leaf) : [];
+        const root = nodes[0];
+        const nodeConfigs: Array<IAgentConfiguration | null> = nodes.map((n) =>
+            ParseAgentConfiguration(n.Configuration)
+        );
+
+        const nearestNonNull = <T>(picker: (a: MJAIAgentEntityExtended, cfg: IAgentConfiguration | null) => T | null | undefined): T | null => {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const v = picker(nodes[i], nodeConfigs[i]);
+                if (v !== null && v !== undefined && (typeof v !== 'string' || v.trim().length > 0)) {
+                    return v;
+                }
+            }
+            return null;
+        };
+
+        // 1. AgentType default layer (lowest metadata tier: legacy 7 columns merged under DefaultAgentConfiguration JSON)
+        // Keep EVERY default tier individually in `orderedDefaultLayers` so narrow-only security
+        // invariants and cumulative `helperPlugins` are folded monotonically across
+        // AgentType -> rootCategory -> ... -> directCategory -> rootAgent -> ... -> leafAgent
+        // (child categories or `{"execution": null}` can NEVER loosen an earlier tier!).
+        const effectiveTypeId = nearestNonNull((a) => a.TypeID);
+        const agentType = effectiveTypeId
+            ? this.AgentTypes.find((at) => UUIDsEqual(at.ID, effectiveTypeId))
+            : undefined;
+        const orderedDefaultLayers: IAgentConfiguration[] = [];
+        let defaultsLayer: IAgentConfiguration = {};
+        if (agentType) {
+            const typeLegacy = BuildAgentTypeConfigurationFromLegacyFields(agentType);
+            const typeJson = ParseAgentConfiguration(agentType.DefaultAgentConfiguration);
+            const typeLayer = DeepMergeAgentConfigurations(typeLegacy, typeJson);
+            if (Object.keys(typeLayer).length > 0) {
+                orderedDefaultLayers.push(typeLayer);
+                defaultsLayer = DeepMergeAgentConfigurations(defaultsLayer, typeLayer);
+            }
+        }
+
+        // 2. Category chain layers (rootAgent's categories -> ... -> leafAgent's categories).
+        // Keep EVERY ancestor and leaf category in `orderedDefaultLayers` so narrow-only policies
+        // from any ancestor's category can never be dropped, while deduplicating `defaultsLayer`
+        // by keeping the LAST occurrence of each category ID so the leaf's own category chain
+        // takes precedence for overridable keys (e.g., leaf in parent P under base in child C) (R3-8).
+        const orderedCatEntries: Array<{ id: string; json: IAgentConfiguration }> = [];
+        for (const node of nodes) {
+            if (!node.CategoryID) {
+                continue;
+            }
+            const nodeCategoryChain = this.resolveCategoryChain(node.CategoryID);
+            for (const cat of nodeCategoryChain) {
+                const catJson = ParseAgentConfiguration(cat.DefaultConfiguration);
+                if (catJson) {
+                    orderedCatEntries.push({ id: cat.ID, json: catJson });
+                }
+            }
+        }
+        const seenForNarrow = new UUIDSet();
+        for (const entry of orderedCatEntries) {
+            if (!seenForNarrow.Has(entry.id)) {
+                seenForNarrow.Add(entry.id);
+                orderedDefaultLayers.push(entry.json);
+            }
+        }
+        const lastIndexByCatId = new Map<string, number>();
+        for (let i = 0; i < orderedCatEntries.length; i++) {
+            lastIndexByCatId.set(NormalizeUUID(orderedCatEntries[i].id), i);
+        }
+        for (let i = 0; i < orderedCatEntries.length; i++) {
+            if (lastIndexByCatId.get(NormalizeUUID(orderedCatEntries[i].id)) === i) {
+                defaultsLayer = DeepMergeAgentConfigurations(defaultsLayer, orderedCatEntries[i].json);
+            }
+        }
+
+        // Helper for nearest non-null value across agent chain (JSON first, then legacy) falling back to defaultsLayer
+        const nearestOrDefault = <T>(
+            nodePicker: (a: MJAIAgentEntityExtended, cfg: IAgentConfiguration | null) => T | null | undefined,
+            defaultValue: T | null | undefined
+        ): T | null => {
+            const fromNodes = nearestNonNull(nodePicker);
+            if (fromNodes !== null) {
+                return fromNodes;
+            }
+            if (defaultValue !== null && defaultValue !== undefined && (typeof defaultValue !== 'string' || defaultValue.trim().length > 0)) {
+                return defaultValue;
+            }
+            return null;
+        };
+
+        // Strictest Isolation wins down the chain unconditionally (NEVER loosened even with allowWidenFromBase):
+        // Container (3) > Process (2) > Worker (1) > InProcess (0)
+        let effectiveIsolation: MJAIAgentEntity['Isolation'] = 'InProcess';
+        for (const node of nodes) {
+            const iso = node.Isolation ?? 'InProcess';
+            if ((AGENT_ISOLATION_RANK[iso] ?? 0) > (AGENT_ISOLATION_RANK[effectiveIsolation] ?? 0)) {
+                effectiveIsolation = iso;
+            }
+        }
+
+        const canWidenAt = (index: number): boolean =>
+            index > 0 && nodeConfigs[index]?.allowWidenFromBase === true;
+
+        // AcceptsSkills: rebase-aware narrow-only fold (None: 0 < Limited: 1 < All: 2).
+        const effectiveAcceptsSkills: MJAIAgentEntity['AcceptsSkills'] = FoldRebaseAwareChain({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: root?.AcceptsSkills ?? 'None',
+            GetNodeValue: (node) => node.AcceptsSkills ?? undefined,
+            Narrow: (acc, next) =>
+                (AGENT_ACCEPTS_SKILLS_RANK[next] ?? 0) < (AGENT_ACCEPTS_SKILLS_RANK[acc] ?? 0) ? next : acc,
+        });
+
+        // SkillActivationMode: rebase-aware narrow-only fold across AgentType -> Categories -> BaseAgent Chain -> Agent
+        // (RequestedOnly: 0 < Auto: 1). On derived rows, untouched SQL default 'RequestedOnly' (no JSON key) inherits.
+        let seedSkillMode: MJAIAgentEntity['SkillActivationMode'] | null = null;
+        const narrowSkillMode = (
+            acc: MJAIAgentEntity['SkillActivationMode'] | null,
+            val: MJAIAgentEntity['SkillActivationMode'] | null | undefined
+        ): MJAIAgentEntity['SkillActivationMode'] | null => {
+            if (val == null) return acc;
+            if (acc === null || (AGENT_SKILL_ACTIVATION_RANK[val] ?? 0) < (AGENT_SKILL_ACTIVATION_RANK[acc] ?? 0)) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedSkillMode = narrowSkillMode(seedSkillMode, layer.skills?.activationMode);
+        }
+        if (nodes.length > 0) {
+            seedSkillMode = narrowSkillMode(seedSkillMode, nodeConfigs[0]?.skills?.activationMode);
+            seedSkillMode = narrowSkillMode(seedSkillMode, nodes[0].SkillActivationMode);
+        }
+        const resolvedSkillActivationMode: MJAIAgentEntity['SkillActivationMode'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['SkillActivationMode'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedSkillMode,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = cfg?.skills?.activationMode ?? null;
+                    const legacy = node.SkillActivationMode ?? null;
+                    if (canWidenAt(idx)) {
+                        if (explicit != null) return explicit;
+                        return legacy != null && legacy !== 'RequestedOnly' ? legacy : undefined;
+                    }
+                    if (explicit != null && legacy != null) {
+                        return (AGENT_SKILL_ACTIVATION_RANK[legacy] ?? 0) < (AGENT_SKILL_ACTIVATION_RANK[explicit] ?? 0)
+                            ? legacy
+                            : explicit;
+                    }
+                    if (explicit != null) return explicit;
+                    const isNonInstantiableDerived =
+                        Boolean(node.BaseAgentID) && (node.InstantiationMode ?? 'None') === 'None';
+                    if (legacy != null && (legacy !== 'RequestedOnly' || !isNonInstantiableDerived)) {
+                        return legacy;
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => narrowSkillMode(acc, next),
+            }) ?? 'RequestedOnly';
+
+        // ModelSelectionMode: if leaf owns active prompts use leaf's mode; otherwise inherit from
+        // the nearest prompt-owning ancestor (or root), falling back to category/type default.
+        const activePromptAgentIds = new UUIDSet(
+            this._agentPrompts.filter(ap => ap.Status === 'Active').map(ap => ap.AgentID)
+        );
+        const leafHasOwnPrompts = leaf ? activePromptAgentIds.Has(leaf.ID) : false;
+        const leafModelMode = (nodes.length > 0 ? nodeConfigs[nodes.length - 1]?.execution?.modelSelectionMode : null) ?? leaf?.ModelSelectionMode;
+        let effectiveModelSelectionMode: MJAIAgentEntity['ModelSelectionMode'] =
+            leafModelMode ?? defaultsLayer.execution?.modelSelectionMode ?? 'Agent Type';
+        if (!leafHasOwnPrompts && nodes.length > 1) {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const candidate = nodes[i];
+                if (activePromptAgentIds.Has(candidate.ID)) {
+                    effectiveModelSelectionMode =
+                        nodeConfigs[i]?.execution?.modelSelectionMode ??
+                        candidate.ModelSelectionMode ??
+                        defaultsLayer.execution?.modelSelectionMode ??
+                        'Agent Type';
+                    break;
+                }
+            }
+        }
+
+        // Deep-merge TypeConfiguration root -> leaf; strip `instantiation` from non-instantiable leaves
+        let mergedTypeConfig: AgentConfigJsonObject | null = null;
+        for (const node of nodes) {
+            const parsed = ParseAgentConfigJsonObject(node.TypeConfiguration);
+            if (parsed) {
+                mergedTypeConfig = mergedTypeConfig
+                    ? DeepMergeAgentConfigObjects(mergedTypeConfig, parsed)
+                    : { ...parsed };
+            }
+        }
+        if (mergedTypeConfig && leaf && leaf.BaseAgentID && (leaf.InstantiationMode ?? 'None') === 'None') {
+            delete mergedTypeConfig['instantiation'];
+        }
+
+        // Deep-merge AgentTypePromptParams (category/type promptDefaults beneath root -> leaf),
+        // enforcing narrow-only gates (`enableHandoff: false`, `enableTaskGraphs: false`) unless `canWidenAt(i)`.
+        let mergedPromptParams: AgentConfigJsonObject | null = null;
+        const lockedPromptGates = new Map<string, boolean>();
+        const trackPromptGates = (obj: AgentConfigJsonObject | null, allowRebase: boolean): void => {
+            if (!obj) return;
+            for (const gate of NARROW_ONLY_PROMPT_PARAM_GATES) {
+                if (typeof obj[gate] === 'boolean') {
+                    if (allowRebase) {
+                        lockedPromptGates.set(gate, obj[gate] as boolean);
+                    } else if (obj[gate] === false) {
+                        lockedPromptGates.set(gate, false);
+                    } else if (!lockedPromptGates.has(gate)) {
+                        lockedPromptGates.set(gate, true);
+                    }
+                }
+            }
+        };
+        if (defaultsLayer.promptDefaults && Object.keys(defaultsLayer.promptDefaults).length > 0) {
+            mergedPromptParams = ParseAgentConfigJsonObject(JSON.stringify(defaultsLayer.promptDefaults));
+            trackPromptGates(mergedPromptParams, false);
+        }
+        for (let i = 0; i < nodes.length; i++) {
+            const parsed = ParseAgentConfigJsonObject(nodes[i].AgentTypePromptParams);
+            if (parsed) {
+                mergedPromptParams = mergedPromptParams
+                    ? DeepMergeAgentConfigObjects(mergedPromptParams, parsed)
+                    : { ...parsed };
+                trackPromptGates(parsed, canWidenAt(i));
+            }
+        }
+        if (mergedPromptParams) {
+            for (const gate of NARROW_ONLY_PROMPT_PARAM_GATES) {
+                if (lockedPromptGates.get(gate) === false) {
+                    mergedPromptParams[gate] = false;
+                }
+            }
+        }
+
+        // RequirePlanMode: rebase-aware monotonic OR across default layers + root -> leaf
+        const seedRequirePlanMode =
+            orderedDefaultLayers.some((l) => l.execution?.requirePlanMode === true) ||
+            (nodes.length > 0 &&
+                (nodeConfigs[0]?.execution?.requirePlanMode === true || nodes[0].RequirePlanMode === true));
+        const effectiveRequirePlanMode = FoldRebaseAwareChain<MJAIAgentEntityExtended, boolean>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedRequirePlanMode,
+            GetNodeValue: (node, cfg, idx) => {
+                const explicit = cfg?.execution?.requirePlanMode;
+                const legacy = node.RequirePlanMode;
+                if (canWidenAt(idx)) {
+                    if (typeof explicit === 'boolean') return explicit;
+                    return legacy === true ? true : undefined;
+                }
+                if (explicit === true || legacy === true) return true;
+                if (typeof explicit === 'boolean') return explicit;
+                return undefined;
+            },
+            Narrow: (acc, next) => acc || next,
+        });
+
+        // SupportsPlanMode: rebase-aware monotonic AND across default layers + root -> leaf
+        const seedSupportsPlanMode =
+            orderedDefaultLayers.some((l) => l.execution?.supportsPlanMode === false)
+                ? false
+                : nodes.length > 0
+                    ? nodeConfigs[0]?.execution?.supportsPlanMode !== false && nodes[0].SupportsPlanMode !== false
+                    : (defaultsLayer.execution?.supportsPlanMode ?? true);
+        const effectiveSupportsPlanMode = FoldRebaseAwareChain<MJAIAgentEntityExtended, boolean>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedSupportsPlanMode,
+            GetNodeValue: (node, cfg, idx) => {
+                const explicit = cfg?.execution?.supportsPlanMode;
+                const legacy = node.SupportsPlanMode;
+                if (canWidenAt(idx)) {
+                    if (typeof explicit === 'boolean') return explicit;
+                    return legacy === false ? false : undefined;
+                }
+                if (explicit === false || legacy === false) return false;
+                if (typeof explicit === 'boolean') return explicit;
+                return undefined;
+            },
+            Narrow: (acc, next) => acc && next,
+        });
+
+        // SearchScopeAccess: rebase-aware narrow-only fold (`All: 2 > Assigned: 1 > None: 0`)
+        let seedSearchAccess: MJAIAgentEntity['SearchScopeAccess'] | null = null;
+        const narrowSearchAccess = (
+            acc: MJAIAgentEntity['SearchScopeAccess'] | null,
+            val: MJAIAgentEntity['SearchScopeAccess'] | null | undefined
+        ): MJAIAgentEntity['SearchScopeAccess'] | null => {
+            if (val == null) return acc;
+            if (acc === null || AGENT_SEARCH_SCOPE_ACCESS_RANK[val] < AGENT_SEARCH_SCOPE_ACCESS_RANK[acc]) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedSearchAccess = narrowSearchAccess(seedSearchAccess, layer.scope?.searchScopeAccess);
+        }
+        if (nodes.length > 0) {
+            const explicit0 = nodeConfigs[0]?.scope?.searchScopeAccess ?? null;
+            const legacy0 = nodes[0].SearchScopeAccess ?? null;
+            if (explicit0 != null && legacy0 != null) {
+                const stricter =
+                    AGENT_SEARCH_SCOPE_ACCESS_RANK[legacy0] < AGENT_SEARCH_SCOPE_ACCESS_RANK[explicit0]
+                        ? legacy0
+                        : explicit0;
+                seedSearchAccess = narrowSearchAccess(seedSearchAccess, stricter);
+            } else {
+                const isNonInstantiableDerived0 =
+                    Boolean(nodes[0].BaseAgentID) && (nodes[0].InstantiationMode ?? 'None') === 'None';
+                const cand0 =
+                    explicit0 ?? (legacy0 && (legacy0 !== 'None' || !isNonInstantiableDerived0) ? legacy0 : null);
+                seedSearchAccess = narrowSearchAccess(seedSearchAccess, cand0);
+            }
+        }
+        const effectiveSearchScopeAccess: MJAIAgentEntity['SearchScopeAccess'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['SearchScopeAccess'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedSearchAccess,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = cfg?.scope?.searchScopeAccess ?? null;
+                    const legacy = node.SearchScopeAccess ?? null;
+                    if (canWidenAt(idx)) {
+                        if (explicit != null) return explicit;
+                        return legacy != null && legacy !== 'None' ? legacy : undefined;
+                    }
+                    if (explicit != null && legacy != null) {
+                        return AGENT_SEARCH_SCOPE_ACCESS_RANK[legacy] < AGENT_SEARCH_SCOPE_ACCESS_RANK[explicit]
+                            ? legacy
+                            : explicit;
+                    }
+                    if (explicit != null) return explicit;
+                    const isNonInstantiableDerived =
+                        Boolean(node.BaseAgentID) && (node.InstantiationMode ?? 'None') === 'None';
+                    if (legacy != null && (legacy !== 'None' || !isNonInstantiableDerived)) {
+                        return legacy;
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => narrowSearchAccess(acc, next),
+            }) ?? 'None';
+
+        // ArtifactCreationMode: rebase-aware narrow-only fold ('Never' < 'System Only' < 'Always').
+        // Untouched SQL default 'Always' on derived rows (with no JSON override) inherits cleanly.
+        let seedArtifactCreationMode: MJAIAgentEntity['ArtifactCreationMode'] | null = null;
+        const narrowArtifactMode = (
+            acc: MJAIAgentEntity['ArtifactCreationMode'] | null,
+            val: MJAIAgentEntity['ArtifactCreationMode'] | null | undefined
+        ): MJAIAgentEntity['ArtifactCreationMode'] | null => {
+            if (val == null) return acc;
+            if (acc === null || AGENT_ARTIFACT_CREATION_MODE_RANK[val] < AGENT_ARTIFACT_CREATION_MODE_RANK[acc]) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedArtifactCreationMode = narrowArtifactMode(seedArtifactCreationMode, layer.artifacts?.creationMode);
+        }
+        if (nodes.length > 0) {
+            const exp0 = nodeConfigs[0]?.artifacts?.creationMode ?? null;
+            const leg0 = nodes[0].ArtifactCreationMode ?? null;
+            if (exp0 != null && leg0 != null) {
+                seedArtifactCreationMode = narrowArtifactMode(
+                    seedArtifactCreationMode,
+                    AGENT_ARTIFACT_CREATION_MODE_RANK[leg0] < AGENT_ARTIFACT_CREATION_MODE_RANK[exp0] ? leg0 : exp0
+                );
+            } else if (exp0 != null) {
+                seedArtifactCreationMode = narrowArtifactMode(seedArtifactCreationMode, exp0);
+            } else if (leg0 != null && leg0 !== 'Always') {
+                seedArtifactCreationMode = narrowArtifactMode(seedArtifactCreationMode, leg0);
+            } else if (seedArtifactCreationMode === null && leg0 != null) {
+                seedArtifactCreationMode = leg0;
+            }
+        }
+        const effectiveArtifactCreationMode: MJAIAgentEntity['ArtifactCreationMode'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['ArtifactCreationMode'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedArtifactCreationMode,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = cfg?.artifacts?.creationMode ?? null;
+                    const legacy = node.ArtifactCreationMode ?? null;
+                    if (canWidenAt(idx)) {
+                        if (explicit != null) return explicit;
+                        return legacy != null && legacy !== 'Always' ? legacy : undefined;
+                    }
+                    if (explicit != null && legacy != null) {
+                        return AGENT_ARTIFACT_CREATION_MODE_RANK[legacy] < AGENT_ARTIFACT_CREATION_MODE_RANK[explicit]
+                            ? legacy
+                            : explicit;
+                    }
+                    if (explicit != null) return explicit;
+                    return legacy != null && legacy !== 'Always' ? legacy : undefined;
+                },
+                Narrow: (acc, next) => narrowArtifactMode(acc, next),
+            }) ?? 'Always';
+
+        // Narrow-only boolean capabilities: AllowEphemeralClientTools, AcceptUnregisteredFiles, AllowMemoryWrite
+        // Rebase-aware monotonic AND across default layers + root -> leaf.
+        const resolveRebaseNarrowBoolean = (
+            jsonPicker: (cfg: IAgentConfiguration | null) => boolean | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => boolean | null | undefined,
+            sqlDefault: boolean,
+            fallback: boolean
+        ): boolean => {
+            let seed: boolean | null = null;
+            const foldAnd = (acc: boolean | null, val: boolean | null | undefined): boolean | null => {
+                if (typeof val !== 'boolean') return acc;
+                return acc === null ? val : acc && val;
+            };
+            for (const layer of orderedDefaultLayers) {
+                seed = foldAnd(seed, jsonPicker(layer));
+            }
+            if (nodes.length > 0) {
+                const exp0 = jsonPicker(nodeConfigs[0]);
+                const leg0 = legacyPicker(nodes[0]);
+                if (typeof exp0 === 'boolean' && typeof leg0 === 'boolean') {
+                    seed = foldAnd(seed, exp0 && leg0);
+                } else {
+                    seed = foldAnd(seed, exp0 ?? leg0);
+                }
+            }
+            const resolved = FoldRebaseAwareChain<MJAIAgentEntityExtended, boolean | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seed,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = jsonPicker(cfg);
+                    const legacy = legacyPicker(node);
+                    if (canWidenAt(idx)) {
+                        if (typeof explicit === 'boolean') return explicit;
+                        return typeof legacy === 'boolean' && legacy !== sqlDefault ? legacy : undefined;
+                    }
+                    if (typeof explicit === 'boolean' && typeof legacy === 'boolean') {
+                        return explicit && legacy;
+                    }
+                    if (typeof explicit === 'boolean') return explicit;
+                    // For strict-default booleans (AcceptUnregisteredFiles=false), untouched SQL default
+                    // on a non-instantiable derived row inherits unless explicitly persisted in JSON.
+                    if (typeof legacy === 'boolean') {
+                        if (sqlDefault === false && legacy === false) {
+                            const isNonInstantiableDerived =
+                                Boolean(node.BaseAgentID) && (node.InstantiationMode ?? 'None') === 'None';
+                            return isNonInstantiableDerived ? undefined : false;
+                        }
+                        return legacy !== sqlDefault ? legacy : undefined;
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => foldAnd(acc, next),
+            });
+            return resolved ?? fallback;
+        };
+
+        const effectiveAllowEphemeralClientTools = resolveRebaseNarrowBoolean(
+            (cfg) => cfg?.clientTools?.allowEphemeral,
+            (a) => a.AllowEphemeralClientTools,
+            true,
+            false
+        );
+        const effectiveAcceptUnregisteredFiles = resolveRebaseNarrowBoolean(
+            (cfg) => cfg?.attachments?.acceptUnregisteredFiles,
+            (a) => a.AcceptUnregisteredFiles,
+            false,
+            false
+        );
+
+        // Rebase-aware numeric ceiling fold helper (`Math.min` when !canWidenAt, explicit value rebases when canWidenAt).
+        // Treats untouched SQL defaults (when `sqlDefault !== null` and JSON key is `undefined`) on derived rows as unset.
+        const resolveRebaseMinCeiling = (
+            jsonPicker: (cfg: IAgentConfiguration | null) => number | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => number | null | undefined,
+            sqlDefault: number | null,
+            seedUsesLayerFallbackWhenRootAtSqlDefault: boolean = false
+        ): number | null => {
+            const minFinite = (a: number | null, b: number | null | undefined): number | null => {
+                if (typeof b !== 'number' || !Number.isFinite(b)) return a;
+                return a === null ? b : Math.min(a, b);
+            };
+            let seed: number | null = null;
+            for (const layer of orderedDefaultLayers) {
+                seed = minFinite(seed, jsonPicker(layer));
+            }
+            if (nodes.length > 0) {
+                const exp0 = jsonPicker(nodeConfigs[0]);
+                const leg0 = legacyPicker(nodes[0]);
+                const leg0Effective =
+                    seedUsesLayerFallbackWhenRootAtSqlDefault &&
+                    exp0 === undefined &&
+                    sqlDefault !== null &&
+                    leg0 === sqlDefault &&
+                    seed !== null
+                        ? null
+                        : leg0;
+                seed = minFinite(seed, exp0);
+                seed = minFinite(seed, leg0Effective);
+            }
+            return FoldRebaseAwareChain<MJAIAgentEntityExtended, number | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seed,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = jsonPicker(cfg);
+                    const legacy = legacyPicker(node);
+                    if (canWidenAt(idx)) {
+                        if (explicit === null) return null; // explicit JSON null clears ceiling on rebase
+                        if (typeof explicit === 'number' && Number.isFinite(explicit)) return explicit;
+                        if (typeof legacy === 'number' && Number.isFinite(legacy) && legacy !== sqlDefault) {
+                            return legacy;
+                        }
+                        return undefined;
+                    }
+                    if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+                        if (typeof legacy === 'number' && Number.isFinite(legacy) && legacy !== sqlDefault) {
+                            return Math.min(explicit, legacy);
+                        }
+                        return explicit;
+                    }
+                    if (typeof legacy === 'number' && Number.isFinite(legacy) && legacy !== sqlDefault) {
+                        return legacy;
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => minFinite(acc, next),
+            });
+        };
+
+        const effectiveMaxExecutionsPerRun = resolveRebaseMinCeiling(
+            (cfg) => cfg?.subAgentExecution?.maxExecutionsPerRun,
+            (a) => a.MaxExecutionsPerRun,
+            null
+        );
+        const effectiveMaxSubAgentConsultRounds = resolveRebaseMinCeiling(
+            (cfg) => cfg?.subAgentExecution?.maxConsultRounds,
+            (a) => a.MaxSubAgentConsultRounds,
+            null
+        );
+        const effectiveContextWindowMaxTokens = resolveRebaseMinCeiling(
+            (cfg) => cfg?.contextWindow?.maxTokens,
+            (a) => a.ContextWindowMaxTokens,
+            null
+        );
+        const effectiveMaxNotesToInject = resolveRebaseMinCeiling(
+            (cfg) => cfg?.memory?.maxNotesToInject,
+            (a) => a.MaxNotesToInject,
+            5, // SQL schema default DF_AIAgent_MaxNotesToInject
+            true
+        );
+        const effectiveMaxExamplesToInject = resolveRebaseMinCeiling(
+            (cfg) => cfg?.memory?.maxExamplesToInject,
+            (a) => a.MaxExamplesToInject,
+            3, // SQL schema default DF_AIAgent_MaxExamplesToInject
+            true
+        );
+        const effectiveNoteRetentionDays = resolveRebaseMinCeiling(
+            (cfg) => cfg?.memory?.noteRetentionDays,
+            (a) => a.NoteRetentionDays,
+            90, // SQL schema default DF_AIAgent_NoteRetentionDays
+            true
+        );
+        const effectiveExampleRetentionDays = resolveRebaseMinCeiling(
+            (cfg) => cfg?.memory?.exampleRetentionDays,
+            (a) => a.ExampleRetentionDays,
+            180, // SQL schema default DF_AIAgent_ExampleRetentionDays
+            true
+        );
+        const effectiveMaxMessages = resolveRebaseMinCeiling(
+            (cfg) => cfg?.attachments?.maxMessages,
+            (a) => a.MaxMessages,
+            null
+        );
+        const effectiveInlineStorageThresholdBytes = resolveRebaseMinCeiling(
+            (cfg) => cfg?.attachments?.inlineStorageThresholdBytes,
+            (a) => a.InlineStorageThresholdBytes,
+            null
+        );
+        const effectiveFinalValidationMaxRetries: number =
+            resolveRebaseMinCeiling(
+                (cfg) => cfg?.payload?.finalValidationMaxRetries,
+                (a) => a.FinalPayloadValidationMaxRetries,
+                3, // SQL schema default DF_AIAgent_FinalPayloadValidationMaxRetries
+                true
+            ) ?? 3; // SQL schema default DF_AIAgent_FinalPayloadValidationMaxRetries
+
+        // Merge full IAgentConfiguration bag: AgentType -> Categories -> rootAgent..leafAgent
+        let mergedConfiguration: IAgentConfiguration = DeepMergeAgentConfigurations({}, defaultsLayer);
+        for (const cfg of nodeConfigs) {
+            if (cfg) {
+                mergedConfiguration = DeepMergeAgentConfigurations(mergedConfiguration, cfg);
+            }
+        }
+        // Rebase-aware clamp on instantiation.maxInstancesPerUser across AgentType, Categories, and
+        // the full BaseAgent chain (both Configuration and legacy TypeConfiguration) (R5-7).
+        const sanitizePositiveInt = (v: number | null | undefined): number | null =>
+            typeof v === 'number' && Number.isFinite(v) && Math.floor(v) >= 1 ? Math.floor(v) : null;
+        let seedMaxInstances: number | null = null;
+        const minInst = (a: number | null, b: number | null): number | null =>
+            b === null ? a : a === null ? b : Math.min(a, b);
+        for (const layer of orderedDefaultLayers) {
+            seedMaxInstances = minInst(seedMaxInstances, sanitizePositiveInt(layer.instantiation?.maxInstancesPerUser));
+        }
+        if (nodes.length > 0) {
+            seedMaxInstances = minInst(seedMaxInstances, sanitizePositiveInt(nodeConfigs[0]?.instantiation?.maxInstancesPerUser));
+            seedMaxInstances = minInst(
+                seedMaxInstances,
+                sanitizePositiveInt(ParseAgentInstantiationConfig(nodes[0].TypeConfiguration)?.maxInstancesPerUser)
+            );
+        }
+        const effectiveMaxInstancesPerUser = FoldRebaseAwareChain<MJAIAgentEntityExtended, number | null>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedMaxInstances,
+            GetNodeValue: (node, cfg, idx) => {
+                const fromJson = sanitizePositiveInt(cfg?.instantiation?.maxInstancesPerUser);
+                const fromTypeCfg = sanitizePositiveInt(
+                    ParseAgentInstantiationConfig(node.TypeConfiguration)?.maxInstancesPerUser
+                );
+                if (canWidenAt(idx)) {
+                    if (fromJson !== null) return fromJson;
+                    return fromTypeCfg !== null ? fromTypeCfg : undefined;
+                }
+                const combined = minInst(fromJson, fromTypeCfg);
+                return combined !== null ? combined : undefined;
+            },
+            Narrow: (acc, next) => minInst(acc, next),
+        });
+        if (effectiveMaxInstancesPerUser !== null && effectiveMaxInstancesPerUser >= 1) {
+            mergedConfiguration = {
+                ...mergedConfiguration,
+                instantiation: {
+                    ...(mergedConfiguration.instantiation ?? {}),
+                    maxInstancesPerUser: effectiveMaxInstancesPerUser,
+                },
+            };
+        }
+        if (leaf && leaf.BaseAgentID && (leaf.InstantiationMode ?? 'None') === 'None' && mergedConfiguration.instantiation) {
+            delete mergedConfiguration.instantiation;
+        }
+
+        // Collect admin-configured helperPlugins cumulatively across EVERY individual layer
+        // (`AgentType -> rootCategory -> ... -> directCategory -> BaseAgent chain -> Agent`)
+        // so a child category setting `{"helperPlugins": []}` can NEVER strip a parent-category or
+        // agent-type plugin binding!
+        const helperPlugins: AgentHelperPluginEntry[] = [];
+        for (const layer of orderedDefaultLayers) {
+            if (Array.isArray(layer.helperPlugins) && layer.helperPlugins.length > 0) {
+                helperPlugins.push(...ParseAgentHelperPlugins(JSON.stringify({ helperPlugins: layer.helperPlugins })));
+            }
+        }
+        for (const node of nodes) {
+            helperPlugins.push(...ParseAgentHelperPlugins(node.Configuration));
+            helperPlugins.push(...ParseAgentHelperPlugins(node.TypeConfiguration));
+        }
+
+        const effectiveReranker = nearestOrDefault(
+            (a, cfg) => (cfg?.memory?.reranker ? JSON.stringify(cfg.memory.reranker) : a.RerankerConfiguration),
+            defaultsLayer.memory?.reranker ? JSON.stringify(defaultsLayer.memory.reranker) : null
+        );
+
+        // ScopeConfig (`scope.secondaryScopeConfig`): rebase-aware per-key intersection
+        const parsePlainScopeObj = (raw: string | null | undefined): Record<string, unknown> | null => {
+            if (!raw || raw.trim().length === 0) return null;
+            const parsed = ParseAgentConfigJsonObject(raw);
+            return parsed ? { ...parsed } : null;
+        };
+        let seedScopeObj: Record<string, unknown> | null = null;
+        for (const layer of orderedDefaultLayers) {
+            if (layer.scope?.secondaryScopeConfig) {
+                seedScopeObj = NarrowScopeConfigObjects(seedScopeObj, layer.scope.secondaryScopeConfig);
+            }
+        }
+        if (nodes.length > 0) {
+            const rootScope = nodeConfigs[0]?.scope?.secondaryScopeConfig ?? parsePlainScopeObj(nodes[0].ScopeConfig);
+            if (rootScope) {
+                seedScopeObj = NarrowScopeConfigObjects(seedScopeObj, rootScope);
+            }
+        }
+        const effectiveScopeObj = FoldRebaseAwareChain<MJAIAgentEntityExtended, Record<string, unknown> | null>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedScopeObj,
+            GetNodeValue: (node, cfg, idx) => {
+                if (canWidenAt(idx) && cfg?.scope?.secondaryScopeConfig === null) {
+                    return null;
+                }
+                const fromJson = cfg?.scope?.secondaryScopeConfig;
+                if (fromJson && typeof fromJson === 'object' && !Array.isArray(fromJson)) {
+                    return fromJson;
+                }
+                const fromLegacy = parsePlainScopeObj(node.ScopeConfig);
+                return fromLegacy ?? undefined;
+            },
+            Narrow: (acc, next) => NarrowScopeConfigObjects(acc, next),
+            Rebase: (_acc, next) => (next ? { ...next } : null),
+        });
+        const effectiveScopeConfig =
+            effectiveScopeObj && Object.keys(effectiveScopeObj).length > 0 ? JSON.stringify(effectiveScopeObj) : null;
+
+        // Overridable booleans: nearest explicit agent-chain Configuration override wins (so an agent
+        // setting `false` overrides a Category/AgentType default of `true`), falling back to defaultsLayer
+        // when no node explicitly overrode via Configuration JSON, then legacy columns.
+        const resolveOverridableBoolean = (
+            jsonPicker: (cfg: IAgentConfiguration | null) => boolean | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => boolean | null | undefined,
+            dbDefault: boolean
+        ): boolean => {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const explicit = jsonPicker(nodeConfigs[i]);
+                if (typeof explicit === 'boolean') {
+                    return explicit;
+                }
+                const legacy = legacyPicker(nodes[i]);
+                if (typeof legacy === 'boolean' && legacy !== dbDefault) {
+                    return legacy;
+                }
+            }
+            const layerVal = jsonPicker(defaultsLayer);
+            if (typeof layerVal === 'boolean') {
+                return layerVal;
+            }
+            return dbDefault;
+        };
+
+        const resolveOverridableWithDbDefault = <T>(
+            jsonPicker: (cfg: IAgentConfiguration | null) => T | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => T | null | undefined,
+            layerDefault: T | null | undefined,
+            dbDefault: T
+        ): T | null => {
+            for (let i = nodes.length - 1; i >= 0; i--) {
+                const explicit = jsonPicker(nodeConfigs[i]);
+                if (explicit !== null && explicit !== undefined && (typeof explicit !== 'string' || explicit.trim().length > 0)) {
+                    return explicit;
+                }
+                const legacy = legacyPicker(nodes[i]);
+                if (
+                    legacy !== null &&
+                    legacy !== undefined &&
+                    (typeof legacy !== 'string' || legacy.trim().length > 0) &&
+                    legacy !== dbDefault
+                ) {
+                    return legacy;
+                }
+            }
+            if (layerDefault !== null && layerDefault !== undefined && (typeof layerDefault !== 'string' || layerDefault.trim().length > 0)) {
+                return layerDefault;
+            }
+            return nearestNonNull((a) => legacyPicker(a));
+        };
+
+        const effectiveEnableCompression = resolveOverridableBoolean(
+            (cfg) => cfg?.contextWindow?.enableCompression,
+            (a) => a.EnableContextCompression,
+            false
+        );
+        const effectiveDeclareNativeTools = resolveOverridableBoolean(
+            (cfg) => cfg?.execution?.declareActionsAsNativeTools,
+            (a) => a.DeclareActionsAsNativeTools,
+            true
+        );
+        const effectiveAllowMemoryWrite = resolveRebaseNarrowBoolean(
+            (cfg) => cfg?.memory?.allowMemoryWrite,
+            (a) => a.AllowMemoryWrite,
+            true,
+            true
+        );
+        const effectiveInjectNotes = resolveOverridableBoolean(
+            (cfg) => cfg?.memory?.injectNotes,
+            (a) => a.InjectNotes,
+            true
+        );
+        const effectiveInjectExamples = resolveOverridableBoolean(
+            (cfg) => cfg?.memory?.injectExamples,
+            (a) => a.InjectExamples,
+            false
+        );
+
+        // AutoArchiveEnabled: cannot flip true -> false when ancestor enforces finite retention unless canWidenAt(i)
+        const seedAutoArchive: boolean = (() => {
+            if (nodes.length > 0) {
+                const exp0 = nodeConfigs[0]?.memory?.autoArchiveEnabled;
+                if (typeof exp0 === 'boolean') return exp0;
+                const leg0 = nodes[0].AutoArchiveEnabled;
+                if (typeof leg0 === 'boolean' && leg0 !== true) return leg0;
+            }
+            if (typeof defaultsLayer.memory?.autoArchiveEnabled === 'boolean') {
+                return defaultsLayer.memory.autoArchiveEnabled;
+            }
+            return true;
+        })();
+        const hasFiniteRetention =
+            effectiveNoteRetentionDays !== null || effectiveExampleRetentionDays !== null;
+        const effectiveAutoArchive = FoldRebaseAwareChain<MJAIAgentEntityExtended, boolean>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedAutoArchive,
+            GetNodeValue: (node, cfg) => {
+                const explicit = cfg?.memory?.autoArchiveEnabled;
+                if (typeof explicit === 'boolean') return explicit;
+                const legacy = node.AutoArchiveEnabled;
+                return typeof legacy === 'boolean' && legacy !== true ? legacy : undefined;
+            },
+            Narrow: (acc, next) => (acc === true && hasFiniteRetention && next === false ? true : next),
+        });
+
+        const parseStringArrayColumn = (raw: string | null | undefined): string[] | null => {
+            if (!raw || raw.trim().length === 0) {
+                return null;
+            }
+            try {
+                const parsed: unknown = JSON.parse(raw);
+                if (Array.isArray(parsed) && parsed.every((item): item is string => typeof item === 'string')) {
+                    return parsed;
+                }
+            } catch {
+                // Invalid legacy JSON string; treat as unset so single-node fail-open (PG9) is preserved
+            }
+            return null;
+        };
+
+        // Rebase-aware glob-set intersection for all 4 payload path lists.
+        // Preserves `[]` (bottom / deny-all) and treats untouched legacy '["*"]' on derived rows as inheritable.
+        const resolveRebasePayloadPaths = (
+            jsonPicker: (cfg: IAgentConfiguration | null) => string[] | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => string | null | undefined,
+            treatWildcardAsDbDefault: boolean
+        ): string[] | null => {
+            let seed: string[] | null = null;
+            for (const layer of orderedDefaultLayers) {
+                const layerPaths = jsonPicker(layer);
+                if (Array.isArray(layerPaths)) {
+                    seed = IntersectPayloadPathSets(seed, layerPaths);
+                }
+            }
+            if (nodes.length > 0) {
+                const exp0 = jsonPicker(nodeConfigs[0]);
+                if (Array.isArray(exp0)) {
+                    seed = IntersectPayloadPathSets(seed, exp0);
+                } else {
+                    const leg0 = parseStringArrayColumn(legacyPicker(nodes[0]));
+                    if (leg0 !== null) {
+                        const isDbWildcard = treatWildcardAsDbDefault && leg0.length === 1 && leg0[0] === '*';
+                        if (!isDbWildcard) {
+                            seed = IntersectPayloadPathSets(seed, leg0);
+                        } else if (seed === null) {
+                            seed = leg0;
+                        }
+                    }
+                }
+            }
+            return FoldRebaseAwareChain<MJAIAgentEntityExtended, string[] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seed,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = jsonPicker(cfg);
+                    if (canWidenAt(idx) && explicit === null) {
+                        return null;
+                    }
+                    if (Array.isArray(explicit)) {
+                        return [...explicit];
+                    }
+                    const legacy = parseStringArrayColumn(legacyPicker(node));
+                    if (legacy !== null) {
+                        const isDbWildcard = treatWildcardAsDbDefault && legacy.length === 1 && legacy[0] === '*';
+                        if (!isDbWildcard) {
+                            return legacy;
+                        }
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => IntersectPayloadPathSets(acc, next),
+                Rebase: (_acc, next) => (next === null ? null : [...next]),
+            });
+        };
+
+        const effectivePayloadDownstreamPaths: string[] =
+            resolveRebasePayloadPaths(
+                (cfg) => cfg?.payload?.downstreamPaths,
+                (a) => a.PayloadDownstreamPaths,
+                true
+            ) ?? ['*'];
+        const effectivePayloadUpstreamPaths: string[] =
+            resolveRebasePayloadPaths(
+                (cfg) => cfg?.payload?.upstreamPaths,
+                (a) => a.PayloadUpstreamPaths,
+                true
+            ) ?? ['*'];
+        const effectivePayloadSelfReadPaths = resolveRebasePayloadPaths(
+            (cfg) => cfg?.payload?.selfReadPaths,
+            (a) => a.PayloadSelfReadPaths,
+            false
+        );
+        const effectivePayloadSelfWritePaths = resolveRebasePayloadPaths(
+            (cfg) => cfg?.payload?.selfWritePaths,
+            (a) => a.PayloadSelfWritePaths,
+            false
+        );
+
+        // PayloadScope: rebase-aware subtree prefix lock (rejects `..` traversal, clearing to null, or unrelated subtrees)
+        let seedPayloadScope: string | null = null;
+        for (const layer of orderedDefaultLayers) {
+            if (typeof layer.payload?.scope === 'string' && layer.payload.scope.trim().length > 0) {
+                seedPayloadScope = NarrowPayloadScope(seedPayloadScope, layer.payload.scope);
+            }
+        }
+        if (nodes.length > 0) {
+            const rootScope = nodeConfigs[0]?.payload?.scope ?? nodes[0].PayloadScope ?? null;
+            if (typeof rootScope === 'string' && rootScope.trim().length > 0) {
+                seedPayloadScope = NarrowPayloadScope(seedPayloadScope, rootScope);
+            }
+        }
+        const effectivePayloadScope = FoldRebaseAwareChain<MJAIAgentEntityExtended, string | null>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedPayloadScope,
+            GetNodeValue: (node, cfg, idx) => {
+                const explicit = cfg?.payload?.scope;
+                if (canWidenAt(idx) && explicit === null) {
+                    return null;
+                }
+                if (typeof explicit === 'string' && explicit.trim().length > 0) {
+                    return explicit.trim();
+                }
+                const legacy = node.PayloadScope?.trim();
+                return legacy && legacy.length > 0 ? legacy : undefined;
+            },
+            Narrow: (acc, next) => NarrowPayloadScope(acc, next),
+            Rebase: (acc, next) => (next === null ? null : HasPathTraversalSegment(next) ? acc : next),
+        });
+
+        // Additive validation schema chains (StartingPayloadValidationSchemas / FinalPayloadValidationSchemas)
+        // Ancestor + child schemas accumulate root -> leaf; `canWidenAt(i)` resets if explicitly overridden.
+        const resolveValidationSchemas = (
+            jsonPicker: (cfg: IAgentConfiguration | null) => string | null | undefined,
+            legacyPicker: (a: MJAIAgentEntityExtended) => string | null | undefined
+        ): string[] => {
+            const seedSchemas: string[] = [];
+            const pushUnique = (list: string[], schema: string | null | undefined): void => {
+                if (typeof schema === 'string' && schema.trim().length > 0 && !list.includes(schema)) {
+                    list.push(schema);
+                }
+            };
+            for (const layer of orderedDefaultLayers) {
+                pushUnique(seedSchemas, jsonPicker(layer));
+            }
+            if (nodes.length > 0) {
+                pushUnique(seedSchemas, jsonPicker(nodeConfigs[0]) ?? legacyPicker(nodes[0]));
+            }
+            return FoldRebaseAwareChain<MJAIAgentEntityExtended, string[]>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedSchemas,
+                GetNodeValue: (node, cfg, idx) => {
+                    const explicit = jsonPicker(cfg);
+                    if (canWidenAt(idx) && explicit === null) {
+                        return [];
+                    }
+                    if (typeof explicit === 'string' && explicit.trim().length > 0) {
+                        return [explicit];
+                    }
+                    const legacy = legacyPicker(node);
+                    if (typeof legacy === 'string' && legacy.trim().length > 0) {
+                        return [legacy];
+                    }
+                    return undefined;
+                },
+                Narrow: (acc, next) => {
+                    const out = [...acc];
+                    for (const s of next) {
+                        pushUnique(out, s);
+                    }
+                    return out;
+                },
+                Rebase: (_acc, next) => [...next],
+            });
+        };
+
+        const effectiveStartingValidationSchemas = resolveValidationSchemas(
+            (cfg) => cfg?.payload?.startingValidationSchema,
+            (a) => a.StartingPayloadValidation
+        );
+        const effectiveFinalValidationSchemas = resolveValidationSchemas(
+            (cfg) => cfg?.payload?.finalValidationSchema,
+            (a) => a.FinalPayloadValidation
+        );
+
+        // StartingPayloadValidationMode ('Fail' < 'Warn') & FinalPayloadValidationMode ('Fail' < 'Retry' < 'Warn')
+        let seedStartingValMode: MJAIAgentEntity['StartingPayloadValidationMode'] | null = null;
+        const narrowStartingValMode = (
+            acc: MJAIAgentEntity['StartingPayloadValidationMode'] | null,
+            val: MJAIAgentEntity['StartingPayloadValidationMode'] | null | undefined
+        ): MJAIAgentEntity['StartingPayloadValidationMode'] | null => {
+            if (val == null) return acc;
+            if (acc === null || AGENT_STARTING_VALIDATION_MODE_RANK[val] < AGENT_STARTING_VALIDATION_MODE_RANK[acc]) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedStartingValMode = narrowStartingValMode(seedStartingValMode, layer.payload?.startingValidationMode);
+        }
+        if (nodes.length > 0) {
+            const exp0 = nodeConfigs[0]?.payload?.startingValidationMode ?? null;
+            const leg0 = nodes[0].StartingPayloadValidationMode ?? null;
+            if (exp0 != null) {
+                seedStartingValMode = narrowStartingValMode(seedStartingValMode, exp0);
+            } else if (leg0 != null && leg0 !== 'Fail') {
+                seedStartingValMode = narrowStartingValMode(seedStartingValMode, leg0);
+            } else if (seedStartingValMode === null && leg0 != null) {
+                seedStartingValMode = leg0;
+            }
+        }
+        const effectiveStartingValidationMode: MJAIAgentEntity['StartingPayloadValidationMode'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['StartingPayloadValidationMode'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedStartingValMode,
+                GetNodeValue: (node, cfg) => {
+                    const explicit = cfg?.payload?.startingValidationMode ?? null;
+                    if (explicit != null) return explicit;
+                    const legacy = node.StartingPayloadValidationMode ?? null;
+                    return legacy != null && legacy !== 'Fail' ? legacy : undefined;
+                },
+                Narrow: (acc, next) => narrowStartingValMode(acc, next),
+            }) ?? 'Fail';
+
+        let seedFinalValMode: MJAIAgentEntity['FinalPayloadValidationMode'] | null = null;
+        const narrowFinalValMode = (
+            acc: MJAIAgentEntity['FinalPayloadValidationMode'] | null,
+            val: MJAIAgentEntity['FinalPayloadValidationMode'] | null | undefined
+        ): MJAIAgentEntity['FinalPayloadValidationMode'] | null => {
+            if (val == null) return acc;
+            if (acc === null || AGENT_FINAL_VALIDATION_MODE_RANK[val] < AGENT_FINAL_VALIDATION_MODE_RANK[acc]) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedFinalValMode = narrowFinalValMode(seedFinalValMode, layer.payload?.finalValidationMode);
+        }
+        if (nodes.length > 0) {
+            const exp0 = nodeConfigs[0]?.payload?.finalValidationMode ?? null;
+            const leg0 = nodes[0].FinalPayloadValidationMode ?? null;
+            if (exp0 != null) {
+                seedFinalValMode = narrowFinalValMode(seedFinalValMode, exp0);
+            } else if (leg0 != null && leg0 !== 'Retry') {
+                seedFinalValMode = narrowFinalValMode(seedFinalValMode, leg0);
+            } else if (seedFinalValMode === null && leg0 != null) {
+                seedFinalValMode = leg0;
+            }
+        }
+        const effectiveFinalValidationMode: MJAIAgentEntity['FinalPayloadValidationMode'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['FinalPayloadValidationMode'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedFinalValMode,
+                GetNodeValue: (node, cfg) => {
+                    const explicit = cfg?.payload?.finalValidationMode ?? null;
+                    if (explicit != null) return explicit;
+                    const legacy = node.FinalPayloadValidationMode ?? null;
+                    return legacy != null && legacy !== 'Retry' ? legacy : undefined;
+                },
+                Narrow: (acc, next) => narrowFinalValMode(acc, next),
+            }) ?? 'Retry';
+
+        // MessageMode: rebase-aware narrow-only fold ('None' < 'Latest' < 'Bookend' < 'All')
+        let seedMessageMode: MJAIAgentEntity['MessageMode'] | null = null;
+        const narrowMessageMode = (
+            acc: MJAIAgentEntity['MessageMode'] | null,
+            val: MJAIAgentEntity['MessageMode'] | null | undefined
+        ): MJAIAgentEntity['MessageMode'] | null => {
+            if (val == null) return acc;
+            if (acc === null || AGENT_MESSAGE_MODE_RANK[val] < AGENT_MESSAGE_MODE_RANK[acc]) {
+                return val;
+            }
+            return acc;
+        };
+        for (const layer of orderedDefaultLayers) {
+            seedMessageMode = narrowMessageMode(seedMessageMode, layer.attachments?.messageMode);
+        }
+        if (nodes.length > 0) {
+            const exp0 = nodeConfigs[0]?.attachments?.messageMode ?? null;
+            const leg0 = nodes[0].MessageMode ?? null;
+            if (exp0 != null) {
+                seedMessageMode = narrowMessageMode(seedMessageMode, exp0);
+            } else if (leg0 != null && leg0 !== 'None') {
+                seedMessageMode = narrowMessageMode(seedMessageMode, leg0);
+            } else if (seedMessageMode === null && leg0 != null) {
+                seedMessageMode = leg0;
+            }
+        }
+        const effectiveMessageMode: MJAIAgentEntity['MessageMode'] =
+            FoldRebaseAwareChain<MJAIAgentEntityExtended, MJAIAgentEntity['MessageMode'] | null>({
+                Nodes: nodes,
+                NodeConfigs: nodeConfigs,
+                Seed: seedMessageMode,
+                GetNodeValue: (node, cfg) => {
+                    const explicit = cfg?.attachments?.messageMode ?? null;
+                    if (explicit != null) return explicit;
+                    const legacy = node.MessageMode ?? null;
+                    return legacy != null && legacy !== 'None' ? legacy : undefined;
+                },
+                Narrow: (acc, next) => narrowMessageMode(acc, next),
+            }) ?? 'All';
+
+        // AttachmentRootPath: rebase-aware subtree prefix lock (keeps ancestor prefix or appends clean relative sub-prefix, no `..`)
+        let seedAttachmentRootPath: string | null = null;
+        for (const layer of orderedDefaultLayers) {
+            if (typeof layer.attachments?.rootPath === 'string' && layer.attachments.rootPath.trim().length > 0) {
+                seedAttachmentRootPath = NarrowAttachmentRootPath(seedAttachmentRootPath, layer.attachments.rootPath);
+            }
+        }
+        if (nodes.length > 0) {
+            const rootPath0 = nodeConfigs[0]?.attachments?.rootPath ?? nodes[0].AttachmentRootPath ?? null;
+            if (typeof rootPath0 === 'string' && rootPath0.trim().length > 0) {
+                seedAttachmentRootPath = NarrowAttachmentRootPath(seedAttachmentRootPath, rootPath0);
+            }
+        }
+        const effectiveAttachmentRootPath = FoldRebaseAwareChain<MJAIAgentEntityExtended, string | null>({
+            Nodes: nodes,
+            NodeConfigs: nodeConfigs,
+            Seed: seedAttachmentRootPath,
+            GetNodeValue: (node, cfg, idx) => {
+                const explicit = cfg?.attachments?.rootPath;
+                if (canWidenAt(idx) && explicit === null) {
+                    return null;
+                }
+                if (typeof explicit === 'string' && explicit.trim().length > 0) {
+                    return explicit.trim();
+                }
+                const legacy = node.AttachmentRootPath?.trim();
+                return legacy && legacy.length > 0 ? legacy : undefined;
+            },
+            Narrow: (acc, next) => NarrowAttachmentRootPath(acc, next),
+            Rebase: (acc, next) => (next === null ? null : HasPathTraversalSegment(next) ? acc : next),
+        });
+
+        return {
+            TypeID: effectiveTypeId,
+            DriverClass: nearestNonNull((a) => a.DriverClass),
+            ModelSelectionMode: effectiveModelSelectionMode,
+            Isolation: effectiveIsolation,
+            ContextWindowMaxTokens: effectiveContextWindowMaxTokens,
+            CompactionTriggerPercent: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.compactionTriggerPercent ?? a.CompactionTriggerPercent,
+                defaultsLayer.contextWindow?.compactionTriggerPercent
+            ),
+            CompactionTargetPercent: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.compactionTargetPercent ?? a.CompactionTargetPercent,
+                defaultsLayer.contextWindow?.compactionTargetPercent
+            ),
+            ConversationSummaryPromptID: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.summaryPromptID ?? a.ConversationSummaryPromptID,
+                defaultsLayer.contextWindow?.summaryPromptID
+            ),
+            EnableContextCompression: effectiveEnableCompression,
+            ContextCompressionMessageThreshold: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.compressionMessageThreshold ?? a.ContextCompressionMessageThreshold,
+                defaultsLayer.contextWindow?.compressionMessageThreshold
+            ),
+            ContextCompressionPromptID: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.compressionPromptID ?? a.ContextCompressionPromptID,
+                defaultsLayer.contextWindow?.compressionPromptID
+            ),
+            ContextCompressionMessageRetentionCount: nearestOrDefault(
+                (a, cfg) => cfg?.contextWindow?.compressionMessageRetentionCount ?? a.ContextCompressionMessageRetentionCount,
+                defaultsLayer.contextWindow?.compressionMessageRetentionCount
+            ),
+            RerankerConfiguration: effectiveReranker,
+            ScopeConfig: effectiveScopeConfig,
+            DefaultPromptEffortLevel: nearestOrDefault(
+                (a, cfg) => cfg?.execution?.defaultPromptEffortLevel ?? a.DefaultPromptEffortLevel,
+                defaultsLayer.execution?.defaultPromptEffortLevel
+            ),
+            ChatHandlingOption: nearestOrDefault(
+                (a, cfg) => cfg?.execution?.chatHandlingOption ?? a.ChatHandlingOption,
+                defaultsLayer.execution?.chatHandlingOption
+            ),
+            DefaultArtifactTypeID: nearestOrDefault(
+                (a, cfg) => cfg?.artifacts?.defaultArtifactTypeID ?? a.DefaultArtifactTypeID,
+                defaultsLayer.artifacts?.defaultArtifactTypeID
+            ),
+            ArtifactCreationMode: effectiveArtifactCreationMode,
+            DeclareActionsAsNativeTools: effectiveDeclareNativeTools,
+            SupportsPlanMode: effectiveSupportsPlanMode,
+            RequirePlanMode: effectiveRequirePlanMode,
+            AcceptsSkills: effectiveAcceptsSkills,
+            SkillActivationMode: resolvedSkillActivationMode,
+            SearchScopeAccess: effectiveSearchScopeAccess,
+            AllowMemoryWrite: effectiveAllowMemoryWrite,
+            InjectNotes: effectiveInjectNotes,
+            MaxNotesToInject: effectiveMaxNotesToInject,
+            NoteInjectionStrategy:
+                resolveOverridableWithDbDefault(
+                    (cfg) => cfg?.memory?.noteInjectionStrategy,
+                    (a) => a.NoteInjectionStrategy,
+                    defaultsLayer.memory?.noteInjectionStrategy,
+                    'Relevant'
+                ) ?? 'Relevant',
+            InjectExamples: effectiveInjectExamples,
+            MaxExamplesToInject: effectiveMaxExamplesToInject,
+            ExampleInjectionStrategy:
+                resolveOverridableWithDbDefault(
+                    (cfg) => cfg?.memory?.exampleInjectionStrategy,
+                    (a) => a.ExampleInjectionStrategy,
+                    defaultsLayer.memory?.exampleInjectionStrategy,
+                    'Semantic'
+                ) ?? 'Semantic',
+            NoteRetentionDays: effectiveNoteRetentionDays,
+            ExampleRetentionDays: effectiveExampleRetentionDays,
+            AutoArchiveEnabled: effectiveAutoArchive,
+            PayloadDownstreamPaths: effectivePayloadDownstreamPaths,
+            PayloadUpstreamPaths: effectivePayloadUpstreamPaths,
+            PayloadSelfReadPaths: effectivePayloadSelfReadPaths,
+            PayloadSelfWritePaths: effectivePayloadSelfWritePaths,
+            PayloadScope: effectivePayloadScope,
+            StartingPayloadValidation:
+                effectiveStartingValidationSchemas.length > 0
+                    ? effectiveStartingValidationSchemas[effectiveStartingValidationSchemas.length - 1]
+                    : null,
+            StartingPayloadValidationSchemas: effectiveStartingValidationSchemas,
+            StartingPayloadValidationMode: effectiveStartingValidationMode,
+            FinalPayloadValidation:
+                effectiveFinalValidationSchemas.length > 0
+                    ? effectiveFinalValidationSchemas[effectiveFinalValidationSchemas.length - 1]
+                    : null,
+            FinalPayloadValidationSchemas: effectiveFinalValidationSchemas,
+            FinalPayloadValidationMode: effectiveFinalValidationMode,
+            FinalPayloadValidationMaxRetries: effectiveFinalValidationMaxRetries,
+            ExecutionMode:
+                resolveOverridableWithDbDefault(
+                    (cfg) => cfg?.subAgentExecution?.mode,
+                    (a) => a.ExecutionMode,
+                    defaultsLayer.subAgentExecution?.mode,
+                    'Sequential'
+                ) ?? 'Sequential',
+            MinExecutionsPerRun: nearestOrDefault(
+                (a, cfg) => cfg?.subAgentExecution?.minExecutionsPerRun ?? a.MinExecutionsPerRun,
+                defaultsLayer.subAgentExecution?.minExecutionsPerRun
+            ),
+            MaxExecutionsPerRun: effectiveMaxExecutionsPerRun,
+            MaxSubAgentConsultRounds: effectiveMaxSubAgentConsultRounds,
+            MessageMode: effectiveMessageMode,
+            MaxMessages: effectiveMaxMessages,
+            AttachmentRootPath: effectiveAttachmentRootPath,
+            InlineStorageThresholdBytes: effectiveInlineStorageThresholdBytes,
+            AcceptUnregisteredFiles: effectiveAcceptUnregisteredFiles,
+            AllowEphemeralClientTools: effectiveAllowEphemeralClientTools,
+            RecordingDefault: nearestOrDefault(
+                (a, cfg) => cfg?.recording?.defaultMode ?? a.RecordingDefault,
+                defaultsLayer.recording?.defaultMode
+            ),
+            LogoURL: nearestNonNull((a) => a.LogoURL),
+            IconClass: nearestNonNull((a) => a.IconClass),
+            TypeConfiguration: mergedTypeConfig && Object.keys(mergedTypeConfig).length > 0
+                ? JSON.stringify(mergedTypeConfig)
+                : null,
+            AgentTypePromptParams: mergedPromptParams && Object.keys(mergedPromptParams).length > 0
+                ? JSON.stringify(mergedPromptParams)
+                : null,
+            Configuration: mergedConfiguration,
+            HelperPlugins: helperPlugins,
+        };
+    }
+
+    /**
+     * Resolves effective `AIAgentPrompt` rows for `agentId` along its `BaseAgentID` chain:
+     * if the agent defines its own matching prompts, those are returned; otherwise walks up
+     * `BaseAgentID` to the nearest ancestor with matching prompts.
+     */
+    public GetEffectiveAgentPrompts(
+        agentId: string,
+        status: MJAIAgentPromptEntity['Status'] = 'Active'
+    ): MJAIAgentPromptEntity[] {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const idsLeafToRoot = chain.length > 0
+            ? chain.map(a => a.ID).reverse()
+            : agentId ? [agentId] : [];
+        const chainIdSet = new UUIDSet(idsLeafToRoot);
+        const promptsByAgentId = new Map<string, MJAIAgentPromptEntity[]>();
+        for (const ap of this._agentPrompts) {
+            if (ap.Status === status && chainIdSet.Has(ap.AgentID)) {
+                const key = NormalizeUUID(ap.AgentID);
+                const list = promptsByAgentId.get(key) ?? [];
+                list.push(ap);
+                promptsByAgentId.set(key, list);
+            }
+        }
+
+        for (const id of idsLeafToRoot) {
+            const matches = promptsByAgentId.get(NormalizeUUID(id));
+            if (matches && matches.length > 0) {
+                return matches.sort((a, b) => a.ExecutionOrder - b.ExecutionOrder);
+            }
+        }
+        return [];
+    }
+
+    /**
+     * Resolves effective `AIAgentAction` rows for `agentId` across its `BaseAgentID` chain
+     * (root -> leaf, keyed by `ActionID`).
+     * - A descendant row with `Status !== 'Active'` (e.g. `'Disabled'` or `'Revoked'`) vetoes an
+     *   inherited action.
+     * - On derived hops without `allowWidenFromBase: true`, active rows can only narrow per-item
+     *   bounds (`MaxExecutionsPerRun` via `Math.min`, `ResultExpirationTurns` via `Math.min`,
+     *   `MinExecutionsPerRun` via `Math.max`) on already-inherited `ActionID`s; net-new `ActionID`s
+     *   are ignored.
+     * - On derived hops with `allowWidenFromBase: true`, active rows may add net-new `ActionID`s
+     *   and rebase per-item bounds.
+     */
+    public GetEffectiveAgentActions(agentId: string): MJAIAgentActionEntity[] {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: a.ID,
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : agentId
+                  ? [{ id: agentId, canWiden: false }]
+                  : [];
+        const chainIdSet = new UUIDSet(nodes.map((n) => n.id));
+        const actionsByAgentId = new Map<string, MJAIAgentActionEntity[]>();
+        for (const aa of this._agentActions) {
+            if (chainIdSet.Has(aa.AgentID)) {
+                const key = NormalizeUUID(aa.AgentID);
+                const list = actionsByAgentId.get(key) ?? [];
+                list.push(aa);
+                actionsByAgentId.set(key, list);
+            }
+        }
+
+        const minNullable = (a: number | null | undefined, b: number | null | undefined): number | null => {
+            if (typeof a === 'number' && typeof b === 'number') return Math.min(a, b);
+            if (typeof b === 'number') return b;
+            return typeof a === 'number' ? a : null;
+        };
+        const maxNullable = (a: number | null | undefined, b: number | null | undefined): number | null => {
+            if (typeof a === 'number' && typeof b === 'number') return Math.max(a, b);
+            if (typeof b === 'number') return b;
+            return typeof a === 'number' ? a : null;
+        };
+
+        const effectiveByActionId = new Map<string, MJAIAgentActionEntity>();
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id, canWiden } = nodes[idx];
+            const isRoot = idx === 0;
+            const rows = actionsByAgentId.get(NormalizeUUID(id)) ?? [];
+            for (const row of rows) {
+                if (!row.ActionID) continue;
+                const normActionId = NormalizeUUID(row.ActionID);
+                if (row.Status !== 'Active') {
+                    // Explicit veto on descendant disables the inherited action
+                    effectiveByActionId.delete(normActionId);
+                    continue;
+                }
+                const prev = effectiveByActionId.get(normActionId);
+                if (!prev) {
+                    if (isRoot || canWiden) {
+                        effectiveByActionId.set(normActionId, row);
+                    }
+                    continue;
+                }
+                if (canWiden) {
+                    effectiveByActionId.set(normActionId, row);
+                    continue;
+                }
+                // Narrow per-action bounds without mutating cached entity instances
+                const narrowedMaxExec = minNullable(prev.MaxExecutionsPerRun, row.MaxExecutionsPerRun);
+                const narrowedExpTurns = minNullable(prev.ResultExpirationTurns, row.ResultExpirationTurns);
+                const narrowedMinExec = maxNullable(prev.MinExecutionsPerRun, row.MinExecutionsPerRun);
+                const narrowed = Object.create(row) as MJAIAgentActionEntity;
+                Object.defineProperty(narrowed, 'MaxExecutionsPerRun', {
+                    value: narrowedMaxExec,
+                    enumerable: true,
+                    configurable: true,
+                });
+                Object.defineProperty(narrowed, 'ResultExpirationTurns', {
+                    value: narrowedExpTurns,
+                    enumerable: true,
+                    configurable: true,
+                });
+                Object.defineProperty(narrowed, 'MinExecutionsPerRun', {
+                    value: narrowedMinExec,
+                    enumerable: true,
+                    configurable: true,
+                });
+                effectiveByActionId.set(normActionId, narrowed);
+            }
+        }
+        return Array.from(effectiveByActionId.values());
+    }
+
+    /**
+     * Collects non-empty `AdditionalInstructions` stacked down the `BaseAgentID` chain from
+     * root template to leaf instance.
+     */
+    public GetStackedAdditionalInstructions(agentId: string): StackedAdditionalInstruction[] {
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const stacked: StackedAdditionalInstruction[] = [];
+        for (const node of chain) {
+            const text = node.AdditionalInstructions?.trim();
+            if (text && text.length > 0) {
+                stacked.push({
+                    AgentID: node.ID,
+                    AgentName: node.Name ?? node.ID,
+                    IsRootOrTemplate: !node.BaseAgentID || node.InstantiationMode !== 'None',
+                    Instructions: text,
+                });
+            }
+        }
+        return stacked;
     }
 
     public get AgentTypes(): MJAIAgentTypeEntity[] {
         return this.GetConfigData<MJAIAgentTypeEntity>('_agentTypes');
+    }
+
+    /**
+     * Built-in and OpenApp-registered AI agent step types (`MJ: AI Agent Step Types`),
+     * cached conditionally during Config() and consumed by `AgentStepTypeRegistry`.
+     */
+    public get AgentStepTypes(): MJAIAgentStepTypeEntity[] {
+        return this.GetConfigData<MJAIAgentStepTypeEntity>('_agentStepTypes');
+    }
+
+    /**
+     * Finds a registered AI agent step type by its canonical `Name` (trimmed, case-insensitive).
+     */
+    public GetAgentStepTypeByName(name: string): MJAIAgentStepTypeEntity | undefined {
+        const normalized = name?.trim().toLowerCase();
+        if (!normalized) {
+            return undefined;
+        }
+        return this.AgentStepTypes.find(t => t.Name.trim().toLowerCase() === normalized);
     }
 
     /**
@@ -1371,8 +3642,237 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * Synchronous check for whether `user` has `CanView` permission on `agent` under the
+     * 2x2 RBAC matrix.
+     */
+    public CanUserViewAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        return AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        ).canView;
+    }
+
+    /**
+     * Synchronous check for whether `user` has `CanRun` permission on `agent` under the
+     * 2x2 RBAC matrix AND the Ancestor `CanRun` Invariant across `BaseAgentID`.
+     */
+    public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        if (!agent || !user) {
+            return false;
+        }
+        return AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            this._agentPermissions,
+            user
+        ).canRun;
+    }
+
+    /**
+     * Returns active agents that can be instantiated as templates (`InstantiationMode` is
+     * `'Required'` or `'Optional'`) and that `user` is permitted to run.
+     */
+    public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
+        if (!user) {
+            return [];
+        }
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
+        return this._agents
+            .filter(a =>
+                a.Status === 'Active' &&
+                (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional') &&
+                this.canUserRunAgentSync(a, this._agentPermissions, user, userRoleIds)
+            )
+            .sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
+    }
+
+    /**
+     * Returns active derived agents (`BaseAgentID != null`) owned by or shared with `user`.
+     * Optionally filters to instances descending from `rootOrBaseAgentId` (matching either
+     * direct `BaseAgentID` or top-level `GetRootAgent(a.ID)`).
+     *
+     * Ordered: owned instances first, `IsPrimaryInstance` first, then alphabetically by `Name`.
+     */
+    public GetUserDerivedAgents(
+        user: UserInfo | undefined,
+        rootOrBaseAgentId?: string
+    ): MJAIAgentEntityExtended[] {
+        if (!user) {
+            return [];
+        }
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
+        const filtered = this._agents.filter(a => {
+            if (a.Status !== 'Active' || !a.BaseAgentID) {
+                return false;
+            }
+            const perms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                a,
+                this._agents,
+                this._agentPermissions,
+                user,
+                userRoleIds
+            );
+            if (!perms.canView) {
+                return false;
+            }
+            if (rootOrBaseAgentId) {
+                const root = this.GetRootAgent(a.ID);
+                const matchesDirect = UUIDsEqual(a.BaseAgentID, rootOrBaseAgentId);
+                const matchesRoot = root ? UUIDsEqual(root.ID, rootOrBaseAgentId) : false;
+                if (!matchesDirect && !matchesRoot) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        return filtered.sort((a, b) => {
+            const aOwned = UUIDsEqual(a.OwnerUserID, user.ID) ? 1 : 0;
+            const bOwned = UUIDsEqual(b.OwnerUserID, user.ID) ? 1 : 0;
+            if (aOwned !== bOwned) return bOwned - aOwned;
+            const aPrimary = a.IsPrimaryInstance ? 1 : 0;
+            const bPrimary = b.IsPrimaryInstance ? 1 : 0;
+            if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+            return (a.Name ?? '').localeCompare(b.Name ?? '');
+        });
+    }
+
+    /**
+     * User-scoped agent resolution by UUID or display name so multiple users naming their
+     * personal bots `"Pepper"`, `"Jarvis"`, or `"Sage"` never collide or shadow system agents.
+     *
+     * Resolution precedence:
+     * 1. Exact UUID match (visible to `user`, or any agent if `user` is omitted)
+     * 2. User's owned active derived agents (`BaseAgentID != null && OwnerUserID === user.ID`)
+     * 3. Shared active derived agents visible to `user`
+     * 4. Root catalog agents (`BaseAgentID == null`) visible to `user`
+     */
+    public ResolveAgentForUser(
+        nameOrId: string,
+        user: UserInfo | undefined
+    ): MJAIAgentEntityExtended | undefined {
+        const trimmed = nameOrId?.trim();
+        if (!trimmed) {
+            return undefined;
+        }
+        this.ensureAgentsIndex();
+
+        // 1. Exact UUID match
+        const byId = this._agentsByID!.get(NormalizeUUID(trimmed));
+        if (byId) {
+            if (!user || this.CanUserViewAgentSync(byId, user)) {
+                return byId;
+            }
+            return undefined;
+        }
+
+        const normName = trimmed.toLowerCase();
+        if (!user) {
+            return this._agentsByName!.get(normName);
+        }
+
+        const userRoleIds = new UUIDSet(user.UserRoles?.map(ur => ur.RoleID) ?? []);
+
+        // 2. Owned derived active agents
+        const ownedDerived = this._agents.find(
+            a =>
+                a.Status === 'Active' &&
+                a.BaseAgentID != null &&
+                UUIDsEqual(a.OwnerUserID, user.ID) &&
+                (a.Name ?? '').trim().toLowerCase() === normName
+        );
+        if (ownedDerived) {
+            return ownedDerived;
+        }
+
+        // 3. Shared derived active agents visible to user
+        const sharedDerived = this._agents.find(
+            a =>
+                a.Status === 'Active' &&
+                a.BaseAgentID != null &&
+                (a.Name ?? '').trim().toLowerCase() === normName &&
+                AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                    a,
+                    this._agents,
+                    this._agentPermissions,
+                    user,
+                    userRoleIds
+                ).canView
+        );
+        if (sharedDerived) {
+            return sharedDerived;
+        }
+
+        // 4. Root catalog agents
+        const rootMatch = this._agents.find(
+            a =>
+                !a.BaseAgentID &&
+                (a.Name ?? '').trim().toLowerCase() === normName &&
+                AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                    a,
+                    this._agents,
+                    this._agentPermissions,
+                    user,
+                    userRoleIds
+                ).canView
+        );
+        return rootMatch;
+    }
+
+    /**
+     * Deterministically resolves a user's primary active derived instance descending from
+     * `rootAgentIdOrName` (for example, resolving *"Alice's Chief of Staff"* to Alice's
+     * `IsPrimaryInstance = true` *Pepper* agent for inbound email wakes, inter-agent requests,
+     * and Agent Channels).
+     *
+     * Preference order among `userId`'s active owned instances under the root:
+     * 1. Instance with `IsPrimaryInstance === true`
+     * 2. Earliest-created active instance (fallback when no primary flag is set)
+     * 3. `undefined` when the user has not instantiated an instance under that root yet.
+     */
+    public ResolvePrimaryUserAgentInstance(
+        rootAgentIdOrName: string,
+        userId: string
+    ): MJAIAgentEntityExtended | undefined {
+        if (!rootAgentIdOrName || !userId) {
+            return undefined;
+        }
+        this.ensureAgentsIndex();
+        const rootAgent =
+            this._agentsByID!.get(NormalizeUUID(rootAgentIdOrName)) ??
+            this._agentsByName!.get(rootAgentIdOrName.trim().toLowerCase());
+        const targetRootId = rootAgent?.ID ?? rootAgentIdOrName;
+
+        const candidates = this._agents.filter(a => {
+            if (a.Status !== 'Active' || !a.BaseAgentID || !UUIDsEqual(a.OwnerUserID, userId)) {
+                return false;
+            }
+            const chainRoot = this.GetRootAgent(a.ID);
+            return (
+                UUIDsEqual(a.BaseAgentID, targetRootId) ||
+                (chainRoot != null && UUIDsEqual(chainRoot.ID, targetRootId))
+            );
+        });
+
+        if (candidates.length === 0) {
+            return undefined;
+        }
+        const explicitPrimary = candidates.find(a => a.IsPrimaryInstance === true);
+        if (explicitPrimary) {
+            return explicitPrimary;
+        }
+        return candidates.sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''))[0];
+    }
+
+    /**
      * Synchronous permission check using already-loaded `_agentPermissions` metadata.
-     * Mirrors `AIAgentPermissionHelper.GetEffectivePermissions` without async `Config()` overhead.
+     * Delegates to {@link AIAgentPermissionHelper.ComputeEffectivePermissionsSync} so
+     * 2x2 RBAC and Ancestor `CanRun` semantics stay 100% consistent everywhere.
      */
     private canUserRunAgentSync(
         agent: MJAIAgentEntityExtended,
@@ -1380,18 +3880,13 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         user: UserInfo,
         userRoleIds: UUIDSet
     ): boolean {
-        if (UUIDsEqual(agent.OwnerUserID, user.ID)) {
-            return true;
-        }
-        const agentPerms = allPermissions.filter(p => UUIDsEqual(p.AgentID, agent.ID));
-        if (agentPerms.length === 0) {
-            // Open by default when no permission rows are configured on the agent
-            return true;
-        }
-        const matching = agentPerms.filter(
-            p => UUIDsEqual(p.UserID, user.ID) || (p.RoleID != null && userRoleIds.Has(p.RoleID))
-        );
-        return matching.some(p => p.CanDelete === true || p.CanEdit === true || p.CanRun === true);
+        return AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+            agent,
+            this._agents,
+            allPermissions,
+            user,
+            userRoleIds
+        ).canRun;
     }
 
     private summarizeAgentDescription(rawDescription: string | null | undefined): string {
@@ -1461,23 +3956,80 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * @param user - Optional user; when present, filters to skills the user can Run.
      * @returns MJAISkillEntity[] - Active skills the agent may activate (empty if AcceptsSkills is 'None').
      */
+    /**
+     * Resolves the effective narrowed `AcceptsSkills` value down the agent's `BaseAgentID`
+     * chain (`All` -> `Limited` -> `None`) without reading unrelated scalar columns.
+     */
+    private resolveEffectiveAcceptsSkills(agent: MJAIAgentEntityExtended): MJAIAgentEntity['AcceptsSkills'] {
+        const nodes = this.resolveInheritanceNodesForAgent(agent);
+        const acceptsRank: Record<MJAIAgentEntity['AcceptsSkills'], number> = {
+            None: 0,
+            Limited: 1,
+            All: 2,
+        };
+        let effective: MJAIAgentEntity['AcceptsSkills'] = nodes[0]?.AcceptsSkills ?? 'None';
+        for (let i = 1; i < nodes.length; i++) {
+            const nodeAccepts = nodes[i].AcceptsSkills;
+            if (nodeAccepts != null && (acceptsRank[nodeAccepts] ?? 0) < (acceptsRank[effective] ?? 0)) {
+                effective = nodeAccepts;
+            }
+        }
+        return effective;
+    }
+
+    /**
+     * Resolves the effective narrowed `SkillActivationMode` across all configuration tiers
+     * (`AIAgentType` -> `AIAgentCategory` chain -> `BaseAgentID` chain -> leaf `AIAgent`,
+     * `Auto` -> `RequestedOnly`) by delegating to {@link ResolveEffectiveAgentProperties} (R3-9).
+     */
+    private resolveEffectiveSkillActivationMode(agent: MJAIAgentEntityExtended): MJAIAgentEntity['SkillActivationMode'] {
+        return this.ResolveEffectiveAgentProperties(agent).SkillActivationMode;
+    }
+
     public GetSkillsForAgent(agent: MJAIAgentEntityExtended, user?: UserInfo): MJAISkillEntity[] {
-        if (!agent || agent.AcceptsSkills === 'None') {
+        if (!agent) {
+            return [];
+        }
+
+        const effectiveAcceptsSkills = this.resolveEffectiveAcceptsSkills(agent);
+        if (effectiveAcceptsSkills === 'None') {
             return [];
         }
 
         const activeSkills = this._skills.filter(s => s.Status === 'Active');
 
         let agentSkills: MJAISkillEntity[];
-        if (agent.AcceptsSkills === 'All') {
+        if (effectiveAcceptsSkills === 'All') {
             agentSkills = activeSkills;
         } else {
-            // 'Limited' — only skills with an Active grant for this agent
-            const grantedSkillIDs = new Set(
-                this._agentSkills
-                    .filter(gs => UUIDsEqual(gs.AgentID, agent.ID) && gs.Status === 'Active')
-                    .map(gs => NormalizeUUID(gs.SkillID))
-            );
+            // 'Limited' — walk BaseAgentID inheritance chain root -> leaf;
+            // non-Active rows always veto; net-new Active grants on derived hops require allowWidenFromBase: true.
+            const nodes = this.resolveInheritanceNodesForAgent(agent);
+            const chainIds = nodes.map(a => a.ID);
+            const chainIdSet = new UUIDSet(chainIds);
+            const grantsByAgentId = new Map<string, MJAIAgentSkillEntity[]>();
+            for (const gs of this._agentSkills) {
+                if (chainIdSet.Has(gs.AgentID)) {
+                    const key = NormalizeUUID(gs.AgentID);
+                    const list = grantsByAgentId.get(key) ?? [];
+                    list.push(gs);
+                    grantsByAgentId.set(key, list);
+                }
+            }
+            const grantedSkillIDs = new Set<string>();
+            for (let idx = 0; idx < nodes.length; idx++) {
+                const isRoot = idx === 0;
+                const canWiden = idx > 0 && DoesAgentAllowWidenFromBase(nodes[idx].Configuration);
+                const grants = grantsByAgentId.get(NormalizeUUID(nodes[idx].ID)) ?? [];
+                for (const grant of grants) {
+                    const normSkillId = NormalizeUUID(grant.SkillID);
+                    if (grant.Status !== 'Active') {
+                        grantedSkillIDs.delete(normSkillId);
+                    } else if (isRoot || canWiden) {
+                        grantedSkillIDs.add(normSkillId);
+                    }
+                }
+            }
             agentSkills = activeSkills.filter(s => grantedSkillIDs.has(NormalizeUUID(s.ID)));
         }
 
@@ -1520,7 +4072,10 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      *          gate is 'RequestedOnly', or when no availability gate passes).
      */
     public GetAutoActivatableSkillsForAgent(agent: MJAIAgentEntityExtended, user?: UserInfo): MJAISkillEntity[] {
-        if (!agent || agent.SkillActivationMode !== 'Auto') {
+        if (!agent) {
+            return [];
+        }
+        if (this.resolveEffectiveSkillActivationMode(agent) !== 'Auto') {
             return [];
         }
         return this.GetSkillsForAgent(agent, user).filter(s => s.ActivationMode === 'Auto');
@@ -1553,6 +4108,40 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
+     * The subset of {@link GetSkillActionIDs} marked as briefing contributors (`Role = 'Briefing' | 'Both'`).
+     * Invoked in parallel by `Assemble My Briefing` so a Loop agent (such as Chief of Staff) collects
+     * deterministic per-app briefing sections without relying on prompt memory or cluttering its tool list.
+     */
+    public GetSkillBriefingActionIDs(skillID: string): string[] {
+        return this._skillActions
+            .filter(sa => UUIDsEqual(sa.SkillID, skillID) && (sa.Role === 'Briefing' || sa.Role === 'Both'))
+            .map(sa => sa.ActionID);
+    }
+
+    /**
+     * Returns every briefing contributor (`Role = 'Briefing' | 'Both'`) across all skills granted
+     * to `agent` that `user` is permitted to use (via {@link GetSkillsForAgent}). Deduplicates by `ActionID`.
+     */
+    public GetBriefingActionsForAgent(
+        agent: MJAIAgentEntityExtended,
+        user?: UserInfo
+    ): Array<{ skill: MJAISkillEntity; actionID: string }> {
+        const skills = this.GetSkillsForAgent(agent, user);
+        const seen = new Set<string>();
+        const entries: Array<{ skill: MJAISkillEntity; actionID: string }> = [];
+        for (const skill of skills) {
+            for (const actionID of this.GetSkillBriefingActionIDs(skill.ID)) {
+                const key = actionID.trim().toLowerCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    entries.push({ skill, actionID });
+                }
+            }
+        }
+        return entries;
+    }
+
+    /**
      * Returns the sub-agent IDs bundled into a skill (via "MJ: AI Skill Sub Agents"). Callers
      * resolve the full `MJAIAgentEntityExtended` objects via `this.Agents` / `GetAgentByID`.
      */
@@ -1582,9 +4171,22 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      */
     public GetAgentConfigurationPresets(agentId: string, activeOnly: boolean = true): MJAIAgentConfigurationEntity[] {
         this.ensureAgentConfigurationsIndex();
-        const raw = this._agentConfigurationsByAgentID!.get(NormalizeUUID(agentId)) ?? [];
-        const presets = activeOnly ? raw.filter(ac => ac.Status === 'Active') : raw.slice();
-        return presets.sort((a, b) => a.Priority - b.Priority);
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const idsRootToLeaf = chain.length > 0 ? chain.map(a => NormalizeUUID(a.ID)) : [NormalizeUUID(agentId)];
+
+        const byPresetName = new Map<string, MJAIAgentConfigurationEntity>();
+        for (const id of idsRootToLeaf) {
+            const raw = this._agentConfigurationsByAgentID!.get(id) ?? [];
+            for (const preset of raw) {
+                const key = (preset.Name ?? preset.ID).trim().toLowerCase();
+                if (activeOnly && preset.Status !== 'Active') {
+                    byPresetName.delete(key);
+                } else {
+                    byPresetName.set(key, preset);
+                }
+            }
+        }
+        return Array.from(byPresetName.values()).sort((a, b) => a.Priority - b.Priority);
     }
 
     /**
@@ -1604,10 +4206,8 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * @returns The configuration preset, or undefined if not found
      */
     public GetAgentConfigurationPresetByName(agentId: string, presetName: string): MJAIAgentConfigurationEntity | undefined {
-        this.ensureAgentConfigurationsIndex();
-        const raw = this._agentConfigurationsByAgentID!.get(NormalizeUUID(agentId));
-        if (!raw) return undefined;
-        return raw.find(ac => ac.Name === presetName && ac.Status === 'Active');
+        const presets = this.GetAgentConfigurationPresets(agentId, true);
+        return presets.find(ac => ac.Name === presetName);
     }
 
     public get AgentNoteTypes(): MJAIAgentNoteTypeEntity[] {
@@ -1811,11 +4411,14 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             const byId = new Map<string, MJAIAgentEntityExtended>();
             const byName = new Map<string, MJAIAgentEntityExtended>();
             const byParentId = new Map<string, MJAIAgentEntityExtended[]>();
+            // Pass 1: Index all agents by ID & ParentID, and register ROOT catalog agents
+            // (BaseAgentID == null) into _agentsByName first so personal derived instances
+            // named "Pepper", "Jarvis", or "Sage" can never shadow system catalog agents.
             for (const a of this._agents) {
                 if (a.ID) {
                     byId.set(NormalizeUUID(a.ID), a);
                 }
-                if (a.Name) {
+                if (a.Name && !a.BaseAgentID) {
                     const normName = a.Name.trim().toLowerCase();
                     if (!byName.has(normName)) {
                         byName.set(normName, a);
@@ -1831,9 +4434,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                     list.push(a);
                 }
             }
+            // Pass 2: Register derived agents by name only if no root catalog agent claims that name.
+            for (const a of this._agents) {
+                if (a.Name && a.BaseAgentID) {
+                    const normName = a.Name.trim().toLowerCase();
+                    if (!byName.has(normName)) {
+                        byName.set(normName, a);
+                    }
+                }
+            }
             this._agentsByID = byId;
             this._agentsByName = byName;
             this._childAgentsByParentID = byParentId;
+            this._agentInheritanceChainCache.clear();
             this._agentsIndexedRef = this._agents;
             this._agentsIndexedLen = this._agents.length;
         }
@@ -2479,10 +5092,40 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * Joins through the junction table to return full tool definition entities.
      */
     public GetClientToolsForAgent(agentId: string): MJAIClientToolDefinitionEntity[] {
-        const junctions = this._agentClientTools
-            .filter(j => UUIDsEqual(j.AgentID, agentId))
-            .sort((a, b) => a.Priority - b.Priority);
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: a.ID,
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : [{ id: agentId, canWiden: false }];
+        const chainIdSet = new UUIDSet(nodes.map((n) => n.id));
+        const toolsByAgentId = new Map<string, MJAIAgentClientToolEntity[]>();
+        for (const j of this._agentClientTools) {
+            if (chainIdSet.Has(j.AgentID)) {
+                const key = NormalizeUUID(j.AgentID);
+                const list = toolsByAgentId.get(key) ?? [];
+                list.push(j);
+                toolsByAgentId.set(key, list);
+            }
+        }
 
+        const mergedByToolId = new Map<string, MJAIAgentClientToolEntity>();
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id, canWiden } = nodes[idx];
+            const isRoot = idx === 0;
+            const rows = toolsByAgentId.get(NormalizeUUID(id)) ?? [];
+            for (const row of rows) {
+                if (!row.ClientToolDefinitionID) continue;
+                const normToolId = NormalizeUUID(row.ClientToolDefinitionID);
+                if (isRoot || canWiden || mergedByToolId.has(normToolId)) {
+                    mergedByToolId.set(normToolId, row);
+                }
+            }
+        }
+
+        const junctions = Array.from(mergedByToolId.values()).sort((a, b) => a.Priority - b.Priority);
         const tools: MJAIClientToolDefinitionEntity[] = [];
         for (const junction of junctions) {
             const tool = this._clientToolDefinitions.find(t => UUIDsEqual(t.ID, junction.ClientToolDefinitionID));
@@ -2521,11 +5164,12 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             return undefined;
         }
 
-        // 1. If agent selects model via its own prompt
-        if (agent.ModelSelectionMode === 'Agent') {
-            const agentPrompt = this._agentPrompts
-                .filter(ap => UUIDsEqual(ap.AgentID, agent.ID) && ap.Status === 'Active')
-                .sort((a, b) => a.ExecutionOrder - b.ExecutionOrder)[0];
+        const effectiveProps = this.ResolveEffectiveAgentProperties(agent);
+        const effectivePrompts = this.GetEffectiveAgentPrompts(agent.ID, 'Active');
+
+        // 1. If agent selects model via its own (or inherited) prompt
+        if (effectiveProps.ModelSelectionMode === 'Agent') {
+            const agentPrompt = effectivePrompts[0];
             if (agentPrompt) {
                 const promptModels = this.PromptModelsByPromptID.get(NormalizeUUID(agentPrompt.PromptID));
                 if (promptModels && promptModels.length > 0) {
@@ -2535,8 +5179,8 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
 
         // 2. Default: check agent type's system prompt
-        if (agent.TypeID) {
-            const agentType = this._agentTypes.find(at => UUIDsEqual(at.ID, agent.TypeID));
+        if (effectiveProps.TypeID) {
+            const agentType = this._agentTypes.find(at => UUIDsEqual(at.ID, effectiveProps.TypeID));
             if (agentType?.SystemPromptID) {
                 const promptModels = this.PromptModelsByPromptID.get(NormalizeUUID(agentType.SystemPromptID));
                 if (promptModels && promptModels.length > 0) {
@@ -2546,10 +5190,8 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
 
         // 3. Fallback: check agent prompt if not checked in step 1
-        if (agent.ModelSelectionMode !== 'Agent') {
-            const agentPrompt = this._agentPrompts
-                .filter(ap => UUIDsEqual(ap.AgentID, agent.ID) && ap.Status === 'Active')
-                .sort((a, b) => a.ExecutionOrder - b.ExecutionOrder)[0];
+        if (effectiveProps.ModelSelectionMode !== 'Agent') {
+            const agentPrompt = effectivePrompts[0];
             if (agentPrompt) {
                 const promptModels = this.PromptModelsByPromptID.get(NormalizeUUID(agentPrompt.PromptID));
                 if (promptModels && promptModels.length > 0) {
@@ -2563,13 +5205,9 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
     /**
      * Gets all modalities supported by an agent for a given direction.
-     * Follows precedence chain: Agent → Model → System → Default.
+     * Follows precedence chain: Agent (walked BaseAgentID root -> leaf) → Model → System → Default.
      * If no explicit agent modality records exist, falls through to the agent's model's effective modalities.
      * Any explicit AIAgentModality records override: IsAllowed = 1 adds/retains, IsAllowed = 0 acts as a hard veto.
-     * @param agentId - The agent ID
-     * @param direction - 'Input' or 'Output'
-     * @param modelId - Optional model ID override
-     * @returns Array of modality entities the agent supports
      */
     public GetAgentModalities(agentId: string, direction: 'Input' | 'Output', modelId?: string): MJAIModalityEntity[] {
         this.ensureModalitiesIndex();
@@ -2583,22 +5221,45 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             resultMap.set(NormalizeUUID(m.ID), m);
         }
 
-        // Apply agent-level explicit overrides/vetoes
-        const agentRecords = this._agentModalities.filter(
-            am => UUIDsEqual(am.AgentID, agentId) && am.Direction === direction
-        );
+        // Apply agent-level explicit overrides/vetoes root -> leaf along BaseAgentID chain.
+        // Derived hops without allowWidenFromBase: true may veto (IsAllowed=false) but cannot add net-new modalities.
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: a.ID,
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : [{ id: agentId, canWiden: false }];
+        const chainIdSet = new UUIDSet(nodes.map((n) => n.id));
+        const modalitiesByAgentId = new Map<string, MJAIAgentModalityEntity[]>();
+        for (const am of this._agentModalities) {
+            if (am.Direction === direction && chainIdSet.Has(am.AgentID)) {
+                const key = NormalizeUUID(am.AgentID);
+                const list = modalitiesByAgentId.get(key) ?? [];
+                list.push(am);
+                modalitiesByAgentId.set(key, list);
+            }
+        }
 
-        for (const am of agentRecords) {
-            const normId = NormalizeUUID(am.ModalityID);
-            const isAllowed = am.IsAllowed !== false;
-            if (isAllowed) {
-                const modality = this._modalitiesByID!.get(normId);
-                if (modality) {
-                    resultMap.set(normId, modality);
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id, canWiden } = nodes[idx];
+            const isRoot = idx === 0;
+            const agentRecords = modalitiesByAgentId.get(NormalizeUUID(id)) ?? [];
+            for (const am of agentRecords) {
+                const normId = NormalizeUUID(am.ModalityID);
+                const isAllowed = am.IsAllowed !== false;
+                if (isAllowed) {
+                    if (isRoot || canWiden || resultMap.has(normId)) {
+                        const modality = this._modalitiesByID!.get(normId);
+                        if (modality) {
+                            resultMap.set(normId, modality);
+                        }
+                    }
+                } else {
+                    // Hard veto at agent layer
+                    resultMap.delete(normId);
                 }
-            } else {
-                // Hard veto at agent layer
-                resultMap.delete(normId);
             }
         }
 
@@ -2673,28 +5334,52 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     public AgentSupportsModality(agentId: string, modalityName: string, direction: 'Input' | 'Output', modelId?: string): boolean {
         this.ensureModalitiesIndex();
         const targetModality = this._modalitiesByName!.get(modalityName.toLowerCase());
+        const resolvedModelId = this.resolveAgentModelId(agentId, modelId);
+        let supported = resolvedModelId
+            ? this.ModelSupportsModality(resolvedModelId, modalityName, direction)
+            : modalityName.toLowerCase() === 'text';
 
-        // Check if agent has an explicit record for this modality & direction
+        // Fold agent-level explicit records root -> leaf along BaseAgentID chain.
+        // Derived hops without allowWidenFromBase: true may veto (IsAllowed=false) but cannot re-enable or add.
         if (targetModality) {
-            const agentRecord = this._agentModalities.find(
-                am => UUIDsEqual(am.AgentID, agentId) &&
-                      am.Direction === direction &&
-                      UUIDsEqual(am.ModalityID, targetModality.ID)
-            );
-            if (agentRecord) {
-                // Explicit record exists: IsAllowed is authoritative (IsAllowed = false is a hard veto)
-                return agentRecord.IsAllowed !== false;
+            const chain = this.GetAgentInheritanceChain(agentId);
+            const nodes: Array<{ id: string; canWiden: boolean }> =
+                chain.length > 0
+                    ? chain.map((a, idx) => ({
+                          id: a.ID,
+                          canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                      }))
+                    : [{ id: agentId, canWiden: false }];
+            const chainIdSet = new UUIDSet(nodes.map((n) => n.id));
+            const recordByAgentId = new Map<string, MJAIAgentModalityEntity>();
+            for (const am of this._agentModalities) {
+                if (
+                    am.Direction === direction &&
+                    UUIDsEqual(am.ModalityID, targetModality.ID) &&
+                    chainIdSet.Has(am.AgentID)
+                ) {
+                    const key = NormalizeUUID(am.AgentID);
+                    if (!recordByAgentId.has(key)) {
+                        recordByAgentId.set(key, am);
+                    }
+                }
+            }
+            for (let idx = 0; idx < nodes.length; idx++) {
+                const { id, canWiden } = nodes[idx];
+                const isRoot = idx === 0;
+                const agentRecord = recordByAgentId.get(NormalizeUUID(id));
+                if (!agentRecord) {
+                    continue;
+                }
+                if (agentRecord.IsAllowed === false) {
+                    supported = false;
+                } else if (isRoot || canWiden) {
+                    supported = true;
+                }
             }
         }
 
-        // No explicit agent record for this modality - fall through to model's effective modalities
-        const resolvedModelId = this.resolveAgentModelId(agentId, modelId);
-        if (resolvedModelId) {
-            return this.ModelSupportsModality(resolvedModelId, modalityName, direction);
-        }
-
-        // No model resolvable - default to text-only (system default for LLMs)
-        return modalityName.toLowerCase() === 'text';
+        return supported;
     }
 
     /**
@@ -2766,19 +5451,69 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             };
         }
 
-        // Check agent-specific modality settings first (highest priority)
-        const agentModality = this._agentModalities.find(
-            am => UUIDsEqual(am.AgentID, agentId) && UUIDsEqual(am.ModalityID, modality.ID) && am.Direction === 'Input'
-        );
+        // Fold agent-specific modality limits root -> leaf along BaseAgentID chain.
+        // Derived hops without allowWidenFromBase: true narrow IsAllowed / MaxSizeBytes / MaxCountPerMessage.
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const nodes: Array<{ id: string; canWiden: boolean }> =
+            chain.length > 0
+                ? chain.map((a, idx) => ({
+                      id: a.ID,
+                      canWiden: idx > 0 && DoesAgentAllowWidenFromBase(a.Configuration),
+                  }))
+                : [{ id: agentId, canWiden: false }];
+        const chainIdSet = new UUIDSet(nodes.map((n) => n.id));
+        const modalityByAgentId = new Map<string, MJAIAgentModalityEntity>();
+        for (const am of this._agentModalities) {
+            if (
+                am.Direction === 'Input' &&
+                UUIDsEqual(am.ModalityID, modality.ID) &&
+                chainIdSet.Has(am.AgentID)
+            ) {
+                const key = NormalizeUUID(am.AgentID);
+                if (!modalityByAgentId.has(key)) {
+                    modalityByAgentId.set(key, am);
+                }
+            }
+        }
 
-        if (agentModality) {
-            // Agent has explicit modality configuration
+        const minNullable = (a: number | null, b: number | null | undefined): number | null => {
+            if (typeof b !== 'number' || !Number.isFinite(b)) return a;
+            return a === null ? b : Math.min(a, b);
+        };
+
+        let matchedAnyAgentRow = false;
+        let resolvedMaxSizeBytes: number | null = null;
+        let resolvedMaxCount: number | null = null;
+        let resolvedIsAllowed = true;
+        for (let idx = 0; idx < nodes.length; idx++) {
+            const { id, canWiden } = nodes[idx];
+            const found = modalityByAgentId.get(NormalizeUUID(id));
+            if (!found) continue;
+            if (!matchedAnyAgentRow) {
+                matchedAnyAgentRow = true;
+                resolvedMaxSizeBytes = found.MaxSizeBytes ?? null;
+                resolvedMaxCount = found.MaxCountPerMessage ?? null;
+                resolvedIsAllowed = found.IsAllowed !== false;
+                continue;
+            }
+            if (canWiden) {
+                resolvedIsAllowed = found.IsAllowed !== false;
+                if (found.MaxSizeBytes != null) resolvedMaxSizeBytes = found.MaxSizeBytes;
+                if (found.MaxCountPerMessage != null) resolvedMaxCount = found.MaxCountPerMessage;
+            } else {
+                if (found.IsAllowed === false) resolvedIsAllowed = false;
+                resolvedMaxSizeBytes = minNullable(resolvedMaxSizeBytes, found.MaxSizeBytes);
+                resolvedMaxCount = minNullable(resolvedMaxCount, found.MaxCountPerMessage);
+            }
+        }
+
+        if (matchedAnyAgentRow) {
             return {
-                maxSizeBytes: agentModality.MaxSizeBytes,
-                maxCountPerMessage: agentModality.MaxCountPerMessage,
+                maxSizeBytes: resolvedMaxSizeBytes,
+                maxCountPerMessage: resolvedMaxCount,
                 maxDimension: null, // Agent modality doesn't have MaxDimension
                 supportedFormats: null, // Agent modality doesn't have SupportedFormats
-                isAllowed: agentModality.IsAllowed,
+                isAllowed: resolvedIsAllowed,
                 source: 'Agent'
             };
         }
@@ -3099,19 +5834,60 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
-     * Gets all personas configured for an agent, ordered by Sequence.
-     * Only returns personas where IsAllowed is true and the persona record is active.
+     * Gets all personas configured for an agent across its `BaseAgentID` inheritance chain
+     * (root -> leaf), ordered by `Sequence`. Descendant rows override ancestor rows for the
+     * same `PersonaID`, and descendant `IsAllowed === false` vetoes an inherited persona.
      *
      * @param agentId - The agent ID
      * @returns Array of resolved agent personas
      */
     public GetAgentPersonas(agentId: string): ResolvedAgentPersona[] {
-        const agentRecords = this._agentPersonas
-            .filter(ap => UUIDsEqual(ap.AgentID, agentId) && ap.IsAllowed)
-            .sort((a, b) => (a.Sequence ?? 0) - (b.Sequence ?? 0));
+        const chain = this.GetAgentInheritanceChain(agentId);
+        const idsRootToLeaf = chain.length > 0 ? chain.map(a => a.ID) : [agentId];
+        const chainIdSet = new UUIDSet(idsRootToLeaf);
+        const personasByAgentId = new Map<string, MJAIAgentPersonaEntity[]>();
+        for (const ap of this._agentPersonas) {
+            if (chainIdSet.Has(ap.AgentID)) {
+                const key = NormalizeUUID(ap.AgentID);
+                const list = personasByAgentId.get(key) ?? [];
+                list.push(ap);
+                personasByAgentId.set(key, list);
+            }
+        }
+
+        const mergedByPersonaId = new Map<string, MJAIAgentPersonaEntity>();
+        const depthByPersonaId = new Map<string, number>();
+
+        idsRootToLeaf.forEach((id, depth) => {
+            const rows = personasByAgentId.get(NormalizeUUID(id)) ?? [];
+            for (const ap of rows) {
+                if (!ap.PersonaID) continue;
+                const normPersonaId = NormalizeUUID(ap.PersonaID);
+                if (ap.IsAllowed === false) {
+                    mergedByPersonaId.delete(normPersonaId);
+                    depthByPersonaId.delete(normPersonaId);
+                } else {
+                    mergedByPersonaId.set(normPersonaId, ap);
+                    depthByPersonaId.set(normPersonaId, depth);
+                }
+            }
+        });
+
+        const sortedRecords = Array.from(mergedByPersonaId.entries())
+            .sort(([idA, a], [idB, b]) => {
+                // Descendant IsDefault wins over ancestor IsDefault
+                const aDef = a.IsDefault ? 1 : 0;
+                const bDef = b.IsDefault ? 1 : 0;
+                if (aDef !== bDef) return bDef - aDef;
+                const depthA = depthByPersonaId.get(idA) ?? 0;
+                const depthB = depthByPersonaId.get(idB) ?? 0;
+                if (aDef === 1 && depthA !== depthB) return depthB - depthA;
+                return (a.Sequence ?? 0) - (b.Sequence ?? 0);
+            })
+            .map(([, ap]) => ap);
 
         const result: ResolvedAgentPersona[] = [];
-        for (const ap of agentRecords) {
+        for (const ap of sortedRecords) {
             const persona = this._personas.find(p => UUIDsEqual(p.ID, ap.PersonaID) && p.IsActive);
             if (persona) {
                 result.push({
@@ -3125,18 +5901,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
     /**
      * Resolves the effective persona for an agent using the precedence chain:
-     * 1. Agent's default persona (AIAgentPersona where IsDefault = 1 and IsAllowed = 1)
-     * 2. First allowed agent persona (by Sequence)
-     * 3. Model/vendor default persona (from GetModelPersonas)
+     * 1. Explicit `options.preferredPersonaId` (e.g. from `AIAgentUserPolicy.PreferredPersonaID`)
+     * 2. Agent's default persona across its `BaseAgentID` chain (`AIAgentPersona` where `IsDefault = 1`, leaf wins)
+     * 3. First allowed agent persona (by Sequence)
+     * 4. Model/vendor default persona (from GetModelPersonas)
      *
      * In all cases, merges agent-level StyleOverride (Tone, SpeakingStyle) over the persona's defaults.
      *
      * @param agentId - The agent ID
-     * @param options - Optional overrides for modelId, vendorId, modalityName
+     * @param options - Optional overrides for modelId, vendorId, modalityName, preferredPersonaId, and allowModelFallback (defaults to true)
      */
     public ResolveAgentPersona(
         agentId: string,
-        options?: { modelId?: string; vendorId?: string; modalityName?: string }
+        options?: { modelId?: string; vendorId?: string; modalityName?: string; preferredPersonaId?: string | null; allowModelFallback?: boolean }
     ): EffectiveAgentPersona | null {
         const modalityName = options?.modalityName ?? 'Audio';
         const agentPersonas = this.GetAgentPersonas(agentId);
@@ -3144,7 +5921,28 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         let chosenPersona: MJAIPersonaEntity | null = null;
         let chosenAgentPersona: MJAIAgentPersonaEntity | undefined = undefined;
 
-        if (agentPersonas.length > 0) {
+        // 1. Honor explicit preferredPersonaId (e.g., user policy override) if active
+        if (options?.preferredPersonaId) {
+            const matchedAgentPersona = agentPersonas.find(ap =>
+                UUIDsEqual(ap.Persona.ID, options.preferredPersonaId)
+            );
+            if (matchedAgentPersona) {
+                chosenPersona = matchedAgentPersona.Persona;
+                chosenAgentPersona = matchedAgentPersona.AgentPersona;
+            } else {
+                const catalogPersona = this._personas.find(
+                    p => UUIDsEqual(p.ID, options.preferredPersonaId) && p.IsActive
+                );
+                if (catalogPersona) {
+                    chosenPersona = catalogPersona;
+                    // Still preserve the agent's default StyleOverride if one exists on this agent
+                    chosenAgentPersona = agentPersonas.find(ap => ap.AgentPersona.IsDefault)?.AgentPersona ?? agentPersonas[0]?.AgentPersona;
+                }
+            }
+        }
+
+        // 2. Agent's (or inherited ancestor's) default / first allowed persona
+        if (!chosenPersona && agentPersonas.length > 0) {
             const defaultAP = agentPersonas.find(ap => ap.AgentPersona.IsDefault);
             const selected = defaultAP ?? agentPersonas[0];
             chosenPersona = selected.Persona;
@@ -3153,7 +5951,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
 
         const resolvedModelId = this.resolveAgentModelId(agentId, options?.modelId);
 
-        if (!chosenPersona && resolvedModelId) {
+        if (!chosenPersona && resolvedModelId && options?.allowModelFallback !== false) {
             const modelPersonas = this.GetModelPersonas(resolvedModelId, modalityName, options?.vendorId);
             if (modelPersonas.length > 0) {
                 chosenPersona = modelPersonas[0].Persona;

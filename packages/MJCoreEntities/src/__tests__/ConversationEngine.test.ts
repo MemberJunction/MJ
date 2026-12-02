@@ -563,7 +563,7 @@ describe('ConversationEngine', () => {
 
             const params = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations').at(-1)!;
             expect(params['ExtraFilter']).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
     });
@@ -578,7 +578,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -588,7 +588,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -597,7 +597,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeApplicationScoped: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes anchored conversations only when asked to', async () => {
@@ -605,7 +605,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeAnchored: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes record-linked conversations only when asked to', async () => {
@@ -613,7 +613,21 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeRecordLinked: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+        });
+
+        it('excludes AGENT_CHANNEL conversations by default and includes them only when includeAgentChannels is true', async () => {
+            shareConversations();
+
+            const defaultFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+            expect(defaultFilter).toContain("(TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+
+            const withChannelsFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser, {
+                includeAgentChannels: true,
+            });
+            expect(withChannelsFilter).toBe(
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+            );
         });
 
         it('asks the permission engine for the calling user, not a cached one', async () => {
@@ -998,9 +1012,9 @@ describe('ConversationEngine', () => {
             expect(engine.CanShareConversation(conversation('c-mine'), 'USER-1')).toBe(true);
         });
 
-        it('lets a person with an Owner-level grant share', async () => {
+        it('refuses a non-owner even with an Owner-level grant (owner-only conversation sharing)', async () => {
             await loadWithGrants();
-            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(true);
+            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(false);
         });
 
         it('refuses a person with an Edit or View grant', async () => {
@@ -2850,6 +2864,76 @@ describe('ConversationEngine', () => {
             expect(String(batch[2].ExtraFilter)).toContain(`Direction='Output'`);
         });
 
+        it('omits MJ: Conversation Detail Ratings from peripheral RunViews when user lacks CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([2, 1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const restrictedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: false }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => restrictedProvider,
+            });
+
+            try {
+                const result = await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+                expect(result.RatingsByDetailId.size).toBe(0);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
+        });
+
+        it('includes MJ: Conversation Detail Ratings in peripheral RunViews when user has CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const permittedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: true }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => permittedProvider,
+            });
+
+            try {
+                await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Ratings',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
+        });
+
         it('rebuilds artifact cards from the junction, version, and artifact rows', async () => {
             enqueuePageAndProbe(createWindowRows([1]), false);
             // Peripheral batch: agent runs, ratings, then one artifact junction row.
@@ -3218,7 +3302,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
             expect(filter).toBe(
-                `EnvironmentID='env-1' AND (UserID='user-1' OR (ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL`
+                `EnvironmentID='env-1' AND (UserID='user-1' OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')`
             );
         });
 
@@ -3262,7 +3346,7 @@ describe('ConversationEngine', () => {
                 .filter((p) => p['EntityName'] === 'MJ: Conversations')
                 .at(-1)!;
             expect(String(updatedConvoQuery['ExtraFilter'])).toContain(
-                `OR (ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
+                `OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
             );
 
             // Colleague's conversation in the shared folder gets View-only access automatically
@@ -3529,6 +3613,25 @@ describe('ConversationEngine', () => {
                 engineHandlers().handleConversationEntityEvent({ baseEntity: conversation }, 'save', row);
 
                 expect(engine.GetSharedByInfo('c-new')?.Level).toBe('Edit');
+            });
+
+            it('skips inserting AGENT_CHANNEL conversations in handleConversationEntityEvent even if ApplicationScope is Global', async () => {
+                runViewResultQueue.push({ Success: true, Results: [] });
+                await engine.LoadConversations('env-1', contextUser, true);
+                expect(engine.Conversations).toHaveLength(0);
+
+                const channelRow = {
+                    ID: 'chan-agent-1',
+                    UserID: 'user-1',
+                    TypeID: '09e7a069-db29-4329-bb29-4df8cb998d94',
+                    ApplicationScope: 'Global',
+                    EnvironmentID: 'env-1',
+                    IsArchived: false,
+                };
+                const channelConvo = createMockConversation(channelRow);
+                engineHandlers().handleConversationEntityEvent({ baseEntity: channelConvo }, 'save', channelRow);
+
+                expect(engine.Conversations).toHaveLength(0);
             });
 
             it('answers with the Role grant\'s level when no contextUser is passed after a load', async () => {

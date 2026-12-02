@@ -3,7 +3,7 @@
   <div class="list-header">
     <div class="header-left">
       <h3>API Keys</h3>
-      <span class="count-badge">{{FilteredKeys.length}} of {{AllKeys.length}}</span>
+      <mj-badge class="count-badge" Tone="neutral" Variant="subtle" Size="sm" Pill>{{FilteredKeys.length}} of {{AllKeys.length}}</mj-badge>
     </div>
     <div class="header-right">
       <div class="search-box">
@@ -120,10 +120,14 @@
             <span class="owner-name">{{key.User}}</span>
           </div>
           <div class="col-status">
-            <span class="status-badge" [class.active]="key.Status === 'Active'"
-              [class.revoked]="key.Status === 'Revoked'">
-              {{key.Status}}
-            </span>
+            <mj-badge
+              class="status-badge"
+              [class.active]="key.Status === 'Active'"
+              [class.revoked]="key.Status === 'Revoked'"
+              [Tone]="key.Status === 'Active' ? 'success' : key.Status === 'Revoked' ? 'error' : 'neutral'"
+              Variant="subtle"
+              Size="xs"
+              Pill>{{key.Status}}</mj-badge>
           </div>
           <div class="col-scopes">
             @if (getScopeInfo(key).count > 0) {

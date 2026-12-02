@@ -118,7 +118,21 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJGraphEdgesSourceEntityID', sectionName: 'Graph Edges (Source Entity ID)', isExpanded: false },
             { sectionKey: 'mJGraphEdgesTargetEntityID', sectionName: 'Graph Edges (Target Entity ID)', isExpanded: false },
             { sectionKey: 'mJArtifacts', sectionName: 'Artifacts', isExpanded: false },
-            { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false }
+            { sectionKey: 'mJMLScoringRuns', sectionName: 'ML Scoring Runs', isExpanded: false },
+            { sectionKey: 'mJCommunicationEndpointPrincipals', sectionName: 'Communication Endpoint Principals', isExpanded: false },
+            { sectionKey: 'mJCommunicationPrincipalPreferences', sectionName: 'Communication Principal Preferences', isExpanded: false },
+            { sectionKey: 'mJCommunicationLogs', sectionName: 'Communication Logs', isExpanded: false },
+            { sectionKey: 'mJCommunicationPrincipals', sectionName: 'Communication Principals', isExpanded: false },
+            { sectionKey: 'mJCommunicationSenderTypes', sectionName: 'Communication Sender Types', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false },
+            { sectionKey: 'mJFeatureValues', sectionName: 'Feature Values', isExpanded: false },
+            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
+            { sectionKey: 'mJAIAgentContextItems', sectionName: 'AI Agent Context Items', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposalSources', sectionName: 'AI Agent Learning Cycle Proposal Sources', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposalsPrimaryScopeEntityID', sectionName: 'AI Agent Learning Cycle Proposals (Primary Scope Entity)', isExpanded: false },
+            { sectionKey: 'mJAIAgentLearningCycleProposalsAppliedEntityID', sectionName: 'AI Agent Learning Cycle Proposals (Applied Entity ID)', isExpanded: false },
+            { sectionKey: 'mJGraphLinks', sectionName: 'Graph Links', isExpanded: false },
+            { sectionKey: 'mJEntityIndices', sectionName: 'Entity Indices', isExpanded: false }
         ]);
     }
 }
